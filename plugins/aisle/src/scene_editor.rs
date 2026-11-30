@@ -14,6 +14,7 @@ use dorobot_studio_core::{
 use dorobot_studio_plugin::*;
 use std::collections::HashMap;
 mod agents;
+mod modeling;
 mod rules;
 use dorobot_studio_core::survey::scene::agent_edit::{changed_ids, EditSource};
 
@@ -27,20 +28,46 @@ script_mod! {
     let Caption = Label{width:Fill max_lines:3}
     mod.widgets.SceneEditorPane = set_type_default() do mod.widgets.SceneEditorPaneBase{
         width:Fill height:Fill flow:Down spacing:7
-        Row{library := DropDown{width:210} open_scene := Tool{text:"Open"}
+        library_bar := Row{library := DropDown{width:210} open_scene := Tool{text:"Open"}
             new_scene := Tool{text:"New"} scene_name := Field{empty_text:"Scene name"}
             save := mod.widgets.ux.PrimaryButton{text:"Save revision"} save_as := Tool{text:"Save As"}}
-        header := Caption{}
+        Row{header := Caption{} focus_editor := Tool{text:"Expand editor"}
+            mesh_commit_bar := View{visible:false width:Fit height:Fit flow:Right spacing:6
+                place_parts := Tool{visible:false text:"Place all parts"} mesh_export := Tool{text:"Export…"} mesh_cancel := Tool{text:"Discard draft"}
+                mesh_apply := mod.widgets.ux.PrimaryButton{text:"Apply mesh to scene"}}}
         View{width:Fill height:Fill flow:Right spacing:8
             View{width:Fill height:Fill flow:Down spacing:6
-                Row{top_view := Tool{text:"Top view"} undo := Tool{text:"Undo"} redo := Tool{text:"Redo"} viewpoint := Caption{}}
+                Row{top_view := Tool{text:"Top view"} undo := Tool{text:"Undo"} redo := Tool{text:"Redo"} fit_view := Tool{text:"Frame"} grid_lock := Tool{text:"Grid off"} viewpoint := Caption{}}
                 canvas := VideoPlayer{width:Fill height:Fill}
-                Row{proposal_provider := DropDown{width:158 labels:["Local commands" "Codex" "DeepSeek via Octos"]} instruction := Field{empty_text:"Describe a room edit"} propose := Tool{text:"Preview"}}
+                agent_bar := Row{proposal_provider := DropDown{width:158 labels:["Local commands" "Codex" "DeepSeek via Octos"]} instruction := Field{empty_text:"Describe a room edit"} propose := Tool{text:"Preview"}}
                 reference_row := Row{reference_prompt := Caption{} reference_choices := DropDown{width:150} confirm_reference := Tool{text:"Use selection"}}
                 source_label := Caption{}
                 proposal_row := Row{summary := Caption{} apply := Tool{text:"Apply proposal"} cancel := Tool{text:"Discard proposal"}}
             }
+            mesh_panel := ScrollYView{visible:false width:283 height:Fill flow:Down spacing:7
+                Caption{text:"Mesh modeling"}
+                mesh_name := Field{empty_text:"Asset name"}
+                mesh_parts_row := Row{Label{text:"Part"} mesh_parts := DropDown{width:Fill}}
+                Row{vertices := Tool{text:"Vertex"} edges := Tool{text:"Edge"} faces := Tool{text:"Face"}}
+                Row{mesh_all := Tool{text:"Select all"} mesh_clear := Tool{text:"Clear"}}
+                mesh_stats := Caption{}
+                mesh_tools := DropDown{width:Fill labels:["Move" "Rotate" "Scale" "Extrude region" "Inset faces" "Subdivide" "Duplicate faces" "Delete selection" "Merge at centre" "Fill boundary" "Reverse normals" "Paint faces" "Dissolve edge" "Loop cut" "Split face" "Bevel vertices" "Mirror" "Bridge edges"]}
+                mesh_axis_row := Row{Label{text:"Axis"} mesh_axis := DropDown{width:Fill labels:["X" "Y" "Z" "Normal / uniform"]}}
+                mesh_value_row := Row{mesh_unit := Label{text:"Metres"} mesh_value := Field{text:"0.1"}}
+                mesh_color := TextInput{visible:false width:Fill height:32 text:"#6297AC" empty_text:"#RRGGBB"}
+                Row{mesh_run := Tool{text:"Apply tool"} sketch := Tool{text:"Draw face"}}
+                sketch_row := Row{visible:false Label{text:"Plane Z"} sketch_z := Field{text:"0"} sketch_end := Tool{text:"Finish face"}}
+                mesh_help := Caption{}
+
+            }
             inspector := ScrollYView{width:283 height:Fill flow:Down spacing:6
+                Row{mesh_create := Tool{text:"New mesh"} mesh_edit := Tool{text:"Edit mesh"} mesh_import := Tool{text:"Import…"}}
+                primitive := DropDown{width:Fill labels:["Cube" "Plane" "Cylinder" "UV sphere"]}
+                Caption{text:"Asset palette"}
+                Row{palette := DropDown{width:Fill} reload := Tool{text:"Refresh"}}
+                palette_tile := View{width:Fill height:36 align:Align{x:0.5 y:0.5} show_bg:true draw_bg.color:#d5e4ec Label{text:"Drag selected asset into room"}}
+                add := Tool{text:"Place at centre"}
+                Row{Label{text:"Cut height (m)"} section_height := Field{text:"1.5"} section_view := Tool{text:"Section"}}
                 Caption{text:"Room size in metres"}
                 Row{Label{text:"W"} room_w := Field{} Label{text:"D"} room_d := Field{} apply_room := Tool{text:"Set"}}
                 registration_mode := Tool{text:"Room registration"}
@@ -51,16 +78,15 @@ script_mod! {
                     camera_poses := TextInput{width:Fill height:76 is_multiline:true empty_text:"e.g. ceiling 0 1 2.4 0 90 0"}
                     apply_registration := mod.widgets.ux.ToolButton{height:44 text:"Apply registration"}
                 }
-                Caption{text:"Asset palette"}
-                Row{palette := DropDown{width:Fill} reload := Tool{text:"Refresh"}}
-                palette_tile := View{width:Fill height:36 align:Align{x:0.5 y:0.5} show_bg:true draw_bg.color:#d5e4ec Label{text:"Drag selected asset into room"}}
-                add := Tool{text:"Place at centre"}
                 Caption{text:"Scene objects"}
                 objects := DropDown{width:Fill}
+                Row{focus_object := Tool{text:"Frame"} hide_object := Tool{text:"Hide"} reveal_objects := Tool{text:"Show all"}}
                 selected_name := Field{empty_text:"Instance name"}
                 Row{Label{text:"X"} x := Field{} Label{text:"Y"} y := Field{}}
                 Row{Label{text:"Z"} z := Field{} Label{text:"Yaw °"} yaw := Field{}}
                 Row{update := Tool{text:"Apply pose"} duplicate := Tool{text:"Duplicate"} remove := Tool{text:"Delete"}}
+                Row{object_transform := DropDown{width:Fill labels:["Rotate °" "Scale ×"]} object_axis := DropDown{width:60 labels:["X" "Y" "Z"]}}
+                Row{object_amount := Field{empty_text:"Local axis amount"} apply_object := Tool{text:"Transform object"}}
                 pin := Caption{}
                 Row{support := DropDown{width:Fill} snap := Tool{text:"Snap"}}
                 Row{validation := Caption{} next_issue := Tool{text:"Inspect issue"}}
@@ -112,6 +138,20 @@ pub struct SceneEditorPane {
     #[rust]
     frame: Option<Viewport>,
     #[rust]
+    model: Option<modeling::Draft>,
+    #[rust]
+    scene_camera: Option<Camera>,
+    #[rust]
+    nav_drag: Option<([f64; 2], bool)>,
+    #[rust]
+    grid: bool,
+    #[rust]
+    expanded: bool,
+    #[rust]
+    section: Option<f64>,
+    #[rust]
+    hidden: std::collections::HashSet<String>,
+    #[rust]
     candidate: Option<Scene>,
     #[rust]
     review: agents::Review,
@@ -125,6 +165,7 @@ struct Drag {
     before: Scene,
     id: String,
     offset: [f64; 2],
+    axis: Option<(usize, [f64; 2], f64)>,
 }
 fn project() -> Survey {
     Survey::new(runtime::user_data().join("aisle").join("survey"))
@@ -174,6 +215,9 @@ impl SceneEditorPane {
         Ok(())
     }
     fn open(&mut self, cx: &mut Cx, scene: Scene) {
+        self.scene_camera = None;
+        self.hidden.clear();
+        self.section = None;
         self.rule_selected = None;
         for obj in &scene.instances {
             if !self.pinned.contains_key(&obj.asset) {
@@ -197,14 +241,30 @@ impl SceneEditorPane {
         self.candidate.as_ref().unwrap_or(&self.editor.scene)
     }
     fn camera(&self) -> Camera {
-        Camera::new(self.visible_scene().room_m, self.top)
+        self.scene_camera
+            .unwrap_or_else(|| Camera::new(self.visible_scene().room_m, self.top))
     }
     fn draw_frame(&mut self, cx: &mut Cx) {
-        let mut image = Viewport::render(
+        if let Some(d) = &self.model {
+            let mut image =
+                Viewport::modeling(&d.state.mesh, &d.tess, d.camera, d.mode, &d.state.selection);
+            if let Some(points) = &d.sketch {
+                image.sketch(d.camera, points.iter().map(|p| p.1));
+            } else if let Some(p) = d.pivot() {
+                image.gizmo(d.camera, p);
+            }
+            VideoPlayerWidgetRefExt::as_video_player(&self.view.widget(cx, ids!(canvas)))
+                .set_frame(cx, WIDTH as usize, HEIGHT as usize, image.image.as_raw());
+            self.frame = Some(image);
+            return;
+        }
+        let mut image = Viewport::render_visible(
             self.visible_scene(),
             &self.pinned,
             self.camera(),
             self.selected.as_deref(),
+            &self.hidden,
+            self.section,
         );
         let scene = self.visible_scene();
         if let Some(object) = scene
@@ -212,6 +272,9 @@ impl SceneEditorPane {
             .iter()
             .find(|o| Some(&o.id) == self.selected.as_ref())
         {
+            if !self.hidden.contains(&object.id) {
+                image.gizmo(self.camera(), object.position_m);
+            }
             if let Some(area) = &object.start_area {
                 if let Ok(corners) = scene.start_area_outline(object, area, &self.pinned) {
                     image.outline(self.camera(), corners);
@@ -227,6 +290,11 @@ impl SceneEditorPane {
         self.frame = Some(image);
     }
     fn sync(&mut self, cx: &mut Cx) {
+        if self.model.is_some() {
+            self.model_sync(cx);
+            return;
+        }
+        self.model_panels(cx, false);
         let s = self.visible_scene();
         let mut selected = s
             .instances
@@ -237,7 +305,19 @@ impl SceneEditorPane {
         }
         let item = selected.map(|i| &s.instances[i]);
         let list = self.view.drop_down(cx, ids!(objects));
-        list.set_labels(cx, s.instances.iter().map(|i| i.name.clone()).collect());
+        list.set_labels(
+            cx,
+            s.instances
+                .iter()
+                .map(|i| {
+                    if self.hidden.contains(&i.id) {
+                        format!("{} · hidden", i.name)
+                    } else {
+                        i.name.clone()
+                    }
+                })
+                .collect(),
+        );
         list.set_selected_item(cx, selected.unwrap_or(0));
         let summary = if self.candidate.is_some() {
             format!(
@@ -416,6 +496,22 @@ impl SceneEditorPane {
                 .button(cx, id)
                 .set_enabled(cx, !pending && item.is_some());
         }
+        self.view.button(cx, ids!(section_view)).set_text(
+            cx,
+            if self.section.is_some() {
+                "Full room"
+            } else {
+                "Section"
+            },
+        );
+        self.view.button(cx, ids!(hide_object)).set_text(
+            cx,
+            if item.is_some_and(|i| self.hidden.contains(&i.id)) {
+                "Show"
+            } else {
+                "Hide"
+            },
+        );
         self.selected = item.map(|i| i.id.clone());
         self.rule_fields(cx);
         self.review_labels(cx);
@@ -476,6 +572,22 @@ impl SceneEditorPane {
         ])
     }
     fn actions(&mut self, cx: &mut Cx, a: &Actions) -> Result<(), String> {
+        if self.view.button(cx, ids!(focus_editor)).clicked(a) {
+            self.expanded = !self.expanded;
+            self.view.button(cx, ids!(focus_editor)).set_text(
+                cx,
+                if self.expanded {
+                    "Restore layout"
+                } else {
+                    "Expand editor"
+                },
+            );
+            self.sync(cx);
+            return Ok(());
+        }
+        if self.model_actions(cx, a)? {
+            return Ok(());
+        }
         if !self.review_active()
             && self
                 .view
@@ -496,6 +608,7 @@ impl SceneEditorPane {
         }
         if click(ids!(top_view)) {
             self.top = !self.top;
+            self.scene_camera = None;
             self.sync(cx);
             return Ok(());
         }
@@ -810,24 +923,30 @@ impl Widget for SceneEditorPane {
             return;
         }
         self.poll_edit(cx);
+        if let Err(e) = self.model_files(cx, event) {
+            self.note(cx, &e);
+        }
+
         let tile = self.view.widget(cx, ids!(palette_tile)).area();
-        match event.hits(cx, tile) {
-            Hit::FingerDown(_) if !self.review_active() => {
-                self.dragging_asset = true;
-                self.note(cx, "Release over the room to place the selected asset");
-                return;
-            }
-            Hit::FingerUp(e) if self.dragging_asset && !self.review_active() => {
-                self.dragging_asset = false;
-                if let Some([x, y]) = self.pixel(cx, e.abs) {
-                    let p = self.camera().floor(x, y, 0.);
-                    if let Err(e) = self.place(cx, p) {
-                        self.note(cx, &e);
-                    }
+        if self.model.is_none() {
+            match event.hits(cx, tile) {
+                Hit::FingerDown(_) if !self.review_active() => {
+                    self.dragging_asset = true;
+                    self.note(cx, "Release over the room to place the selected asset");
+                    return;
                 }
-                return;
+                Hit::FingerUp(e) if self.dragging_asset && !self.review_active() => {
+                    self.dragging_asset = false;
+                    if let Some([x, y]) = self.pixel(cx, e.abs) {
+                        let p = self.camera().floor(x, y, 0.);
+                        if let Err(e) = self.place(cx, p) {
+                            self.note(cx, &e);
+                        }
+                    }
+                    return;
+                }
+                _ => {}
             }
-            _ => {}
         }
         let a = cx.capture_actions(|cx| self.view.handle_event(cx, event, scope));
         if let Err(e) = self.actions(cx, &a) {
@@ -840,12 +959,37 @@ impl Widget for SceneEditorPane {
             .view
             .widget(cx, ids!(canvas.video_area.frame_image))
             .area();
-        match event.hits(cx, frame) {
+        let hit = event.hits(cx, frame);
+        if self.viewport_input(cx, &hit, frame) {
+            return;
+        }
+        match hit {
             Hit::FingerDown(e) => {
                 let Some([x, y]) = self.pixel(cx, e.abs) else {
                     return;
                 };
                 cx.set_key_focus(frame);
+                if let Some(obj) = self
+                    .editor
+                    .scene
+                    .instances
+                    .iter()
+                    .find(|o| Some(&o.id) == self.selected.as_ref())
+                {
+                    if let Some(k) = self
+                        .camera()
+                        .handle_at(obj.position_m, x, y)
+                        .filter(|_| !self.hidden.contains(&obj.id))
+                    {
+                        self.drag = Some(Drag {
+                            before: self.editor.scene.clone(),
+                            id: obj.id.clone(),
+                            offset: [0.; 2],
+                            axis: Some((k, [x, y], obj.position_m[k])),
+                        });
+                        return;
+                    }
+                }
                 let Some(i) = self.frame.as_ref().and_then(|f| f.at(x, y)) else {
                     return;
                 };
@@ -857,6 +1001,7 @@ impl Widget for SceneEditorPane {
                     before: self.editor.scene.clone(),
                     id: obj.id.clone(),
                     offset: [u - a, v - b],
+                    axis: None,
                 });
                 self.sync(cx);
             }
@@ -874,8 +1019,20 @@ impl Widget for SceneEditorPane {
                     .find(|v| v.id == drag.id)
                 {
                     let [a, b] = camera.floor(x, y, obj.position_m[2]);
-                    obj.position_m[0] = a + drag.offset[0];
-                    obj.position_m[1] = b + drag.offset[1];
+                    let snap = |n: f64| {
+                        if self.grid {
+                            (n * 10.).round() / 10.
+                        } else {
+                            n
+                        }
+                    };
+                    if let Some((axis, start, original)) = drag.axis {
+                        obj.position_m[axis] =
+                            snap(original + camera.axis_distance(axis, start, [x, y]));
+                    } else {
+                        obj.position_m[0] = snap(a + drag.offset[0]);
+                        obj.position_m[1] = snap(b + drag.offset[1]);
+                    }
                     self.draw_frame(cx);
                 }
             }
@@ -930,9 +1087,16 @@ impl Widget for SceneEditorPane {
 }
 
 impl SceneEditorPaneRef {
+    pub fn expanded(&self) -> bool {
+        self.borrow().is_some_and(|w| w.expanded)
+    }
     pub fn task_scene(&self) -> Option<Revision> {
         let w = self.borrow()?;
-        if w.baseline != w.editor.scene || w.editor.scene.revision == 0 || w.review_active() {
+        if w.model.is_some()
+            || w.baseline != w.editor.scene
+            || w.editor.scene.revision == 0
+            || w.review_active()
+        {
             return None;
         }
         w.editor.scene.reference()

@@ -198,7 +198,17 @@ impl SurveyPane {
             );
             match a.calculate_geometry() {
                 Ok(g) if !g.colliders.is_empty() => {
-                    let image = g.preview(e.rotation);
+                    let image = if let (Some(mesh), Some(tess)) = (&a.mesh, &g.tessellation) {
+                        use dorobot_studio_core::survey::{
+                            mesh::Mode,
+                            scene::viewport::{Camera, Viewport},
+                        };
+                        let mut cam = Camera::for_mesh(mesh);
+                        cam.orbit(e.rotation as f64 * std::f64::consts::FRAC_PI_2 / 0.009, 0.);
+                        Viewport::modeling(mesh, tess, cam, Mode::Face, &Default::default()).image
+                    } else {
+                        g.preview(e.rotation)
+                    };
                     player.set_frame(
                         cx,
                         image.width() as usize,

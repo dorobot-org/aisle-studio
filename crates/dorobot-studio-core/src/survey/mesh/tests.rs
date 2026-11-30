@@ -1,0 +1,176 @@
+use super::*;
+use crate::survey::scene::viewport::{Camera, Viewport};
+
+fn watertight(m: &Mesh) -> Result<()> {
+    m.tessellate()?;
+    let mut uses = BTreeMap::<_, Vec<_>>::new();
+    for f in &m.faces {
+        for (a, b) in f.edges() {
+            uses.entry(edge(a, b)).or_default().push((a, b));
+        }
+    }
+    for halves in uses.values() {
+        ensure!(
+            halves.len() == 2 && halves[0].0 == halves[1].1 && halves[0].1 == halves[1].0,
+            "Invalid seam {halves:?}"
+        );
+    }
+    Ok(())
+}
+#[test]
+fn primitives_bounds_winding_and_visible_picking() -> Result<()> {
+    for kind in [0, 2, 3] {
+        let m = Mesh::primitive(kind);
+        watertight(&m)?;
+        assert_eq!(m.bounds().0[2], 0.);
+    }
+    let m = Mesh::primitive(0);
+    let t = m.tessellate()?;
+    let mut c = Camera::for_mesh(&m);
+    c.planar();
+    let v = Viewport::modeling(&m, &t, c, Mode::Vertex, &Selection::new());
+    let p = c.project([0., 0., 0.5]);
+    assert_eq!(
+        v.pick_mesh(&m, c, Mode::Face, p[0], p[1]),
+        Some(Element::Face(1))
+    );
+    for (mode, pos, want) in [
+        (Mode::Vertex, m.vertices[7], Element::Vertex(7)),
+        (Mode::Edge, [0.25, 0., 0.5], Element::Edge(5, 7)),
+    ] {
+        let p = c.project(pos);
+        assert_eq!(v.pick_mesh(&m, c, mode, p[0], p[1]), Some(want));
+    }
+    assert_eq!(v.pick_mesh(&m, c, Mode::Face, 0., 0.), None);
+    Ok(())
+}
+#[test]
+fn connected_extrusion_inset_subdivision_and_loop_cut() -> Result<()> {
+    let mut m = Mesh::primitive(0);
+    let mut s = Selection::from([Element::Face(1)]);
+    m.edit(&mut s, Tool::Extrude, 3, 0.2)?;
+    assert!((m.bounds().1[2] - 0.7).abs() < 1e-10);
+    watertight(&m)?;
+    m.edit(&mut s, Tool::Inset, 0, 0.25)?;
+    watertight(&m)?;
+    m.edit(&mut s, Tool::Subdivide, 0, 0.)?;
+    assert_eq!(s.len(), 4);
+    watertight(&m)?;
+    let mut cube = Mesh::primitive(0);
+    let mut edge = Selection::from([Element::Edge(0, 1)]);
+    cube.edit(&mut edge, Tool::LoopCut, 0, 0.3)?;
+    assert_eq!(
+        (cube.vertices.len(), cube.faces.len(), edge.len()),
+        (12, 10, 4)
+    );
+    watertight(&cube)
+}
+#[test]
+fn bevel_split_dissolve_merge_delete_and_cap() -> Result<()> {
+    let mut m = Mesh::primitive(0);
+    let mut s = Selection::from([Element::Vertex(7)]);
+    m.edit(&mut s, Tool::Bevel, 0, 0.2)?;
+    assert_eq!((m.vertices.len(), m.faces.len()), (10, 7));
+    watertight(&m)?;
+    let mut cube = Mesh::primitive(0);
+    let mut s = Selection::from([Element::Vertex(4), Element::Vertex(7)]);
+    cube.edit(&mut s, Tool::Split, 0, 0.)?;
+    watertight(&cube)?;
+    assert_eq!(cube.faces.len(), 7);
+    cube.edit(&mut s, Tool::Dissolve, 0, 0.)?;
+    watertight(&cube)?;
+    assert_eq!(cube.faces.len(), 6);
+    cube.edit(&mut s, Tool::Delete, 0, 0.)?;
+    assert_eq!(cube.faces.len(), 5);
+    let mut rim = Selection::from([4, 5, 6, 7].map(Element::Vertex));
+    cube.edit(&mut rim, Tool::Fill, 0, 0.)?;
+    watertight(&cube)?;
+    let mut pair = Selection::from([Element::Vertex(4), Element::Vertex(5)]);
+    cube.edit(&mut pair, Tool::Merge, 0, 0.)?;
+    watertight(&cube)?;
+    assert_eq!(cube.vertices.len(), 7);
+    Ok(())
+}
+#[test]
+fn transforms_material_and_interchange_survive_round_trip() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut m = Mesh::primitive(2);
+    let mut s = m.all(Mode::Face);
+    m.edit(&mut s, Tool::Rotate, 0, 31.)?;
+    m.edit(&mut s, Tool::Scale, 3, 1.5)?;
+    m.edit(&mut s, Tool::Move, 1, -0.4)?;
+    m.edit(&mut s, Tool::Mirror, 0, 0.)?;
+    watertight(&m)?;
+    let mut one = Selection::from([Element::Face(0)]);
+    m.edit(&mut one, Tool::Paint([33, 110, 208]), 0, 0.)?;
+    let obj = temp.path().join("part.obj");
+    export_mesh(&obj, &m)?;
+    assert_eq!(import_mesh(&obj)?[0].1, m);
+    let glb = temp.path().join("part.glb");
+    export_mesh(&glb, &m)?;
+    let decoded = import_mesh(&glb)?.remove(0).1;
+    assert_eq!(decoded.faces.len(), m.tessellate()?.triangles.len());
+    assert!(decoded.faces.iter().any(|f| f.color == [33, 110, 208]));
+    watertight(&decoded)?;
+    for (p, q) in [m.bounds().0, m.bounds().1]
+        .iter()
+        .zip([decoded.bounds().0, decoded.bounds().1])
+    {
+        for k in 0..3 {
+            assert!((p[k] - q[k]).abs() < 1e-6);
+        }
+    }
+    m.edit(&mut one, Tool::Duplicate, 0, 0.3)?;
+    m.edit(&mut one, Tool::Reverse, 0, 0.)?;
+    m.tessellate()?;
+    Ok(())
+}
+#[test]
+fn concave_obj_negative_indices_and_invalid_input() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("concave.obj");
+    std::fs::write(
+        &path,
+        "v 0 0 0\nv 2 0 0\nv 2 1 0\nv 1 1 0\nv 1 2 0\nv 0 2 0\nf -6 -5 -4 -3 -2 -1\n",
+    )?;
+    let m = import_mesh(&path)?.remove(0).1;
+    let t = m.tessellate()?;
+    let area: f64 = t
+        .triangles
+        .iter()
+        .map(|tri| {
+            let [a, b, c] = tri.map(|i| m.point(i));
+            (b - a).cross(c - a).length() / 2.
+        })
+        .sum();
+    assert!((area - 3.).abs() < 1e-9);
+    std::fs::write(&path, "v 0 0 0\nf 1 2 777\n")?;
+    assert!(import_mesh(&path).is_err());
+    Ok(())
+}
+
+#[test]
+fn draw_and_bridge_open_faces_and_retry_room_import() -> Result<()> {
+    use crate::survey::{asset::Asset, Survey};
+    let mut mesh = Mesh::primitive(1);
+    mesh.add_polygon(&[
+        (None, [1., -0.25, 0.]),
+        (None, [1.5, -0.25, 0.]),
+        (None, [1.5, 0.25, 0.]),
+        (None, [1., 0.25, 0.]),
+    ])?;
+    let mut selection = Selection::from([Element::Edge(1, 2), Element::Edge(4, 7)]);
+    mesh.edit(&mut selection, Tool::Bridge, 0, 0.)?;
+    assert_eq!(mesh.tessellate()?.triangles.len(), 6);
+    let tmp = tempfile::tempdir()?;
+    let survey = Survey::new(tmp.path().into());
+    let asset = Asset {
+        name: "Shelf".into(),
+        mesh: Some(mesh),
+        ..Default::default()
+    };
+    let first = survey.import_mesh_asset(&asset)?;
+    assert_eq!(survey.import_mesh_asset(&asset)?, first);
+    assert_eq!(survey.assets()?.len(), 1);
+    Ok(())
+}

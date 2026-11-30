@@ -36,6 +36,9 @@ pub struct Instance {
     pub yaw_deg: f64,
     #[serde(default)]
     pub support: Option<validation::Support>,
+    /// Named parts of one imported fixed environment may share joints and floor slabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assembly: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_area: Option<StartArea>,
 }
@@ -207,6 +210,7 @@ impl Scene {
             position_m,
             yaw_deg: 0.,
             support: None,
+            assembly: None,
             start_area: None,
         });
         Ok(id)

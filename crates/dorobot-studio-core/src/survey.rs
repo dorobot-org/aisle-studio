@@ -186,6 +186,7 @@ mod tests {
 }
 
 pub mod asset;
+pub mod mesh;
 pub mod suggestion;
 pub use image::RgbImage as PhotoPixels;
 pub mod scene;

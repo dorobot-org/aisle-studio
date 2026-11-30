@@ -159,6 +159,8 @@ pub struct Surface {
 pub struct Geometry {
     pub colliders: Vec<Collider>,
     pub surfaces: Vec<Surface>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tessellation: Option<super::mesh::Tessellation>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Asset {
@@ -170,6 +172,8 @@ pub struct Asset {
     pub dimensions: [Option<Dimension>; 3],
     pub physics: PhysicalAsset,
     pub geometry: Geometry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<super::mesh::Mesh>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggestions: Vec<super::suggestion::Suggestion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -207,6 +211,54 @@ impl Asset {
     }
 
     pub fn calculate_geometry(&self) -> Result<Geometry> {
+        if let Some(mesh) = &self.mesh {
+            let tessellation = mesh.tessellate()?;
+            if self.physics.movable.value {
+                let face = &mesh.faces[0];
+                let n = mesh.normal(face);
+                let origin = glam::DVec3::from_array(mesh.vertices[face.indices[0]]);
+                ensure!(
+                    mesh.vertices
+                        .iter()
+                        .any(|&p| (glam::DVec3::from_array(p) - origin).dot(n).abs() > 1e-9),
+                    "Movable meshes need a three-dimensional convex hull"
+                );
+            }
+            let (lo, hi) = mesh.bounds();
+            let size_m = std::array::from_fn(|i| (hi[i] - lo[i]).max(0.00001));
+            let center_m = std::array::from_fn(|i| lo[i] + size_m[i] * 0.5);
+            let mut geometry = Geometry {
+                colliders: vec![Collider {
+                    name: "mesh".into(),
+                    center_m,
+                    size_m,
+                }],
+                ..Default::default()
+            };
+            // Only a complete rectangular, coplanar top may serve as a rectangular task target.
+            if self.physics.shape == Shape::FourLegTable {
+                let area: f64 = tessellation
+                    .triangles
+                    .iter()
+                    .map(|t| {
+                        let [a, b, c] = t.map(|i| mesh.vertices[i]);
+                        if [a, b, c].iter().any(|p| (p[2] - hi[2]).abs() > 1e-8) {
+                            return 0.;
+                        }
+                        ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() / 2.
+                    })
+                    .sum();
+                if (area - size_m[0] * size_m[1]).abs() < 1e-8 && area > 1e-8 {
+                    geometry.surfaces.push(Surface {
+                        name: self.physics.surface_name.value.clone(),
+                        center_m: [center_m[0], center_m[1], hi[2]],
+                        size_m: [size_m[0], size_m[1]],
+                    });
+                }
+            }
+            geometry.tessellation = Some(tessellation);
+            return Ok(geometry);
+        }
         ensure!(
             self.dimensions
                 .iter()
@@ -315,6 +367,19 @@ impl Survey {
     }
 
     pub fn save_asset(&self, draft: &Asset) -> Result<Asset> {
+        self.persist_asset(draft, None)
+    }
+    /// A retried room import reuses the same immutable first revision of each named component.
+    pub fn import_mesh_asset(&self, draft: &Asset) -> Result<Asset> {
+        use sha2::{Digest, Sha256};
+        ensure!(
+            draft.mesh.is_some() && draft.revision == 0 && draft.id.is_empty(),
+            "Expected a new mesh"
+        );
+        let key = format!("import-{:x}", Sha256::digest(serde_json::to_vec(draft)?));
+        self.persist_asset(draft, Some(&key))
+    }
+    fn persist_asset(&self, draft: &Asset, import_key: Option<&str>) -> Result<Asset> {
         ensure!(
             !draft.name.trim().is_empty(),
             "Name the asset before saving"
@@ -389,16 +454,32 @@ impl Survey {
             }
         }
         saved.geometry = saved.calculate_geometry()?;
+        if saved.mesh.is_some() {
+            saved.dimensions = saved.geometry.colliders[0].size_m.map(|value| {
+                Some(Dimension {
+                    value,
+                    unit: Unit::M,
+                    provenance: Origin::Operator,
+                })
+            });
+        }
         let root = self.root.join("assets");
         fs::create_dir_all(&root)?;
         let dir = if saved.revision == 0 {
             ensure!(saved.id.is_empty(), "New assets receive a new ID");
-            let path = tempfile::Builder::new()
-                .prefix("asset-")
-                .tempdir_in(&root)?
-                .keep();
-            saved.id = path.file_name().unwrap().to_string_lossy().into_owned();
-            path
+            if let Some(key) = import_key {
+                let path = self.asset_path(key)?;
+                fs::create_dir_all(&path)?;
+                saved.id = key.to_owned();
+                path
+            } else {
+                let path = tempfile::Builder::new()
+                    .prefix("asset-")
+                    .tempdir_in(&root)?
+                    .keep();
+                saved.id = path.file_name().unwrap().to_string_lossy().into_owned();
+                path
+            }
         } else {
             let path = self.asset_path(&saved.id)?;
             ensure!(
@@ -417,6 +498,12 @@ impl Survey {
         match file.persist_noclobber(dir.join(format!("{}.json", saved.revision))) {
             Ok(_) => Ok(saved),
             Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
+                if import_key.is_some() {
+                    let prior: Asset =
+                        serde_json::from_reader(fs::File::open(dir.join("1.json"))?)?;
+                    ensure!(prior == saved, "Imported revision contents differ");
+                    return Ok(prior);
+                }
                 bail!("Another session saved a new revision. Reopen the asset before saving")
             }
             Err(e) => Err(e.error.into()),

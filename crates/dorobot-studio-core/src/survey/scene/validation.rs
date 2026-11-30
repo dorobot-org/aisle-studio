@@ -64,6 +64,48 @@ impl Bounds {
     }
 }
 
+/// Fixed meshes collide on their triangles. A cabinet opening inside its bounding box stays free.
+fn mesh_hits_bounds(item: &Instance, asset: &Asset, other: &Bounds) -> bool {
+    use glam::DVec3;
+    let (Some(mesh), Some(tess)) = (&asset.mesh, &asset.geometry.tessellation) else {
+        return true;
+    };
+    if asset.physics.movable.value {
+        return true;
+    }
+    let half = DVec3::from_array(other.half) - DVec3::splat(1e-7);
+    let points: Vec<_> = mesh
+        .vertices
+        .iter()
+        .map(|&p| {
+            let w = world(item, p);
+            let xy = [w[0] - other.center[0], w[1] - other.center[1]];
+            DVec3::new(
+                dot(xy, other.axes[0]),
+                dot(xy, other.axes[1]),
+                w[2] - other.center[2],
+            )
+        })
+        .collect();
+    tess.triangles.iter().any(|tri| {
+        let [a, b, c] = tri.map(|i| points[i]);
+        if a.min(b).min(c).cmpgt(half).any() || a.max(b).max(c).cmplt(-half).any() {
+            return false;
+        }
+        let overlaps = |n: DVec3| {
+            let p = [n.dot(a), n.dot(b), n.dot(c)];
+            let r = n.abs().dot(half);
+            p[0].min(p[1]).min(p[2]) <= r && p[0].max(p[1]).max(p[2]) >= -r
+        };
+        overlaps((b - a).cross(c - a))
+            && [b - a, c - b, a - c].iter().all(|e| {
+                [DVec3::X, DVec3::Y, DVec3::Z]
+                    .iter()
+                    .all(|&v| overlaps(e.cross(v)))
+            })
+    })
+}
+
 impl Scene {
     pub fn start_area_outline(
         &self,
@@ -212,7 +254,9 @@ impl Scene {
                     issue(err.to_string());
                 }
             }
-            if item.position_m[2] < -1e-7 {
+            if item.position_m[2] < -1e-7
+                && (item.assembly.is_none() || asset.physics.movable.value)
+            {
                 issue("Object intersects the floor".into());
             }
             let bounds = asset
@@ -250,7 +294,25 @@ impl Scene {
                 }
             }
             for (other, boxes) in &placed {
-                if bounds.iter().any(|a| boxes.iter().any(|b| a.intersects(b))) {
+                if item.assembly.is_some()
+                    && item.assembly == other.assembly
+                    && !asset.physics.movable.value
+                    && assets
+                        .get(&other.asset)
+                        .is_some_and(|a| !a.physics.movable.value)
+                {
+                    continue;
+                }
+
+                if bounds.iter().any(|a| {
+                    boxes.iter().any(|b| {
+                        a.intersects(b)
+                            && mesh_hits_bounds(item, asset, b)
+                            && assets
+                                .get(&other.asset)
+                                .is_some_and(|other_asset| mesh_hits_bounds(other, other_asset, a))
+                    })
+                }) {
                     issue(format!("Collider intersects {}", other.name));
                 }
             }

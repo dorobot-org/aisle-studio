@@ -250,7 +250,7 @@ script_mod! {
         status := Body{}
     }
     mod.widgets.AisleScene=Page{
-        Bar{scene_heading := Title{width:Fill text:"Scene editor"} next_task := FormButton{text:"Open Task"} create_bound_task := mod.widgets.ux.PrimaryButton{height:44 visible:false text:"Create task"}}
+        scene_title_bar := Bar{scene_heading := Title{width:Fill text:"Scene editor"} next_task := FormButton{text:"Open Task"} create_bound_task := mod.widgets.ux.PrimaryButton{height:44 visible:false text:"Create task"}}
         context_label := Section{}
         scene_modes := Bar{ModeBar{composer_mode := Mode{text:"Scene editor"} asset_mode := Mode{text:"Survey & assets"} room_mode := Mode{text:"Room survey"} conditions_mode := Mode{text:"Simulation settings"}}}
         project_survey := SurveyPane{visible:false}
@@ -1143,13 +1143,49 @@ impl PluginPanel for Panel {
                     (ids!(composer_mode), self.composer_open), (ids!(room_mode), room), (ids!(conditions_mode), conditions)] {
                     frame::sync_nav_button(cx, &self.root.widget(cx, id), selected, light);
                 }
-                self.root.widget(cx, ids!(project_survey)).set_visible(cx, self.survey_open);
-                let can_bind = self.composer_open && self.root.scene_editor_pane(cx, ids!(composer)).task_scene().is_some();
-                self.root.widget(cx, ids!(create_bound_task)).set_visible(cx, can_bind);
-                self.root.widget(cx, ids!(next_task)).set_visible(cx, !can_bind);
-                self.root.widget(cx, ids!(composer)).set_visible(cx, self.composer_open);
-                self.root.widget(cx, ids!(row)).set_visible(cx, room || conditions);
-                self.label(cx, ids!(scene_heading), if self.survey_open {"Survey & assets"} else if self.composer_open {"Scene editor"} else if room {"Room survey"} else {"Simulation settings"});
+                self.root
+                    .widget(cx, ids!(project_survey))
+                    .set_visible(cx, self.survey_open);
+                let can_bind = self.composer_open
+                    && self
+                        .root
+                        .scene_editor_pane(cx, ids!(composer))
+                        .task_scene()
+                        .is_some();
+                self.root
+                    .widget(cx, ids!(create_bound_task))
+                    .set_visible(cx, can_bind);
+                self.root
+                    .widget(cx, ids!(next_task))
+                    .set_visible(cx, !can_bind);
+                self.root
+                    .widget(cx, ids!(composer))
+                    .set_visible(cx, self.composer_open);
+                let expanded = self.composer_open
+                    && self.root.scene_editor_pane(cx, ids!(composer)).expanded();
+                for id in [
+                    ids!(scene_title_bar) as &[LiveId],
+                    ids!(scene_modes),
+                    ids!(context_label),
+                ] {
+                    self.root.widget(cx, id).set_visible(cx, !expanded);
+                }
+                self.root
+                    .widget(cx, ids!(row))
+                    .set_visible(cx, room || conditions);
+                self.label(
+                    cx,
+                    ids!(scene_heading),
+                    if self.survey_open {
+                        "Survey & assets"
+                    } else if self.composer_open {
+                        "Scene editor"
+                    } else if room {
+                        "Room survey"
+                    } else {
+                        "Simulation settings"
+                    },
+                );
                 if self.survey_open || self.composer_open {
                     self.label(cx, ids!(context_label), if self.composer_open {"AISLE · Nexus   /   Project scene library"} else {"Project photo survey"});
                     return;

@@ -52,6 +52,16 @@ class Compiled:
                     asset=s.get("asset"),
                     collider=s.get("collider"),
                     physics_body=int(scene.gpu_index(0, b.handles[0])),
+                    **(
+                        {
+                            "mesh_triangles": len(s["mesh"]["triangles"]),
+                            "collision_shape": (
+                                "trimesh" if s["fixed"] else "convex_hull"
+                            ),
+                        }
+                        if "mesh" in s
+                        else {}
+                    ),
                     measured_center_m=b.get_pos().tolist(),
                     measured_quat_wxyz=b.get_quat().tolist(),
                     size_m=s["size"],
@@ -77,6 +87,38 @@ def rotate_xy(v, angle):
     return np.array([v[0] * c - v[1] * s, v[0] * s + v[1] * c, v[2]])
 
 
+def mesh_hits_box(mesh_spec, box_spec):
+    """Separating-axis test of fixed triangle surfaces against a yawed box interior."""
+    mesh = mesh_spec["mesh"]
+
+    def yaw(spec):
+        w, _, _, z = spec["quat"]
+        return 2 * math.atan2(z, w)
+
+    angle = yaw(mesh_spec) - yaw(box_spec)
+    c, s = math.cos(angle), math.sin(angle)
+    points = np.asarray(mesh["vertices"]) @ np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]])
+    points += rotate_xy(
+        np.asarray(mesh_spec["position"]) - box_spec["position"], -yaw(box_spec)
+    )
+    tri = points[np.asarray(mesh["triangles"])]
+    half = np.maximum(np.asarray(box_spec["size"]) / 2 - 1e-7, 0)
+    tri = tri[np.all((tri.max(axis=1) >= -half) & (tri.min(axis=1) <= half), axis=1)]
+    if not len(tri):
+        return False
+    sides = np.roll(tri, -1, axis=1) - tri
+    directions = [np.cross(sides[:, 0], sides[:, 1])]
+    directions.extend(
+        np.cross(sides[:, j], axis) for j in range(3) for axis in np.eye(3)
+    )
+    hit = np.ones(len(tri), dtype=bool)
+    for direction in directions:
+        projection = np.einsum("ntk,nk->nt", tri, direction)
+        radius = np.abs(direction) @ half
+        hit &= (projection.min(axis=1) <= radius) & (projection.max(axis=1) >= -radius)
+    return bool(hit.any())
+
+
 def intersects(a, b):
     if (
         abs(a["position"][2] - b["position"][2])
@@ -97,6 +139,9 @@ def intersects(a, b):
             + np.abs(bx @ direction) @ b["size"][:2]
         ) / 2
         if abs(delta @ direction) >= extent - 1e-7:
+            return False
+    for mesh, box in ((a, b), (b, a)):
+        if mesh.get("mesh") and mesh["fixed"] and not mesh_hits_box(mesh, box):
             return False
     return True
 
@@ -248,32 +293,24 @@ def load(path, expected=None, sampled=None):
                 abs(math.cos(yaw)) * size[0] + abs(math.sin(yaw)) * size[1],
                 abs(math.sin(yaw)) * size[0] + abs(math.cos(yaw)) * size[1],
             )
-            if (
-                any(abs(center[k]) + ext[k] / 2 > room[k] / 2 + 1e-6 for k in (0, 1))
-                or center[2] - size[2] / 2 < FLOOR_Z - 1e-6
+            if any(
+                abs(center[k]) + ext[k] / 2 > room[k] / 2 + 1e-6 for k in (0, 1)
+            ) or (
+                center[2] - size[2] / 2 < FLOOR_Z - 1e-6
+                and (movable or not item.get("assembly"))
             ):
                 raise ValueError(
                     f"{item['name']} is outside the room or below the floor"
                 )
             center = in_robot_frame(center)
             relative_yaw = yaw - heading
-            ex = abs(math.cos(relative_yaw)) * size[0] + abs(math.sin(relative_yaw)) * size[1]
-            ey = abs(math.sin(relative_yaw)) * size[0] + abs(math.cos(relative_yaw)) * size[1]
-            # Conservative footprint measured in the parked robot's own frame.
-            if (
-                abs(center[0]) < ex / 2 + 0.29
-                and abs(center[1]) < ey / 2 + 0.31
-                and center[2] - size[2] / 2 < FLOOR_Z + (1.55 if standing else 0.40)
-            ):
-                raise ValueError(
-                    f"{item['name']} obstructs the {doc['robot']} start pose"
-                )
             specs.append(
                 dict(
                     name=key,
                     instance=iid,
                     asset=pin,
                     collider=box["name"],
+                    assembly=item.get("assembly"),
                     size=size.tolist(),
                     position=center.tolist(),
                     quat=[math.cos(relative_yaw / 2), 0.0, 0.0, math.sin(relative_yaw / 2)],
@@ -284,6 +321,53 @@ def load(path, expected=None, sampled=None):
                     color=[*PALETTE[color], 1.0],
                 )
             )
+            if asset.get("mesh") is not None:
+                mesh = asset["mesh"]
+                tess = geom["tessellation"]
+                vertices = np.asarray(mesh["vertices"], dtype=float)
+                triangles = np.asarray(tess["triangles"])
+                face_ids = np.asarray(tess["faces"])
+                if (
+                    vertices.ndim != 2
+                    or vertices.shape[1] != 3
+                    or not np.isfinite(vertices).all()
+                    or triangles.ndim != 2
+                    or triangles.shape[1] != 3
+                    or not triangles.size
+                    or triangles.dtype.kind not in "iu"
+                    or triangles.min() < 0
+                    or triangles.max() >= len(vertices)
+                    or face_ids.shape != (len(triangles),)
+                    or face_ids.dtype.kind not in "iu"
+                    or face_ids.min() < 0
+                    or face_ids.max() >= len(mesh["faces"])
+                    or len(boxes) != 1
+                ):
+                    raise ValueError("Invalid authored mesh or triangulation")
+                specs[-1]["mesh"] = dict(
+                    vertices=(vertices - local).tolist(),
+                    triangles=triangles.tolist(),
+                    colors=[mesh["faces"][j]["color"] for j in face_ids],
+                )
+                if item.get("assembly") and not movable:
+                    # The built-in floor already supplies contact at grade. A coincident imported
+                    # floor otherwise creates two independent solver contacts under each foot.
+                    world_z = vertices[:, 2] + pos[2]
+                    exposed = world_z[triangles].max(axis=1) > 1e-7
+                    if not exposed.all():
+                        specs[-1]["mesh"]["collision_triangles"] = triangles[
+                            exposed
+                        ].tolist()
+            robot_height = 1.55 if standing else 0.40
+            start_box = dict(
+                position=[0.0, 0.0, FLOOR_Z + robot_height / 2],
+                size=[0.58, 0.62, robot_height],
+                quat=[1.0, 0.0, 0.0, 0.0],
+            )
+            if intersects(specs[-1], start_box):
+                raise ValueError(
+                    f"{item['name']} obstructs the {doc['robot']} start pose"
+                )
             if not standing and iid == doc["pickup"]:
                 if (
                     not movable
@@ -317,6 +401,13 @@ def load(path, expected=None, sampled=None):
         placed = [v for v in specs if v.get("instance")]
         for i, body in enumerate(placed):
             for other in placed[:i]:
+                if (
+                    body.get("assembly")
+                    and body["assembly"] == other.get("assembly")
+                    and body["fixed"]
+                    and other["fixed"]
+                ):
+                    continue
                 if body["instance"] != other["instance"] and intersects(body, other):
                     raise ValueError(
                         f"Sampled colliders intersect: {body['instance']} and {other['instance']}"

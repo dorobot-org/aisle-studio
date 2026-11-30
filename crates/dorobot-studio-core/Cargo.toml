@@ -29,6 +29,9 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = "0.10"
 tempfile = "3"
 fastrand = "2"
+glam = "0.29"
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
+earcutr = "0.4"
 urdf-rs = "0.9"
 
 # File dialogs
