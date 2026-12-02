@@ -70,7 +70,7 @@ def main():
         assert bound["standing"]["impact"] == dict(
             mass_kg=0.23, speed_m_s=1.17, lateral_m=0.0
         )
-        app.click("aisle_task.select_scene")
+        app.click("aisle_task.task_controller")
         app.click("aisle_task." + args.provider)
         app.wait(
             lambda s: isinstance(s["state"]["controller"], dict)
@@ -193,7 +193,7 @@ def main():
         app.click("aisle_task.select_scene")
         show(p + "selection", "foot support")
         show(p + "g1_mass", "0.23")
-        app.click("aisle_task.select_scene")
+        app.click("aisle_task.task_controller")
         app.click("tabs.plugin_tab_aisle_robot")
         app.click("aisle_robot.nano")
         app.click("tabs.plugin_tab_aisle_task")

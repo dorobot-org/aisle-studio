@@ -39,10 +39,13 @@ fn world(object: &Instance, local: [f64; 3]) -> [f64; 3] {
 }
 impl Bounds {
     fn new(item: &Instance, collider: &Collider) -> Self {
+        Self::at(world(item, collider.center_m), item.yaw_deg, collider)
+    }
+    fn at(center: [f64; 3], yaw: f64, collider: &Collider) -> Self {
         Self {
-            center: world(item, collider.center_m),
+            center,
             half: collider.size_m.map(|v| v / 2.),
-            axes: axes(item.yaw_deg),
+            axes: axes(yaw),
         }
     }
     fn extent(&self, dir: [f64; 2]) -> f64 {
@@ -104,6 +107,103 @@ fn mesh_hits_bounds(item: &Instance, asset: &Asset, other: &Bounds) -> bool {
                     .all(|&v| overlaps(e.cross(v)))
             })
     })
+}
+
+fn fits_surface(bounds: &Bounds, center: [f64; 3], dirs: [[f64; 2]; 2], size: [f64; 2]) -> bool {
+    let delta = [bounds.center[0] - center[0], bounds.center[1] - center[1]];
+    (0..2).all(|k| dot(delta, dirs[k]).abs() + bounds.extent(dirs[k]) <= size[k] / 2. + 1e-7)
+}
+
+#[derive(Clone, Debug)]
+pub struct DropPlacement {
+    pub position_m: [f64; 3],
+    pub support: Option<Support>,
+    pub target: String,
+    pub outline: Option<[[f64; 3]; 4]>,
+    pub fits: bool,
+}
+
+// Some imported worktops have bevels that extend beyond their flat top. Accept exactly
+// two triangles covering one horizontal rectangle, and use their edges as the footprint.
+fn rectangular_mesh_top(asset: &Asset) -> Option<Surface> {
+    let mesh = asset.mesh.as_ref()?;
+    let tessellation = asset.geometry.tessellation.as_ref()?;
+    if asset.physics.movable.value {
+        return None;
+    }
+    let (_, hi) = mesh.bounds();
+    let mut top = tessellation.triangles.iter().map(|t| t.map(|i| mesh.vertices[i]))
+        .filter(|t| t.iter().all(|p| (p[2] - hi[2]).abs() < 1e-7));
+    let triangles = [top.next()?, top.next()?];
+    if top.next().is_some() {
+        return None;
+    }
+    let mut lo = [f64::INFINITY; 2];
+    let mut high = [f64::NEG_INFINITY; 2];
+    for p in triangles.iter().flatten() {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            high[k] = high[k].max(p[k]);
+        }
+    }
+    let size_m = [high[0] - lo[0], high[1] - lo[1]];
+    if size_m.iter().any(|edge| *edge < 1e-6) {
+        return None;
+    }
+    let mut masks = [0u8; 2];
+    for (mask, triangle) in masks.iter_mut().zip(triangles) {
+        for p in triangle {
+            let mut corner = 0;
+            for k in 0..2 {
+                if (p[k] - high[k]).abs() < 1e-7 { corner |= 1 << k; }
+                else if (p[k] - lo[k]).abs() >= 1e-7 { return None; }
+            }
+            *mask |= 1 << corner;
+        }
+    }
+    // The common edge must be one of the two diagonals, not a side.
+    if masks.iter().any(|m| m.count_ones() != 3) || !matches!(masks[0] & masks[1], 0b0110 | 0b1001) {
+        return None;
+    }
+    Some(Surface { name: "Mesh top".into(), center_m: [(lo[0]+high[0])/2., (lo[1]+high[1])/2., hi[2]], size_m })
+}
+
+/// Use frontmost geometry for pointer placement. Only a named surface supplies a robotics binding.
+pub fn surface_drop(
+    parent: &Instance, parent_asset: &Asset, child: &Asset, camera: super::viewport::Camera,
+    pixel: [f64; 2], depth: f64, grid: bool,
+) -> Option<DropPlacement> {
+    let dirs = axes(parent.yaw_deg);
+    let placement = |surface: &Surface, named: bool| {
+        let center = world(parent, surface.center_m);
+        let [x, y] = camera.plane_hit(pixel[0], pixel[1], center[2])?;
+        if (camera.project([x, y, center[2]])[2] - depth).abs() > 1e-6 {
+            return None;
+        }
+        let delta = [x - center[0], y - center[1]];
+        if (0..2).any(|k| dot(delta, dirs[k]).abs() > surface.size_m[k] / 2. + 1e-7) {
+            return None;
+        }
+        let pose = [snap_drop_axis(x, grid), snap_drop_axis(y, grid), center[2]];
+        let fits = !child.geometry.colliders.is_empty() && child.geometry.colliders.iter().all(|c| {
+            let bounds = Bounds::at(std::array::from_fn(|k| pose[k] + c.center_m[k]), 0., c);
+            fits_surface(&bounds, center, dirs, surface.size_m)
+        });
+        let outline = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(|[x, y]| {
+            let [u, v, z] = surface.center_m;
+            world(parent, [u + x * surface.size_m[0], v + y * surface.size_m[1], z])
+        });
+        Some(DropPlacement {
+            position_m: pose, fits, outline: Some(outline), target: format!("{} · {}", parent.name, surface.name),
+            support: named.then(|| Support { instance: parent.id.clone(), surface: surface.name.clone() }),
+        })
+    };
+    parent_asset.geometry.surfaces.iter().find_map(|s| placement(s, true))
+        .or_else(|| rectangular_mesh_top(parent_asset).and_then(|s| placement(&s, false)))
+}
+
+pub fn snap_drop_axis(value: f64, grid: bool) -> f64 {
+    if grid { (value * 10.).round() / 10. } else { value }
 }
 
 impl Scene {
@@ -277,13 +377,7 @@ impl Scene {
                     Ok((parent, surface)) => {
                         let center = world(parent, surface.center_m);
                         let dirs = axes(parent.yaw_deg);
-                        let outside = bounds.iter().any(|b| {
-                            let delta = [b.center[0] - center[0], b.center[1] - center[1]];
-                            (0..2).any(|axis| {
-                                dot(delta, dirs[axis]).abs() + b.extent(dirs[axis])
-                                    > surface.size_m[axis] / 2. + 1e-7
-                            })
-                        });
+                        let outside = bounds.iter().any(|b| !fits_surface(b, center, dirs, surface.size_m));
                         if outside || (center[2] - item.position_m[2]).abs() > 1e-6 {
                             issue(format!(
                                 "Object is outside {} on {}",

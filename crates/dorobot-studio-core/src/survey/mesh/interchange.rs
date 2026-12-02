@@ -62,6 +62,7 @@ pub fn import_mesh(path: &Path) -> Result<Vec<(String, Mesh)>> {
                             })
                             .collect::<Result<_>>()?;
                         mesh.faces.push(Face {
+                            finish: SurfaceFinish::default(),
                             indices: ids,
                             color,
                         });
@@ -112,7 +113,12 @@ pub fn import_mesh(path: &Path) -> Result<Vec<(String, Mesh)>> {
                             .read_indices()
                             .map(|i| i.into_u32().collect())
                             .unwrap_or_else(|| (0..indices.len() as u32).collect::<Vec<_>>());
-                        let base = p.material().pbr_metallic_roughness().base_color_factor();
+                        let material = p.material().pbr_metallic_roughness();
+                        let base = material.base_color_factor();
+                        let finish = SurfaceFinish {
+                            roughness: material.roughness_factor(),
+                            metallic: material.metallic_factor(),
+                        };
                         let colors = read
                             .read_colors(0)
                             .map(|s| s.into_rgba_f32().collect::<Vec<_>>());
@@ -146,6 +152,7 @@ pub fn import_mesh(path: &Path) -> Result<Vec<(String, Mesh)>> {
                             m.faces.push(Face {
                                 indices: ids,
                                 color,
+                                finish,
                             });
                         }
                     }
@@ -217,16 +224,17 @@ pub fn export_mesh(path: &Path, mesh: &Mesh) -> Result<()> {
             let mut access = vec![
                 json!({"bufferView":0,"componentType":5126,"count":mesh.vertices.len(),"type":"VEC3","min":lo,"max":hi}),
             ];
-            let mut groups = BTreeMap::<[u8; 3], Vec<u32>>::new();
+            let mut groups = BTreeMap::<([u8; 3], u32, u32), Vec<u32>>::new();
             for (t, i) in tess.triangles.iter().zip(tess.faces) {
+                let f = &mesh.faces[i];
                 groups
-                    .entry(mesh.faces[i].color)
+                    .entry((f.color, f.finish.roughness.to_bits(), f.finish.metallic.to_bits()))
                     .or_default()
                     .extend(t.map(|v| v as u32));
             }
             let mut mats = vec![];
             let mut prims = vec![];
-            for (color, ids) in groups {
+            for ((color, roughness, metallic), ids) in groups {
                 let off = bin.len();
                 for i in &ids {
                     bin.extend(i.to_le_bytes());
@@ -240,7 +248,7 @@ pub fn export_mesh(path: &Path, mesh: &Mesh) -> Result<()> {
                 );
                 let [r, g, b] = color.map(|c| (c as f32 / 255.).powf(2.2));
                 prims.push(json!({"attributes":{"POSITION":0},"indices":id,"material":mats.len()}));
-                mats.push(json!({"doubleSided":true,"pbrMetallicRoughness":{"baseColorFactor":[r,g,b,1.0],"metallicFactor":0}}));
+                mats.push(json!({"doubleSided":true,"pbrMetallicRoughness":{"baseColorFactor":[r,g,b,1.0],"roughnessFactor":f32::from_bits(roughness),"metallicFactor":f32::from_bits(metallic)}}));
             }
             let mut doc = serde_json::to_vec(
                 &json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":prims}],"buffers":[{"byteLength":bin.len()}],"bufferViews":views,"accessors":access,"materials":mats}),

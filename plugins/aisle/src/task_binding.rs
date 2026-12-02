@@ -25,7 +25,7 @@ script_mod! {
     let Tool=mod.widgets.ux.ToolButton{}
     mod.widgets.TaskBinding=set_type_default() do mod.widgets.TaskBindingBase{
         width:Fill height:Fill flow:Down spacing:9
-        Row{library := DropDown{width:Fill} reload_library := Tool{text:"Reload scenes"} earlier_scene := Tool{text:"Earlier revision"} later_scene := Tool{text:"Later revision"}}
+        Row{library := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}} reload_library := Tool{text:"Reload scenes"} earlier_scene := Tool{text:"Earlier revision"} later_scene := Tool{text:"Later revision"}}
         scene_label := LabelLine{}
         View{width:Fill height:Fill flow:Right spacing:12
             viewport := VideoPlayer{width:Fill height:Fill}
@@ -34,13 +34,13 @@ script_mod! {
                 bound_instruction := TextInput{width:Fill height:68 is_multiline:true}
                 pickup_fields := View{width:Fill height:Fit flow:Down spacing:7
                 LabelLine{text:"Object to grasp"}
-                pickup := DropDown{width:Fill}
+                pickup := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
                 LabelLine{text:"Placement surface"}
-                placement := DropDown{width:Fill}
+                placement := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
                 LabelLine{text:"Controller inputs · onboard RGB and encoders"}
                 LabelLine{text:"Success · physical grasp, release and settled contact on the selected surface"}}
                 standing_fields := View{visible:false width:Fill height:Fit flow:Down spacing:6
-                    LabelLine{text:"Standing shoulder reach"} g1_joint := DropDown{width:Fill}
+                    LabelLine{text:"Standing shoulder reach"} g1_joint := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
                     Row{Label{text:"Target (rad)"} g1_delta := TextInput{width:Fill height:32}}
                     LabelLine{text:"Bounded torso impact"}
                     Row{Label{text:"Mass (kg)"} g1_mass := TextInput{width:Fill height:32}}

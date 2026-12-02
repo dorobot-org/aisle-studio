@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod interchange;
+mod quads;
 pub use interchange::{export_mesh, import_mesh};
 type Ids = BTreeSet<usize>;
 pub const CLAY: [u8; 3] = [155, 178, 187];
@@ -18,6 +19,30 @@ pub struct Mesh {
 pub struct Face {
     pub indices: Vec<usize>,
     pub color: [u8; 3],
+    #[serde(default, skip_serializing_if = "SurfaceFinish::is_default")]
+    pub finish: SurfaceFinish,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SurfaceFinish {
+    pub roughness: f32,
+    pub metallic: f32,
+}
+
+impl Default for SurfaceFinish {
+    fn default() -> Self {
+        Self { roughness: 0.65, metallic: 0.0 }
+    }
+}
+
+impl SurfaceFinish {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn valid(self) -> bool {
+        (0.0..=1.0).contains(&self.roughness) && (0.0..=1.0).contains(&self.metallic)
+    }
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tessellation {
@@ -50,12 +75,14 @@ pub enum Tool {
     Fill,
     Reverse,
     Paint([u8; 3]),
+    SetFinish(SurfaceFinish),
     Dissolve,
     LoopCut,
     Split,
     Bevel,
     Mirror,
     Bridge,
+    TrisToQuads,
 }
 fn edge(a: usize, b: usize) -> (usize, usize) {
     (a.min(b), a.max(b))
@@ -65,6 +92,7 @@ impl Face {
         Self {
             indices,
             color: CLAY,
+            finish: SurfaceFinish::default(),
         }
     }
     pub fn edges(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -174,6 +202,23 @@ impl Mesh {
         }
         (lo.into(), hi.into())
     }
+    pub fn selected_area_m2(&self, tess: &Tessellation, selection: &Selection) -> f64 {
+        tess.triangles
+            .iter()
+            .zip(&tess.faces)
+            .filter(|(_, face)| selection.contains(&Element::Face(**face)))
+            .map(|(&[a, b, c], _)| {
+                let origin = self.point(a);
+                (self.point(b) - origin).cross(self.point(c) - origin).length() * 0.5
+            })
+            .sum()
+    }
+    pub fn selected_length_m(&self, selection: &Selection) -> f64 {
+        selection.iter().filter_map(|element| match element {
+            Element::Edge(a, b) => Some(self.point(*a).distance(self.point(*b))),
+            _ => None,
+        }).sum()
+    }
     pub fn normal(&self, f: &Face) -> DVec3 {
         let base = self.point(f.indices[0]);
         f.edges()
@@ -195,6 +240,7 @@ impl Mesh {
         );
         let mut out = Tessellation::default();
         for (i, f) in self.faces.iter().enumerate() {
+            ensure!(f.finish.valid(), "Invalid surface finish on face {}", i + 1);
             let ids = &f.indices;
             ensure!(
                 (3..=4096).contains(&ids.len()) && ids.iter().all(|v| *v < self.vertices.len()),
@@ -272,6 +318,31 @@ impl Mesh {
             }
         }
         out
+    }
+    /// Expand the selection across polygon edges. Coincident, unwelded vertices stay separate.
+    pub fn select_linked(&self, mode: Mode, selection: &Selection) -> Selection {
+        if selection.is_empty() {
+            return Selection::new();
+        }
+        let mut neighbors = vec![Vec::new(); self.vertices.len()];
+        for (a, b) in self.faces.iter().flat_map(Face::edges) {
+            neighbors[a].push(b);
+            neighbors[b].push(a);
+        }
+        let mut pending: Vec<_> = self.selected_vertices(selection).into_iter().collect();
+        let mut linked = vec![false; self.vertices.len()];
+        while let Some(vertex) = pending.pop() {
+            if !std::mem::replace(&mut linked[vertex], true) {
+                pending.extend_from_slice(&neighbors[vertex]);
+            }
+        }
+        self.all(mode)
+            .into_iter()
+            .filter(|element| match *element {
+                Element::Vertex(a) | Element::Edge(a, _) => linked[a],
+                Element::Face(i) => linked[self.faces[i].indices[0]],
+            })
+            .collect()
     }
     fn push_point(&mut self, p: DVec3) -> usize {
         self.vertices.push(p.into());
@@ -393,12 +464,13 @@ impl Mesh {
                 for &i in &faces {
                     let f = self.faces[i].clone();
                     for (a, b) in f.edges() {
-                        let e = borders.entry(edge(a, b)).or_insert((0, a, b, f.color));
+                        let e = borders.entry(edge(a, b)).or_insert((0, a, b, f.color, f.finish));
                         e.0 += 1;
                     }
                     let cap = Face {
                         indices: f.indices.iter().map(|v| map[v]).collect(),
                         color: f.color,
+                        finish: f.finish,
                     };
                     if matches!(tool, Tool::Duplicate) {
                         caps.insert(Element::Face(self.faces.len()));
@@ -413,11 +485,12 @@ impl Mesh {
                         borders.values().any(|e| e.0 == 1),
                         "Select a region with an open perimeter"
                     );
-                    for (_, (count, a, b, color)) in borders {
+                    for (_, (count, a, b, color, finish)) in borders {
                         if count == 1 {
                             self.faces.push(Face {
                                 indices: vec![a, b, map[&b], map[&a]],
                                 color,
+                                finish,
                             });
                         }
                     }
@@ -442,6 +515,7 @@ impl Mesh {
                         self.faces.push(Face {
                             indices: vec![a, b, ring[(k + 1) % ring.len()], ring[k]],
                             color: f.color,
+                            finish: f.finish,
                         });
                     }
                     self.faces[i].indices = ring;
@@ -478,6 +552,7 @@ impl Mesh {
                                     splits[&edge(a, f.indices[(k + n - 1) % n])],
                                 ],
                                 color: f.color,
+                                finish: f.finish,
                             };
                             let id = if k == 0 {
                                 self.faces[i] = quad;
@@ -648,6 +723,7 @@ impl Mesh {
                 self.faces.push(Face {
                     indices: other,
                     color: self.faces[i].color,
+                    finish: self.faces[i].finish,
                 });
                 s.clear();
                 s.insert(Element::Edge(a, b));
@@ -760,6 +836,7 @@ impl Mesh {
                         self.faces.push(Face {
                             indices: vec![m, b, c, n],
                             color: self.faces[i].color,
+                            finish: self.faces[i].finish,
                         });
                         let (x, y) = edge(m, n);
                         s.insert(Element::Edge(x, y));
@@ -773,6 +850,7 @@ impl Mesh {
                     }
                 }
             }
+            Tool::TrisToQuads => self.join_triangles(&faces, s)?,
             Tool::Dissolve => {
                 ensure!(s.len() == 1, "Select one interior edge");
                 let Some(Element::Edge(a, b)) = s.first().cloned() else {
@@ -807,6 +885,13 @@ impl Mesh {
                 self.faces.remove(j);
                 s.clear();
                 s.insert(Element::Face(i));
+            }
+            Tool::SetFinish(finish) => {
+                ensure!(!faces.is_empty(), "Select faces");
+                ensure!(finish.valid(), "Enter metallic and roughness values from 0 to 1");
+                for i in faces {
+                    self.faces[i].finish = finish;
+                }
             }
             Tool::Reverse | Tool::Paint(_) => {
                 ensure!(!faces.is_empty(), "Select faces");

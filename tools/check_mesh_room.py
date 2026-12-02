@@ -21,9 +21,9 @@ def main():
     pane = "aisle_scene.composer."
     with app.launch():
         app.click("tabs.plugin_tab_aisle_scene")
-        app.click("aisle_scene.composer_mode")
+        app.control(pane + "focus_editor")
         app.click(
-            pane + "canvas.video_area.frame_image",
+            pane + "canvas",
             "drop",
             "path=" + str(args.model.resolve()),
         )
@@ -34,6 +34,7 @@ def main():
             "GLB layout",
             90,
         )
+        app.click(pane + "focus_editor")
         app.click(pane + "scene_name")
         app.act("key", "w=0", "c=KeyA", "logo=1", "wait=1")
         app.act("text", "w=0", "t=" + args.model.stem + " · mesh workshop", "wait=1")
@@ -41,15 +42,15 @@ def main():
         app.wait(
             lambda s: "Scene revision saved" in s["controls"][pane + "feedback"]["text"]
         )
+        app.click(pane + "props_room")
         app.scroll_to(pane + "section_view", pane + "inspector", whole=True)
         app.click(pane + "section_view")
         app.click(pane + "focus_editor")
         if args.backend == "offscreen":
             app.act("grab", "w=0", "out=" + str(folder / "Lab section.png"))
-            app.click(pane + "top_view")
+            app.modeling_menu("view", 3)
             app.act("grab", "w=0", "out=" + str(folder / "Lab plan.png"))
-            app.scroll_to(pane + "mesh_edit", pane + "inspector")
-            app.click(pane + "mesh_edit")
+            app.modeling_menu("object", 1)
             app.act("grab", "w=0", "out=" + str(folder / "Asset editor.png"))
     root = folder / "state/aisle/survey"
     scene = json.loads(next(root.glob("scenes/*/1.json")).read_bytes())

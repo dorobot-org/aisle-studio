@@ -29,7 +29,7 @@ dorobot-types = { path = "crates/dorobot-types" }
 dorobot-ux = { path = "crates/dorobot-ux" }
 
 # Makepad
-makepad-widgets = { git = "https://github.com/OctoSense-org/makepad.git", rev = "44d8220f12acfa46157019267e119e0866dd6b05", default-features = false, features = ["dock", "glass", "nav_menus"] }
+makepad-widgets = { git = "https://github.com/OctoSense-org/makepad.git", rev = "44d8220f12acfa46157019267e119e0866dd6b05", default-features = false, features = ["dock", "glass", "nav_menus", "command_palette"] }
 # Pinned by rev: the makepad-dev branch carries the dev-script port.
 # theme-hook: exposes mod.widgets.shell.* tokens and script_mod_with_theme,
 # which is how dorobot-flex supplies the nexus palette to the shell chrome.

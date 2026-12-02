@@ -114,14 +114,13 @@ def main():
             in (s["controls"]["aisle_task.skill_sources"].get("selected_label") or ""),
             "restore chosen source",
         )
-        app.click("aisle_task.skill_mode")
         app.click("aisle_task.select_scene")
         if args.robot == "Nano":
             choose("aisle_task.project_task.pickup", 1)
             text("aisle_task.project_task.selection", "Red cube")
         app.click("aisle_task.project_task.activate")
         text("aisle_task.project_task.result", "saved")
-        app.click("aisle_task.select_scene")
+        app.click("aisle_task.task_controller")
         app.click("aisle_task.reference")
         text("aisle_task.skill_applied", "Reviewed build")
         (prep,) = list(state.glob("*-prepare/controller.json"))
@@ -185,9 +184,12 @@ def main():
             "receive completed physics result over SPEC",
             300,
         )
+        app.click("tabs.plugin_tab_aisle_robot")
+        app.click("aisle_robot.hardware_mode")
+        app.click("aisle_robot.device_replay")
+        text("aisle_robot.device_result", "Simulation skill verified")
         app.click("tabs.plugin_tab_aisle_evidence")
         app.click("aisle_evidence.device_mode")
-        app.click("aisle_evidence.device_replay")
         text("aisle_evidence.device_result", "Simulation skill verified")
     (result_file,) = state.glob("*-run/result.json")
     trial = result_file.parent

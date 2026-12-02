@@ -61,10 +61,10 @@ script_mod! {
                     suggest_scale := Field{empty_text:"Coplanar ruler length (m), optional"}
                     suggest_axis := Caption{}
                     Line{suggest_codex := Tool{text:"Ask Codex"} suggest_octos := Tool{text:"Ask DeepSeek"}}
-                    suggest_groups := DropDown{width:Fill}
+                    suggest_groups := AisleChoice{width:Fill}
                     suggest_source := Caption{}
                     Line{suggest_photo := Tool{text:"Show source photo"} suggest_outline := Tool{text:"Edit outline"}}
-                    suggest_fields := DropDown{width:Fill}
+                    suggest_fields := AisleChoice{width:Fill}
                     suggest_value := Field{empty_text:"Review or correct this value"}
                     Line{suggest_apply := Tool{text:"Use value"} suggest_reject := Tool{text:"Discard value"}}
                     suggest_status := Caption{}

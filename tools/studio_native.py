@@ -25,11 +25,14 @@ class NativeStudio:
             )
         self.report.unlink(missing_ok=True)
         env = os.environ | dict(
-            MAKEPAD_HAL_BACKEND=self.args.backend,
             DOROBOT_UX_REPORT=str(self.report),
             DOROBOT_STUDIO_STATE_DIR=str(self.folder / "state"),
             DOROBOT_STUDIO_SOURCE_ROOT=str(ROOT),
         )
+        if self.args.backend == "native":
+            env.pop("MAKEPAD_HAL_BACKEND", None)
+        else:
+            env["MAKEPAD_HAL_BACKEND"] = self.args.backend
         with (self.folder / "app.log").open("a") as log:
             self.proc = subprocess.Popen(
                 [self.args.studio.resolve(), "--remote"],
@@ -42,7 +45,11 @@ class NativeStudio:
                 yield
             finally:
                 self.proc.terminate()
-                self.proc.wait(15)
+                try:
+                    self.proc.wait(15)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait()
 
     def wait(self, predicate, label="UI update", timeout=35):
         until = time.monotonic() + timeout
@@ -84,7 +91,8 @@ class NativeStudio:
             fx, fy, fw, fh = self.control(viewport)["rect"]
             cy = y + h / 2
             top, bottom = (y, y + h) if whole else (cy, cy)
-            if fy + 4 <= top and bottom <= fy + fh - 4:
+            margin = 0 if whole else 4
+            if fy + margin <= top and bottom <= fy + fh - margin:
                 return
             delta = max(-210, min(210, cy - (fy + fh / 2)))
             self.act(
@@ -100,7 +108,42 @@ class NativeStudio:
             time.sleep(0.16)
         raise RuntimeError(f"{key} is clipped by {viewport}")
 
+    def modeling_menu(self, name, index):
+        self.click("aisle_scene.composer."+name+"_menu")
+        for code in ["Home"] + ["ArrowDown"] * index + ["ReturnKey"]:
+            self.act("key","w=0","c="+code,"wait=1")
+
+    def select_scene_object(self, name):
+        pane = "aisle_scene.composer."
+        def type_filter():
+            self.click(pane + "tree_filter")
+            self.act("key", "w=0", "c=KeyA", "logo=1", "wait=1")
+            self.act("text", "w=0", "t=" + name, "wait=1")
+        type_filter()
+        # Opening the expanded editor can finish changing the filter's position
+        # between the first reported rectangle and the pointer event.
+        def accepted(snapshot):
+            return snapshot["controls"][pane + "tree_filter"]["text"] == name
+        try:
+            self.wait(accepted, "Outliner search text", timeout=3)
+        except RuntimeError:
+            if self.proc.poll() is not None:
+                raise
+            type_filter()
+            self.wait(accepted, "Outliner search text")
+        self.wait(lambda state: state["controls"][pane + "tree_count"]["text"] == "1", name)
+        x, y, _, _ = self.control(pane + "outliner")["rect"]
+        self.act("click", "w=0", f"x={x+72}", f"y={y+11}", "wait=1")
+        self.wait(lambda state: state["controls"][pane + "selected_name"]["text"] == name, name)
+
     def click(self, key, command="click", *fields):
+        if key.startswith("tabs.plugin_tab_"):
+            state = self.wait(lambda s: key in s["controls"])
+            if state["state"].get("page") == key.removeprefix("tabs.plugin_tab_"):
+                return
+            tab = state["controls"][key]
+            if state["state"].get("page") == "aisle_scene" and (not tab["visible"] or tab["rect"][2] <= 0):
+                self.click("aisle_scene.composer.focus_editor")
         self.control(key)
         time.sleep(0.15)
         x, y, w, h = self.control(key)["rect"]

@@ -1,4 +1,4 @@
-"""Exercise the native navigation from a fresh project at both supported window sizes."""
+"""Exercise native navigation from a fresh project at three desktop window sizes."""
 
 import argparse
 import json
@@ -10,7 +10,7 @@ from studio_native import NativeStudio
 
 
 PAGES = ("robot", "scene", "task", "run", "evidence")
-SIZES = ((1024, 768), (1440, 900))
+SIZES = ((1024, 768), (1280, 800), (1440, 900))
 
 
 def tab(page):
@@ -68,8 +68,8 @@ def capture(app, folder, page, width, height, rects, receipt):
         assert raster.size == (width, height)
         rgb = raster.convert("RGB")
         for name, (x, y, w, h) in rects.items():
-            # All four tabs have different symbols. Sample the face before the symbol.
-            r, g, b = rgb.getpixel((round(x + 8), round(y + h / 2)))
+            # The current destination has a blue underline across the tab.
+            r, g, b = rgb.getpixel((round(x + w / 2), round(y + h - 2)))
             assert (b - r > 15) == (name == page), (name, page, r, g, b)
         bright_cards = {
             "robot": "aisle_robot.inspector",
@@ -114,6 +114,8 @@ def main():
             for page in PAGES:
                 app.click(tab(page))
                 wait_page(app, page)
+                if page == "scene" and app.control("aisle_scene.composer.focus_editor")["text"].startswith("‹"):
+                    app.click("aisle_scene.composer.focus_editor")
                 time.sleep(0.2)
                 rects = {name: app.control(tab(name))["rect"] for name in PAGES}
                 for i, name in enumerate(PAGES):
@@ -188,12 +190,7 @@ def main():
         wait_page(app, "scene")
         app.click("aisle_scene.next_task")
         wait_page(app, "task")
-        app.click(tab("run"))
-        app.click("aisle_run.check_scene")
-        wait_page(app, "scene")
-        app.click(tab("run"))
-        app.click("aisle_run.check_robot")
-        wait_page(app, "robot")
+        app.click(tab("robot"))
         app.click("aisle_robot.g1")
         app.click("aisle_robot.joint_mode")
         app.wait(lambda s: " of " in s["controls"]["aisle_robot.joint_count"]["text"], "G1 URDF joints")
@@ -230,7 +227,7 @@ def main():
             == "Bind scene task",
             "task position restored",
         )
-        app.click("aisle_task.select_scene")
+        app.click("aisle_task.task_controller")
         app.click("aisle_task.onboard")
         app.wait(
             lambda s: s["controls"]["aisle_task.onboard"]["text"].endswith("off"),
@@ -243,7 +240,7 @@ def main():
         )
         app.click("aisle_task.select_scene")
         app.wait(lambda s: not s["controls"]["aisle_task.next_run"]["visible"], "finish binding before opening Run")
-        app.click("aisle_task.select_scene")
+        app.click("aisle_task.task_controller")
         app.click("aisle_task.next_run")
         wait_page(app, "run")
         app.click(tab("evidence"))
@@ -251,6 +248,13 @@ def main():
         app.click("aisle_evidence.prepare_evidence")
         wait_page(app, "run")
         app.control("aisle_run.start_run")
+        app.click(tab("run"))
+        app.click("aisle_run.check_scene")
+        wait_page(app, "scene")
+        app.click(tab("run"))
+        app.click("aisle_run.check_robot")
+        wait_page(app, "robot")
+        app.click(tab("run"))
         controller = app.wait(lambda s: bool(s["state"]["controller"]))["state"]["controller"]
         assert set(controller["robot_camera_profile"]["cameras"]) == {"head", "left_wrist", "right_wrist"}
     with app.launch():
@@ -265,15 +269,21 @@ def main():
         # Register the room camera and the robot start in Scene, then save and reopen.
         app.click(tab("scene"))
         pre = "aisle_scene.composer."
+        app.click(pre + "props_room")
+        app.scroll_to(pre + "registration_mode", pre + "inspector", whole=True)
         app.click(pre + "registration_mode")
         for field, value in [("robot_start", "0.1 -0.2 15"), ("camera_poses", "ceiling 0 1 2.4 0 90 0")]:
+            app.scroll_to(pre + field, pre + "inspector", whole=True)
             app.click(pre + field)
             app.act("key", "w=0", "c=KeyA", "logo=1", "wait=1")
             app.act("text", "w=0", "t=" + value, "wait=1")
         app.scroll_to(pre + "apply_registration", pre + "inspector", whole=True)
         app.click(pre + "apply_registration")
         app.wait(lambda s: "Registration applied" in s["controls"][pre + "feedback"]["text"], "apply room registration")
-        app.click(pre + "save")
+        app.click(pre + "tree_filter")
+        app.act("key", "w=0", "k=press", "c=KeyS", "logo=1", "wait=1")
+        app.wait(lambda s: "Scene revision saved" in s["controls"][pre+"feedback"]["text"], "save with Command-S")
+        app.modeling_menu("file", 1)
         app.control("aisle_scene.create_bound_task")
         app.scroll_to(pre + "discard", pre + "inspector", whole=True)
         app.click(pre + "discard")

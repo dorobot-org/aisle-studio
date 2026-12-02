@@ -76,9 +76,10 @@ def main():
     incompatible_rejected = False
     with app.launch():
         click("tabs.plugin_tab_aisle_scene")
-        click("aisle_scene.composer_mode")
+        click(editor + "focus_editor")
         click(editor + "open_scene")
         show(editor + "header", "5 objects")
+        click(editor + "props_room")
         for name, prop, target, lo, hi in definitions:
             choose(editor + "rule_list", 0, inspector)
             choose(editor + "rule_property", prop, inspector)

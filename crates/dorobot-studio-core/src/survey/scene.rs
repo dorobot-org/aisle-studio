@@ -1,8 +1,12 @@
 //! Editable metric scenes. Instances pin the asset revision used for geometry and physics.
-use super::{asset::Asset, Survey};
-use anyhow::{bail, ensure, Context, Result};
+use super::{Survey, asset::Asset};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::{collections::{BTreeMap, HashSet}, fs, io::Write};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::Write,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Revision {
@@ -39,6 +43,12 @@ pub struct Instance {
     /// Named parts of one imported fixed environment may share joints and floor slabs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assembly: Option<String>,
+    /// Operator-defined Outliner grouping. Assembly continues to describe the physical import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
+    /// The Outliner can select this instance while viewport pointer hits pass through it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub viewport_click_through: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_area: Option<StartArea>,
 }
@@ -134,7 +144,9 @@ pub struct Registration {
 }
 
 impl Registration {
-    fn is_default(&self) -> bool { self == &Self::default() }
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
 
     pub fn check(&self, room: [f64; 2]) -> Result<()> {
         let [x, y, yaw] = self.robot_xy_yaw;
@@ -190,6 +202,10 @@ impl Scene {
     }
 
     pub fn place(&mut self, asset: &Asset, position_m: [f64; 3]) -> Result<String> {
+        self.place_on(asset, position_m, None)
+    }
+
+    pub fn place_on(&mut self, asset: &Asset, position_m: [f64; 3], support: Option<validation::Support>) -> Result<String> {
         let pin = Revision {
             id: asset.id.clone(),
             revision: asset.revision,
@@ -209,11 +225,38 @@ impl Scene {
             asset: pin,
             position_m,
             yaw_deg: 0.,
-            support: None,
+            support,
             assembly: None,
+            collection: None,
+            viewport_click_through: false,
             start_area: None,
         });
         Ok(id)
+    }
+
+    pub fn move_to_collection(&mut self, instance: &str, name: Option<&str>) -> Result<()> {
+        let name = name.map(str::trim);
+        if let Some(value) = name {
+            Self::check_collection_name(value)?;
+        }
+        let object = self
+            .instances
+            .iter_mut()
+            .find(|o| o.id == instance)
+            .ok_or_else(|| anyhow::anyhow!("Select an object in this scene"))?;
+        object.collection = name.map(str::to_owned);
+        Ok(())
+    }
+
+    fn check_collection_name(value: &str) -> Result<()> {
+        ensure!(
+            !value.is_empty()
+                && value == value.trim()
+                && value.chars().count() <= 80
+                && !value.chars().any(char::is_control),
+            "Use a collection name of 1 to 80 printable characters"
+        );
+        Ok(())
     }
 
     fn check(&self) -> Result<()> {
@@ -234,6 +277,9 @@ impl Scene {
                 item.position_m.iter().all(|n| n.is_finite()) && item.yaw_deg.is_finite(),
                 "Invalid object pose"
             );
+            if let Some(name) = &item.collection {
+                Self::check_collection_name(name)?;
+            }
             item.asset.check()?;
         }
         let mut names = HashSet::new();

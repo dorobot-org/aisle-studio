@@ -14,6 +14,7 @@ use dorobot_studio_plugin::*;
 use dorobot_ux::kit::SparkWidgetRefExt;
 use makepad_urdf_player::robot_view::RobotViewWidgetRefExt;
 use std::path::PathBuf;
+mod controls;
 mod joint_inspector;
 mod device_panel;
 mod skills;
@@ -65,7 +66,9 @@ impl StudioPlugin for AislePlugin {
         }
     }
     fn register(&self, vm: &mut ScriptVm) {
+        controls::script_mod(vm);
         survey::script_mod(vm);
+        scene_editor::gpu::script_mod(vm);
         scene_editor::script_mod(vm);
         task_binding::script_mod(vm);
         experiment::script_mod(vm);
@@ -116,7 +119,7 @@ script_mod! {
     let Title=Label{width:Fill text:"" draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:22}}}
     let Section=Label{width:Fill text:"" draw_text +:{text_style:mod.widgets.ux.TEXT_META{}}}
     let Body=Label{width:Fill max_lines:12 text:""}
-    let Card=mod.widgets.ux.Card{padding:16.0 spacing:10.0 flow:Down draw_bg +:{light:1.0 border_radius:14.0}}
+    let Card=mod.widgets.ux.Card{padding:16.0 spacing:10.0 flow:Down draw_bg +:{light:1.0 border_radius:6.0}}
     let Bar=View{width:Fill height:Fit flow:Right spacing:8.0 align:Align{y:0.5}}
     let Page=View{width:Fill height:Fill flow:Down padding:Inset{left:22 right:22 top:8 bottom:12} spacing:10.0}
     let FormTitle=Label{width:Fill draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:14}}}
@@ -127,20 +130,31 @@ script_mod! {
         width:Fill
         draw_bg +:{pixel:fn(){
             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-            sdf.box(1.0,1.0,self.rect_size.x-2.0,self.rect_size.y-2.0,10.0)
+            sdf.box(1.0,1.0,self.rect_size.x-2.0,self.rect_size.y-2.0,4.0)
             sdf.fill_keep(mix(mix(#xEEF0F4,#xE5E9EF,self.hover),#xFFFFFF,self.on))
             sdf.stroke(mix(mix(#xEEF0F4,#xD0D5DC,self.on),#x0A66CF,self.focus),1.0)
             return sdf.result
         }}
         draw_text +:{get_color:fn(){return mix(#x555D6A,#x125DB7,self.on)}}
     }
-    let ModeBar=RoundedView{width:Fit height:48 flow:Right padding:2 draw_bg.color:#xE9ECF1 draw_bg.border_radius:12}
-    let Mode=Segment{width:Fit padding:Inset{left:13 right:13}}
+    let ModeBar=View{width:Fit height:44 flow:Right spacing:2}
+    let Mode=FormButton{width:Fit height:44 padding:Inset{left:12 right:12}
+        draw_text +:{get_color:fn(){return mix(#x515966,#x165C9F,self.on)}}
+        draw_bg +:{pixel:fn(){
+            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+            sdf.rect(0.,0.,self.rect_size.x,self.rect_size.y)
+            sdf.fill(mix(#x00000000,#xDDE5EE,max(self.down,self.hover*0.5)))
+            sdf.rect(9.,self.rect_size.y-4.,self.rect_size.x-18.,2.)
+            sdf.fill(mix(#x00000000,#x206AB2,self.on))
+            sdf.rect(9.,self.rect_size.y-7.,self.rect_size.x-18.,1.)
+            sdf.fill(mix(#x00000000,#x8EA6C1,self.focus*(1.-self.on)))
+            return sdf.result
+        }}}
     let SwitchRow=FormButton{
         width:Fill align:Align{x:0.0 y:0.5} padding:Inset{left:12 right:68}
         draw_bg +:{pixel:fn(){
             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-            sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,10.0)
+            sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
             sdf.fill_keep(mix(#xF4F5F8,#xEDF0F5,self.hover))
             sdf.stroke(mix(#x00000000,#x0A66CF,self.focus),1.5)
             let sx=self.rect_size.x-53.0
@@ -158,11 +172,12 @@ script_mod! {
         ground_color:#xE5E9EF ground2_color:#xE5E9EF grid_color:#x9FAABD
     }
     mod.widgets.AisleTask=Page{
-        Bar{task_heading := Title{width:Fill text:"Robot task"} select_scene := FormButton{text:"Select scene"} skill_mode := FormButton{text:"Skill library"} next_run := mod.widgets.ux.PrimaryButton{visible:false height:44 text:"Open Run"}}
+        Bar{task_heading := Title{width:Fill text:"Robot task"} next_run := mod.widgets.ux.PrimaryButton{visible:false height:44 text:"Open Run"}}
         context_label := Section{}
+        ModeBar{task_controller := Mode{text:"Controller"} select_scene := Mode{text:"Scene binding"} skill_mode := Mode{text:"Skill library"}}
         binding_status := Body{visible:false max_lines:2}
         skill_panel := View{visible:false width:Fill height:Fit flow:Down spacing:4
-            Bar{skill_sources := DropDown{width:Fill} skill_use := mod.widgets.ux.ToolButton{text:"Use selected skill"} skill_clear := mod.widgets.ux.ToolButton{text:"Use direct AISLE"} skill_refresh := mod.widgets.ux.ToolButton{text:"Refresh"}}
+            Bar{skill_sources := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}} skill_use := mod.widgets.ux.ToolButton{text:"Use selected skill"} skill_clear := mod.widgets.ux.ToolButton{text:"Use direct AISLE"} skill_refresh := mod.widgets.ux.ToolButton{text:"Refresh"}}
             skill_contract := Body{max_lines:2} skill_status := Body{max_lines:2}}
         skill_applied := Body{visible:false max_lines:1}
         project_task := TaskBinding{visible:false}
@@ -181,7 +196,7 @@ script_mod! {
                         empty_text:"Describe the robot task"}
                     onboard := SwitchRow{text:"Onboard RGB off"}
                     turned_stance := FormButton{width:Fill visible:false text:"30° left stance"}
-                    octos := mod.widgets.ux.PrimaryButton{width:Fill height:44 text:"Prepare with DeepSeek" draw_bg.border_radius:10
+                    octos := mod.widgets.ux.PrimaryButton{width:Fill height:44 text:"Prepare with DeepSeek" draw_bg.border_radius:4
                         draw_text.text_style:mod.widgets.ux.FONT_MEDIUM{font_size:14}}
                     Bar{reference := FormButton{width:Fill text:"Use reference task"} codex := FormButton{width:Fill text:"Ask Codex"}}
                     controller_section := View{width:Fill height:Fit flow:Down spacing:8
@@ -203,12 +218,12 @@ script_mod! {
     mod.widgets.AisleRobot=Page{
         Bar{robot_heading := Title{width:Fill text:"Robot setup"} next_scene := mod.widgets.ux.PrimaryButton{height:44 text:"Open Scene"}}
         context_label := Section{}
-        Bar{ModeBar{robot_mode := Mode{text:"Model"} joint_mode := Mode{text:"Joint limits"} cameras_mode := Mode{text:"Onboard calibration"} hardware_mode := Mode{text:"Hardware preflight"}}}
+        Bar{ModeBar{robot_mode := Mode{text:"Model"} joint_mode := Mode{text:"Joint limits"} cameras_mode := Mode{text:"Cameras"} hardware_mode := Mode{text:"Hardware"}}}
         row := View{width:Fill height:Fill flow:Right spacing:12
             inspector := Card{width:340 height:Fill padding:0
                 fixture_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:16 spacing:10
                     FormTitle{text:"Robot profile"}
-                    RoundedView{width:Fill height:48 flow:Right padding:2 draw_bg.color:#xEEF0F4 draw_bg.border_radius:12
+                    RoundedView{width:Fill height:48 flow:Right padding:2 draw_bg.color:#xEEF0F4 draw_bg.border_radius:5
                         nano := Segment{text:"Adora Nano"} g1 := Segment{text:"Unitree G1"}}
                     fixture_controls := View{width:Fill height:Fit flow:Down spacing:8
                 Section{text:"Simulation fixture"} fixture_kind := Body{}
@@ -252,7 +267,7 @@ script_mod! {
     mod.widgets.AisleScene=Page{
         scene_title_bar := Bar{scene_heading := Title{width:Fill text:"Scene editor"} next_task := FormButton{text:"Open Task"} create_bound_task := mod.widgets.ux.PrimaryButton{height:44 visible:false text:"Create task"}}
         context_label := Section{}
-        scene_modes := Bar{ModeBar{composer_mode := Mode{text:"Scene editor"} asset_mode := Mode{text:"Survey & assets"} room_mode := Mode{text:"Room survey"} conditions_mode := Mode{text:"Simulation settings"}}}
+        scene_modes := Bar{ModeBar{composer_mode := Mode{text:"Layout"} asset_mode := Mode{text:"Photos & assets"} room_mode := Mode{text:"Room survey"} conditions_mode := Mode{text:"Physics"}}}
         project_survey := SurveyPane{visible:false}
         composer := SceneEditorPane{visible:false}
         row := View{width:Fill height:Fill flow:Right spacing:12.0
@@ -300,9 +315,9 @@ script_mod! {
         status := Body{}
     }
     mod.widgets.AisleRun=Page{
-        Bar{run_heading := Title{width:Fill text:"Live simulation"}
-            ModeBar{local_run := Mode{text:"Simulation"} experiment_mode := Mode{text:"Repeat experiment"} workers := Mode{text:"Workers"}}}
+        Bar{run_heading := Title{width:Fill text:"Live simulation"}}
         context_label := Section{}
+        ModeBar{local_run := Mode{text:"Simulation"} experiment_mode := Mode{text:"Experiments"} workers := Mode{text:"Workers"}}
         experiment_pane := ExperimentPane{visible:false}
         normal_run := View{width:Fill height:Fill flow:Down spacing:10
         empty_run := Card{visible:false width:Fill height:Fit spacing:12
@@ -340,14 +355,14 @@ script_mod! {
             qa_cohort_card := Card{width:Fill height:Fit spacing:7
                 Bar{Title{width:Fill text:"Registered simulation cohort"} qa_refresh := mod.widgets.ux.ToolButton{text:"Refresh"}}
                 qa_scope := Body{}
-                Bar{Section{width:100 text:"Registration"} qa_selector := DropDown{width:Fill labels:["No registrations"]}}
+                Bar{Section{width:100 text:"Registration"} qa_selector := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["No registrations"]}}
                 qa_identity := Body{}
                 Bar{qa_register := mod.widgets.ux.ToolButton{text:"Register current controller"} qa_run := mod.widgets.ux.PrimaryButton{text:"Run remaining cases"} qa_verify := mod.widgets.ux.ToolButton{text:"Verify measurements"}}
             }
             qa_review_card := Card{width:Fill height:Fit spacing:7
                 Bar{qa_result := Title{width:Fill} qa_inspect := mod.widgets.ux.ToolButton{text:"Inspect case evidence" visible:false}}
                 qa_inspector := View{width:Fill height:Fit flow:Down spacing:5 visible:false
-                    qa_case_picker := Bar{Section{width:55 text:"Case"} qa_case_selector := DropDown{width:Fill labels:["Choose a case"]}}
+                    qa_case_picker := Bar{Section{width:55 text:"Case"} qa_case_selector := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["Choose a case"]}}
                     qa_case_coverage := Body{}
                     qa_case_summary := Body{max_lines:12}
                     qa_exposures := Bar{visible:false
@@ -360,7 +375,7 @@ script_mod! {
                 }
                 qa_failure_scroll := ScrollYView{width:Fill height:72 flow:Down qa_failures := Body{max_lines:180}}
                 qa_development := View{width:Fill height:Fit flow:Down spacing:3 visible:false
-                    Bar{qa_cases := DropDown{width:Fill labels:["Choose failed layout"]} qa_replay_case := mod.widgets.ux.ToolButton{text:"Test current controller on layout"}}
+                    Bar{qa_cases := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["Choose failed layout"]} qa_replay_case := mod.widgets.ux.ToolButton{text:"Test current controller on layout"}}
                     qa_comparison := Body{visible:false}
                     qa_inspect_retry := mod.widgets.ux.ToolButton{text:"Inspect retry observations" visible:false}
                 }
@@ -678,7 +693,7 @@ impl Panel {
         let needs_controller = !w.workers_open && w.prepared.is_none() && !w.busy() && w.progress.is_null();
         self.root.widget(cx, ids!(row)).set_visible(cx, !needs_controller);
         self.root.widget(cx, ids!(empty_run)).set_visible(cx, needs_controller);
-        self.root.widget(cx, ids!(readiness)).set_visible(cx, !w.workers_open && !w.running_local_trial());
+        self.root.widget(cx, ids!(readiness)).set_visible(cx, !needs_controller && !w.workers_open && !w.running_local_trial());
         if w.workers_open {
             self.fleet(cx, w);
             return;
@@ -847,7 +862,7 @@ impl PluginPanel for Panel {
             cx,
             ids!(context_label),
             &format!(
-                "{}   /   AISLE · Nexus   /   {}",
+                "{}   ·   {}",
                 if self.page == "aisle_evidence" {
                     w.evidence["robot"].as_str().unwrap_or("Run history")
                 } else {
@@ -864,7 +879,7 @@ impl PluginPanel for Panel {
                 }
             ),
         );
-        self.label(cx, ids!(status), &w.status);
+        self.label(cx, ids!(status), if w.status == "Ready" { "" } else { &w.status });
         match self.page.as_str() {
             "aisle_task" => {
                 self.skill_sync(cx,w);
@@ -1187,9 +1202,10 @@ impl PluginPanel for Panel {
                     },
                 );
                 if self.survey_open || self.composer_open {
-                    self.label(cx, ids!(context_label), if self.composer_open {"AISLE · Nexus   /   Project scene library"} else {"Project photo survey"});
+                    self.root.widget(cx, ids!(context_label)).set_visible(cx, false);
                     return;
                 }
+                self.root.widget(cx, ids!(context_label)).set_visible(cx, true);
                 self.root.widget(cx, ids!(inspector)).set_visible(cx, conditions);
                 for id in [ids!(photo_card), ids!(survey_card)] { self.root.widget(cx, id).set_visible(cx, room); }
                 if room {

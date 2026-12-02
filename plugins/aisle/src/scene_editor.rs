@@ -1,113 +1,571 @@
 use dorobot_studio_core::{
     runtime,
     survey::{
+        Survey,
         asset::Asset,
         scene::{
-            validation::Support,
-            viewport::{Camera, Viewport, HEIGHT, WIDTH},
             Registration, Revision, Scene, SceneEditor, StartArea,
+            validation::{DropPlacement, Support},
+            viewport::{Camera, HEIGHT, WIDTH, pick_component, pick_object},
         },
-        Survey,
     },
-    widgets::video_player::VideoPlayerWidgetRefExt,
 };
 use dorobot_studio_plugin::*;
 use std::collections::HashMap;
 mod agents;
+mod context_menu;
+pub(crate) mod gpu;
+use gpu::ModelViewportWidgetExt;
 mod modeling;
+mod photo;
 mod rules;
-use dorobot_studio_core::survey::scene::agent_edit::{changed_ids, EditSource};
+mod workspace;
+use dorobot_studio_core::survey::scene::agent_edit::{EditSource, changed_ids};
+use workspace::ActiveTool;
 
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
     mod.widgets.SceneEditorPaneBase = #(SceneEditorPane::register_widget(vm))
-    let Tool = mod.widgets.ux.ToolButton{}
-    let Field = TextInput{width:Fill height:32}
-    let Row = View{width:Fill height:Fit flow:Right spacing:6 align:Align{y:0.5}}
-    let Caption = Label{width:Fill max_lines:3}
+    let Panel = SolidView{draw_bg.color:#28292c}
+    let Row = View{width:Fill height:Fit flow:Right spacing:4 align:Align{y:0.5}}
+    let Txt = Label{padding:0 margin:0 draw_text.color:#e0e2e6 draw_text.text_style.font_size:11}
+    let Heading=Txt{draw_text +: {color:#f2f4f6 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}}
+    let KeyCap=SolidView{width:Fit height:14 align:Align{x:0.5 y:0.5} padding:Inset{left:4 right:4} draw_bg.color:#3a3d43}
+    let KeyName=Heading{max_lines:1 draw_text.color:#edf0f5 draw_text.text_style.font_size:9}
+    let Hint=Txt{max_lines:1 margin:Inset{right:6} draw_text.color:#c4c8ce draw_text.text_style.font_size:10}
+    let Caption = Txt{width:Fill max_lines:3}
+    let Tool = ButtonFlat{height:26 min_height:0 margin:0 padding:Inset{left:8 right:8 top:2 bottom:2}
+        draw_bg +: {color:#414348 active:instance(0.0) pixel:fn(){return mix(mix(self.color,#426b96,self.active),#59616d,self.hover*0.6)}}
+        draw_text +: {color:#e1e3e8 get_color:fn(){return mix(self.color,#888b90,self.disabled)} text_style.font_size:11}}
+    let Command = Tool{draw_bg +: {pixel:fn(){
+        let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+        sdf.box(0.6,0.6,self.rect_size.x-1.2,self.rect_size.y-1.2,3.0)
+        let face=mix(mix(self.color,#426b96,self.active),#636a75,self.hover*0.6)
+        sdf.fill_keep(face) sdf.stroke(mix(#54565c,#8ba8ca,self.focus),0.8)
+        return sdf.result
+    }}}
+    let ContextItem = Tool{width:Fill height:28 align:Align{x:0 y:0.5} padding:Inset{left:10 right:10}
+        draw_bg +:{color:#292a2d pixel:fn(){return mix(self.color,#3d5877,max(self.hover,self.active))}}
+        draw_text +:{color:#f1f1f4 text_style.font_size:11.5}}
+    let Primary = Command{draw_bg.color:#405d79}
+    let Field = TextInput{width:Fill height:27 min_height:0 margin:0 padding:Inset{left:6 right:5 top:2 bottom:2}
+        draw_bg +: {pixel:fn(){
+            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+            sdf.box(0.55,0.55,self.rect_size.x-1.1,self.rect_size.y-1.1,3.2)
+            sdf.fill_keep(mix(#202125,#2d3035,self.hover*0.65))
+            sdf.stroke(mix(#4b4d52,#82ace0,self.focus),1.0)
+            return sdf.result
+        }}
+        draw_text +: {color:#dddfe4 get_color:fn(){return self.color} text_style.font_size:11}}
+    let EditorPopup = PopupMenuFlat{
+        width:Fit{max:FitBound.Rel{base:Base.Full factor:0.94}} padding:4
+        draw_bg +:{pixel:fn(){
+            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+            sdf.box(0.5,0.5,self.rect_size.x-1.,self.rect_size.y-1.,3.)
+            sdf.fill_keep(#303237) sdf.stroke(#626870,1.) return sdf.result
+        }}
+        menu_item:PopupMenuItem{
+            height:28 padding:Inset{left:12 right:14} margin:0
+            draw_bg +:{pixel:fn(){
+                return mix(mix(#303237,#3b5068,self.active),#445f7b,self.hover)
+            }}
+            draw_icon.color:#e4e8ee
+            draw_text +:{color:#eaedf2 color_active:#fff color_hover:#fff color_disabled:#929aa5
+                text_style:mod.widgets.ux.FONT_REGULAR{font_size:11.5}}
+        }
+    }
+    let Choice = DropDownFlat{popup_menu:EditorPopup{} popup_menu_position:PopupMenuPosition.BelowInput
+        width:Fill height:27 draw_text +:{max_lines:1 text_overflow:Ellipsis} min_height:0 margin:0
+        draw_bg +: {pixel:fn(){
+            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+            let x=self.rect_size.x-11.0
+            let y=self.rect_size.y*0.5
+            sdf.move_to(x-3.0,y-1.4) sdf.line_to(x,y+1.4) sdf.line_to(x+3.0,y-1.4)
+            return mix(mix(#414348,#51545b,self.hover),#d2d6dd,sdf.stroke(#fff,1.1).a)
+        }}
+        draw_text +: {color:#e2e4e8 get_color:fn(){return self.color} text_style.font_size:11}}
+    let Menu=Choice{width:63 height:26 padding:Inset{left:7 right:2 top:2 bottom:2}
+        draw_bg +: {pixel:fn(){return mix(#303135,#4d5057,self.hover)}}
+        draw_text +: {color:#f2f3f6 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}}
+    let Group = View{width:Fill height:Fit flow:Down spacing:5}
+    let Strip = Panel{width:Fill height:32 flow:Right align:Align{y:0.5} padding:Inset{left:6 right:6} spacing:5 draw_bg.color:#35363a}
+    let Glyph = Command{text:"" width:32 height:30 min_height:0 margin:0 padding:0 spacing:0
+        align:Align{x:0.5 y:0.5} icon_walk:Walk{width:18 height:18} draw_bg.color:#303236 draw_icon.color:#e3e7eb}
+    let ShelfTool = Glyph{width:Fill height:34 flow:Right spacing:0 padding:0 align:Align{x:0.5 y:0.5}
+        icon_walk:Walk{width:23 height:23} draw_icon.color:#e3e6eb
+        draw_bg +:{pixel:fn(){
+            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+            sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,3.0)
+            sdf.fill_keep(mix(mix(#27292d,#365d8a,self.active),#526170,self.hover*0.7))
+            sdf.stroke(mix(#27292d,#94badf,max(self.active,self.focus)),1.0)
+            return sdf.result
+        }}
+        draw_text +:{color:#f3f5f8 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9}}}
+    let Rail = Tool{draw_bg.color:#343538 width:48 height:43 padding:Inset{top:1 bottom:1}
+        flow:Down spacing:1 align:Align{x:0.5 y:0.5} icon_walk:Walk{width:22 height:22}
+        draw_text +: {text_style:mod.widgets.ux.FONT_MEDIUM{font_size:8.5} color:#f0f1f4}
+        draw_icon.color:#e2e6eb}
+    let ContextTab = Rail{width:34 height:35 draw_bg.color:#242529 icon_walk:Walk{width:20 height:20}
+        draw_text.text_style.font_size:8.0}
+    let Measure = ValueInput{width:Fill height:23 min_height:0 min:0 max:0 step:0.01 snap:0.1 precision:3 suffix:" m"
+        arrow_zone:10 pad:4 draw_bg +:{color:#37383c color_hover:#44474c color_drag:#426386 radius:3.}
+        draw_label +:{color:#d6d8dc text_style.font_size:10}
+        draw_text +:{color:#f2f3f5 text_style.font_size:10.5}}
+    let VectorRow = Row{spacing:4 align:Align{y:0.5}
+        caption := Txt{width:Fit min_width:65 margin:0 max_lines:1 draw_text.color:#d4d6da draw_text.text_style.font_size:10.5}}
+    let AxisTriplet = View{width:Fill height:Fit flow:Right spacing:2}
+    let AxisValue = Measure{arrow_zone:5 pad:2 join:ValueInputJoin.Both}
+    let MetricAxis = AxisValue{suffix:"" join:ValueInputJoin.None draw_bg.color:#34373c}
+    let VectorUnit = Txt{width:12 max_lines:1 draw_text.color:#d8dce1 draw_text.text_style.font_size:10}
+    let VectorLabel = Txt{max_lines:1 draw_text.color:#d4d6da draw_text.text_style.font_size:10.5}
+    let InspectorSection = Panel{width:Fill height:Fit flow:Down spacing:1 draw_bg.color:#303135}
+    let SectionTitle = Tool{width:Fill height:30 padding:Inset{left:26 right:7} align:Align{x:0 y:0.5}
+        draw_bg +:{color:#373a40 expanded:instance(1.0) pixel:fn(){
+            let p=self.pos*self.rect_size
+            let sdf=Sdf2d.viewport(p)
+            let cy=self.rect_size.y*0.5
+            if self.expanded>0.5{
+                sdf.move_to(8.,cy-2.) sdf.line_to(12.,cy+2.) sdf.line_to(16.,cy-2.)
+            }else{
+                sdf.move_to(10.,cy-4.) sdf.line_to(14.,cy) sdf.line_to(10.,cy+4.)
+            }
+            let chevron=sdf.stroke(#c9cdd4,1.45).a
+            let face=mix(self.color,#4b5059,self.hover*0.55)
+            return mix(mix(face,#222428,step(self.rect_size.y-1.,p.y)),#dce0e6,chevron)
+        }}
+        draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11.5} color:#f2f4f6}}
+    let SectionBody = Group{padding:7 spacing:7}
+    let Entry = Tool{width:Fill height:22 label_walk:Walk{width:Fill height:Fit} draw_text +:{max_lines:1 text_overflow:Ellipsis} align:Align{x:0. y:0.5} padding:Inset{left:3 right:3} draw_bg.color:#343539}
+    let Disclosure = Entry{width:18 height:26 text:"" padding:0 align:Align{x:0.5 y:0.5}
+        icon_walk:Walk{width:12 height:12} draw_icon.color:#c4cbd2 draw_bg.color:#303135}
+    let Component = Command{height:25 width:27 align:Align{x:0.5 y:0.5} padding:0
+        icon_walk:Walk{width:15 height:15} draw_icon.color:#dbe3eb}
+    let AssetSlot = View{width:Fill height:100 flow:Overlay
+        card := Panel{width:Fill height:Fill flow:Down padding:2 spacing:1 draw_bg.color:#393b40
+            preview := ModelViewport{width:Fill height:Fill thumbnail:true}
+            title := Entry{height:24 draw_bg.color:#393b40}
+        }}
+    let Eye = Tool{text:"" width:30 height:26 padding:0 align:Align{x:0.5 y:0.5} draw_bg.color:#303135 icon_walk:Walk{width:22 height:22} draw_icon.color:#e4e8ed}
+    let PickToggle = Eye{width:23 icon_walk:Walk{width:16 height:16} draw_icon.color:#9ca5ae}
+    let TreeIndent = View{width:2 height:26}
+    let TreeGuide = SolidView{width:17 height:26 draw_bg +:{pixel:fn(){
+        let p=self.pos*self.rect_size
+        let vertical=1.0-smoothstep(0.45,1.0,abs(p.x-7.0))
+        let branch=step(7.0,p.x)*(1.0-smoothstep(0.45,1.0,abs(p.y-self.rect_size.y*0.5)))
+        let alpha=0.62*max(vertical,branch)
+        return vec4(#76808a.xyz*alpha,alpha)
+    }}}
+    let TreeRow = SolidView{width:Fill height:26 flow:Right spacing:2 align:Align{y:0.5} padding:Inset{left:0 right:13} draw_bg.color:#303135
+        row_marker := SolidView{width:3 height:Fill draw_bg.color:#303135} indent := TreeIndent{}
+        branch := Disclosure{a11y_name:"Expand geometry" draw_icon.svg:crate_resource("self:resources/modeling/disclosure-closed.svg")}
+        branch_open := Disclosure{visible:false a11y_name:"Collapse geometry" draw_icon.svg:crate_resource("self:resources/modeling/disclosure-open.svg")}
+        branch_space := View{visible:false width:18 height:26}
+        type_icon := Icon{width:21 height:21 icon_walk:Walk{width:20 height:20} draw_icon +: {svg:crate_resource("self:resources/modeling/mesh.svg") color:#f1ad68}}
+        solid_icon := Icon{visible:false width:21 height:21 icon_walk:Walk{width:20 height:20} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#deb078}}
+        object := Entry{draw_bg.color:#303135}
+        allow_pick := PickToggle{a11y_name:"Let viewport clicks pass through this object" draw_icon.svg:crate_resource("self:resources/modeling/select.svg")}
+        skip_pick := PickToggle{visible:false a11y_name:"Enable viewport selection" draw_icon +:{svg:crate_resource("self:resources/modeling/click-through.svg") color:#ffbc71}}
+        eye := Eye{a11y_name:"Hide object" draw_icon.svg:crate_resource("self:resources/modeling/eye.svg")}
+        eye_closed := Eye{visible:false a11y_name:"Show object" draw_icon.svg:crate_resource("self:resources/modeling/hidden.svg")}}
+    let MutedRow = TreeRow{object +:{draw_text.color:#aeb4bd} type_icon +:{draw_icon.color:#ad967e}}
+    let ActiveRow = TreeRow{draw_bg.color:#2c4e78 branch +:{draw_bg.color:#2c4e78} branch_open +:{draw_bg.color:#2c4e78} row_marker +: {width:4 draw_bg.color:#ffc17c} type_icon +:{draw_icon.color:#ffe0a1} solid_icon +:{draw_icon.color:#ffe0a1} object +: {draw_bg.color:#2c4e78 draw_text +: {color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11.5}}} allow_pick +:{draw_bg.color:#2c4e78 draw_icon.color:#dae2ed} skip_pick +:{draw_bg.color:#2c4e78} eye +: {draw_bg.color:#2c4e78} eye_closed +: {draw_bg.color:#2c4e78}}
     mod.widgets.SceneEditorPane = set_type_default() do mod.widgets.SceneEditorPaneBase{
-        width:Fill height:Fill flow:Down spacing:7
-        library_bar := Row{library := DropDown{width:210} open_scene := Tool{text:"Open"}
+        width:Fill height:Fill flow:Down spacing:1 show_bg:true draw_bg +: { pixel:fn(){return #202124} }
+        header_stack := Panel{width:Fill height:Fit flow:Down spacing:1 draw_bg.color:#141518
+        modeling_header := Strip{height:35 padding:Inset{left:7 right:14} spacing:5 draw_bg.color:#292a2d
+            focus_editor := Tool{text:"‹   Studio" a11y_name:"Return to Studio" draw_bg.color:#292a2d draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12}}}
+            SolidView{width:1 height:17 draw_bg.color:#494b50}
+            file_menu := Menu{width:39 labels:["File" "Scene library…" "Save scene" "Import 3D model…" "Room from photo…"]}
+            Icon{width:16 height:16 icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#d4c19e}}
+            doc_name := Choice{width:286 height:28 padding:Inset{left:9 right:20} draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12} color:#f5f5f5}}
+            save := Glyph{width:30 height:28 a11y_name:"Save scene" draw_bg.color:#292a2d draw_icon.svg:crate_resource("self:resources/modeling/save.svg")}
+            mode_switch := Choice{width:158 height:28 padding:Inset{left:9 right:21}
+                labels:["Object Mode" "Edit Mode"]
+                icons:[crate_resource("self:resources/modeling/object.svg") crate_resource("self:resources/modeling/edit-mode.svg")]
+                icon_walk:Walk{width:16 height:16 margin:Inset{right:6}} draw_icon.color:#e9ecef
+                draw_bg +:{pixel:fn(){
+                    let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                    sdf.box(0.55,0.55,self.rect_size.x-1.1,self.rect_size.y-1.1,3.)
+                    sdf.fill_keep(mix(#303337,#484d53,self.hover)) sdf.stroke(mix(#737980,#a3bcd5,self.focus),1.)
+                    let x=self.rect_size.x-12.5 let y=self.rect_size.y*0.5
+                    sdf.move_to(x-3.5,y-1.7) sdf.line_to(x,y+1.8) sdf.line_to(x+3.5,y-1.7)
+                    sdf.stroke(#f0f1f3,1.35) return sdf.result
+                }}
+                draw_text +:{color:#f8f9fa text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12}}}
+            mesh_commit_bar := Row{visible:false width:Fit spacing:6
+                mesh_apply := Primary{height:28 text:"Done" padding:Inset{left:12 right:12}
+                    draw_bg.color:#456a91 draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}}
+                mesh_cancel := Command{height:28 text:"Discard" draw_bg.color:#34363a}}
+            View{width:Fill height:1}
+            SolidView{width:1 height:16 draw_bg.color:#484b50}
+            undo := Glyph{width:30 height:26 a11y_name:"Undo" draw_icon.svg:crate_resource("self:resources/modeling/undo.svg")}
+            redo := Glyph{width:30 height:26 a11y_name:"Redo" draw_icon.svg:crate_resource("self:resources/modeling/redo.svg")}}
+        }
+        SolidView{width:Fill height:2 draw_bg +:{pixel:fn(){return mix(#5a5d63,#15171a,step(0.5,self.pos.y))}}}
+        tool_search := CommandPalette{max_rows:9
+            draw_panel +:{color:#303237 border_color:#61656b} draw_label +:{color:#e1e4e9 color_active:#fff color_match:#9dcaff}
+            draw_row +:{color_active:#3a5778 color_hover:#40444a} draw_heading.color:#b3becd draw_meta.color:#b8c0cb}
+        library_bar := Row{library := Choice{width:210} open_scene := Tool{text:"Open"}
             new_scene := Tool{text:"New"} scene_name := Field{empty_text:"Scene name"}
-            save := mod.widgets.ux.PrimaryButton{text:"Save revision"} save_as := Tool{text:"Save As"}}
-        Row{header := Caption{} focus_editor := Tool{text:"Expand editor"}
-            mesh_commit_bar := View{visible:false width:Fit height:Fit flow:Right spacing:6
-                place_parts := Tool{visible:false text:"Place all parts"} mesh_export := Tool{text:"Export…"} mesh_cancel := Tool{text:"Discard draft"}
-                mesh_apply := mod.widgets.ux.PrimaryButton{text:"Apply mesh to scene"}}}
-        View{width:Fill height:Fill flow:Right spacing:8
-            View{width:Fill height:Fill flow:Down spacing:6
-                Row{top_view := Tool{text:"Top view"} undo := Tool{text:"Undo"} redo := Tool{text:"Redo"} fit_view := Tool{text:"Frame"} grid_lock := Tool{text:"Grid off"} viewpoint := Caption{}}
-                canvas := VideoPlayer{width:Fill height:Fill}
-                agent_bar := Row{proposal_provider := DropDown{width:158 labels:["Local commands" "Codex" "DeepSeek via Octos"]} instruction := Field{empty_text:"Describe a room edit"} propose := Tool{text:"Preview"}}
-                reference_row := Row{reference_prompt := Caption{} reference_choices := DropDown{width:150} confirm_reference := Tool{text:"Use selection"}}
+             save_as := Tool{text:"Save As"}}
+
+        room_photo_panel := Panel{visible:false width:Fill height:Fill flow:Down spacing:1 draw_bg.color:#232529
+            Strip{height:38 padding:Inset{left:12 right:12} Heading{text:"Room from photo"}
+                photo_filename := Caption{max_lines:1} photo_cancel := Command{text:"Cancel"}}
+            View{width:Fill height:Fill flow:Right spacing:2
+                photo_source := VideoPlayer{width:Fill height:Fill}
+                Panel{width:285 height:Fill flow:Down padding:12 spacing:8 draw_bg.color:#303135
+                    Heading{text:"Rear wall"} photo_instruction := Caption{}
+                    photo_back := Command{text:"Undo last corner"}
+                    photo_rectified := VideoPlayer{visible:false width:Fill height:110}
+                    SolidView{width:Fill height:1 draw_bg.color:#4b4e54}
+                    Heading{text:"Room dimensions"} Caption{text:"Enter the inside measurements in metres."}
+                    Row{Txt{width:57 text:"Width"} photo_width := Field{text:"6"} Txt{text:"m"}}
+                    Row{Txt{width:57 text:"Depth"} photo_depth := Field{text:"4"} Txt{text:"m"}}
+                    Row{Txt{width:57 text:"Height"} photo_height := Field{text:"2.6"} Txt{text:"m"}}
+                    View{width:1 height:Fill}
+                    photo_error := Caption{draw_text.color:#ffc19b}
+                    photo_place := Primary{width:Fill height:34 text:"Place room shell"}}}}
+        modeling_body := View{width:Fill height:Fill flow:Right spacing:2
+            viewport_column := Panel{width:Fill height:Fill flow:Down spacing:0 draw_bg.color:#242528
+                command_strip := Strip{height:31 spacing:3 padding:Inset{left:7 right:8} draw_bg.color:#303236
+                        component_bar := Row{visible:false width:Fit spacing:1
+                        vertices := Component{text:"" a11y_name:"Vertex select (1)" draw_icon.svg:crate_resource("self:resources/modeling/component-vertex.svg")}
+                        edges := Component{text:"" a11y_name:"Edge select (2)" draw_icon.svg:crate_resource("self:resources/modeling/component-edge.svg")}
+                        faces := Component{text:"" a11y_name:"Face select (3)" draw_icon.svg:crate_resource("self:resources/modeling/component-face.svg")}}
+                    view_menu := Menu{width:48 labels:["View" "Frame selected    F" "Frame all" "Top view" "Toggle toolbar    T" "Toggle sidebar    N" "Cutaway room from view"]}
+                    select_menu := Menu{width:56 labels:["Select" "Next object" "Previous object" "Hide selected" "Show all"]}
+                    add_menu := Menu{width:44 labels:["Add" "Cube" "Plane" "Cylinder" "UV sphere" "Import mesh…" "Room from photo…" "Browse assets…" "Find and place…    Shift A"]}
+                    object_menu := Menu{width:58 labels:["Object" "Edit mesh    Tab" "Duplicate" "Delete" "Move to collection…    M"]}
+                    mesh_menu := Menu{width:53 visible:false labels:["Mesh" "Subdivide" "Mirror" "Delete selection"]}
+                    component_menu := Menu{width:57 visible:false}
+                    SolidView{width:1 height:15 margin:Inset{left:2 right:2} draw_bg.color:#515359}
+                    find_tool := Tool{height:25 padding:Inset{left:4 right:5} spacing:4 text:"Find tool  ·  F3"
+                        a11y_name:"Search modeling tools (F3)" icon_walk:Walk{width:15 height:15}
+                        draw_bg.color:#303135 draw_icon +:{svg:crate_resource("self:resources/modeling/search.svg") color:#cdd4dd}}
+                    View{width:Fill height:1}
+                    viewport_options := Row{width:Fit spacing:4
+                    local_view := Command{height:24 text:"Local view" a11y_name:"Isolate selection or return to the room view"}
+                    grid_lock := Glyph{width:28 height:25 a11y_name:"Snap object moves to a 10 cm grid" draw_icon.svg:crate_resource("self:resources/modeling/snap.svg")}
+                    wire_overlay := Glyph{width:28 height:25 a11y_name:"Show wireframe overlay" draw_icon.svg:crate_resource("self:resources/modeling/wire.svg")}
+                    shading_bar := Row{width:Fit spacing:1
+                        solid_shading := Glyph{width:27 height:24 a11y_name:"Studio lighting" draw_icon.svg:crate_resource("self:resources/modeling/solid.svg")}
+                        flat_shading := Glyph{width:27 height:24 a11y_name:"Flat material color" draw_icon.svg:crate_resource("self:resources/modeling/flat.svg")}}}
+                }
+                viewport_body := Panel{width:Fill height:Fill flow:Overlay draw_bg.color:#27292c
+                    canvas := ModelViewport{width:Fill height:Fill}
+                    view_readout := View{width:Fill height:Fill flow:Down padding:Inset{left:54 top:10 right:97 bottom:8}
+                        viewport_context := Txt{width:Fill max_lines:2 text_overflow:Ellipsis draw_text +:{color:#edf0f3 text_style.font_size:10.5}}
+                        transform_readout := SolidView{visible:false width:Fit height:Fit margin:Inset{top:5}
+                            padding:Inset{left:9 right:9 top:5 bottom:5} draw_bg.color:#283849
+                            transform_value := Heading{max_lines:1 draw_text.color:#e9f2ff}}
+                    }
+                    tool_shelf := Panel{width:46 height:Fit flow:Down padding:Inset{left:3 right:3 top:4 bottom:3} spacing:1
+                        draw_bg +:{pixel:fn(){
+                            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                            sdf.box(-2.,-2.,self.rect_size.x+1.5,self.rect_size.y+1.5,3.)
+                            sdf.fill_keep(#27292d) sdf.stroke(#505359,1.) return sdf.result
+                        }}
+                    tool_select := ShelfTool{text:"" a11y_name:"Select" draw_icon.svg:crate_resource("self:resources/modeling/select.svg")}
+                    box_select := ShelfTool{visible:false text:"" a11y_name:"Box select mesh components (B)" draw_icon.svg:crate_resource("self:resources/modeling/box-select.svg")}
+                    SolidView{width:Fill height:1 margin:Inset{left:6 right:6 top:2 bottom:2} draw_bg.color:#555960}
+                    tool_move := ShelfTool{text:"" a11y_name:"Move" draw_icon.svg:crate_resource("self:resources/modeling/move.svg")}
+                    tool_rotate := ShelfTool{text:"" a11y_name:"Rotate" draw_icon.svg:crate_resource("self:resources/modeling/rotate.svg")}
+                    tool_scale := ShelfTool{text:"" a11y_name:"Scale" draw_icon.svg:crate_resource("self:resources/modeling/scale.svg")}
+                    mesh_shelf := Group{visible:false spacing:1 padding:Inset{top:3}
+                    SolidView{width:Fill height:1 margin:Inset{left:5 right:5 bottom:3} draw_bg.color:#505156}
+                    tool_extrude := ShelfTool{text:"" a11y_name:"Extrude" draw_icon +:{svg:crate_resource("self:resources/modeling/extrude.svg") color:#e3cba6}}
+                    tool_inset := ShelfTool{text:"" a11y_name:"Inset" draw_icon +:{svg:crate_resource("self:resources/modeling/inset.svg") color:#e3cba6}}
+                    tool_bevel := ShelfTool{text:"" a11y_name:"Bevel" draw_icon +:{svg:crate_resource("self:resources/modeling/bevel.svg") color:#e3cba6}}
+                    sketch := ShelfTool{text:"" a11y_name:"Draw face" draw_icon +:{svg:crate_resource("self:resources/modeling/draw-face.svg") color:#a7d0be}}
+                    tool_loop := ShelfTool{text:"" a11y_name:"Loop cut" draw_icon +:{svg:crate_resource("self:resources/modeling/loop.svg") color:#e3cba6}}
+                    }
+                    shelf_labels := Tool{width:Fill height:22 padding:0 text:"»" a11y_name:"Toggle wide toolbar" draw_bg.color:#303338}}
+                    View{width:Fill height:Fill flow:Down align:Align{x:1} padding:Inset{top:86 right:12} spacing:3
+                    nav_zoom := Glyph{a11y_name:"Zoom" draw_icon.svg:crate_resource("self:resources/modeling/zoom.svg")}
+                    tool_pan := Glyph{a11y_name:"Pan" draw_icon.svg:crate_resource("self:resources/modeling/pan.svg")}
+                    tool_orbit := Glyph{a11y_name:"Orbit" draw_icon.svg:crate_resource("self:resources/modeling/orbit.svg")}
+                    tool_frame := Glyph{a11y_name:"Frame selection" draw_icon.svg:crate_resource("self:resources/modeling/frame.svg")}
+                    }
+                    context_popup := Panel{visible:false width:196 height:Fit flow:Down padding:3 spacing:0
+                        draw_bg.color:#383a3f
+                        context_title := Heading{width:Fill height:23 max_lines:1 text_overflow:Ellipsis
+                            padding:Inset{left:9 right:5 top:3} draw_text.color:#b9c5d4}
+                        context_a := ContextItem{} context_b := ContextItem{} context_c := ContextItem{}
+                        context_d := ContextItem{} context_e := ContextItem{} context_f := ContextItem{}}
+                }
+                asset_drawer := Panel{visible:false width:Fill height:154 flow:Down spacing:3 padding:4
+                    Strip{height:30 Icon{width:18 height:18 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/assets.svg") color:#b8c9df}}
+                        Heading{text:"Asset Browser"} asset_filter := Field{width:200 empty_text:"Search assets"}
+                        asset_count := Caption{max_lines:1} close_browser := Tool{text:"Close"}}
+                    asset_empty := Caption{visible:false text:"No matching assets"}
+                    asset_grid := PortalList{width:Fill height:Fill
+                        AssetRow := Row{height:105 spacing:5
+                            a := AssetSlot{} b := AssetSlot{} c := AssetSlot{} d := AssetSlot{}}}
+                }
+                viewpoint := Caption{visible:false}
+                agent_bar := Row{proposal_provider := Choice{width:158 labels:["Local commands" "Codex" "DeepSeek via Octos"]} instruction := Field{empty_text:"Describe a room edit"} propose := Tool{text:"Preview"}}
+                reference_row := Row{reference_prompt := Caption{} reference_choices := Choice{width:150} confirm_reference := Tool{text:"Use selection"}}
                 source_label := Caption{}
                 proposal_row := Row{summary := Caption{} apply := Tool{text:"Apply proposal"} cancel := Tool{text:"Discard proposal"}}
-            }
-            mesh_panel := ScrollYView{visible:false width:283 height:Fill flow:Down spacing:7
-                Caption{text:"Mesh modeling"}
-                mesh_name := Field{empty_text:"Asset name"}
-                mesh_parts_row := Row{Label{text:"Part"} mesh_parts := DropDown{width:Fill}}
-                Row{vertices := Tool{text:"Vertex"} edges := Tool{text:"Edge"} faces := Tool{text:"Face"}}
-                Row{mesh_all := Tool{text:"Select all"} mesh_clear := Tool{text:"Clear"}}
-                mesh_stats := Caption{}
-                mesh_tools := DropDown{width:Fill labels:["Move" "Rotate" "Scale" "Extrude region" "Inset faces" "Subdivide" "Duplicate faces" "Delete selection" "Merge at centre" "Fill boundary" "Reverse normals" "Paint faces" "Dissolve edge" "Loop cut" "Split face" "Bevel vertices" "Mirror" "Bridge edges"]}
-                mesh_axis_row := Row{Label{text:"Axis"} mesh_axis := DropDown{width:Fill labels:["X" "Y" "Z" "Normal / uniform"]}}
-                mesh_value_row := Row{mesh_unit := Label{text:"Metres"} mesh_value := Field{text:"0.1"}}
-                mesh_color := TextInput{visible:false width:Fill height:32 text:"#6297AC" empty_text:"#RRGGBB"}
-                Row{mesh_run := Tool{text:"Apply tool"} sketch := Tool{text:"Draw face"}}
-                sketch_row := Row{visible:false Label{text:"Plane Z"} sketch_z := Field{text:"0"} sketch_end := Tool{text:"Finish face"}}
-                mesh_help := Caption{}
 
             }
-            inspector := ScrollYView{width:283 height:Fill flow:Down spacing:6
-                Row{mesh_create := Tool{text:"New mesh"} mesh_edit := Tool{text:"Edit mesh"} mesh_import := Tool{text:"Import…"}}
-                primitive := DropDown{width:Fill labels:["Cube" "Plane" "Cylinder" "UV sphere"]}
-                Caption{text:"Asset palette"}
-                Row{palette := DropDown{width:Fill} reload := Tool{text:"Refresh"}}
-                palette_tile := View{width:Fill height:36 align:Align{x:0.5 y:0.5} show_bg:true draw_bg.color:#d5e4ec Label{text:"Drag selected asset into room"}}
-                add := Tool{text:"Place at centre"}
-                Row{Label{text:"Cut height (m)"} section_height := Field{text:"1.5"} section_view := Tool{text:"Section"}}
+            side_grip := SolidView{width:4 height:Fill draw_bg.color:#17191c}
+            side := Panel{width:350 height:Fill flow:Down spacing:1
+                Strip{Heading{text:"Outliner"} tree_filter := Field{empty_text:"Search objects"}
+                    outliner_options := Glyph{width:27 height:25 a11y_name:"Filter Outliner and set restriction columns" draw_icon.svg:crate_resource("self:resources/modeling/filter.svg")}
+                    move_collection := Glyph{width:28 height:25 a11y_name:"Move selected object to collection" draw_icon.svg:crate_resource("self:resources/modeling/move-collection.svg")}}
+                collection_bar := Panel{visible:false width:Fill height:Fit flow:Down padding:7 spacing:5 draw_bg.color:#34373c
+                    collection_target := Heading{width:Fill max_lines:1}
+                    collection_choices := Choice{width:Fill}
+                    collection_name := Field{empty_text:"New collection name"}
+                    Row{View{width:Fill height:1} collection_cancel := Command{text:"Cancel"} collection_apply := Primary{text:"Move"}}}
+                tree_options_panel := Panel{visible:false width:Fill height:Fit flow:Down padding:7 spacing:5 draw_bg.color:#34363a
+                    Row{spacing:6 Txt{width:48 text:"Display"} tree_visibility := Choice{width:Fill labels:["All objects" "Visible only" "Hidden only"]}}
+                    Row{pick_column := Command{width:Fit text:"Picking column"}
+                        View{width:Fill height:1}
+                        reveal_objects := Command{height:24 padding:Inset{left:5 right:6} spacing:4 a11y_name:"Reveal all hidden scene objects"
+                            draw_text +:{color:#e2e6eb text_style.font_size:10} icon_walk:Walk{width:16 height:16}
+                            draw_icon +:{svg:crate_resource("self:resources/modeling/hidden.svg") color:#cbd2dc}}}}
+                Strip{height:27 spacing:4 padding:Inset{left:2 right:15} draw_bg.color:#292b30
+                    tree_fold := SectionTitle{height:26 text:"Scene Collection" a11y_name:"Toggle scene collection"
+                        padding:Inset{left:24 right:2} spacing:5 draw_bg.color:#292b30
+                        icon_walk:Walk{width:16 height:16} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#e2cea6}
+                        draw_text +:{color:#f1f3f6 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12}}}
+                    tree_count := Heading{max_lines:1 draw_text.color:#cbd1d7}}
+                outliner := PortalList{width:Fill height:235
+                    scroll_bar +:{bar_size:9.0 bar_side_margin:2.0 draw_bg +:{size:4.0 color:#767d87 color_hover:#a8afb9 color_drag:#b9c2cb}}
+                    Assembly := SolidView{width:Fill height:26 flow:Right padding:Inset{left:4 right:13} spacing:2 align:Align{y:0.5} draw_bg.color:#292a2e
+                        group_toggle := Disclosure{a11y_name:"Expand collection" draw_bg.color:#292a2e draw_icon.svg:crate_resource("self:resources/modeling/disclosure-closed.svg")}
+                        group_collapse := Disclosure{visible:false a11y_name:"Collapse collection" draw_bg.color:#292a2e draw_icon.svg:crate_resource("self:resources/modeling/disclosure-open.svg")}
+                        Icon{width:16 height:16 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#d9c38e}}
+                        collection := Entry{draw_bg.color:#292a2e draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11.5}}}
+                        group_eye := Eye{a11y_name:"Hide collection" draw_icon.svg:crate_resource("self:resources/modeling/eye.svg")}
+                        group_hidden := Eye{visible:false a11y_name:"Show collection" draw_icon.svg:crate_resource("self:resources/modeling/hidden.svg")}}
+                    DataRow := Row{height:26 padding:Inset{left:29 right:5} spacing:3
+                        SolidView{width:1 height:Fill draw_bg.color:#51545a} SolidView{width:6 height:1 draw_bg.color:#51545a}
+                        Icon{width:16 height:16 icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#9fcca4}}
+                        data_name := Entry{draw_bg.color:#28292c draw_text.color:#bfd5c3}}
+                    Normal := TreeRow{} Grouped := TreeRow{indent := TreeGuide{}}
+                    Muted := MutedRow{} GroupedMuted := MutedRow{indent := TreeGuide{}}
+                    Selected := ActiveRow{} GroupedSelected := ActiveRow{indent := TreeGuide{}}}
+                tree_grip := SolidView{height:4 width:Fill draw_bg.color:#181a1e}
+                Strip{height:32 spacing:7 Icon{width:16 height:16 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#bdc7d8}}
+                    properties_title := Heading{text:"Object Properties"}}
+                View{width:Fill height:Fill flow:Right spacing:1
+                    Panel{width:36 height:Fill flow:Down spacing:3 padding:Inset{top:4} align:Align{x:0.5} draw_bg.color:#242529
+                        props_object := ContextTab{text:"" a11y_name:"Object properties" draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#e6a568}}
+                        props_asset := ContextTab{text:"" a11y_name:"Asset library" draw_icon +:{svg:crate_resource("self:resources/modeling/assets.svg") color:#99b6df}}
+                        props_room := ContextTab{text:"" a11y_name:"Scene properties" draw_icon +:{svg:crate_resource("self:resources/modeling/world.svg") color:#a8c69f}}
+                        mesh_tool_tab := ContextTab{visible:false text:"" a11y_name:"Active tool settings" draw_icon +:{svg:crate_resource("self:resources/modeling/active-tool.svg") color:#c1d6e9}}
+                        mesh_model_tab := ContextTab{visible:false text:"" a11y_name:"Mesh data and selection centre" draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#9fc7a8}}
+                        mesh_color_tab := ContextTab{visible:false text:"" draw_icon +:{svg:crate_resource("self:resources/modeling/color.svg") color:#cf9699}}}
+                inspector := ScrollYView{width:Fill height:Fill flow:Down spacing:6 padding:7
+                    transform_panel := Group{
+                        Row{spacing:6
+                            Icon{width:16 height:16 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#e6a568}}
+                            selected_name := Field{empty_text:"Instance name"}}
+                        InspectorSection{
+                            pose_fold := SectionTitle{text:"Transform"}
+                            pose_fields := SectionBody{
+                            VectorRow{caption +:{text:"Location"} position_axes := AxisTriplet{
+                                x := MetricAxis{label:"X" draw_label.color:#f2a4a4}
+                                y := MetricAxis{label:"Y" draw_label.color:#b3d99f}
+                                z := MetricAxis{label:"Z" draw_label.color:#a1c0f2}
+                            } VectorUnit{text:"m"}}
+                            VectorRow{caption +:{text:"Rotation"} yaw := Measure{label:"Z" suffix:"°" step:1 snap:5 precision:2 draw_label.color:#a1c0f2}}
+                            update := Command{height:23 text:"Apply pose"}
+                        }}
+                InspectorSection{local_fold := SectionTitle{draw_bg.expanded:0. text:"Local transform"}
+                    local_fields := SectionBody{visible:false
+                Row{object_transform := Choice{width:Fill labels:["Rotate °" "Scale ×"]} object_axis := Choice{width:60 labels:["X" "Y" "Z"]}}
+                Row{object_unit := Txt{width:62 text:"Angle °"} object_amount := Field{text:"15"}}
+                apply_object := Tool{width:Fill text:"Apply transform"}
+                    }}
+                        InspectorSection{size_fold := SectionTitle{text:"Geometry"}
+                            size_fields := SectionBody{
+                            VectorRow{caption +:{text:"Size"} dimensions_axes := AxisTriplet{
+                                size_x := MetricAxis{label:"X" draw_label.color:#f2a4a4}
+                                size_y := MetricAxis{label:"Y" draw_label.color:#b3d99f}
+                                size_z := MetricAxis{label:"Z" draw_label.color:#a1c0f2}
+                            } VectorUnit{text:"m"}}
+                            apply_size := Command{height:23 text:"Resize mesh"}
+                            View{width:Fill height:32 flow:Overlay
+                                mesh_edit := Tool{width:Fill height:Fill text:"Edit mesh" a11y_name:"Edit the selected instance geometry"
+                                    align:Align{x:0 y:0.5} spacing:6 padding:Inset{left:7 right:4}
+                                    icon_walk:Walk{width:15 height:15}
+                                    draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#a9ceb0}
+                                    draw_bg.color:#383b40 draw_text.text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}
+                                View{width:Fill height:Fill padding:Inset{left:95 right:7} align:Align{x:1 y:0.5}
+                                    pin := Txt{width:Fit max_lines:1 text_overflow:Ellipsis draw_text.color:#c5cad0 draw_text.text_style.font_size:10}}
+                            }
+                        }}
+                InspectorSection{placement_fold := SectionTitle{draw_bg.expanded:0. text:"Placement"}
+                    placement_fields := SectionBody{visible:false
+                Row{support := Choice{width:Fill} snap := Tool{text:"Snap"}}
+                Row{validation := Caption{} next_issue := Tool{text:"Inspect issue"}}
+                    }}
+                        Row{height:27 spacing:4
+                            focus_object := Command{height:24 text:"Frame" a11y_name:"Frame selected object"}
+                            hide_object := Command{height:24 text:"Hide" a11y_name:"Toggle visibility of selected object"}
+                            View{width:Fill height:1}
+                            duplicate := Glyph{width:28 height:24 a11y_name:"Duplicate object" draw_icon.svg:crate_resource("self:resources/modeling/duplicate.svg")}
+                            remove := Glyph{width:28 height:24 a11y_name:"Delete object" draw_icon.svg:crate_resource("self:resources/modeling/delete.svg")}}
+                    }
+                    assets_panel := Group{visible:false
+                        mesh_creation := Group{spacing:4
+                            Row{mesh_create := Primary{text:"Add mesh"} mesh_import := Tool{text:"Import…"}}
+                            primitive := Choice{width:Fill labels:["Cube" "Plane" "Cylinder" "UV sphere"]}
+                        }
+                        InspectorSection{
+                            Strip{height:30 padding:Inset{left:7 right:4} spacing:5
+                                palette := Choice{width:Fill height:26}
+                                reload := Tool{text:"Refresh" height:24 draw_bg.color:#35363a}}
+                            palette_tile := Panel{width:Fill height:114 flow:Overlay draw_bg.color:#27292d
+                                asset_detail_preview := ModelViewport{width:Fill height:Fill thumbnail:true}}
+                            SectionBody{spacing:6
+                                selected_asset_info := Caption{}
+                                Row{spacing:5
+                                    place_cursor := Primary{text:"Place in scene" width:Fill height:27}
+                                    edit_library_asset := Command{text:"Edit asset" width:Fit height:27}}
+                                add := Tool{text:"Place at centre" height:23 align:Align{x:0. y:0.5}
+                                    padding:Inset{left:2 right:4} draw_bg.color:#303135 draw_text.color:#c2cad4}
+                            }
+                        }
+                    }
+                    room_panel := Group{visible:false
+                Row{top_view := Tool{text:"Top view"} fit_view := Tool{text:"Frame all"}}
+                Row{Txt{text:"Cut height (m)"} section_height := Field{text:"1.5"} section_view := Tool{text:"Section"}}
+                cutaway := Tool{text:"Cutaway from view"}
                 Caption{text:"Room size in metres"}
-                Row{Label{text:"W"} room_w := Field{} Label{text:"D"} room_d := Field{} apply_room := Tool{text:"Set"}}
+                Row{Txt{text:"W"} room_w := Field{} Txt{text:"D"} room_d := Field{} apply_room := Tool{text:"Set"}}
                 registration_mode := Tool{text:"Room registration"}
                 registration_panel := View{visible:false width:Fill height:Fit flow:Down spacing:6
                     Caption{text:"Robot start · X Y (m), heading (°)"}
                     robot_start := Field{height:44 empty_text:"0 0 0"}
                     Caption{text:"Fixed cameras · one per line: name X Y Z (m) roll pitch yaw (°)"}
-                    camera_poses := TextInput{width:Fill height:76 is_multiline:true empty_text:"e.g. ceiling 0 1 2.4 0 90 0"}
-                    apply_registration := mod.widgets.ux.ToolButton{height:44 text:"Apply registration"}
+                    camera_poses := Field{width:Fill height:76 is_multiline:true empty_text:"e.g. ceiling 0 1 2.4 0 90 0"}
+                    apply_registration := Tool{height:44 text:"Apply registration"}
                 }
-                Caption{text:"Scene objects"}
-                objects := DropDown{width:Fill}
-                Row{focus_object := Tool{text:"Frame"} hide_object := Tool{text:"Hide"} reveal_objects := Tool{text:"Show all"}}
-                selected_name := Field{empty_text:"Instance name"}
-                Row{Label{text:"X"} x := Field{} Label{text:"Y"} y := Field{}}
-                Row{Label{text:"Z"} z := Field{} Label{text:"Yaw °"} yaw := Field{}}
-                Row{update := Tool{text:"Apply pose"} duplicate := Tool{text:"Duplicate"} remove := Tool{text:"Delete"}}
-                Row{object_transform := DropDown{width:Fill labels:["Rotate °" "Scale ×"]} object_axis := DropDown{width:60 labels:["X" "Y" "Z"]}}
-                Row{object_amount := Field{empty_text:"Local axis amount"} apply_object := Tool{text:"Transform object"}}
-                pin := Caption{}
-                Row{support := DropDown{width:Fill} snap := Tool{text:"Snap"}}
-                Row{validation := Caption{} next_issue := Tool{text:"Inspect issue"}}
-                discard := Tool{text:"Reopen saved layout"}
+
+                        discard := Tool{text:"Reopen saved layout"}
                 Caption{text:"Randomized start area"}
-                area_support := DropDown{width:Fill}
+                area_support := Choice{width:Fill}
                 Caption{text:"Bounds from support centre in metres. Leave blank for the whole surface."}
                 Row{area_x_min := Field{empty_text:"Min X"} area_x_max := Field{empty_text:"Max X"}}
                 Row{area_y_min := Field{empty_text:"Min Y"} area_y_max := Field{empty_text:"Max Y"}}
                 Row{area_save := Tool{text:"Set start area"} area_clear := Tool{text:"Remove area"}}
                 area_status := Caption{}
                 Caption{text:"Experiment ranges"}
-                rule_list := DropDown{width:Fill}
-                Row{Label{text:"Name"} rule_name := Field{empty_text:"Range name"}}
-                Row{Label{text:"Property"} rule_property := DropDown{width:Fill}}
-                rule_target_row := Row{Label{text:"Object"} rule_target := DropDown{width:Fill}}
-                Row{Label{text:"Min"} rule_min := Field{} Label{text:"Max"} rule_max := Field{}}
+                rule_list := Choice{width:Fill}
+                Row{Txt{text:"Name"} rule_name := Field{empty_text:"Range name"}}
+                Row{Txt{text:"Property"} rule_property := Choice{width:Fill}}
+                rule_target_row := Row{Txt{text:"Object"} rule_target := Choice{width:Fill}}
+                Row{Txt{text:"Min"} rule_min := Field{} Txt{text:"Max"} rule_max := Field{}}
                 Row{rule_apply := Tool{text:"Save range"} rule_delete := Tool{text:"Remove range"}}
+
+                    }
+                }
+                mesh_panel := ScrollYView{visible:false width:Fill height:Fill flow:Down spacing:8 padding:7
+                Group{spacing:1 padding:Inset{left:3 right:3 top:1 bottom:3}
+                mesh_identity := Row{height:23
+                    Icon{width:18 height:18 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#9fc7a8}}
+                    mesh_identity_name := Heading{width:Fill max_lines:1 text_overflow:Ellipsis}}
+                mesh_target := Caption{max_lines:1 text_overflow:Ellipsis margin:Inset{left:23} draw_text.color:#adb4be draw_text.text_style.font_size:10}}
+                mesh_parts_row := Row{Txt{text:"Part"} mesh_parts := Choice{width:Fill} place_parts := Command{visible:false text:"Place all parts"}}
+                mesh_data_section := InspectorSection{visible:false
+                    Strip{height:30 Heading{text:"Geometry"}}
+                    SectionBody{spacing:6
+                        Row{Txt{width:50 text:"Name"} mesh_name := Field{empty_text:"Asset name"}}
+                        Row{Txt{width:50 text:"Size"} mesh_extent := Caption{max_lines:2}}
+                    }}
+                mesh_op_section := InspectorSection{
+                Strip{height:34 padding:0 spacing:0 draw_bg.color:#373a40
+                    material_heading := Heading{visible:false width:Fill max_lines:1 text:"Material"}
+                    operation_picker := Row{width:Fill
+                    mesh_tools := Choice{width:Fill height:34 padding:Inset{left:10 right:21}
+                        icons:[crate_resource("self:resources/modeling/move.svg") crate_resource("self:resources/modeling/rotate.svg")
+                              crate_resource("self:resources/modeling/scale.svg") crate_resource("self:resources/modeling/extrude.svg")
+                              crate_resource("self:resources/modeling/inset.svg")]
+                        icon_walk:Walk{width:17 height:17 margin:Inset{right:7}} draw_icon.color:#e5edf7
+                        draw_bg +:{pixel:fn(){
+                            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                            let x=self.rect_size.x-13.0 let y=self.rect_size.y*0.5
+                            sdf.move_to(x-4.,y-2.) sdf.line_to(x,y+2.) sdf.line_to(x+4.,y-2.)
+                            let arrow=sdf.stroke(#e2ecf5,1.3).a
+                            let face=mix(#373a40,#455362,self.hover)
+                            return mix(mix(face,#202225,step(self.rect_size.y-1.,self.pos.y*self.rect_size.y)),#e2ecf5,arrow)
+                        }}
+                        draw_text +:{color:#fafbfd text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12}}}}}
+                SectionBody{spacing:9 padding:Inset{left:9 right:9 top:10 bottom:10}
+                mesh_axis_row := Row{spacing:4 Txt{width:78 max_lines:1 text:"Axis"} mesh_axis := PropSegmented{width:Fill height:28 min_height:0 segment_height:28 segment_padding:2 options:["X" "Y" "Z" "Normal"] selected:2
+                    draw_bg.color:#242529 draw_pill +:{color:#496685 color_hover:#444950}
+                    draw_text +:{color:#c9cdd3 text_style.font_size:11} draw_text_selected +:{color:#fff text_style.font_size:11}}}
+                mesh_value_row := Row{height:31 spacing:4
+                    mesh_grip := Command{width:78 height:30 text:"Distance" a11y_name:"Drag to adjust the tool amount or click to type"
+                        align:Align{x:0. y:0.5} padding:Inset{left:11 right:0} draw_text +:{color:#e1e6ed text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}
+                        draw_bg +:{pixel:fn(){
+                            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                            let y=self.rect_size.y*0.5
+                            sdf.move_to(3.,y-4.) sdf.line_to(3.,y+4.)
+                            sdf.move_to(6.,y-4.) sdf.line_to(6.,y+4.)
+                            return mix(mix(#303135,#425065,self.hover),#9faab8,sdf.stroke(#fff,1.).a)
+                        }}}
+                    Panel{width:Fill height:30 flow:Right padding:Inset{left:1 right:7} align:Align{y:0.5} draw_bg.color:#232529
+                        mesh_value := Field{height:30 text:"0.1" draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:13}}}
+                        mesh_unit := Heading{width:Fit margin:Inset{left:5} max_lines:1 text:"m" draw_text.color:#c5cbd2}}}
+                mesh_color_row := Row{visible:false Txt{width:64 text:"Face color"} mesh_color := Field{text:"#6297AC" empty_text:"#RRGGBB"}}
+                color_palette := Row{visible:false
+                    material_gray := Tool{width:Fill text:"Clay" draw_bg.color:#50575d}
+                    material_blue := Tool{width:Fill text:"Blue" draw_bg.color:#395779}
+                    material_gold := Tool{width:Fill text:"Gold" draw_bg.color:#806234}}
+                finish_panel := Group{visible:false spacing:4
+                    finish_title := Heading{text:"Surface finish"}
+                    finish_roughness := Measure{label:"Roughness" suffix:"" min:0 max:1 precision:2}
+                    finish_metallic := Measure{label:"Metallic" suffix:"" min:0 max:1 precision:2}
+                    apply_finish := Command{width:Fill text:"Apply finish to selection"}}
+
+
+                sketch_row := Row{visible:false Txt{text:"Plane Z"} sketch_z := Field{text:"0"} sketch_end := Tool{text:"Finish face"}}
+                mesh_help := Caption{draw_text.color:#bfc6cf draw_text.text_style.font_size:10}
+                mesh_action_bar := Row{height:33 spacing:5
+                    mesh_preview := Command{width:35 height:30 padding:0 text:"" spacing:4 icon_walk:Walk{width:15 height:15} a11y_name:"Preview operation" draw_icon.svg:crate_resource("self:resources/modeling/eye.svg")}
+                    mesh_run := Primary{width:Fill height:30 text:"Apply tool" draw_bg.color:#385676 draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12}}}}
+                }}
+                InspectorSection{
+                    selection_fold := SectionTitle{height:31 text:"Selection"}
+                    selection_details := SectionBody{spacing:6 padding:Inset{left:11 right:11 top:10 bottom:10}
+                        mesh_selection := Heading{width:Fill max_lines:1 draw_text +:{color:#f1f3f6 text_style.font_size:12}}
+                        mesh_stats := Caption{max_lines:1 draw_text.color:#bbc2cb}
+                        component_measure := Row{visible:false height:26 spacing:6
+                            measure_title := Txt{width:Fill max_lines:1 text_overflow:Ellipsis draw_text.color:#c1c8d1 draw_text.text_style.font_size:11}
+                            measure_value := Heading{max_lines:1 draw_text.text_style.font_size:12}}}
+                }
+                mesh_centre_section := InspectorSection{center_fold := SectionTitle{draw_bg.expanded:0. text:"Selection centre"}
+                    center_fields := SectionBody{visible:false
+                        Group{spacing:3 VectorLabel{text:"Local"} centre_axes := AxisTriplet{
+                            center_x := AxisValue{label:"X" draw_label.color:#f2a4a4}
+                            center_y := AxisValue{label:"Y" draw_label.color:#b3d99f}
+                            center_z := AxisValue{label:"Z" draw_label.color:#a1c0f2}
+                        }}
+                    }
+                }}
+                }
             }
         }
-        feedback := Caption{}
+        Strip{height:21 padding:Inset{left:8 right:8} spacing:7 draw_bg.color:#252629
+            status_text := Row{width:Fill
+            shortcuts := Row{width:Fill spacing:4
+                KeyCap{KeyName{text:"LMB"}} pointer_hint := Hint{text:"Select / drag"}
+                KeyCap{KeyName{text:"RMB"}} Hint{text:"Menu"}
+                KeyCap{KeyName{text:"MMB"}} Hint{text:"Orbit"}
+                KeyCap{KeyName{text:"Tab"}} mode_hint := Hint{text:"Edit mode"}
+                component_hint := Row{width:Fit visible:false KeyCap{KeyName{text:"1 / 2 / 3"}} Hint{text:"Components"}}}
+            feedback := Caption{visible:false max_lines:1 text_overflow:Ellipsis draw_text.text_style.font_size:10}}
+            tool_hint := Hint{visible:false width:Fill max_lines:1 text_overflow:Ellipsis}
+            header := Txt{max_lines:1 draw_text.text_style.font_size:10}
+        }
     }
 }
 
@@ -119,6 +577,10 @@ pub struct SceneEditorPane {
     editor: SceneEditor,
     #[rust]
     loaded: bool,
+    #[rust]
+    workspace: workspace::Workspace,
+    #[rust]
+    context_menu: Option<context_menu::ViewportMenu>,
     #[rust]
     baseline: Scene,
     #[rust]
@@ -135,10 +597,11 @@ pub struct SceneEditorPane {
     top: bool,
     #[rust]
     registration_open: bool,
-    #[rust]
-    frame: Option<Viewport>,
+
     #[rust]
     model: Option<modeling::Draft>,
+    #[rust]
+    room_photo: Option<photo::PhotoDraft>,
     #[rust]
     scene_camera: Option<Camera>,
     #[rust]
@@ -152,28 +615,62 @@ pub struct SceneEditorPane {
     #[rust]
     hidden: std::collections::HashSet<String>,
     #[rust]
+    cutaway_hidden: std::collections::HashSet<String>,
+    #[rust]
+    numeric_transform: Option<modeling::NumericTransform>,
+    #[rust]
     candidate: Option<Scene>,
     #[rust]
     review: agents::Review,
     #[rust]
     drag: Option<Drag>,
     #[rust]
-    dragging_asset: bool,
+    asset_placement: Option<AssetPlacement>,
+}
+
+enum AssetPlacement {
+    Drag(WidgetRef),
+    Cursor,
 }
 
 struct Drag {
     before: Scene,
     id: String,
-    offset: [f64; 2],
-    axis: Option<(usize, [f64; 2], f64)>,
+    origin: [f64; 3],
+    start: [f64; 2],
+    moved: bool,
+    stretch: [f64; 3],
+    tool: ActiveTool,
+    handle: gpu::GizmoPart,
 }
 fn project() -> Survey {
     Survey::new(runtime::user_data().join("aisle").join("survey"))
 }
 
 impl SceneEditorPane {
+    fn save_scene(&mut self, cx: &mut Cx, save_as: bool) -> Result<(), String> {
+        let mut scene = self.editor.scene.clone();
+        scene.name = self.text(cx, ids!(scene_name));
+        let snapshot = project()
+            .save_scene(&scene, save_as)
+            .map_err(|e| e.to_string())?;
+        self.editor.change(scene);
+        self.editor.scene = snapshot.clone();
+        self.baseline = snapshot;
+        self.refresh(cx)?;
+        self.sync(cx);
+        self.note(cx, "Scene revision saved");
+        Ok(())
+    }
     fn note(&self, cx: &mut Cx, text: &str) {
+        self.view.widget(cx, ids!(shortcuts)).set_visible(cx, false);
+        self.view.widget(cx, ids!(feedback)).set_visible(cx, true);
         self.view.label(cx, ids!(feedback)).set_text(cx, text);
+    }
+    fn show_shortcuts(&self, cx: &mut Cx) {
+        self.view.label(cx, ids!(feedback)).set_text(cx, "");
+        self.view.widget(cx, ids!(feedback)).set_visible(cx, false);
+        self.view.widget(cx, ids!(shortcuts)).set_visible(cx, true);
     }
     fn text(&self, cx: &Cx, id: &[LiveId]) -> String {
         self.view.text_input(cx, id).text().trim().into()
@@ -187,6 +684,11 @@ impl SceneEditorPane {
     }
     fn refresh(&mut self, cx: &mut Cx) -> Result<(), String> {
         let store = project();
+        let palette = self.view.drop_down(cx, ids!(palette));
+        let previous_asset = self
+            .catalog
+            .get(palette.selected_item())
+            .map(|a| a.id.clone());
         self.catalog = store.assets().map_err(|e| e.to_string())?;
         self.saved = store.scenes().map_err(|e| e.to_string())?;
         for a in &self.catalog {
@@ -201,6 +703,14 @@ impl SceneEditorPane {
         self.view
             .drop_down(cx, ids!(palette))
             .set_labels(cx, self.catalog.iter().map(|a| a.name.clone()).collect());
+        if let Some(i) = self
+            .catalog
+            .iter()
+            .position(|a| Some(&a.id) == previous_asset.as_ref())
+        {
+            palette.set_selected_item(cx, i);
+        }
+        self.filter_assets(cx);
         let library = self.view.drop_down(cx, ids!(library));
         library.set_labels(
             cx,
@@ -214,8 +724,93 @@ impl SceneEditorPane {
         }
         Ok(())
     }
+    fn sync_document_menu(&self, cx: &mut Cx) {
+        let doc = self.view.drop_down(cx, ids!(doc_name));
+        let mut labels = vec![self.visible_scene().name.clone()];
+        labels.extend(
+            self.saved
+                .iter()
+                .map(|s| format!("{}   ·   v{}", s.name, s.revision)),
+        );
+        doc.set_labels(cx, labels);
+        doc.set_selected_item(cx, 0);
+        doc.set_disabled(
+            cx,
+            self.model.is_some() || self.review_active() || self.saved.is_empty(),
+        );
+    }
+
+    fn cutaway_from_view(&mut self) {
+        for id in self.cutaway_hidden.drain() {
+            self.hidden.remove(&id);
+        }
+        let scene = &self.editor.scene;
+        let viewer = self.camera().view_direction();
+        let mut open_walls = std::collections::HashMap::new();
+        let mut wall_fittings = Vec::new();
+        for object in &scene.instances {
+            let Some(assembly) = object.assembly.as_deref() else { continue };
+            let Some(asset) = self.pinned.get(&object.asset) else {
+                continue;
+            };
+            let name = object.name.to_lowercase();
+            let wall = name
+                .split(|c: char| !c.is_alphabetic())
+                .any(|word| word == "wall");
+            let roof = name.contains("ceiling") || name.contains("roof");
+            // Check the complete imported part. A compound that includes the floor
+            // must stay visible even when one of its colliders is a perimeter wall.
+            let Some(mesh) = &asset.mesh else { continue };
+            let (low, high) = mesh.bounds();
+            let (sin, cos) = object.yaw_deg.to_radians().sin_cos();
+            let (w, d, h) = (high[0] - low[0], high[1] - low[1], high[2] - low[2]);
+            let size = [cos.abs() * w + sin.abs() * d, sin.abs() * w + cos.abs() * d];
+            let (cx, cy) = ((low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5);
+            let center = [
+                object.position_m[0] + cos * cx - sin * cy,
+                object.position_m[1] + sin * cx + cos * cy,
+            ];
+            let mut blocks_view = roof
+                && object.position_m[2] + low[2] > 1.8
+                && h < 1.
+                && size[0] > scene.room_m[0] * 0.6
+                && size[1] > scene.room_m[1] * 0.6;
+            let elevated = object.position_m[2] + low[2] > 0.15;
+            if wall || (elevated && !roof) {
+                for axis in 0..2 {
+                    let distance = center[axis].abs();
+                    if center[axis].signum() * viewer[axis] <= 0.15 { continue; }
+                    let side = (assembly, axis, center[axis].is_sign_positive());
+                    let span = scene.room_m[axis];
+                    if wall && h > 1.5 && size[axis] < span * 0.04
+                        && size[1-axis] > scene.room_m[1-axis] * 0.6 && distance > span * 0.42 {
+                        open_walls.insert(side, distance - size[axis] * 0.5);
+                        blocks_view = true;
+                    } else {
+                        // Cut the complete strip, including elevated items on a wall bench.
+                        // The opposite furniture and separately placed assets stay in view.
+                        let inner = distance - size[axis] * 0.5;
+                        let outer = distance + size[axis] * 0.5;
+                        let band = (span * 0.12).clamp(0.3, 1.0);
+                        wall_fittings.push((side, inner, outer, band, &object.id));
+                    }
+                }
+            }
+            if blocks_view && self.hidden.insert(object.id.clone()) {
+                self.cutaway_hidden.insert(object.id.clone());
+            }
+        }
+        for (wall, inner, outer, depth, id) in wall_fittings {
+            let Some(plane) = open_walls.get(&wall) else { continue };
+            if inner >= plane - depth && outer <= plane + 0.25 && self.hidden.insert(id.clone()) {
+                self.cutaway_hidden.insert(id.clone());
+            }
+        }
+    }
     fn open(&mut self, cx: &mut Cx, scene: Scene) {
         self.scene_camera = None;
+        self.workspace.local_view = None;
+        self.numeric_transform = None;
         self.hidden.clear();
         self.section = None;
         self.rule_selected = None;
@@ -229,9 +824,16 @@ impl SceneEditorPane {
                 }
             }
         }
+        self.cutaway_hidden.clear();
+        if scene.instances.iter().any(|o| o.assembly.is_some()) {
+            self.scene_camera = Some(Camera::architectural(scene.room_m, 2.6));
+        }
         self.selected = scene.instances.first().map(|i| i.id.clone());
         self.baseline = scene.clone();
         self.editor.open(scene);
+        if self.scene_camera.is_some() {
+            self.cutaway_from_view();
+        }
         self.candidate = None;
         self.review = Default::default();
         self.drag = None;
@@ -245,54 +847,46 @@ impl SceneEditorPane {
             .unwrap_or_else(|| Camera::new(self.visible_scene().room_m, self.top))
     }
     fn draw_frame(&mut self, cx: &mut Cx) {
-        if let Some(d) = &self.model {
-            let mut image =
-                Viewport::modeling(&d.state.mesh, &d.tess, d.camera, d.mode, &d.state.selection);
-            if let Some(points) = &d.sketch {
-                image.sketch(d.camera, points.iter().map(|p| p.1));
-            } else if let Some(p) = d.pivot() {
-                image.gizmo(d.camera, p);
+        let viewport = self.view.model_viewport(cx, ids!(canvas));
+        if let Some(mut v) = viewport.borrow_mut() {
+            if let Some(d) = &self.model {
+                v.mesh(cx, d);
+                v.camera(cx, d.camera);
+            } else {
+                v.scene(
+                    cx,
+                    self.visible_scene(),
+                    &self.pinned,
+                    self.selected.as_deref(),
+                    &self.hidden,
+                    self.workspace.local_view.as_ref().map(|(id, _)| id.as_str()),
+                    1.,
+                    self.section,
+                );
+                v.camera(cx, self.camera());
             }
-            VideoPlayerWidgetRefExt::as_video_player(&self.view.widget(cx, ids!(canvas)))
-                .set_frame(cx, WIDTH as usize, HEIGHT as usize, image.image.as_raw());
-            self.frame = Some(image);
-            return;
-        }
-        let mut image = Viewport::render_visible(
+        };
+    }
+    fn object_at(&self, x: f64, y: f64) -> Option<usize> {
+        pick_object(
             self.visible_scene(),
             &self.pinned,
             self.camera(),
-            self.selected.as_deref(),
-            &self.hidden,
+            &self.viewport_hidden(),
             self.section,
-        );
-        let scene = self.visible_scene();
-        if let Some(object) = scene
-            .instances
-            .iter()
-            .find(|o| Some(&o.id) == self.selected.as_ref())
-        {
-            if !self.hidden.contains(&object.id) {
-                image.gizmo(self.camera(), object.position_m);
-            }
-            if let Some(area) = &object.start_area {
-                if let Ok(corners) = scene.start_area_outline(object, area, &self.pinned) {
-                    image.outline(self.camera(), corners);
-                }
-            }
-        }
-        VideoPlayerWidgetRefExt::as_video_player(&self.view.widget(cx, ids!(canvas))).set_frame(
-            cx,
-            WIDTH as usize,
-            HEIGHT as usize,
-            image.image.as_raw(),
-        );
-        self.frame = Some(image);
+            x,
+            y,
+        )
     }
     fn sync(&mut self, cx: &mut Cx) {
         if self.model.is_some() {
             self.model_sync(cx);
             return;
+        }
+        if let Some((id, _)) = &self.workspace.local_view {
+            if Some(id) != self.selected.as_ref() || self.review_active() || !self.visible_scene().instances.iter().any(|o| o.id == *id) {
+                self.restore_room_view();
+            }
         }
         self.model_panels(cx, false);
         let s = self.visible_scene();
@@ -304,21 +898,6 @@ impl SceneEditorPane {
             selected = Some(0);
         }
         let item = selected.map(|i| &s.instances[i]);
-        let list = self.view.drop_down(cx, ids!(objects));
-        list.set_labels(
-            cx,
-            s.instances
-                .iter()
-                .map(|i| {
-                    if self.hidden.contains(&i.id) {
-                        format!("{} · hidden", i.name)
-                    } else {
-                        i.name.clone()
-                    }
-                })
-                .collect(),
-        );
-        list.set_selected_item(cx, selected.unwrap_or(0));
         let summary = if self.candidate.is_some() {
             format!(
                 "Preview · {} objects · {} changed",
@@ -385,8 +964,8 @@ impl SceneEditorPane {
                 }),
         );
         self.view
-            .button(cx, ids!(next_issue))
-            .set_enabled(cx, !issues.is_empty());
+            .widget(cx, ids!(next_issue))
+            .set_visible(cx, !issues.is_empty());
         let status = if self.candidate.is_some() {
             "Proposed layout"
         } else if self.editor.scene != self.baseline {
@@ -396,21 +975,22 @@ impl SceneEditorPane {
         } else {
             "Saved"
         };
+        self.sync_document_menu(cx);
+        let count = s.instances.len();
+        let noun = if count == 1 { "object" } else { "objects" };
         self.view.label(cx, ids!(header)).set_text(
             cx,
             &format!(
-                "{}   ·   Revision {}   ·   {} objects   ·   {status}",
-                s.name,
-                s.revision,
-                s.instances.len()
+                "Revision {}   ·   {count} {noun}   ·   {status}",
+                s.revision
             ),
         );
         self.view.label(cx, ids!(viewpoint)).set_text(
             cx,
             if self.top {
-                "Plan · 0.5 m grid · triangle marks robot start"
+                "Plan · 0.5 m grid · robot start in teal"
             } else {
-                "3D · 0.5 m grid · triangle marks robot start"
+                "3D · 0.5 m grid · robot start in teal"
             },
         );
         self.view
@@ -421,40 +1001,84 @@ impl SceneEditorPane {
             (ids!(scene_name) as &[LiveId], s.name.clone()),
             (ids!(room_w), s.room_m[0].to_string()),
             (ids!(room_d), s.room_m[1].to_string()),
-            (ids!(robot_start), s.registration.robot_xy_yaw.map(|v| v.to_string()).join(" ")),
-            (ids!(camera_poses), s.registration.fixed_cameras.iter().map(|(name, pose)|
-                format!("{name} {}", pose.map(|v| v.to_string()).join(" "))).collect::<Vec<_>>().join("\n")),
+            (
+                ids!(robot_start),
+                s.registration.robot_xy_yaw.map(|v| v.to_string()).join(" "),
+            ),
+            (
+                ids!(camera_poses),
+                s.registration
+                    .fixed_cameras
+                    .iter()
+                    .map(|(name, pose)| format!("{name} {}", pose.map(|v| v.to_string()).join(" ")))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
             (
                 ids!(selected_name),
                 item.map(|v| v.name.clone()).unwrap_or_default(),
             ),
-            (ids!(x), p[0].to_string()),
-            (ids!(y), p[1].to_string()),
-            (ids!(z), p[2].to_string()),
-            (
-                ids!(yaw),
-                item.map(|v| v.yaw_deg).unwrap_or_default().to_string(),
-            ),
         ] {
             self.view.text_input(cx, id).set_text(cx, &value);
         }
-        let pin = item
-            .map(|o| {
-                self.pinned
-                    .get(&o.asset)
-                    .map(|a| {
-                        format!(
-                            "{} · asset v{} · {} colliders",
-                            a.name,
-                            a.revision,
-                            a.geometry.colliders.len()
+        let edit_pose = item.is_some() && (!self.review_active() || self.candidate.is_some());
+        for (id, value) in [
+            (ids!(x), p[0]),
+            (ids!(y), p[1]),
+            (ids!(z), p[2]),
+            (ids!(yaw), item.map_or(0., |o| o.yaw_deg)),
+        ] {
+            let input = self.view.value_input(cx, id);
+            input.set_read_only(cx, !edit_pose);
+            input.set_value(cx, value);
+        }
+        let bounds = item
+            .and_then(|instance| self.pinned.get(&instance.asset))
+            .and_then(|asset| {
+                if let Some(mesh) = &asset.mesh {
+                    Some(mesh.bounds())
+                } else if asset.geometry.colliders.is_empty() {
+                    None
+                } else {
+                    Some(
+                        dorobot_studio_core::survey::mesh::Mesh::from_boxes(
+                            &asset.geometry.colliders,
                         )
-                    })
-                    .unwrap_or_else(|| "Pinned asset missing".into())
+                        .bounds(),
+                    )
+                }
+            });
+        for (axis, id) in [ids!(size_x), ids!(size_y), ids!(size_z)]
+            .into_iter()
+            .enumerate()
+        {
+            let input = self.view.value_input(cx, id);
+            input.set_read_only(cx, bounds.is_none() || self.review_active());
+            input.set_value(cx, bounds.map_or(0., |(lo, hi)| hi[axis] - lo[axis]));
+        }
+        self.view
+            .button(cx, ids!(apply_size))
+            .set_enabled(cx, bounds.is_some() && !self.review_active());
+        let pin = item
+            .map(|instance| {
+                let Some(asset) = self.pinned.get(&instance.asset) else {
+                    return "Pinned asset missing".to_owned();
+                };
+                let revision = asset.revision;
+                if let Some(mesh) = &asset.mesh {
+                    format!("v{revision}  ·  {} faces", mesh.faces.len())
+                } else {
+                    let count = asset.geometry.colliders.len();
+                    let unit = if count == 1 { "collider" } else { "colliders" };
+                    format!("Asset v{revision}   ·   {count} {unit}")
+                }
             })
             .unwrap_or_default();
         self.view.label(cx, ids!(pin)).set_text(cx, &pin);
-        self.view.widget(cx, ids!(registration_panel)).set_visible(cx, self.registration_open);
+        self.view.button(cx, ids!(mesh_edit)).set_enabled(cx, bounds.is_some() && !self.review_active());
+        self.view
+            .widget(cx, ids!(registration_panel))
+            .set_visible(cx, self.registration_open);
         let pending = self.review_active();
         self.view
             .widget(cx, ids!(proposal_row))
@@ -513,6 +1137,8 @@ impl SceneEditorPane {
             },
         );
         self.selected = item.map(|i| i.id.clone());
+        self.workspace.selected_bounds = bounds;
+        self.workspace_sync(cx);
         self.rule_fields(cx);
         self.review_labels(cx);
         self.draw_frame(cx);
@@ -542,42 +1168,193 @@ impl SceneEditorPane {
         self.editor.change(layout);
         self.sync(cx);
     }
-    fn place(&mut self, cx: &mut Cx, xy: [f64; 2]) -> Result<(), String> {
+    fn place(&mut self, cx: &mut Cx, position: [f64; 3], support: Option<Support>) -> Result<(), String> {
         let index = self.view.drop_down(cx, ids!(palette)).selected_item();
-        let asset = self
-            .catalog
-            .get(index)
-            .ok_or("Create an asset in Survey & assets, then refresh the palette")?;
+        let asset = self.catalog.get(index).ok_or("Choose an asset from the library")?;
         let mut layout = self.editor.scene.clone();
-        self.selected = Some(
-            layout
-                .place(asset, [xy[0], xy[1], 0.])
-                .map_err(|e| e.to_string())?,
-        );
+        let id = layout.place_on(asset, position, support).map_err(|e| e.to_string())?;
+        self.selected = Some(id);
         self.commit(cx, layout);
         Ok(())
     }
+
+    fn drop_point(&self, asset: &Asset, pixel: [f64; 2]) -> Result<DropPlacement, String> {
+        use dorobot_studio_core::survey::scene::{validation::{snap_drop_axis, surface_drop}, viewport::pick_object_depth};
+        let camera = self.camera();
+        let scene = self.visible_scene();
+        let floor = camera.plane_hit(pixel[0], pixel[1], 0.);
+        let hit = pick_object_depth(scene, &self.pinned, camera, &self.viewport_hidden(), self.section, pixel[0], pixel[1]);
+        if let Some((index, depth)) = hit {
+            let parent = &scene.instances[index];
+            if let Some(drop) = self.pinned.get(&parent.asset)
+                .and_then(|p| surface_drop(parent, p, asset, camera, pixel, depth, self.grid)) {
+                return Ok(drop);
+            }
+            if floor.is_none_or(|[x, y]| depth > camera.project([x, y, 0.])[2] + 1e-6) {
+                return Err(format!("{} is in the way · aim at a clear tabletop or floor", parent.name));
+            }
+        }
+        let [x, y] = floor.ok_or("Choose a view that shows the floor or tabletop")?;
+        Ok(DropPlacement {
+            position_m: [snap_drop_axis(x, self.grid), snap_drop_axis(y, self.grid), 0.],
+            support: None, outline: None, target: "Room floor".into(), fits: true,
+        })
+    }
+
+    fn clear_asset_preview(&self, cx: &mut Cx) {
+        if let Some(mut v) = self.view.model_viewport(cx, ids!(canvas)).borrow_mut() {
+            v.set_drop_preview(cx, None, None);
+        }
+    }
+
+    fn asset_placement_event(&mut self, cx: &mut Cx, event: &Event) -> bool {
+        let Some(gesture) = &self.asset_placement else { return false };
+        if matches!(event, Event::KeyDown(k) if k.key_code == KeyCode::Escape) || matches!(event, Event::WindowLostFocus(_)) {
+            self.asset_placement = None;
+            self.clear_asset_preview(cx);
+            self.note(cx, "Placement canceled");
+            return true;
+        }
+        let cursor = matches!(gesture, AssetPlacement::Cursor);
+        let (abs, released) = match gesture {
+            AssetPlacement::Drag(source) => match event.hits(cx, source.area()) {
+                Hit::FingerMove(e) => (e.abs, false),
+                Hit::FingerUp(e) if e.cancelled => {
+                    self.asset_placement = None;
+                    self.clear_asset_preview(cx);
+                    self.note(cx, "Placement canceled");
+                    return true;
+                }
+                Hit::FingerUp(e) => (e.abs, true),
+                _ => return false,
+            },
+            AssetPlacement::Cursor => match event {
+                Event::MouseMove(e) => (e.abs, false),
+                Event::MouseDown(e) if e.button.is_primary() => (e.abs, true),
+                Event::TouchUpdate(_) => match event.hits(cx, self.view.widget(cx, ids!(canvas)).area()) {
+                    Hit::FingerDown(e) => (e.abs, false),
+                    Hit::FingerMove(e) => (e.abs, false),
+                    Hit::FingerUp(e) if !e.cancelled => (e.abs, true),
+                    Hit::FingerUp(_) => {
+                        self.asset_placement = None;
+                        self.clear_asset_preview(cx);
+                        self.note(cx, "Placement canceled");
+                        return true;
+                    }
+                    _ => return false,
+                },
+                Event::MouseDown(_) | Event::KeyDown(_) => {
+                    self.asset_placement = None;
+                    self.clear_asset_preview(cx);
+                    self.show_shortcuts(cx);
+                    return false;
+                }
+                _ => return false,
+            },
+        };
+        if released && !cursor {
+            self.asset_placement = None;
+            self.clear_asset_preview(cx);
+        }
+        if cursor {
+            let area = self.view.widget(cx, ids!(canvas)).area().clipped_rect(cx);
+            let over_tool = [ids!(tool_shelf) as &[LiveId], ids!(nav_zoom), ids!(tool_pan), ids!(tool_orbit), ids!(tool_frame)]
+                .iter().any(|id| {
+                    let tool = self.view.widget(cx, id);
+                    tool.visible() && tool.area().clipped_rect(cx).contains(abs)
+                });
+            let over_compass = gpu::compass_hit(self.camera(), area.size.x, abs - area.pos).is_some();
+            if !area.contains(abs) || over_tool || over_compass {
+                self.clear_asset_preview(cx);
+                if released {
+                    self.asset_placement = None;
+                    self.show_shortcuts(cx);
+                }
+                return false;
+            }
+        }
+        let index = self.view.drop_down(cx, ids!(palette)).selected_item();
+        let Some(asset) = self.catalog.get(index) else { return true };
+        let name = asset.name.clone();
+        let Some(pixel) = self.pixel(cx, abs) else {
+            self.clear_asset_preview(cx);
+            if released { self.show_shortcuts(cx); } else { self.note(cx, "Drag onto a tabletop or the room floor"); }
+            return true;
+        };
+        let DropPlacement {position_m: pose, support, outline: surface, target, fits} = match self.drop_point(asset, pixel) {
+            Ok(placement) => placement,
+            Err(reason) => {
+                self.clear_asset_preview(cx);
+                self.note(cx, &reason);
+                return true;
+            }
+        };
+        if !released {
+            let mut lower = [f64::INFINITY; 3];
+            let mut upper = [f64::NEG_INFINITY; 3];
+            for c in &asset.geometry.colliders {
+                for k in 0..3 {
+                    let center = pose[k] + c.center_m[k];
+                    lower[k] = lower[k].min(center - c.size_m[k] * 0.5);
+                    upper[k] = upper[k].max(center + c.size_m[k] * 0.5);
+                }
+            }
+            let outline = lower[0].is_finite().then_some(gpu::DropOutline {lower, upper, surface, fits});
+            if let Some(mut v) = self.view.model_viewport(cx, ids!(canvas)).borrow_mut() {
+                v.set_drop_preview(cx, Some((asset, pose, fits)), outline);
+            }
+        }
+        if !fits {
+            self.note(cx, &format!("{name} does not fit here on {target}"));
+        } else if released {
+            match self.place(cx, pose, support) {
+                Ok(()) => {
+                    self.asset_placement = None;
+                    self.clear_asset_preview(cx);
+                    self.note(cx, &format!("Placed {name} on {target}"));
+                }
+                Err(error) => self.note(cx, &error),
+            }
+        } else {
+            let action = if cursor { "Click" } else { "Release" };
+            self.note(cx, &format!("{target} · {:.2} m · {action} to place {name}", pose[2]));
+        }
+        true
+    }
     fn pixel(&self, cx: &Cx, abs: Vec2d) -> Option<[f64; 2]> {
-        let area = self
-            .view
-            .widget(cx, ids!(canvas.video_area.frame_image))
-            .area()
-            .rect(cx);
+        let area = self.view.widget(cx, ids!(canvas)).area().rect(cx);
         if area.size.x <= 0. || area.size.y <= 0. || !area.contains(abs) {
             return None;
         }
-        Some([
-            (abs.x - area.pos.x) * WIDTH as f64 / area.size.x,
-            (abs.y - area.pos.y) * HEIGHT as f64 / area.size.y,
-        ])
+        Some(gpu::logical_point(area, abs))
     }
     fn actions(&mut self, cx: &mut Cx, a: &Actions) -> Result<(), String> {
-        if self.view.button(cx, ids!(focus_editor)).clicked(a) {
-            self.expanded = !self.expanded;
+        let command = self.menu_command(cx, a);
+        self.dispatch_command(cx, a, command)
+    }
+    fn dispatch_command(&mut self, cx: &mut Cx, a: &Actions, command: Option<LiveId>) -> Result<(), String> {
+        self.workspace.command = command;
+        if let Some(index) = self.view.drop_down(cx, ids!(doc_name)).selected(a) {
+            self.view
+                .drop_down(cx, ids!(doc_name))
+                .set_selected_item(cx, 0);
+            if index > 0 && self.model.is_none() && !self.review_active() {
+                self.view
+                    .drop_down(cx, ids!(library))
+                    .set_selected_item(cx, index - 1);
+                self.workspace.command = Some(id!(open_scene));
+            }
+        }
+        if self.workspace_actions(cx, a)? {
+            return Ok(());
+        }
+        let library_requested = self.workspace.command == Some(id!(show_library));
+        if self.view.button(cx, ids!(focus_editor)).clicked(a) || library_requested {
+            self.expanded = !library_requested && !self.expanded;
             self.view.button(cx, ids!(focus_editor)).set_text(
                 cx,
                 if self.expanded {
-                    "Restore layout"
+                    "‹   Studio"
                 } else {
                     "Expand editor"
                 },
@@ -599,7 +1376,13 @@ impl SceneEditorPane {
             draft.name = self.text(cx, ids!(scene_name));
             self.editor.change(draft);
         }
-        let click = |id: &[LiveId]| self.view.button(cx, id).clicked(a);
+        let click = |id: &[LiveId]| {
+            self.view.button(cx, id).clicked(a)
+                || self
+                    .workspace
+                    .command
+                    .is_some_and(|c| Some(&c) == id.last())
+        };
         if !self.review_active() && click(ids!(reload)) {
             self.refresh(cx)?;
             self.sync(cx);
@@ -679,21 +1462,27 @@ impl SceneEditorPane {
         if self.review_active() && self.candidate.is_none() {
             return Ok(());
         }
-        if let Some(i) = self.view.drop_down(cx, ids!(objects)).selected(a) {
-            self.selected = self.visible_scene().instances.get(i).map(|v| v.id.clone());
-            self.sync(cx);
+        let pose = [ids!(x), ids!(y), ids!(z), ids!(yaw)].map(|id| self.view.value_input(cx, id));
+        let pose_ended = pose.iter().any(|input| input.ended(a).is_some());
+        let position = [pose[0].value(), pose[1].value(), pose[2].value()];
+        let yaw = pose[3].value();
+        if pose.iter().any(|input| input.changed(a).is_some()) && !pose_ended {
+            self.preview_transform(cx, position, yaw, [1.; 3]);
             return Ok(());
         }
-        if click(ids!(update)) {
+        if click(ids!(update))
+            || pose_ended
+            || self
+                .view
+                .text_input(cx, ids!(selected_name))
+                .returned(a)
+                .is_some()
+        {
             let name = self.text(cx, ids!(selected_name));
             if name.is_empty() {
+                self.sync(cx);
                 return Err("Name the instance".into());
             }
-            let p = [
-                self.number(cx, ids!(x), "X position")?,
-                self.number(cx, ids!(y), "Y position")?,
-                self.number(cx, ids!(z), "Z position")?,
-            ];
             let mut s = self.visible_scene().clone();
             let id = self.selected.as_ref().ok_or("Select an object")?;
             let obj = s
@@ -702,8 +1491,12 @@ impl SceneEditorPane {
                 .find(|o| &o.id == id)
                 .ok_or("Select an object")?;
             obj.name = name;
-            obj.position_m = p;
-            obj.yaw_deg = self.number(cx, ids!(yaw), "rotation in degrees")?;
+            obj.position_m = position;
+            obj.yaw_deg = yaw;
+            if &s == self.visible_scene() {
+                self.draw_frame(cx);
+                return Ok(());
+            }
             if self.candidate.is_some() {
                 if Some(&s) != self.candidate.as_ref() {
                     let source = self
@@ -729,7 +1522,13 @@ impl SceneEditorPane {
         if self.rule_actions(cx, a)? {
             return Ok(());
         }
-        let click = |id: &[LiveId]| self.view.button(cx, id).clicked(a);
+        let click = |id: &[LiveId]| {
+            self.view.button(cx, id).clicked(a)
+                || self
+                    .workspace
+                    .command
+                    .is_some_and(|c| Some(&c) == id.last())
+        };
         if click(ids!(new_scene)) || click(ids!(open_scene)) || click(ids!(discard)) {
             if !click(ids!(discard)) && self.editor.scene != self.baseline {
                 return Err("Save changes or reopen the saved layout first".into());
@@ -752,17 +1551,7 @@ impl SceneEditorPane {
             return Ok(());
         }
         if click(ids!(save)) || click(ids!(save_as)) {
-            let mut scene = self.editor.scene.clone();
-            scene.name = self.text(cx, ids!(scene_name));
-            let snapshot = project()
-                .save_scene(&scene, click(ids!(save_as)))
-                .map_err(|e| e.to_string())?;
-            self.editor.change(scene);
-            self.editor.scene = snapshot.clone();
-            self.baseline = snapshot;
-            self.refresh(cx)?;
-            self.sync(cx);
-            self.note(cx, "Scene revision saved");
+            self.save_scene(cx, click(ids!(save_as)))?;
             return Ok(());
         }
         if click(ids!(snap)) {
@@ -847,7 +1636,7 @@ impl SceneEditorPane {
             return Ok(());
         }
         if click(ids!(add)) {
-            return self.place(cx, [0., 0.]);
+            return self.place(cx, [0., 0., 0.], None);
         }
         let mut s = self.editor.scene.clone();
         if click(ids!(registration_mode)) {
@@ -857,21 +1646,46 @@ impl SceneEditorPane {
         }
         if click(ids!(apply_registration)) {
             fn numbers<const N: usize>(input: &str) -> Result<[f64; N], String> {
-                input.split_whitespace().map(|part| part.parse::<f64>().ok().filter(|v| v.is_finite())
-                    .ok_or_else(|| "Pose coordinates must be finite numbers".to_string()))
-                    .collect::<Result<Vec<_>, _>>()?.try_into().map_err(|_| format!("Enter {N} pose coordinates"))
+                input
+                    .split_whitespace()
+                    .map(|part| {
+                        part.parse::<f64>()
+                            .ok()
+                            .filter(|v| v.is_finite())
+                            .ok_or_else(|| "Pose coordinates must be finite numbers".to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+                    .try_into()
+                    .map_err(|_| format!("Enter {N} pose coordinates"))
             }
-            let mut reg = Registration { robot_xy_yaw: numbers(&self.text(cx, ids!(robot_start)))?, ..Default::default() };
-            for line in self.text(cx, ids!(camera_poses)).lines().filter(|line| !line.trim().is_empty()) {
-                let (name, values) = line.trim().split_once(char::is_whitespace).ok_or("Enter a camera name and six pose coordinates")?;
-                if reg.fixed_cameras.insert(name.into(), numbers(values)?).is_some() {
+            let mut reg = Registration {
+                robot_xy_yaw: numbers(&self.text(cx, ids!(robot_start)))?,
+                ..Default::default()
+            };
+            for line in self
+                .text(cx, ids!(camera_poses))
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+            {
+                let (name, values) = line
+                    .trim()
+                    .split_once(char::is_whitespace)
+                    .ok_or("Enter a camera name and six pose coordinates")?;
+                if reg
+                    .fixed_cameras
+                    .insert(name.into(), numbers(values)?)
+                    .is_some()
+                {
                     return Err(format!("Duplicate fixed camera name {name}"));
                 }
             }
             reg.check(s.room_m).map_err(|e| e.to_string())?;
             s.registration = reg;
             self.commit(cx, s);
-            self.note(cx, "Registration applied. Save a scene revision to use it in a task.");
+            self.note(
+                cx,
+                "Registration applied. Save a scene revision to use it in a task.",
+            );
             return Ok(());
         }
         if click(ids!(apply_room)) {
@@ -909,6 +1723,7 @@ impl SceneEditorPane {
             let duplicate = s.instances.last_mut().unwrap();
             duplicate.yaw_deg = original.yaw_deg;
             duplicate.start_area = original.start_area;
+            duplicate.collection = original.collection;
         } else {
             return Ok(());
         }
@@ -922,31 +1737,59 @@ impl Widget for SceneEditorPane {
         if !self.view.visible {
             return;
         }
+        if self.asset_placement_event(cx, event) { return; }
+        if self.context_menu.is_some() {
+            self.handle_viewport_menu(cx, event, scope);
+            return;
+        }
+        if self.room_photo.is_some() {
+            self.photo_event(cx, event, scope);
+            return;
+        }
+        let palette = self.view.command_palette(cx, ids!(tool_search));
+        if palette.is_open() {
+            let actions = cx.capture_actions(|cx| self.view.widget(cx, ids!(tool_search)).handle_event(cx, event, scope));
+            if let Err(error) = self.actions(cx, &actions) {
+                self.note(cx, &error);
+            }
+            return;
+        }
+        if matches!(event, Event::KeyDown(k) if k.key_code == KeyCode::KeyS && (k.modifiers.logo || k.modifiers.control)) {
+            let focus = cx.key_focus().rect(cx);
+            if focus.size.x > 0. && self.view.area().clipped_rect(cx).contains(focus.center()) {
+                if self.model.is_some() || self.numeric_transform.is_some() {
+                    self.note(cx, "Finish the current edit to save the scene");
+                } else if self.review_active() {
+                    self.note(cx, "Finish reviewing the proposed changes to save the scene");
+                } else if let Err(error) = self.save_scene(cx, false) {
+                    self.note(cx, &error);
+                }
+                return;
+            }
+        }
+        if matches!(event, Event::KeyDown(k) if k.key_code == KeyCode::F3)
+            && self.numeric_transform.is_none() && !self.review_active()
+        {
+            let focus = cx.key_focus().rect(cx);
+            if focus.size.x > 0. && self.view.area().rect(cx).contains(focus.center()) {
+                self.open_tool_search(cx);
+                return;
+            }
+        }
+        if self.amount_pointer(cx, event) || self.browser_pointer(cx, event) || self.workspace_pointer(cx, event) {
+            return;
+        }
         self.poll_edit(cx);
         if let Err(e) = self.model_files(cx, event) {
             self.note(cx, &e);
         }
 
-        let tile = self.view.widget(cx, ids!(palette_tile)).area();
-        if self.model.is_none() {
-            match event.hits(cx, tile) {
-                Hit::FingerDown(_) if !self.review_active() => {
-                    self.dragging_asset = true;
-                    self.note(cx, "Release over the room to place the selected asset");
-                    return;
-                }
-                Hit::FingerUp(e) if self.dragging_asset && !self.review_active() => {
-                    self.dragging_asset = false;
-                    if let Some([x, y]) = self.pixel(cx, e.abs) {
-                        let p = self.camera().floor(x, y, 0.);
-                        if let Err(e) = self.place(cx, p) {
-                            self.note(cx, &e);
-                        }
-                    }
-                    return;
-                }
-                _ => {}
-            }
+        let tile = self.view.widget(cx, ids!(palette_tile));
+        if self.model.is_none() && !self.review_active()
+            && matches!(event.hits(cx, tile.area()), Hit::FingerDown(e) if e.is_primary_hit()) {
+            self.asset_placement = Some(AssetPlacement::Drag(tile));
+            self.note(cx, "Drag onto a tabletop or the room floor");
+            return;
         }
         let a = cx.capture_actions(|cx| self.view.handle_event(cx, event, scope));
         if let Err(e) = self.actions(cx, &a) {
@@ -955,11 +1798,17 @@ impl Widget for SceneEditorPane {
         if self.review_active() {
             return;
         }
-        let frame = self
-            .view
-            .widget(cx, ids!(canvas.video_area.frame_image))
-            .area();
+        let frame = self.view.widget(cx, ids!(canvas)).area();
         let hit = event.hits(cx, frame);
+        if let Hit::FingerDown(e) = &hit {
+            if matches!(e.device, DigitDevice::Mouse {button: MouseButton::SECONDARY})
+                && self.numeric_transform.is_none()
+                && !self.model.as_ref().is_some_and(|d| matches!(d.box_select, Some(modeling::BoxSelect::Drag { .. })))
+            {
+                self.open_viewport_menu(cx, e.abs);
+                return;
+            }
+        }
         if self.viewport_input(cx, &hit, frame) {
             return;
         }
@@ -976,32 +1825,56 @@ impl Widget for SceneEditorPane {
                     .iter()
                     .find(|o| Some(&o.id) == self.selected.as_ref())
                 {
-                    if let Some(k) = self
-                        .camera()
-                        .handle_at(obj.position_m, x, y)
-                        .filter(|_| !self.hidden.contains(&obj.id))
-                    {
+                    if let Some(handle) = gpu::gizmo_hit(
+                        self.camera(),
+                        obj.position_m,
+                        x,
+                        y,
+                        self.workspace.tool,
+                        false,
+                        obj.yaw_deg,
+                    )
+                    .filter(|_| {
+                        matches!(
+                            self.workspace.tool,
+                            ActiveTool::Select
+                                | ActiveTool::Move
+                                | ActiveTool::Rotate
+                                | ActiveTool::Scale
+                        ) && !obj.viewport_click_through && !self.hidden.contains(&obj.id)
+                    }) {
                         self.drag = Some(Drag {
                             before: self.editor.scene.clone(),
                             id: obj.id.clone(),
-                            offset: [0.; 2],
-                            axis: Some((k, [x, y], obj.position_m[k])),
+                            origin: obj.position_m,
+                            start: [x, y],
+                            moved: false,
+                            stretch: [1.; 3],
+                            tool: self.workspace.tool,
+                            handle,
                         });
                         return;
                     }
                 }
-                let Some(i) = self.frame.as_ref().and_then(|f| f.at(x, y)) else {
+                let Some(i) = self.object_at(x, y) else {
                     return;
                 };
                 let obj = &self.editor.scene.instances[i];
-                let [u, v, z] = obj.position_m;
-                let [a, b] = self.camera().floor(x, y, z);
+                let handle = if self.workspace.tool == ActiveTool::Scale {
+                    gpu::GizmoPart::Uniform
+                } else {
+                    gpu::GizmoPart::Plane(self.camera().grid_normal())
+                };
                 self.selected = Some(obj.id.clone());
                 self.drag = Some(Drag {
+                    start: [x, y],
+                    moved: false,
+                    stretch: [1.; 3],
+                    tool: self.workspace.tool,
                     before: self.editor.scene.clone(),
                     id: obj.id.clone(),
-                    offset: [u - a, v - b],
-                    axis: None,
+                    origin: obj.position_m,
+                    handle,
                 });
                 self.sync(cx);
             }
@@ -1009,8 +1882,14 @@ impl Widget for SceneEditorPane {
                 let Some([x, y]) = self.pixel(cx, e.abs) else {
                     return;
                 };
-                let Some(drag) = &self.drag else { return };
                 let camera = self.camera();
+                let Some(drag) = &mut self.drag else { return };
+                let dx = x - drag.start[0];
+                let dy = y - drag.start[1];
+                if !drag.moved && dx.hypot(dy) < 3. {
+                    return;
+                }
+                drag.moved = true;
                 if let Some(obj) = self
                     .editor
                     .scene
@@ -1018,7 +1897,6 @@ impl Widget for SceneEditorPane {
                     .iter_mut()
                     .find(|v| v.id == drag.id)
                 {
-                    let [a, b] = camera.floor(x, y, obj.position_m[2]);
                     let snap = |n: f64| {
                         if self.grid {
                             (n * 10.).round() / 10.
@@ -1026,24 +1904,63 @@ impl Widget for SceneEditorPane {
                             n
                         }
                     };
-                    if let Some((axis, start, original)) = drag.axis {
-                        obj.position_m[axis] =
-                            snap(original + camera.axis_distance(axis, start, [x, y]));
+                    if drag.tool == ActiveTool::Scale {
+                        if let gpu::GizmoPart::Axis(k) = drag.handle {
+                            let (p, q) = gpu::scale_handle(camera, obj.position_m, obj.yaw_deg, k);
+                            let (u, v) = (q[0] - p[0], q[1] - p[1]);
+                            let projection = (dx*u + dy*v) / u.hypot(v).max(1.);
+                            drag.stretch[k] = (1. + projection / 38.).clamp(0.05, 20.);
+                        } else {
+                            drag.stretch = [(dx / 120.).exp().clamp(0.05, 20.); 3];
+                        }
+                    } else if drag.tool == ActiveTool::Rotate {
+                        if let Some(original) = drag.before.instances.iter().find(|o| o.id == obj.id) {
+                            obj.yaw_deg = original.yaw_deg + dx * 0.6;
+                        }
                     } else {
-                        obj.position_m[0] = snap(a + drag.offset[0]);
-                        obj.position_m[1] = snap(b + drag.offset[1]);
+                        match drag.handle {
+                            gpu::GizmoPart::Axis(axis) => {
+                                obj.position_m[axis] = snap(drag.origin[axis] + camera.axis_distance_at(drag.origin, axis, drag.start, [x, y]));
+                            }
+                            gpu::GizmoPart::Plane(normal) => {
+                                let Some(delta) = camera.plane_delta(drag.origin, normal, drag.start, [x, y]) else { return };
+                                for k in 0..3 {
+                                    if k != normal { obj.position_m[k] = snap(drag.origin[k] + delta[k]); }
+                                }
+                            }
+                            gpu::GizmoPart::Uniform => return,
+                        }
                     }
-                    self.draw_frame(cx);
+                    let (position, yaw, stretch) = (obj.position_m, obj.yaw_deg, drag.stretch);
+                    self.preview_transform(cx, position, yaw, stretch);
                 }
             }
-            Hit::FingerUp(_) => {
+            Hit::FingerUp(e) => {
                 if let Some(drag) = self.drag.take() {
+                    if e.cancelled {
+                        self.editor.scene = drag.before;
+                        self.sync(cx);
+                        return;
+                    }
+                    if !drag.moved {
+                        return;
+                    }
+                    if drag.tool == ActiveTool::Scale {
+                        if let Err(e) = self.resize_selected(cx, drag.stretch) {
+                            self.note(cx, &e);
+                        }
+                        self.draw_frame(cx);
+                        return;
+                    }
                     let next = std::mem::replace(&mut self.editor.scene, drag.before);
                     self.commit(cx, next);
                 }
             }
             Hit::KeyDown(k) => {
-                if k.key_code == KeyCode::KeyZ && (k.modifiers.logo || k.modifiers.control) {
+                if k.key_code == KeyCode::Escape && self.drag.is_some() {
+                    self.editor.scene = self.drag.take().unwrap().before;
+                    self.sync(cx);
+                } else if k.key_code == KeyCode::KeyZ && (k.modifiers.logo || k.modifiers.control) {
                     if k.modifiers.shift {
                         self.editor.redo();
                     } else {
@@ -1077,12 +1994,14 @@ impl Widget for SceneEditorPane {
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         if !self.loaded {
             self.loaded = true;
+            self.expanded = true;
+            self.show_shortcuts(cx);
             match self.refresh(cx) {
                 Ok(()) => self.open(cx, self.saved.first().cloned().unwrap_or_default()),
                 Err(e) => self.note(cx, &e),
             }
         }
-        self.view.draw_walk(cx, scope, walk)
+        self.draw_outliner(cx, scope, walk)
     }
 }
 

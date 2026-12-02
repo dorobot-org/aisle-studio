@@ -24,16 +24,16 @@ script_mod! {
     mod.widgets.ExperimentPane=set_type_default() do mod.widgets.ExperimentPaneBase{
         width:Fill height:Fill flow:Down spacing:7
         exp_context := Text{}
-        Line{exp_configs := DropDown{width:Fill} exp_load := Tool{text:"Open configuration"} exp_save := Tool{text:"Save configuration"} exp_start := mod.widgets.ux.PrimaryButton{text:"Start batch"}}
+        Line{exp_configs := AisleChoice{width:Fill} exp_load := Tool{text:"Open configuration"} exp_save := Tool{text:"Save configuration"} exp_start := mod.widgets.ux.PrimaryButton{text:"Start batch"}}
         View{width:Fill height:Fill flow:Right spacing:12
             View{width:Fill height:Fill flow:Down spacing:6
               Line{exp_history_title := Text{text:"Batch history"} exp_preview := Tool{text:"Preview layout"}}
               exp_batch_history := View{width:Fill height:Fill flow:Down spacing:6
-                Line{exp_batches := DropDown{width:Fill} exp_refresh := Tool{text:"Refresh batches"}}
+                Line{exp_batches := AisleChoice{width:Fill} exp_refresh := Tool{text:"Refresh batches"}}
                 exp_summary := Text{text:"No batch selected"}
                 exp_rows_scroll := ScrollYView{width:Fill height:Fill flow:Down
                     exp_rows := Label{width:Fill max_lines:0 text:"Start a batch to see its repetitions."}}
-                Line{exp_prev := Tool{text:"Previous trial"} exp_next := Tool{text:"Next trial"} exp_cancel := Tool{text:"Cancel trial"} exp_retry := Tool{text:"Retry trial"}}
+                Line{exp_prev := Tool{text:"Previous" a11y_name:"Previous trial"} exp_next := Tool{text:"Next" a11y_name:"Next trial"} exp_cancel := Tool{text:"Cancel trial"} exp_retry := Tool{text:"Retry" a11y_name:"Retry trial"}}
                 exp_detail := Text{}
               }
               exp_preview_panel := View{visible:false width:Fill height:Fill flow:Down spacing:5
@@ -46,30 +46,30 @@ script_mod! {
             exp_form := ScrollYView{width:354 height:Fill flow:Down spacing:7
                 Label{text:"Run configuration"}
                 Line{Label{text:"Name"} exp_name := Field{empty_text:"Experiment name"}}
-                Line{Label{text:"Worker"} exp_worker := DropDown{width:Fill} exp_check_worker := Tool{text:"Check worker"}}
+                Line{Label{text:"Worker"} exp_worker := AisleChoice{width:Fill} exp_check_worker := Tool{text:"Check worker"}}
                 exp_worker_info := Text{}
-                Line{Label{text:"Repeats"} exp_count := Field{text:"4"} exp_seed_mode := DropDown{width:175}}
+                Line{Label{text:"Repeats"} exp_count := Field{text:"4"} exp_seed_mode := AisleChoice{width:175}}
                 Line{Label{text:"Seeds"} exp_seed := Field{text:"42" empty_text:"Base seed or comma-separated seeds"}}
                 exp_areas := View{visible:false width:Fill height:Fit flow:Down spacing:5
                     Text{text:"Scene start areas"}
-                    Line{exp_area := DropDown{width:Fill} exp_area_toggle := Tool{text:"Enable area"}}
+                    Line{exp_area := AisleChoice{width:Fill} exp_area_toggle := Tool{text:"Enable area"}}
                 }
                 exp_rules := View{visible:false width:Fill height:Fit flow:Down spacing:5
                     Text{text:"Scene experiment ranges"}
-                    Line{exp_rule := DropDown{width:Fill} exp_rule_toggle := Tool{text:"Enable range"}}
+                    Line{exp_rule := AisleChoice{width:Fill} exp_rule_toggle := Tool{text:"Enable range"}}
                     exp_rule_info := Text{}
                 }
                 Text{text:"Recording channels"}
-                exp_scope := DropDown{width:Fill}
+                exp_scope := AisleChoice{width:Fill}
                 Line{exp_trace := Tool{text:"Robot trace · off"} exp_history := Tool{text:"Agent history · off"}}
                 Line{exp_cameras := Tool{text:"Record cameras · on"} exp_inherit := Tool{text:"Use batch defaults"}}
                 Text{text:"Custom feature and runtime binding"}
-                exp_features := DropDown{width:Fill}
+                exp_features := AisleChoice{width:Fill}
                 Line{Label{text:"Name"} exp_feature := Field{empty_text:"Chair spacing"}}
-                Line{exp_type := DropDown{width:Fill} exp_units := Field{empty_text:"Units"}}
-                exp_binding := DropDown{width:Fill}
-                Line{exp_a := DropDown{width:Fill} exp_b := DropDown{width:Fill}}
-                Line{exp_axis := DropDown{width:90} exp_default := Field{empty_text:"Default"}}
+                Line{exp_type := AisleChoice{width:Fill} exp_units := Field{empty_text:"Units"}}
+                exp_binding := AisleChoice{width:Fill}
+                Line{exp_a := AisleChoice{width:Fill} exp_b := AisleChoice{width:Fill}}
+                Line{exp_axis := AisleChoice{width:90} exp_default := Field{empty_text:"Default"}}
                 Line{exp_low := Field{empty_text:"Minimum"} exp_high := Field{empty_text:"Maximum"}}
                 exp_choices := Field{empty_text:"Allowed enum values, comma separated"}
                 Line{exp_feature_save := Tool{text:"Apply feature"} exp_feature_delete := Tool{text:"Remove feature"}}

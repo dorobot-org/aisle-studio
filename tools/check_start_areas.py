@@ -57,7 +57,7 @@ def main():
 
     def editor_page():
         click("tabs.plugin_tab_aisle_scene")
-        click("aisle_scene.composer_mode")
+        click(editor + "focus_editor")
 
     def set_bounds(values):
         for key, value in zip(
@@ -76,10 +76,12 @@ def main():
         show(editor + "header", "5 objects")
         field(editor + "yaw", 20, inspector)
         click(editor + "update", inspector)
-        choose(editor + "objects", 1, inspector)
+        app.select_scene_object("Red cube")
+        click(editor + "props_room")
         set_bounds([0.65, 1.0, -0.50, -0.25])
         show(editor + "area_status", "Area defined")
-        choose(editor + "objects", 2, inspector)
+        app.select_scene_object("Blue cube")
+        click(editor + "props_room")
         choose(editor + "area_support", 1, inspector)
         set_bounds([0.15, 0.90, -0.20, 0.10])
         show(editor + "feedback", "beyond the support")

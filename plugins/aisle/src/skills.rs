@@ -6,7 +6,6 @@ use std::{io::Write, process::Stdio, sync::mpsc};
 
 #[derive(Default)]
 pub(super) struct Skills {
-    open: bool,
     robot: Option<Robot>,
     catalog: Value,
     index: Option<usize>,
@@ -74,9 +73,7 @@ impl Panel {
     }
 
     pub(super) fn skill_sync(&mut self, cx: &mut Cx, w: &Workbench) {
-        self.root
-            .widget(cx, ids!(skill_panel))
-            .set_visible(cx, self.skills.open);
+        let open = self.root.widget(cx, ids!(skill_panel)).visible();
         let active = &w.plan["spec_skill"]["package"];
         self.root
             .widget(cx, ids!(skill_applied))
@@ -88,7 +85,7 @@ impl Panel {
                 &format!("Prepared skill · {}", brief(active)),
             );
         }
-        if !self.skills.open {
+        if !open {
             return;
         }
         if self.skills.robot != Some(w.robot) {
@@ -184,14 +181,7 @@ impl Panel {
     }
 
     pub(super) fn skill_actions(&mut self, cx: &mut Cx, actions: &Actions, w: &Workbench) -> bool {
-        if self.root.button(cx, ids!(skill_mode)).clicked(actions) {
-            self.skills.open = !self.skills.open;
-            if self.skills.open {
-                self.skills.robot = None;
-            }
-            return true;
-        }
-        if !self.skills.open || self.skills.pending.is_some() {
+        if !self.root.widget(cx, ids!(skill_panel)).visible() || self.skills.pending.is_some() {
             return false;
         }
         if let Some(i) = self

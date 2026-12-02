@@ -17,6 +17,74 @@ fn watertight(m: &Mesh) -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn triangle_pairs_recover_cube_quads_and_preserve_surface_and_selection() -> Result<()> {
+    let cube = Mesh::primitive(0);
+    let mut mesh = cube.clone();
+    mesh.faces = cube.tessellate()?.triangles.into_iter()
+        .map(|indices| Face::new(indices.into())).collect();
+    let mut selection = mesh.all(Mode::Face);
+    let area = mesh.selected_area_m2(&mesh.tessellate()?, &selection);
+    mesh.edit(&mut selection, Tool::TrisToQuads, 0, 0.)?;
+    assert_eq!(mesh.vertices, cube.vertices);
+    assert_eq!(mesh.faces.len(), 6);
+    assert!(mesh.faces.iter().all(|face| face.indices.len() == 4));
+    assert_eq!(selection, mesh.all(Mode::Face));
+    assert_eq!(area, mesh.selected_area_m2(&mesh.tessellate()?, &selection));
+    watertight(&mesh)
+}
+
+#[test]
+fn triangle_pairs_preserve_creases_seams_and_unmatched_faces() -> Result<()> {
+    let mut panel = Mesh::primitive(1);
+    panel.faces = vec![Face::new(vec![0, 1, 2]), Face::new(vec![0, 2, 3])];
+    for case in ["crease", "color", "finish", "winding", "third owner", "partial", "concave"] {
+        let mut mesh = panel.clone();
+        match case {
+            "crease" => mesh.vertices[1][2] += 0.055,
+            "color" => mesh.faces[1].color = [20, 40, 60],
+            "finish" => mesh.faces[1].finish.roughness = 0.4,
+            "winding" => mesh.faces[1].indices.reverse(),
+            "third owner" => mesh.faces.push(mesh.faces[1].clone()),
+            "concave" => mesh.vertices[2] = [-0.18, -0.18, 0.],
+            _ => {}
+        }
+        let mut selected = Selection::from([Element::Face(0), Element::Face(1)]);
+        if case == "partial" { selected.remove(&Element::Face(0)); }
+        let before = (mesh.clone(), selected.clone());
+        assert!(mesh.edit(&mut selected, Tool::TrisToQuads, 0, 0.).is_err(), "{case}");
+        assert_eq!((mesh, selected), before, "{case}");
+    }
+    panel.vertices.push([0.75, -0.25, 0.]);
+    panel.faces.push(Face::new(vec![1, 4, 2]));
+    let mut selection = panel.all(Mode::Face);
+    panel.edit(&mut selection, Tool::TrisToQuads, 0, 0.)?;
+    assert_eq!(panel.faces[0].indices.len(), 4);
+    assert_eq!(panel.faces[1].indices, [1, 4, 2]);
+    assert_eq!(selection, panel.all(Mode::Face));
+    Ok(())
+}
+
+#[test]
+fn linked_selection_respects_unwelded_shells_and_loose_vertices() {
+    let shell = Collider { name: "shell".into(), center_m: [0.; 3], size_m: [1.; 3] };
+    let mut mesh = Mesh::from_boxes(&[shell.clone(), shell]);
+    mesh.vertices.push([0., 0., 0.]);
+    for (mode, seed, count) in [
+        (Mode::Face, Element::Face(2), 6),
+        (Mode::Edge, Element::Edge(0, 1), 12),
+        (Mode::Vertex, Element::Vertex(0), 8),
+    ] {
+        let linked = mesh.select_linked(mode, &Selection::from([seed]));
+        assert_eq!(linked.len(), count);
+        assert!(mesh.selected_vertices(&linked).iter().all(|v| *v < 8));
+        assert!(mesh.select_linked(mode, &Selection::new()).is_empty());
+    }
+    let loose = Selection::from([Element::Vertex(16)]);
+    assert_eq!(mesh.select_linked(Mode::Vertex, &loose), loose);
+    assert_eq!(mesh.select_linked(Mode::Face, &Selection::from([Element::Face(0), Element::Face(7)])), mesh.all(Mode::Face));
+}
 #[test]
 fn primitives_bounds_winding_and_visible_picking() -> Result<()> {
     for kind in [0, 2, 3] {
@@ -107,10 +175,13 @@ fn transforms_material_and_interchange_survive_round_trip() -> Result<()> {
     export_mesh(&obj, &m)?;
     assert_eq!(import_mesh(&obj)?[0].1, m);
     let glb = temp.path().join("part.glb");
+    let finish = SurfaceFinish { roughness: 0.125, metallic: 0.75 };
+    m.edit(&mut one, Tool::SetFinish(finish), 0, 0.)?;
     export_mesh(&glb, &m)?;
     let decoded = import_mesh(&glb)?.remove(0).1;
     assert_eq!(decoded.faces.len(), m.tessellate()?.triangles.len());
-    assert!(decoded.faces.iter().any(|f| f.color == [33, 110, 208]));
+    assert!(decoded.faces.iter().any(|f| f.color == [33, 110, 208] && f.finish == finish));
+    assert!(decoded.faces.iter().any(|f| f.finish == SurfaceFinish::default()));
     watertight(&decoded)?;
     for (p, q) in [m.bounds().0, m.bounds().1]
         .iter()
@@ -121,6 +192,7 @@ fn transforms_material_and_interchange_survive_round_trip() -> Result<()> {
         }
     }
     m.edit(&mut one, Tool::Duplicate, 0, 0.3)?;
+    assert!(one.iter().all(|item| matches!(item, Element::Face(i) if m.faces[*i].finish == finish)));
     m.edit(&mut one, Tool::Reverse, 0, 0.)?;
     m.tessellate()?;
     Ok(())
@@ -144,6 +216,11 @@ fn concave_obj_negative_indices_and_invalid_input() -> Result<()> {
         })
         .sum();
     assert!((area - 3.).abs() < 1e-9);
+    assert!((m.selected_area_m2(&t, &m.all(Mode::Face)) - area).abs() < 1e-9);
+    assert!((m.selected_length_m(&m.all(Mode::Edge)) - 8.).abs() < 1e-9);
+    let cube = Mesh::primitive(0);
+    assert_eq!(cube.selected_length_m(&cube.all(Mode::Edge)), 6.);
+    assert_eq!(cube.selected_area_m2(&cube.tessellate()?, &Selection::from([Element::Face(2), Element::Face(4)])), 0.5);
     std::fs::write(&path, "v 0 0 0\nf 1 2 777\n")?;
     assert!(import_mesh(&path).is_err());
     Ok(())

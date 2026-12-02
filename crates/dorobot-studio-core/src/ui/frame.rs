@@ -68,7 +68,7 @@ script_mod! {
                 let fill = mix(base, tint, max(self.on, self.hover * 0.5))
                 let pressed = mix(#x34404E, #xD5E5F9, self.light)
                 let edge = mix(#x48484A, #xD1D1D6, self.light)
-                sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, 9.0)
+                sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, 4.0)
                 sdf.fill_keep(mix(fill, pressed, self.down))
                 sdf.stroke(mix(edge, mix(#x64B5FF, #x0060CC, self.light), self.focus), 1.0)
                 return sdf.result
@@ -112,10 +112,13 @@ script_mod! {
             symbol: instance(0.0)
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, 21.0)
-                let idle = mix(#xFFFFFF, #xF1F3F6, self.hover)
-                sdf.fill_keep(mix(mix(idle, #xDEECFF, self.on), #xCFDFF4, self.down))
-                sdf.stroke(mix(#x00000000, #x1769C4, self.focus), 1.6)
+                sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, 3.0)
+                let idle = mix(#xF6F7F9, #xE9EDF2, self.hover)
+                sdf.fill(mix(idle, #xDDE5EF, self.down))
+                sdf.rect(8.0, self.rect_size.y-3.0, self.rect_size.x-16.0, 2.5)
+                sdf.fill(mix(#x00000000, #x1266B9, self.on))
+                sdf.rect(8.0, self.rect_size.y-7.0, self.rect_size.x-16.0, 1.0)
+                sdf.fill(mix(#x00000000, #x8EA6C1, self.focus*(1.0-self.on)))
                 let ink = mix(#x454C58, #x0758B6, self.on)
                 if self.symbol < 0.5 {
                     sdf.box(17.0, 14.0, 15.0, 16.0, 3.0)
@@ -149,7 +152,7 @@ script_mod! {
     mod.widgets.ux.PrimaryButton = mod.widgets.ux.ToolButton{
         draw_bg +: {
             danger: instance(0.0)
-            border_radius: 8.0
+            border_radius: 4.0
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, self.border_radius)

@@ -1,8 +1,8 @@
 # Run a G1 standing reach in an authored room
 
-Select **Unitree G1** on Task. Open **Select scene** or select a saved room in **Scene editor → Create task**. Choose left or right shoulder pitch, a signed displacement from 0.03 to 0.15 rad and the bounded fixture parameters. The permitted block mass is 0.20–0.30 kg, speed 1.10–1.30 m/s and lateral offset −0.015 to +0.015 m. Studio checks these values before saving.
+Select **Unitree G1** on the Robot page. Open **Task → Scene binding** or select a saved room in **Scene editor → Create task**. Choose left or right shoulder pitch, a signed displacement from 0.03 to 0.15 rad and the bounded fixture parameters. The permitted block mass is 0.20–0.30 kg, speed 1.10–1.30 m/s and lateral offset −0.015 to +0.015 m. Studio checks these values before saving.
 
-Choose **Use this task → Return to task** and prepare the controller. Start the simulation from **Run**. Studio preserves separate active scene tasks for Nano and G1. Choosing one robot restores its own task and revision.
+Choose **Use this task → Controller** and prepare the controller. Start the simulation from **Run**. Studio preserves separate active scene tasks for Nano and G1. Choosing one robot restores its own task and revision.
 
 AISLE loads the actual 29-DOF G1 URDF with a free pelvis. The room and every authored collider share the floor height derived from the neutral soles. The local controller updates targets using joint encoders and the IMU. The operator camera records the test. The evaluator measures joint limits, wrist position, loaded feet, room contacts, physical block contacts, stable recovery and estimated actuator work.
 

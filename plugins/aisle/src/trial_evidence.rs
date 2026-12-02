@@ -26,13 +26,13 @@ script_mod! {
     mod.widgets.TrialEvidence=set_type_default() do mod.widgets.TrialEvidenceBase{
         width:Fill height:Fill flow:Down spacing:6
         Line{ev_search := Field{empty_text:"Find a run, scene, task, robot, tag or outcome"} ev_filter := Tool{text:"Search"} ev_refresh := Tool{text:"Refresh"}}
-        Line{ev_entries := DropDown{width:Fill} ev_identity := Txt{width:Fill}}
+        Line{ev_entries := AisleChoice{width:Fill} ev_identity := Txt{width:Fill}}
         View{width:Fill height:Fill flow:Right spacing:12
             View{width:Fill height:Fill flow:Down spacing:6
-                Line{ev_camera := DropDown{width:160} ev_clock := Txt{}}
+                Line{ev_camera := AisleChoice{width:160} ev_clock := Txt{}}
                 ev_image := VideoPlayer{width:Fill height:Fill}
                 ev_scrub := Slider{width:Fill height:34 min:0 max:1}
-                Line{ev_play := Tool{text:"Play"} ev_back := Tool{text:"Previous frame"} ev_forward := Tool{text:"Next frame"} ev_phase := DropDown{width:Fill}}
+                Line{ev_play := Tool{text:"Play"} ev_back := Tool{text:"Previous frame"} ev_forward := Tool{text:"Next frame"} ev_phase := AisleChoice{width:Fill}}
                 ev_trace := Txt{} ev_channels := Txt{} ev_files := Txt{}
             }
             ev_inspector := ScrollYView{width:380 height:Fill flow:Down spacing:7
@@ -43,21 +43,21 @@ script_mod! {
                 Line{Label{width:62 text:"Notes"} ev_notes := Field{empty_text:"Observation"}}
                 Line{Label{width:62 text:"Tags"} ev_tags := Field{empty_text:"Comma-separated tags"}}
                 Line{Label{width:62 text:"Metadata"} ev_fields := Field{empty_text:"JSON object"}}
-                Line{ev_save_notes := Tool{text:"Save notes"} ev_revisions := DropDown{width:Fill}}
+                Line{ev_save_notes := Tool{text:"Save notes"} ev_revisions := AisleChoice{width:Fill}}
                 ev_revision_detail := Txt{}
                 Label{text:"Derived configuration"} ev_variant_name := Field{empty_text:"Variant name"}
-                Line{ev_object := DropDown{width:Fill} ev_axis := DropDown{width:64} ev_position := Field{empty_text:"Metres"}}
+                Line{ev_object := AisleChoice{width:Fill} ev_axis := AisleChoice{width:64} ev_position := Field{empty_text:"Metres"}}
                 Line{Label{text:"Seeds"} ev_seed := Field{empty_text:"One per repetition"} ev_save_variant := Tool{text:"Save As"}}
                 ev_options := Tool{text:"Variant options"}
                 ev_options_body := View{visible:false width:Fill height:Fit flow:Down spacing:6
-                    ev_task_source := DropDown{width:Fill}
-                    ev_logs := DropDown{width:Fill} ev_capture := DropDown{width:Fill}
+                    ev_task_source := AisleChoice{width:Fill}
+                    ev_logs := AisleChoice{width:Fill} ev_capture := AisleChoice{width:Fill}
                     Label{text:"Runtime features (JSON)"} ev_params := Field{}
                 }
-                ev_variants := DropDown{width:Fill}
+                ev_variants := AisleChoice{width:Fill}
                 ev_diff := Txt{}
                 ev_edited := mod.widgets.ux.PrimaryButton{text:"Run edited version"}
-                Label{text:"Agent history"} ev_events := DropDown{width:Fill} ev_event_detail := Txt{max_lines:14}
+                Label{text:"Agent history"} ev_events := AisleChoice{width:Fill} ev_event_detail := Txt{max_lines:14}
             }
         }
         ev_feedback := Txt{}

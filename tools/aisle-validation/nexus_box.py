@@ -47,7 +47,7 @@ def add_scene_box(scene, spec, settings):
             mesh["vertices"], faces or mesh["triangles"]
         )
         if not faces:
-            builder = builder.collision_groups(0)
+            builder = builder.collision_groups(nx.InteractionGroups.none())
     else:
         builder = nx.ColliderBuilder.convex_hull(mesh["vertices"])
     builder = builder.friction(friction).friction_combine_rule(

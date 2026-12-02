@@ -1,6 +1,6 @@
 # Build a measured asset from survey photos
 
-In **Scene → Survey & assets**, import room and object photos with **Import photos** or drop them onto the photo area. Select a thumbnail. Optionally enter the room name and choose **Apply**. Studio keeps its own copy of each JPEG or PNG, its original digest and its oriented pixel dimensions.
+In **Scene → Photos & assets**, import room and object photos with **Import photos** or drop them onto the photo area. Select a thumbnail. Optionally enter the room name and choose **Apply**. Studio keeps its own copy of each JPEG or PNG, its original digest and its oriented pixel dimensions.
 
 1. Choose **Edit assets → New**, enter a name and category, and select **Outline**. Click around the object in the photo. Drag an existing point to correct it. Use **Floor points** to mark a floor reference.
 2. Choose **Ruler**. Select width, depth or height, click the two endpoints, enter the tape measurement, select its unit and choose **Apply**. Each axis keeps its own units and source image. A length entered without endpoints is recorded as an operator entry.
@@ -28,7 +28,7 @@ Both native backends passed on November 24, 2026. The headless run used a separa
 
 ## Review a model proposal
 
-In **Scene → Survey & assets → Edit assets**, select a photo, mark the target if needed and open **Suggestions**. Describe the object. **Ask Codex** sends the oriented RGB photo and its region measurements to Codex. **Ask DeepSeek** sends the region outlines, bounds and mean RGB values to the configured Octos profile. The source label identifies the input and model used.
+In **Scene → Photos & assets → Edit assets**, select a photo, mark the target if needed and open **Suggestions**. Describe the object. **Ask Codex** sends the oriented RGB photo and its region measurements to Codex. **Ask DeepSeek** sends the region outlines, bounds and mean RGB values to the configured Octos profile. The source label identifies the input and model used.
 
 1. Choose a proposal and a property. **Show source photo** opens the original view and highlights the proposed outline in yellow. **Edit outline** copies it into the draft so its handles can be dragged.
 2. Choose **Use value** to accept a proposal, type a correction before choosing **Use value**, or select **Discard value**. **Save asset revision** persists each decision, the original suggestion, source photo digest, request digest and model. A corrected value records the operator as its source.

@@ -1,7 +1,7 @@
 use super::*;
 use dorobot_studio_core::survey::{
     asset::{Dimension, Origin, Unit},
-    mesh::{export_mesh, import_mesh, Element, Mesh, Mode, Selection, Tessellation, Tool},
+    mesh::{Element, Mesh, Mode, Selection, SurfaceFinish, Tessellation, Tool, export_mesh, import_mesh},
 };
 use dorobot_studio_plugin::makepad_platform::file_dialogs::{FileDialog, FileDialogAction};
 use std::path::Path;
@@ -10,6 +10,21 @@ use std::path::Path;
 pub(super) struct State {
     pub mesh: Mesh,
     pub selection: Selection,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MeshInspector {
+    Tool,
+    Data,
+    Material,
+}
+impl MeshInspector {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Tool => "Tool Settings",
+            Self::Data => "Mesh Data Properties",
+            Self::Material => "Material Properties",
+        }
+    }
 }
 pub(super) struct Draft {
     pub state: State,
@@ -20,33 +35,171 @@ pub(super) struct Draft {
     redo: Vec<State>,
     source: Asset,
     instance: Option<String>,
+    library_edit: bool,
+    pub(super) inspector: MeshInspector,
+    last_model_tool: usize,
+    operation: usize,
+    amounts: [String; MESH_TOOLS.len()],
+    amount_drag: Option<AmountDrag>,
+    pub(super) box_select: Option<BoxSelect>,
+    center_open: bool,
+    selection_open: bool,
     parts: Vec<(String, Mesh)>,
     part: usize,
     dirty: bool,
     slide: Option<Slide>,
     pub(super) sketch: Option<Vec<(Option<usize>, [f64; 3])>>,
 }
+struct AmountDrag {
+    start_x: f64,
+    initial: f64,
+    original: String,
+    moved: bool,
+}
+#[derive(Clone, Copy)]
+pub(super) enum BoxSelect {
+    Armed,
+    Drag { start: [f64; 2], add: bool, subtract: bool },
+}
+pub(super) struct NumericTransform {
+    tool: ActiveTool,
+    axis: Option<usize>,
+    value: String,
+}
+impl NumericTransform {
+    fn parameters(&self) -> Result<(Tool, usize, f64), String> {
+        let amount: f64 = self
+            .value
+            .parse()
+            .ok()
+            .filter(|v: &f64| v.is_finite())
+            .ok_or("Enter a finite transform value")?;
+        let axis = match (self.axis, self.tool) {
+            (Some(axis), _) => axis,
+            (None, ActiveTool::Scale) => 3,
+            _ => return Err("Choose a transform axis with X, Y or Z".into()),
+        };
+        let tool = match self.tool {
+            ActiveTool::Move => Tool::Move,
+            ActiveTool::Rotate => Tool::Rotate,
+            ActiveTool::Scale => Tool::Scale,
+            _ => return Err("Choose a transform tool".into()),
+        };
+        Ok((tool, axis, amount))
+    }
+    fn name(&self) -> &'static str {
+        match self.tool {
+            ActiveTool::Rotate => "Rotate",
+            ActiveTool::Scale => "Scale",
+            _ => "Move",
+        }
+    }
+    fn prompt(&self) -> String {
+        let axis = self.axis.map_or(
+            if self.tool == ActiveTool::Scale {
+                "uniform"
+            } else {
+                "choose X/Y/Z"
+            },
+            |a| ["X", "Y", "Z"][a],
+        );
+        let unit = match self.tool {
+            ActiveTool::Rotate => "°",
+            ActiveTool::Scale => "×",
+            _ => "m",
+        };
+        if self.value.is_empty() {
+            format!(
+                "{} · {} · drag or type a value · Esc cancels",
+                self.name(),
+                axis
+            )
+        } else {
+            format!(
+                "{} · {} · {} {} · Enter to apply · Esc cancels",
+                self.name(),
+                axis,
+                self.value,
+                unit
+            )
+        }
+    }
+}
+
 struct Slide {
     start: [f64; 2],
     before: State,
     tool: usize,
     axis: usize,
+    plane: Option<usize>,
 }
-impl Draft {
-    pub(super) fn pivot(&self) -> Option<[f64; 3]> {
-        let ids = self.state.mesh.selected_vertices(&self.state.selection);
+impl State {
+    fn pivot(&self) -> Option<[f64; 3]> {
+        let ids = self.mesh.selected_vertices(&self.selection);
         if ids.is_empty() {
             return None;
         }
         let mut p = [0.; 3];
         for &i in &ids {
             for (k, v) in p.iter_mut().enumerate() {
-                *v += self.state.mesh.vertices[i][k];
+                *v += self.mesh.vertices[i][k];
             }
         }
         Some(p.map(|v| v / ids.len() as f64))
     }
+}
+pub(super) const MESH_TOOLS: [&str; 19] = [
+    "Move",
+    "Rotate",
+    "Scale",
+    "Extrude region",
+    "Inset faces",
+    "Subdivide",
+    "Duplicate faces",
+    "Delete selection",
+    "Merge at centre",
+    "Fill boundary",
+    "Reverse normals",
+    "Paint faces",
+    "Dissolve edge",
+    "Loop cut",
+    "Split face",
+    "Bevel vertices",
+    "Mirror",
+    "Bridge edges",
+    "Tris to Quads",
+];
 
+impl Draft {
+    pub(super) fn edits_instance(&self, id: &str) -> bool {
+        self.instance.as_deref() == Some(id)
+    }
+
+    fn set_operation(&mut self, cx: &mut Cx, amount: TextInputRef, index: usize) {
+        if self.operation != index {
+            self.amounts[self.operation] = amount.text();
+            self.operation = index;
+            amount.set_text(cx, &self.amounts[index]);
+        }
+        if index == 11 {
+            self.inspector = MeshInspector::Material;
+        } else {
+            self.inspector = MeshInspector::Tool;
+            self.last_model_tool = index;
+        }
+    }
+
+    pub(super) fn pivot(&self) -> Option<[f64; 3]> {
+        self.state.pivot()
+    }
+
+    pub(super) fn unplaced_name(&self) -> Option<&str> {
+        self.instance.is_none().then_some(self.source.name.as_str())
+    }
+
+    fn pick(&self, mode: Mode, x: f64, y: f64) -> Option<Element> {
+        pick_component(&self.state.mesh, &self.tess, self.camera, mode, x, y)
+    }
     fn new(mesh: Mesh, source: Asset, instance: Option<String>) -> Result<Self, String> {
         let tess = mesh.tessellate().map_err(|e| e.to_string())?;
         let camera = Camera::for_mesh(&mesh);
@@ -62,6 +215,24 @@ impl Draft {
             redo: vec![],
             source,
             instance,
+            library_edit: false,
+            inspector: MeshInspector::Tool,
+            last_model_tool: 0,
+            operation: 0,
+            amounts: std::array::from_fn(|index| {
+                match index {
+                    0 | 3 | 4 | 6 | 15 => "0.1",
+                    1 => "15",
+                    2 => "1",
+                    13 => "0.5",
+                    _ => "",
+                }
+                .to_owned()
+            }),
+            center_open: true,
+            selection_open: true,
+            amount_drag: None,
+            box_select: None,
             parts: vec![],
             part: 0,
             dirty: false,
@@ -69,13 +240,26 @@ impl Draft {
             sketch: None,
         })
     }
+    fn update_dirty(&mut self) {
+        let original = self.parts.get(self.part).map(|(_, mesh)| mesh).or(self.source.mesh.as_ref());
+        self.dirty = match original {
+            Some(mesh) => *mesh != self.state.mesh,
+            None if self.instance.is_some() || self.library_edit => collider_mesh(&self.source) != self.state.mesh,
+            None => true,
+        };
+    }
+
+    fn needs_apply(&self, name: &str) -> bool {
+        self.dirty || (self.instance.is_none() && !self.library_edit) || name != self.source.name
+    }
+
     fn remember(&mut self, before: State) {
         if self.undo.len() == 32 {
             self.undo.remove(0);
         }
         self.undo.push(before);
         self.redo.clear();
-        self.dirty = true;
+        self.update_dirty();
     }
     fn change(&mut self, tool: Tool, axis: usize, amount: f64) -> Result<(), String> {
         let mut next = self.state.clone();
@@ -110,14 +294,29 @@ impl Draft {
             to.push(std::mem::replace(&mut self.state, old));
             self.tess = self.state.mesh.tessellate().expect("validated undo state");
             self.selection_mode();
-            self.dirty = true;
+            self.update_dirty();
         }
     }
 }
 const IMPORT: LiveId = live_id!(aisle_mesh_open);
 const EXPORT: LiveId = live_id!(aisle_mesh_export);
 const NAMES: [&str; 4] = ["Cube", "Plane", "Cylinder", "Sphere"];
-fn prepare_asset(asset: &mut Asset, mut mesh: Mesh) -> [f64; 3] {
+pub(super) fn collider_mesh(asset: &Asset) -> Mesh {
+    let linear: [f64; 3] = match asset.physics.appearance.value.as_str() {
+        "red" => [0.94, 0.1, 0.08],
+        "green" => [0.1, 0.86, 0.12],
+        "blue" => [0.1, 0.26, 0.94],
+        "oak" => [0.38, 0.23, 0.12],
+        _ => [0.48, 0.50, 0.52],
+    };
+    let color = linear.map(|v| (v.powf(1. / 2.2) * 255.).round() as u8);
+    let mut mesh = Mesh::from_boxes(&asset.geometry.colliders);
+    for face in &mut mesh.faces {
+        face.color = color;
+    }
+    mesh
+}
+pub(super) fn prepare_asset(asset: &mut Asset, mut mesh: Mesh) -> [f64; 3] {
     let (lo, hi) = mesh.bounds();
     let origin = [(lo[0] + hi[0]) / 2., (lo[1] + hi[1]) / 2., lo[2]];
     for v in &mut mesh.vertices {
@@ -161,6 +360,13 @@ impl SceneEditorPane {
         }
         self.view.widget(cx, ids!(grid_lock)).set_visible(cx, !on);
     }
+    pub(super) fn show_mesh_data(&mut self, cx: &mut Cx) {
+        if let Some(draft) = &mut self.model {
+            draft.inspector = MeshInspector::Data;
+            self.model_sync(cx);
+        }
+    }
+
     fn enter(&mut self, cx: &mut Cx, d: Draft) {
         self.view
             .text_input(cx, ids!(mesh_name))
@@ -172,28 +378,101 @@ impl SceneEditorPane {
             .drop_down(cx, ids!(mesh_parts))
             .set_selected_item(cx, 0);
         self.view
-            .drop_down(cx, ids!(mesh_axis))
-            .set_selected_item(cx, 2);
+            .segmented_control(cx, ids!(mesh_axis))
+            .set_selected(cx, 2);
+        self.view.drop_down(cx, ids!(mesh_tools)).set_labels(
+            cx,
+            MESH_TOOLS.iter().map(|label| (*label).to_owned()).collect(),
+        );
         self.view
             .drop_down(cx, ids!(mesh_tools))
             .set_selected_item(cx, 0);
         self.view
             .text_input(cx, ids!(mesh_value))
-            .set_text(cx, "0.1");
+            .set_text(cx, &d.amounts[d.operation]);
+        let instance = d.instance.clone();
         self.model = Some(d);
         self.drag = None;
         self.model_sync(cx);
-        self.note(cx,"Click to select · Shift-click to extend · Alt-drag to orbit · Shift-Alt-drag to pan · scroll to zoom");
+        if let Some(id) = instance { self.reveal_edited_geometry(cx, id); }
+        self.show_shortcuts(cx);
     }
+    fn mesh_shelf_tools() -> [(&'static [LiveId], usize); 4] {
+        [
+            (ids!(tool_extrude), 3),
+            (ids!(tool_inset), 4),
+            (ids!(tool_bevel), 15),
+            (ids!(tool_loop), 13),
+        ]
+    }
+
     pub(super) fn model_sync(&mut self, cx: &mut Cx) {
         self.model_panels(cx, true);
+        self.workspace_sync(cx);
         let d = self.model.as_ref().unwrap();
         self.view
             .widget(cx, ids!(mesh_parts_row))
             .set_visible(cx, d.parts.len() > 1);
+        self.view.label(cx, ids!(header)).set_text(
+            cx,
+            if d.dirty { "Unsaved mesh edits" } else { "" },
+        );
+        let data = d.inspector == MeshInspector::Data;
         self.view
-            .label(cx, ids!(header))
-            .set_text(cx, &format!("Mesh editor   /   {}", d.source.name));
+            .widget(cx, ids!(mesh_data_section))
+            .set_visible(cx, data);
+        self.view
+            .widget(cx, ids!(mesh_centre_section))
+            .set_visible(cx, data);
+        self.view
+            .widget(cx, ids!(mesh_op_section))
+            .set_visible(cx, !data);
+        self.view
+            .widget(cx, ids!(operation_picker))
+            .set_visible(cx, d.inspector == MeshInspector::Tool);
+        let name = self.text(cx, ids!(mesh_name));
+        self.view
+            .label(cx, ids!(mesh_identity_name))
+            .set_text(cx, &name);
+        if data {
+            let (lo, hi) = d.state.mesh.bounds();
+            self.view.label(cx, ids!(mesh_extent)).set_text(
+                cx,
+                &format!(
+                    "{:.3} × {:.3} × {:.3} m",
+                    hi[0] - lo[0],
+                    hi[1] - lo[1],
+                    hi[2] - lo[2]
+                ),
+            );
+        }
+        let target = if d.library_edit {
+            "Library asset"
+        } else if d.instance.is_some() {
+            "Scene instance"
+        } else {
+            "New mesh"
+        };
+        let identity = if d.source.revision == 0 {
+            target.to_owned()
+        } else {
+            format!("{target} · Revision {}", d.source.revision)
+        };
+        self.view.label(cx, ids!(mesh_target)).set_text(cx, &identity);
+        let pivot = d.pivot();
+        self.view
+            .widget(cx, ids!(center_fields))
+            .set_visible(cx, d.center_open);
+        self.set_section_header(cx, ids!(center_fold), "Selection centre", d.center_open);
+        for (axis, id) in [ids!(center_x), ids!(center_y), ids!(center_z)]
+            .into_iter()
+            .enumerate()
+        {
+            let field = self.view.value_input(cx, id);
+            field.set_value(cx, pivot.map_or(0., |p| p[axis]));
+            field.set_read_only(cx, pivot.is_none());
+        }
+        self.sync_document_menu(cx);
         self.view
             .label(cx, ids!(viewpoint))
             .set_text(cx, "Mesh view");
@@ -206,34 +485,98 @@ impl SceneEditorPane {
         self.view
             .button(cx, ids!(redo))
             .set_enabled(cx, !d.redo.is_empty());
-        self.view.label(cx, ids!(mesh_stats)).set_text(
-            cx,
-            &format!(
-                "{} vertices · {} faces\n{} selected · {:?} mode",
-                d.state.mesh.vertices.len(),
-                d.state.mesh.faces.len(),
-                d.state.selection.len(),
-                d.mode
-            ),
+        self.view.widget(cx, ids!(selection_details)).set_visible(cx, d.selection_open);
+        let count = d.state.selection.len();
+        let selection_title = if d.selection_open {
+            "Selection".to_string()
+        } else {
+            format!("Selection  ({count})")
+        };
+        self.set_section_header(cx, ids!(selection_fold), &selection_title, d.selection_open);
+        self.view.label(cx, ids!(mesh_selection)).set_text(
+            cx, &format!("{count} selected · {:?} mode", d.mode),
         );
+        let faces = d.state.mesh.faces.len();
+        let face_unit = if faces == 1 { "face" } else { "faces" };
+        self.view.label(cx, ids!(mesh_stats)).set_text(
+            cx, &format!("{} vertices · {faces} {face_unit}", d.state.mesh.vertices.len()),
+        );
+        self.view.widget(cx, ids!(component_measure)).set_visible(cx, pivot.is_some());
+        if let Some([x, y, z]) = pivot {
+            let mesh = &d.state.mesh;
+            let selection = &d.state.selection;
+            let (title, value) = match d.mode {
+                Mode::Face => ("Selected surface area", format!("{:.4} m²", mesh.selected_area_m2(&d.tess, selection))),
+                Mode::Edge => ("Selected edge length", format!("{:.4} m", mesh.selected_length_m(selection))),
+                Mode::Vertex => ("Local centre · X / Y / Z", format!("{x:.3} / {y:.3} / {z:.3} m")),
+            };
+            self.view.label(cx, ids!(measure_title)).set_text(cx, title);
+            self.view.label(cx, ids!(measure_value)).set_text(cx, &value);
+        }
         self.view
             .widget(cx, ids!(place_parts))
             .set_visible(cx, d.parts.len() > 1 && !d.dirty);
         self.view
             .widget(cx, ids!(sketch_row))
             .set_visible(cx, d.sketch.is_some());
-        self.view.button(cx, ids!(sketch)).set_text(
-            cx,
-            if d.sketch.is_some() {
-                "Cancel drawing"
-            } else {
-                "Draw face"
-            },
-        );
+        self.highlight(cx, ids!(sketch), d.sketch.is_some());
         self.view
             .button(cx, ids!(mesh_apply))
             .set_enabled(cx, d.sketch.is_none());
+        self.view.button(cx, ids!(mesh_apply)).set_text(
+            cx,
+            if !d.needs_apply(&name) {
+                "Done"
+            } else if d.library_edit {
+                "Save asset"
+            } else {
+                "Apply mesh"
+            },
+        );
+        self.view.widget(cx, ids!(mesh_cancel)).set_visible(cx, d.needs_apply(&name) || d.sketch.is_some());
         let op = self.view.drop_down(cx, ids!(mesh_tools)).selected_item();
+        for (button, operation) in Self::mesh_shelf_tools() {
+            self.highlight(cx, button, op == operation);
+        }
+        if let Some(mut axes) = self.view.segmented_control(cx, ids!(mesh_axis)).borrow_mut() {
+            let fourth = match op { 2 => Some("All"), 16 => None, _ => Some("Normal") };
+            if axes.options.get(3).map(String::as_str) != fourth {
+                axes.options.truncate(3);
+                if let Some(label) = fourth { axes.options.push(label.into()); }
+                if axes.selected >= axes.options.len() { axes.set_selected(cx, 2); }
+                axes.redraw(cx);
+            }
+        }
+        const APPLY_LABELS: [&str; MESH_TOOLS.len()] = [
+            "Move selection",
+            "Rotate selection",
+            "Scale selection",
+            "Extrude faces",
+            "Inset faces",
+            "Subdivide",
+            "Duplicate faces",
+            "Delete selection",
+            "Merge vertices",
+            "Fill boundary",
+            "Flip normals",
+            "Paint faces",
+            "Dissolve edge",
+            "Cut loop",
+            "Split face",
+            "Bevel vertices",
+            "Mirror selection",
+            "Bridge edges",
+            "Join triangles",
+        ];
+        let operation = match (op, d.state.selection.len()) {
+            (0..=2, 1) => {
+                let verb = ["Move", "Rotate", "Scale"][op];
+                let component = match d.mode { Mode::Vertex => "vertex", Mode::Edge => "edge", Mode::Face => "face" };
+                format!("{verb} {component}")
+            }
+            _ => APPLY_LABELS.get(op).copied().unwrap_or("Apply tool").to_owned(),
+        };
+        self.view.button(cx, ids!(mesh_run)).set_text(cx, &operation);
         self.view
             .widget(cx, ids!(mesh_axis_row))
             .set_visible(cx, matches!(op, 0..=3 | 6 | 16));
@@ -241,19 +584,51 @@ impl SceneEditorPane {
             .widget(cx, ids!(mesh_value_row))
             .set_visible(cx, op <= 4 || matches!(op, 6 | 13 | 15));
         self.view
-            .widget(cx, ids!(mesh_color))
+            .widget(cx, ids!(mesh_color_row))
             .set_visible(cx, op == 11);
-        self.view.label(cx, ids!(mesh_unit)).set_text(
+        self.view
+            .widget(cx, ids!(color_palette))
+            .set_visible(cx, op == 11);
+        self.view.widget(cx, ids!(finish_panel)).set_visible(cx, op == 11);
+        if op == 11 {
+            let mut finishes = d.state.selection.iter().filter_map(|component| match *component {
+                Element::Face(index) => Some(d.state.mesh.faces[index].finish),
+                _ => None,
+            });
+            let selected = finishes.next();
+            let first = selected.unwrap_or_default();
+            let mixed = finishes.any(|finish| finish != first);
+            self.view.label(cx, ids!(finish_title)).set_text(cx, if mixed { "Surface finish · mixed" } else { "Surface finish" });
+            self.view.value_input(cx, ids!(finish_roughness)).set_value(cx, f64::from(first.roughness));
+            self.view.value_input(cx, ids!(finish_metallic)).set_value(cx, f64::from(first.metallic));
+            self.view.button(cx, ids!(apply_finish)).set_enabled(cx, selected.is_some());
+        }
+        self.view.widget(cx, ids!(material_heading)).set_visible(cx, d.inspector == MeshInspector::Material);
+        self.highlight(cx, ids!(mesh_tool_tab), d.inspector == MeshInspector::Tool);
+        self.highlight(cx, ids!(mesh_model_tab), data);
+        self.highlight(
             cx,
-            match op {
-                1 => "Degrees",
-                2 => "Factor",
-                4 | 13 | 15 => "Fraction",
-                _ => "Metres",
-            },
+            ids!(mesh_color_tab),
+            d.inspector == MeshInspector::Material,
         );
+        let (parameter, unit) = match op {
+            0 | 6 => ("Offset", "m"),
+            1 => ("Angle", "°"),
+            2 => ("Scale", "×"),
+            4 | 13 | 15 => ("Fraction", ""),
+            _ => ("Distance", "m"),
+        };
+        self.view
+            .button(cx, ids!(mesh_grip))
+            .set_text(cx, parameter);
+        self.view.label(cx, ids!(mesh_unit)).set_text(cx, unit);
+        self.view
+            .widget(cx, ids!(mesh_unit))
+            .set_visible(cx, !unit.is_empty());
         let help = match op {
-            0..=2 => "G / R / S, then drag along X, Y or Z. Release to apply. Esc cancels.",
+            0 => "G to move · X, Y or Z to constrain",
+            1 => "R to rotate · X, Y or Z to constrain",
+            2 => "S to scale · X, Y or Z to constrain",
             3 => "Extrude the selected face region along the chosen axis.",
             4 => "Inset each selected face by a fraction of its radius.",
             5 => "Split selected edges, or divide each selected face into quads.",
@@ -268,11 +643,43 @@ impl SceneEditorPane {
             14 => "Select two non-adjacent vertices on one face.",
             15 => "Trim selected corners on a closed mesh. Use a fraction below 0.5.",
             16 => "Reflect the selection across its centre on X, Y or Z.",
-            _ => "Connect two open boundary edges with a new quad.",
+            17 => "Connect two open boundary edges with a new quad.",
+            _ => "Join adjacent coplanar triangles with matching materials. Alt J",
         };
         self.view.label(cx, ids!(mesh_help)).set_text(cx, help);
         self.draw_frame(cx);
     }
+    pub(super) fn set_mesh_operation(&mut self, cx: &mut Cx, index: usize) {
+        let Some(draft) = self.model.as_mut() else {
+            return;
+        };
+        let amount = self.view.text_input(cx, ids!(mesh_value));
+        draft.set_operation(cx, amount, index);
+        self.view
+            .drop_down(cx, ids!(mesh_tools))
+            .set_selected_item(cx, index);
+    }
+
+    pub(super) fn select_mesh_tool(&mut self, cx: &mut Cx, index: usize) {
+        let Some(draft) = self.model.as_ref() else {
+            return;
+        };
+        let mode = match index {
+            3 | 4 | 6 | 10 | 11 | 18 => Mode::Face,
+            12 | 13 | 17 => Mode::Edge,
+            8 | 14 | 15 => Mode::Vertex,
+            _ => draft.mode,
+        };
+        self.workspace.tool = match index {
+            0 => ActiveTool::Move,
+            1 => ActiveTool::Rotate,
+            2 => ActiveTool::Scale,
+            _ => ActiveTool::Select,
+        };
+        self.set_mesh_operation(cx, index);
+        self.activate_mode(cx, mode);
+    }
+
     fn activate_mode(&mut self, cx: &mut Cx, mode: Mode) {
         let d = self.model.as_mut().unwrap();
         if mode != d.mode {
@@ -284,6 +691,10 @@ impl SceneEditorPane {
     fn load_file(&mut self, cx: &mut Cx, path: &Path) -> Result<(), String> {
         if self.model.is_some() || self.review_active() {
             return Err("Apply or discard the current draft first".into());
+        }
+        let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase();
+        if matches!(extension.as_str(), "jpg" | "jpeg" | "png") {
+            return self.open_room_photo(cx, path);
         }
         let parts = import_mesh(path).map_err(|e| e.to_string())?;
         let (name, mesh) = parts.first().ok_or("File contains no meshes")?;
@@ -345,22 +756,55 @@ impl SceneEditorPane {
             .get(&obj.asset)
             .ok_or("The pinned asset is missing")?
             .clone();
-        let mesh = a.mesh.clone().unwrap_or_else(|| {
-            let mut mesh = Mesh::from_boxes(&a.geometry.colliders);
-            let linear: [f64; 3] = match a.physics.appearance.value.as_str() {
-                "red" => [0.94, 0.1, 0.08],
-                "green" => [0.1, 0.86, 0.12],
-                "blue" => [0.1, 0.26, 0.94],
-                "oak" => [0.38, 0.23, 0.12],
-                _ => [0.48, 0.50, 0.52],
-            };
-            for f in &mut mesh.faces {
-                f.color = linear.map(|v| (v.powf(1. / 2.2) * 255.).round() as u8);
-            }
-            mesh
-        });
-        Draft::new(mesh, a, Some(obj.id.clone()))
+        Self::asset_draft(a, Some(obj.id.clone()))
     }
+
+    fn asset_draft(a: Asset, instance: Option<String>) -> Result<Draft, String> {
+        let mesh = a.mesh.clone().unwrap_or_else(|| collider_mesh(&a));
+        Draft::new(mesh, a, instance)
+    }
+    fn dimension_scale(&self, cx: &mut Cx) -> Result<[f64; 3], String> {
+        let (lo, hi) = self
+            .workspace
+            .selected_bounds
+            .ok_or("Select a mesh with geometry")?;
+        let mut scale = [1.; 3];
+        for (k, id) in [ids!(size_x), ids!(size_y), ids!(size_z)]
+            .into_iter()
+            .enumerate()
+        {
+            let extent = hi[k] - lo[k];
+            let input = self.view.value_input(cx, id);
+            let size = input.value();
+            if size == extent {
+                continue;
+            }
+            if size <= 0. || extent <= 1e-9 {
+                return Err("Enter a positive size for an axis with thickness. Extrude flat geometry to add thickness.".into());
+            }
+            scale[k] = size / extent;
+        }
+        Ok(scale)
+    }
+
+    pub(super) fn resize_selected(&mut self, cx: &mut Cx, scale: [f64; 3]) -> Result<(), String> {
+        if scale == [1.; 3] {
+            self.draw_frame(cx);
+            return Ok(());
+        }
+        let mut draft = self.selected_draft()?;
+        let (lo, hi) = draft.state.mesh.bounds();
+        let anchor = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]];
+        for vertex in &mut draft.state.mesh.vertices {
+            for k in 0..3 {
+                vertex[k] = anchor[k] + (vertex[k] - anchor[k]) * scale[k];
+            }
+        }
+        draft.tess = draft.state.mesh.tessellate().map_err(|e| e.to_string())?;
+        self.enter(cx, draft);
+        self.apply_mesh(cx)
+    }
+
     fn apply_mesh(&mut self, cx: &mut Cx) -> Result<(), String> {
         let d = self.model.as_ref().unwrap();
         let mut asset = d.source.clone();
@@ -386,6 +830,23 @@ impl SceneEditorPane {
             id: saved.id.clone(),
             revision: saved.revision,
         };
+        if d.library_edit {
+            self.pinned.insert(pin, saved.clone());
+            self.model = None;
+            self.refresh(cx)?;
+            if let Some(index) = self.catalog.iter().position(|a| a.id == saved.id) {
+                self.view
+                    .drop_down(cx, ids!(palette))
+                    .set_selected_item(cx, index);
+            }
+            self.workspace.properties = workspace::Properties::Assets;
+            self.sync(cx);
+            self.note(
+                cx,
+                &format!("Saved {} · library revision {}", saved.name, saved.revision),
+            );
+            return Ok(());
+        }
         if let Some(item) = scene
             .instances
             .iter_mut()
@@ -419,45 +880,48 @@ impl SceneEditorPane {
         if d.parts.len() < 2 || d.dirty {
             return Err("Use Place all before editing a part".into());
         }
+        let assets = d.parts.iter().map(|(name, mesh)| {
+            let mut asset = Asset { name: name.clone(), ..Default::default() };
+            let origin = prepare_asset(&mut asset, mesh.clone());
+            (asset, origin)
+        }).collect();
+        self.place_mesh_parts(cx, assets, None)
+    }
+
+    pub(super) fn place_mesh_parts(&mut self, cx: &mut Cx, mut assets: Vec<(Asset, [f64; 3])>, room: Option<[f64; 2]>) -> Result<(), String> {
         let mut scene = self.editor.scene.clone();
         let store = project();
-        let mut assets = Vec::new();
-        for (name, mesh) in &d.parts {
-            let mut asset = Asset {
-                name: name.clone(),
-                ..Default::default()
+        if let Some(size) = room {
+            scene.room_m = if scene.instances.is_empty() { size } else {
+                std::array::from_fn(|k| scene.room_m[k].max(size[k]))
             };
-            let origin = prepare_asset(&mut asset, mesh.clone());
-            // Preflight the entire layout before publishing any new library revisions.
+        }
+        for (asset, origin) in &mut assets {
             asset.geometry = asset.calculate_geometry().map_err(|e| e.to_string())?;
-            let b = &asset.geometry.colliders[0];
-            for k in 0..2 {
-                scene.room_m[k] =
-                    scene.room_m[k].max(2. * (origin[k].abs() + b.size_m[k] / 2.) + 0.1);
+            if room.is_none() {
+                let body = &asset.geometry.colliders[0];
+                for k in 0..2 {
+                    scene.room_m[k] = scene.room_m[k].max(2. * (origin[k].abs() + body.size_m[k] / 2.) + 0.1);
+                }
             }
-            assets.push((asset, origin));
         }
         let count = assets.len();
         let mut assembly = None;
+        let mut selected = None;
+        let mut pins = Vec::with_capacity(count);
         for (asset, origin) in assets {
             let saved = store.import_mesh_asset(&asset).map_err(|e| e.to_string())?;
             let id = scene.place(&saved, origin).map_err(|e| e.to_string())?;
-            scene.instances.last_mut().unwrap().assembly =
-                Some(assembly.get_or_insert_with(|| id.clone()).clone());
-            self.selected = Some(id);
-            self.pinned.insert(
-                Revision {
-                    id: saved.id.clone(),
-                    revision: saved.revision,
-                },
-                saved,
-            );
+            scene.instances.last_mut().unwrap().assembly = Some(assembly.get_or_insert_with(|| id.clone()).clone());
+            selected = Some(id);
+            pins.push((Revision { id: saved.id.clone(), revision: saved.revision }, saved));
         }
+        self.refresh(cx)?;
+        self.pinned.extend(pins);
         self.model = None;
+        self.selected = selected;
         self.scene_camera = None;
         self.commit(cx, scene);
-        self.refresh(cx)?;
-        self.sync(cx);
         self.note(
             cx,
             &format!(
@@ -466,9 +930,13 @@ impl SceneEditorPane {
         );
         Ok(())
     }
-    fn run_model_tool(&mut self, cx: &mut Cx) -> Result<(), String> {
+    fn model_tool_inputs(&self, cx: &Cx) -> Result<(Tool, usize, f64), String> {
         let i = self.view.drop_down(cx, ids!(mesh_tools)).selected_item();
-        let axis = self.view.drop_down(cx, ids!(mesh_axis)).selected_item();
+        let axis = self
+            .view
+            .segmented_control(cx, ids!(mesh_axis))
+            .borrow()
+            .map_or(2, |control| control.selected);
         let value = if i <= 4 || matches!(i, 6 | 13 | 15) {
             self.number(cx, ids!(mesh_value), "tool amount")?
         } else {
@@ -500,19 +968,172 @@ impl SceneEditorPane {
             14 => Tool::Split,
             15 => Tool::Bevel,
             16 => Tool::Mirror,
-            _ => Tool::Bridge,
+            17 => Tool::Bridge,
+            18 => Tool::TrisToQuads,
+            _ => return Err("Unknown mesh operation".into()),
         };
+        Ok((tool, axis, value))
+    }
+
+    fn run_model_tool(&mut self, cx: &mut Cx) -> Result<(), String> {
+        let (tool, axis, value) = self.model_tool_inputs(cx)?;
         self.model.as_mut().unwrap().change(tool, axis, value)?;
         self.model_sync(cx);
         self.note(cx, "Tool applied");
+        Ok(())
+    }
+
+    fn preview_model_tool(&self, cx: &mut Cx) -> Result<(), String> {
+        let (tool, axis, value) = self.model_tool_inputs(cx)?;
+        let draft = self.model.as_ref().unwrap();
+        let mut next = draft.state.clone();
+        next.mesh
+            .edit(&mut next.selection, tool, axis, value)
+            .map_err(|e| e.to_string())?;
+        let tess = next.mesh.tessellate().map_err(|e| e.to_string())?;
+        if let Some(mut view) = self.view.model_viewport(cx, ids!(canvas)).borrow_mut() {
+            view.mesh_geometry(cx, &next.mesh, &tess, &next.selection, draft.mode);
+            view.preview_pivot(cx, next.pivot());
+        }
+        Ok(())
+    }
+
+    fn focus_tool_amount(&self, cx: &mut Cx) {
+        let field = self.view.text_input(cx, ids!(mesh_value));
+        field.set_key_focus(cx);
+        if let Some(mut input) = field.borrow_mut() {
+            input.select_all(cx);
+        };
+    }
+
+    pub(super) fn amount_pointer(&mut self, cx: &mut Cx, event: &Event) -> bool {
+        let Some(draft) = self.model.as_ref() else { return false };
+        let active = draft.amount_drag.is_some();
+        if active && (matches!(event, Event::WindowLostFocus(_) | Event::Pause | Event::Background)
+            || matches!(event, Event::KeyDown(k) if k.key_code == KeyCode::Escape)) {
+            let drag = self.model.as_mut().unwrap().amount_drag.take().unwrap();
+            self.view.text_input(cx, ids!(mesh_value)).set_text(cx, &drag.original);
+            self.draw_frame(cx);
+            self.note(cx, "Adjustment cancelled");
+            return matches!(event, Event::KeyDown(_));
+        }
+        if !self.view.widget(cx, ids!(side)).visible() || draft.inspector != MeshInspector::Tool
+            || !matches!(draft.operation, 0..=4 | 6 | 13 | 15) {
+            return false;
+        }
+        let grip = self.view.widget(cx, ids!(mesh_grip)).area();
+        let field = self.view.text_input(cx, ids!(mesh_value));
+        if active && matches!(event, Event::KeyDown(_) | Event::KeyUp(_) | Event::TextInput(_)) {
+            return true;
+        }
+        match event.hits(cx, grip) {
+            Hit::FingerHoverIn(_) | Hit::FingerHoverOver(_) => {
+                cx.set_cursor(MouseCursor::EwResize);
+                false
+            }
+            Hit::FingerDown(e) if e.is_primary_hit() => {
+                match self.number(cx, ids!(mesh_value), "tool amount") {
+                    Ok(initial) => {
+                        self.model.as_mut().unwrap().amount_drag = Some(AmountDrag {
+                            start_x: e.abs.x, initial, original: field.text(), moved: false,
+                        });
+                        cx.set_key_focus(grip);
+                    }
+                    Err(error) => {
+                        self.focus_tool_amount(cx);
+                        self.note(cx, &error);
+                    }
+                }
+                true
+            }
+            Hit::FingerMove(e) if active => {
+                let draft = self.model.as_mut().unwrap();
+                let drag = draft.amount_drag.as_mut().unwrap();
+                let dx = e.abs.x - drag.start_x;
+                if dx.abs() < 3. && !drag.moved { return true; }
+                drag.moved = true;
+                let step = if draft.operation == 1 { 1.0 } else { 0.01 };
+                let fine = if e.modifiers.shift { 0.1 } else { 1.0 };
+                let mut value = drag.initial + dx * step * fine;
+                if e.modifiers.control {
+                    let snap = step * 10. * fine;
+                    value = (value / snap).round() * snap;
+                }
+                let text = if (value - drag.initial).abs() <= 1e-12 {
+                    drag.original.clone()
+                } else {
+                    format!("{value:.12}").trim_end_matches('0').trim_end_matches('.').to_owned()
+                };
+                field.set_text(cx, &text);
+                if !draft.state.selection.is_empty() {
+                    if let Err(error) = self.preview_model_tool(cx) {
+                        self.draw_frame(cx);
+                        self.note(cx, &error);
+                        return true;
+                    }
+                }
+                self.note(cx, "Release to set amount   ·   Shift for fine steps   ·   Ctrl to snap   ·   Esc to cancel");
+                true
+            }
+            Hit::FingerUp(e) if active => {
+                let draft = self.model.as_mut().unwrap();
+                let drag = draft.amount_drag.take().unwrap();
+                if e.cancelled {
+                    field.set_text(cx, &drag.original);
+                    self.draw_frame(cx);
+                    self.note(cx, "Adjustment cancelled");
+                } else if !drag.moved {
+                    self.focus_tool_amount(cx);
+                } else if field.text() == drag.original || draft.state.selection.is_empty() {
+                    self.draw_frame(cx);
+                    self.show_shortcuts(cx);
+                } else if let Err(error) = self.run_model_tool(cx) {
+                    field.set_text(cx, &drag.original);
+                    self.draw_frame(cx);
+                    self.note(cx, &error);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+    pub(super) fn switch_mode(&mut self, cx: &mut Cx) -> Result<(), String> {
+        if let Some(d) = &self.model {
+            if d.sketch.is_some() {
+                return Err("Finish or discard the open face before leaving Edit Mode".into());
+            }
+            if d.needs_apply(&self.text(cx, ids!(mesh_name))) {
+                self.apply_mesh(cx)?;
+            } else {
+                self.model = None;
+                self.sync(cx);
+            }
+        } else {
+            self.enter(cx, self.selected_draft()?);
+        }
         Ok(())
     }
     pub(super) fn model_actions(&mut self, cx: &mut Cx, a: &Actions) -> Result<bool, String> {
         if self.review_active() {
             return Ok(false);
         }
-        let click = |id: &[LiveId]| self.view.button(cx, id).clicked(a);
+        if self.model.is_some() && self.view.text_input(cx, ids!(mesh_name)).changed(a).is_some() {
+            self.model_sync(cx);
+        }
+        let click = |id: &[LiveId]| {
+            self.view.button(cx, id).clicked(a)
+                || self
+                    .workspace
+                    .command
+                    .is_some_and(|c| Some(&c) == id.last())
+        };
         if self.model.is_none() {
+            if click(ids!(cutaway)) {
+                self.cutaway_from_view();
+                self.sync(cx);
+                self.note(cx, "Cutaway view · Show all restores the complete room");
+                return Ok(true);
+            }
             if click(ids!(section_view)) {
                 self.section = if self.section.is_some() {
                     None
@@ -533,12 +1154,15 @@ impl SceneEditorPane {
                 self.sync(cx);
                 return Ok(true);
             }
-            if click(ids!(hide_object)) || click(ids!(reveal_objects)) {
-                if click(ids!(reveal_objects)) {
+            let reveal = click(ids!(reveal_objects));
+            if click(ids!(hide_object)) || reveal {
+                if reveal {
                     self.hidden.clear();
+                    self.cutaway_hidden.clear();
                 } else if let Some(id) = &self.selected {
                     if !self.hidden.insert(id.clone()) {
                         self.hidden.remove(id);
+                        self.cutaway_hidden.remove(id);
                     }
                 }
                 self.sync(cx);
@@ -551,9 +1175,13 @@ impl SceneEditorPane {
             }
             if click(ids!(grid_lock)) {
                 self.grid = !self.grid;
-                self.view
-                    .button(cx, ids!(grid_lock))
-                    .set_text(cx, if self.grid { "Grid 10 cm" } else { "Grid off" });
+                self.highlight(cx, ids!(grid_lock), self.grid);
+                return Ok(true);
+            }
+            if click(ids!(photo_import)) {
+                cx.open_select_file_dialog(FileDialog::new().set_id(IMPORT)
+                    .set_title("Choose a room photograph".into())
+                    .add_filter("Room photographs".into(), vec!["jpg".into(), "jpeg".into(), "png".into()]));
                 return Ok(true);
             }
             if click(ids!(mesh_import)) {
@@ -580,7 +1208,55 @@ impl SceneEditorPane {
                 );
                 return Ok(true);
             }
-            if click(ids!(apply_object)) {
+            if let Some(index) = self.view.drop_down(cx, ids!(object_transform)).selected(a) {
+                let (label, initial) = if index == 0 {
+                    ("Angle °", "15")
+                } else {
+                    ("Factor ×", "1.0")
+                };
+                self.view.label(cx, ids!(object_unit)).set_text(cx, label);
+                self.view
+                    .text_input(cx, ids!(object_amount))
+                    .set_text(cx, initial);
+                return Ok(true);
+            }
+            let dimensions =
+                [ids!(size_x), ids!(size_y), ids!(size_z)].map(|id| self.view.value_input(cx, id));
+            let ended =
+                dimensions.iter().any(|input| input.ended(a).is_some()) || click(ids!(apply_size));
+            if ended || dimensions.iter().any(|input| input.changed(a).is_some()) {
+                match self.dimension_scale(cx) {
+                    Ok(scale) if ended => self.resize_selected(cx, scale)?,
+                    Ok(scale) => {
+                        if let Some(o) = self
+                            .visible_scene()
+                            .instances
+                            .iter()
+                            .find(|o| Some(&o.id) == self.selected.as_ref())
+                        {
+                            self.preview_transform(cx, o.position_m, o.yaw_deg, scale);
+                        }
+                    }
+                    Err(e) if ended => {
+                        self.sync(cx);
+                        for input in &dimensions {
+                            if input.ended(a).is_some() {
+                                input.pulse_invalid(cx);
+                            }
+                        }
+                        return Err(e);
+                    }
+                    Err(_) => self.draw_frame(cx),
+                }
+                return Ok(true);
+            }
+            if click(ids!(apply_object))
+                || self
+                    .view
+                    .text_input(cx, ids!(object_amount))
+                    .returned(a)
+                    .is_some()
+            {
                 let amount = self.number(cx, ids!(object_amount), "object transform")?;
                 let axis = self.view.drop_down(cx, ids!(object_axis)).selected_item();
                 let tool = if self
@@ -600,17 +1276,135 @@ impl SceneEditorPane {
                 self.apply_mesh(cx)?;
                 return Ok(true);
             }
+            if click(ids!(edit_library_asset)) {
+                let i = self.view.drop_down(cx, ids!(palette)).selected_item();
+                let asset = self.catalog.get(i).ok_or("Choose a library asset")?.clone();
+                let mut draft = Self::asset_draft(asset, None)?;
+                draft.library_edit = true;
+                self.enter(cx, draft);
+                return Ok(true);
+            }
             if click(ids!(mesh_edit)) {
                 self.enter(cx, self.selected_draft()?);
                 return Ok(true);
             }
             return Ok(false);
         }
+        let preview = self.view.button(cx, ids!(mesh_preview));
+        if preview.pressed(a) {
+            self.preview_model_tool(cx)?;
+            return Ok(true);
+        }
+        if click(ids!(mesh_grip)) {
+            self.focus_tool_amount(cx);
+            return Ok(true);
+        }
+        if preview.clicked(a) || preview.released(a) {
+            self.draw_frame(cx);
+            return Ok(true);
+        }
+        if click(ids!(selection_fold)) {
+            let d = self.model.as_mut().unwrap();
+            d.selection_open = !d.selection_open;
+            self.model_sync(cx);
+            return Ok(true);
+        }
+        if click(ids!(center_fold)) {
+            let d = self.model.as_mut().unwrap();
+            d.center_open = !d.center_open;
+            self.model_sync(cx);
+            return Ok(true);
+        }
+        for (axis, id) in [ids!(center_x), ids!(center_y), ids!(center_z)]
+            .into_iter()
+            .enumerate()
+        {
+            let field = self.view.value_input(cx, id);
+            let ended = field.ended(a);
+            if ended.is_none() && field.changed(a).is_none() {
+                continue;
+            }
+            let draft = self.model.as_mut().unwrap();
+            let Some(pivot) = draft.pivot() else {
+                return Ok(true);
+            };
+            let delta = field.value() - pivot[axis];
+            if ended.is_some() {
+                let result = if delta.abs() > 1e-12 {
+                    draft.change(Tool::Move, axis, delta)
+                } else {
+                    Ok(())
+                };
+                self.model_sync(cx);
+                result?;
+            } else {
+                let mut next = draft.state.clone();
+                next.mesh
+                    .edit(&mut next.selection, Tool::Move, axis, delta)
+                    .map_err(|e| e.to_string())?;
+                let tess = next.mesh.tessellate().map_err(|e| e.to_string())?;
+                if let Some(mut view) = self.view.model_viewport(cx, ids!(canvas)).borrow_mut() {
+                    view.mesh_geometry(cx, &next.mesh, &tess, &next.selection, draft.mode);
+                    view.preview_pivot(cx, next.pivot());
+                }
+            }
+            return Ok(true);
+        }
+        if click(ids!(box_select)) {
+            self.arm_box(cx);
+            return Ok(true);
+        }
+        for (button, operation) in Self::mesh_shelf_tools() {
+            if click(button) {
+                self.select_mesh_tool(cx, operation);
+                return Ok(true);
+            }
+        }
+        if click(ids!(mesh_model_tab)) {
+            self.show_mesh_data(cx);
+            return Ok(true);
+        }
+        if click(ids!(mesh_tool_tab)) {
+            let op = self.model.as_ref().unwrap().last_model_tool;
+            if self.view.drop_down(cx, ids!(mesh_tools)).selected_item() == 11 {
+                self.select_mesh_tool(cx, op);
+            } else {
+                self.set_mesh_operation(cx, op);
+                self.model_sync(cx);
+            }
+            return Ok(true);
+        }
+        if click(ids!(mesh_color_tab)) {
+            self.select_mesh_tool(cx, 11);
+            return Ok(true);
+        }
+        if click(ids!(apply_finish)) {
+            let finish = SurfaceFinish {
+                roughness: self.view.value_input(cx, ids!(finish_roughness)).value() as f32,
+                metallic: self.view.value_input(cx, ids!(finish_metallic)).value() as f32,
+            };
+            self.model.as_mut().unwrap().change(Tool::SetFinish(finish), 0, 0.)?;
+            self.model_sync(cx);
+            self.note(cx, "Surface finish applied");
+            return Ok(true);
+        }
+        for (id, hex) in [
+            (ids!(material_gray) as &[LiveId], "#9BB2BB"),
+            (ids!(material_blue), "#466FA0"),
+            (ids!(material_gold), "#C8994B"),
+        ] {
+            if click(id) {
+                self.view.text_input(cx, ids!(mesh_color)).set_text(cx, hex);
+                return Ok(true);
+            }
+        }
         if click(ids!(place_parts)) {
             self.place_import(cx)?;
             return Ok(true);
         }
         if click(ids!(sketch)) {
+            let op = self.model.as_ref().unwrap().last_model_tool;
+            self.set_mesh_operation(cx, op);
             let d = self.model.as_mut().unwrap();
             d.sketch = if d.sketch.is_some() {
                 None
@@ -630,7 +1424,7 @@ impl SceneEditorPane {
             return Ok(true);
         }
         if click(ids!(mesh_apply)) {
-            self.apply_mesh(cx)?;
+            self.switch_mode(cx)?;
             return Ok(true);
         }
         if click(ids!(mesh_cancel)) {
@@ -650,7 +1444,13 @@ impl SceneEditorPane {
             );
             return Ok(true);
         }
-        if click(ids!(mesh_run)) {
+        if click(ids!(mesh_run))
+            || self
+                .view
+                .text_input(cx, ids!(mesh_value))
+                .returned(a)
+                .is_some()
+        {
             self.run_model_tool(cx)?;
             return Ok(true);
         }
@@ -689,32 +1489,394 @@ impl SceneEditorPane {
             d.state.selection = d.state.mesh.all(d.mode);
         } else if click(ids!(mesh_clear)) {
             d.state.selection.clear();
+        } else if self.workspace.command == Some(id!(mesh_linked)) {
+            d.state.selection = d.state.mesh.select_linked(d.mode, &d.state.selection);
+        } else if self.workspace.command == Some(id!(mesh_invert)) {
+            d.state.selection = &d.state.mesh.all(d.mode) - &d.state.selection;
         } else if click(ids!(fit_view)) {
             d.camera = Camera::for_mesh(&d.state.mesh);
         } else if click(ids!(top_view)) {
             d.camera.planar();
-        } else if self
-            .view
-            .drop_down(cx, ids!(mesh_tools))
-            .selected(a)
-            .is_none()
-        {
+        } else if let Some(index) = self.view.drop_down(cx, ids!(mesh_tools)).selected(a) {
+            self.select_mesh_tool(cx, index);
+            return Ok(true);
+        } else {
             return Ok(true);
         }
         self.model_sync(cx);
         Ok(true)
     }
+    fn apply_numeric_transform(
+        &mut self,
+        cx: &mut Cx,
+        input: &NumericTransform,
+    ) -> Result<(), String> {
+        let (tool, axis, amount) = input.parameters()?;
+        if let Some(d) = &mut self.model {
+            d.change(tool, axis, amount)?;
+            d.slide = None;
+            self.model_sync(cx);
+        } else if input.tool == ActiveTool::Move || (input.tool == ActiveTool::Rotate && axis == 2)
+        {
+            let mut scene = self.editor.scene.clone();
+            let object = scene
+                .instances
+                .iter_mut()
+                .find(|o| self.selected.as_ref() == Some(&o.id))
+                .ok_or("Select an object")?;
+            if input.tool == ActiveTool::Move {
+                object.position_m[axis] += amount;
+            } else {
+                object.yaw_deg += amount;
+            }
+            if !object.yaw_deg.is_finite() || !object.position_m.iter().all(|n| n.is_finite()) {
+                return Err("The transformed pose must be finite".into());
+            }
+            self.commit(cx, scene);
+        } else {
+            let mut d = self.selected_draft()?;
+            d.state.selection = d.state.mesh.all(Mode::Face);
+            d.change(tool, axis, amount)?;
+            self.enter(cx, d);
+            self.apply_mesh(cx)?;
+        }
+        self.note(cx, &format!("{} applied · Undo to restore", input.name()));
+        Ok(())
+    }
+
+    fn preview_numeric_transform(&self, cx: &mut Cx, input: &NumericTransform) -> Result<(), String> {
+        let (tool, axis, amount) = input.parameters()?;
+        let canvas = self.view.model_viewport(cx, ids!(canvas));
+        if let Some(d) = &self.model {
+            let mut preview = d.state.clone();
+            preview.mesh.edit(&mut preview.selection, tool, axis, amount).map_err(|e| e.to_string())?;
+            let tess = preview.mesh.tessellate().map_err(|e| e.to_string())?;
+            if let Some(mut view) = canvas.borrow_mut() {
+                view.mesh_geometry(cx, &preview.mesh, &tess, &preview.selection, d.mode);
+                view.preview_pivot(cx, preview.pivot());
+            }
+        } else {
+            let obj = self.editor.scene.instances.iter().find(|i| Some(&i.id) == self.selected.as_ref())
+                .ok_or("Select an object")?;
+            let mut position = obj.position_m;
+            let mut yaw = obj.yaw_deg;
+            if input.tool == ActiveTool::Move {
+                position[axis] += amount;
+            } else if input.tool == ActiveTool::Rotate && axis == 2 {
+                yaw += amount;
+            } else {
+                let asset = self.pinned.get(&obj.asset).ok_or("The pinned asset is missing")?;
+                let mut mesh = asset.mesh.clone().unwrap_or_else(|| collider_mesh(asset));
+                let mut selection = mesh.all(Mode::Face);
+                mesh.edit(&mut selection, tool, axis, amount).map_err(|e| e.to_string())?;
+                let tess = mesh.tessellate().map_err(|e| e.to_string())?;
+                if let Some(mut view) = canvas.borrow_mut() {
+                    view.preview_selected(cx, position, yaw, [1.; 3]);
+                    view.preview_object_mesh(cx, &mesh, &tess);
+                }
+                return Ok(());
+            }
+            if let Some(mut view) = canvas.borrow_mut() {
+                view.preview_selected(cx, position, yaw, [1.; 3]);
+            }
+        }
+        Ok(())
+    }
+
+    fn show_numeric_transform(&mut self, cx: &mut Cx, input: NumericTransform) {
+        let prompt = input.prompt();
+        self.view.label(cx, ids!(transform_value)).set_text(cx, &prompt);
+        self.view.widget(cx, ids!(transform_readout)).set_visible(cx, true);
+        if self.preview_numeric_transform(cx, &input).is_err() {
+            self.draw_frame(cx);
+        }
+        self.numeric_transform = Some(input);
+    }
+
+    fn numeric_key(&mut self, cx: &mut Cx, key: KeyCode) -> bool {
+        let Some(mut input) = self.numeric_transform.take() else {
+            return false;
+        };
+        match key {
+            KeyCode::KeyX | KeyCode::KeyY | KeyCode::KeyZ => {
+                let axis = match key {
+                    KeyCode::KeyX => 0,
+                    KeyCode::KeyY => 1,
+                    _ => 2,
+                };
+                input.axis = Some(axis);
+                if let Some(d) = &mut self.model {
+                    if let Some(slide) = &mut d.slide {
+                        slide.axis = axis;
+                        slide.plane = None;
+                    }
+                    self.view
+                        .segmented_control(cx, ids!(mesh_axis))
+                        .set_selected(cx, axis);
+                }
+            }
+            KeyCode::Backspace => {
+                input.value.pop();
+            }
+            KeyCode::ReturnKey | KeyCode::NumpadEnter => {
+                match self.apply_numeric_transform(cx, &input) {
+                    Ok(()) => {
+                        self.view.widget(cx, ids!(transform_readout)).set_visible(cx, false);
+                        return true;
+                    }
+                    Err(message) => {
+                        self.note(cx, &message);
+                        self.numeric_transform = Some(input);
+                        return true;
+                    }
+                }
+            }
+            KeyCode::Escape => {
+                if let Some(d) = &mut self.model {
+                    d.slide = None;
+                }
+                self.draw_frame(cx);
+                self.view.widget(cx, ids!(transform_readout)).set_visible(cx, false);
+                self.note(cx, "Transform cancelled");
+                return true;
+            }
+            code => {
+                let ch = match code {
+                    KeyCode::NumpadDecimal => Some('.'),
+                    KeyCode::NumpadSubtract => Some('-'),
+                    _ => code.to_char(false).or_else(|| {
+                        let digits = [
+                            KeyCode::Numpad0,
+                            KeyCode::Numpad1,
+                            KeyCode::Numpad2,
+                            KeyCode::Numpad3,
+                            KeyCode::Numpad4,
+                            KeyCode::Numpad5,
+                            KeyCode::Numpad6,
+                            KeyCode::Numpad7,
+                            KeyCode::Numpad8,
+                            KeyCode::Numpad9,
+                        ];
+                        digits
+                            .iter()
+                            .position(|k| *k == code)
+                            .map(|i| (b'0' + i as u8) as char)
+                    }),
+                };
+                let Some(c) = ch.filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-')) else {
+                    self.numeric_transform = Some(input);
+                    return true;
+                };
+                if input.value.len() < 24
+                    && !(c == '.' && input.value.contains('.'))
+                    && !(c == '-' && !input.value.is_empty())
+                {
+                    input.value.push(c);
+                }
+            }
+        }
+        self.show_numeric_transform(cx, input);
+        true
+    }
+
+    fn arm_box(&mut self, cx: &mut Cx) {
+        let Some(draft) = self.model.as_mut() else { return };
+        if draft.sketch.is_some() || draft.slide.is_some() { return; }
+        draft.box_select = Some(BoxSelect::Armed);
+        cx.set_key_focus(self.view.widget(cx, ids!(canvas)).area());
+        self.workspace_sync(cx);
+        self.note(cx, "Drag a box · Shift adds · Ctrl subtracts · Esc cancels");
+    }
+
+    fn box_input(&mut self, cx: &mut Cx, hit: &Hit, area: Area) -> bool {
+        if matches!(hit, Hit::KeyDown(k) if k.key_code == KeyCode::KeyB && !k.modifiers.control && !k.modifiers.logo)
+            && self.model.is_some() && self.numeric_transform.is_none()
+        {
+            self.arm_box(cx);
+            return true;
+        }
+        let Some(draft) = self.model.as_mut() else { return false };
+        let Some(gesture) = draft.box_select else { return false };
+        let rect = area.rect(cx);
+        let point = |p: Vec2d| gpu::logical_point(rect, dvec2(
+            p.x.clamp(rect.pos.x, rect.pos.x + rect.size.x),
+            p.y.clamp(rect.pos.y, rect.pos.y + rect.size.y),
+        ));
+        let mut overlay = None;
+        let mut finished = false;
+        match (hit, gesture) {
+            (Hit::FingerDown(e), _) if e.is_primary_hit() && !e.modifiers.alt => {
+                let start = point(e.abs);
+                draft.box_select = Some(BoxSelect::Drag { start, add: e.modifiers.shift, subtract: e.modifiers.control });
+                overlay = Some([start, start]);
+            }
+            (Hit::FingerMove(e), BoxSelect::Drag {start, ..}) => overlay = Some([start, point(e.abs)]),
+            (Hit::FingerUp(e), BoxSelect::Drag {..}) if e.cancelled => finished = true,
+            (Hit::FingerUp(e), BoxSelect::Drag {start, add, subtract}) => {
+                let chosen = dorobot_studio_core::survey::scene::viewport::box_select_components(
+                    &draft.state.mesh, &draft.tess, draft.camera, draft.mode, [start, point(e.abs)],
+                );
+                if subtract {
+                    draft.state.selection.retain(|component| !chosen.contains(component));
+                } else if add {
+                    draft.state.selection.extend(chosen);
+                } else {
+                    draft.state.selection = chosen;
+                }
+                finished = true;
+            }
+            (Hit::KeyDown(k), _) if k.key_code == KeyCode::Escape => finished = true,
+            (Hit::KeyFocusLost(_), _) => finished = true,
+            _ => return false,
+        }
+        if finished { draft.box_select = None; }
+        if let Some(mut view) = self.view.model_viewport(cx, ids!(canvas)).borrow_mut() {
+            view.set_marquee(cx, overlay);
+        }
+        if finished {
+            self.model_sync(cx);
+            self.show_shortcuts(cx);
+        }
+        true
+    }
+
     pub(super) fn viewport_input(&mut self, cx: &mut Cx, hit: &Hit, area: Area) -> bool {
+        if self.box_input(cx, hit, area) { return true; }
         let mut camera = self
             .model
             .as_ref()
             .map(|d| d.camera)
             .unwrap_or_else(|| self.camera());
+        if matches!(hit, Hit::FingerDown(_) | Hit::KeyFocusLost(_)) {
+            if self.numeric_transform.take().is_some() {
+                self.view.widget(cx, ids!(transform_readout)).set_visible(cx, false);
+                self.draw_frame(cx);
+            }
+            if matches!(hit, Hit::KeyFocusLost(_)) {
+                if let Some(d) = &mut self.model {
+                    if d.slide.as_ref().is_some_and(|s| !s.start[0].is_finite()) {
+                        d.slide = None;
+                    }
+                }
+            }
+        }
+        if let Hit::KeyDown(k) = hit {
+            if k.key_code == KeyCode::KeyA && k.modifiers.shift && !k.modifiers.control
+                && !k.modifiers.logo && !k.modifiers.alt && self.model.is_none()
+                && self.numeric_transform.is_none() && !self.review_active()
+            {
+                self.open_add_search(cx);
+                return true;
+            }
+            if k.key_code == KeyCode::KeyM
+                && self.model.is_none()
+                && self.numeric_transform.is_none()
+                && !k.modifiers.logo
+                && !k.modifiers.control
+            {
+                self.open_collection(cx);
+                return true;
+            }
+            if self.numeric_transform.is_some() && (k.modifiers.logo || k.modifiers.control) && k.key_code == KeyCode::KeyZ {
+                return self.numeric_key(cx, KeyCode::Escape);
+            }
+            if !k.modifiers.logo && !k.modifiers.control && self.numeric_key(cx, k.key_code) {
+                return true;
+            }
+            match k.key_code {
+                KeyCode::KeyG | KeyCode::KeyR | KeyCode::KeyS
+                    if self.model.is_none() && !k.modifiers.logo && !k.modifiers.control =>
+                {
+                    self.workspace.tool = match k.key_code {
+                        KeyCode::KeyG => ActiveTool::Move,
+                        KeyCode::KeyR => ActiveTool::Rotate,
+                        _ => ActiveTool::Scale,
+                    };
+                    self.workspace_sync(cx);
+                    let mode = self.workspace.tool;
+                    let input = NumericTransform {
+                        tool: mode,
+                        axis: (mode == ActiveTool::Rotate).then_some(2),
+                        value: String::new(),
+                    };
+                    self.show_numeric_transform(cx, input);
+                    return true;
+                }
+                KeyCode::Numpad5 if !k.modifiers.logo && !k.modifiers.control => {
+                    self.toggle_projection(cx);
+                    return true;
+                }
+                KeyCode::NumpadDivide | KeyCode::Slash
+                    if self.model.is_none() && !k.modifiers.logo && !k.modifiers.control =>
+                {
+                    self.toggle_local_view(cx);
+                    return true;
+                }
+                KeyCode::Numpad1 | KeyCode::Numpad3 | KeyCode::Numpad7 if !k.modifiers.logo => {
+                    let (axis, positive) = match k.key_code {
+                        KeyCode::Numpad1 => (1, false),
+                        KeyCode::Numpad3 => (0, true),
+                        _ => (2, true),
+                    };
+                    camera.align_axis(axis, positive ^ k.modifiers.control);
+                    self.update_model_camera(cx, camera);
+                    return true;
+                }
+                KeyCode::KeyF | KeyCode::NumpadDecimal
+                    if !k.modifiers.logo && !k.modifiers.control =>
+                {
+                    self.frame_selection(cx);
+                    return true;
+                }
+                KeyCode::Tab => {
+                    if let Err(e) = self.switch_mode(cx) {
+                        self.note(cx, &e);
+                    }
+                    return true;
+                }
+                KeyCode::KeyT => {
+                    self.workspace.shelf_hidden = !self.workspace.shelf_hidden;
+                    self.workspace_sync(cx);
+                    return true;
+                }
+                KeyCode::KeyN => {
+                    self.workspace.side_hidden = !self.workspace.side_hidden;
+                    self.workspace_sync(cx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if let Hit::FingerDown(e) = hit {
+            let rect = area.rect(cx);
+            if e.is_primary_hit() && !e.modifiers.alt {
+                if let Some((axis, positive)) =
+                    gpu::compass_hit(camera, rect.size.x, e.abs - rect.pos)
+                {
+                    cx.set_key_focus(area);
+                    camera.align_axis(axis, positive);
+                    self.update_model_camera(cx, camera);
+                    return true;
+                }
+            }
+        }
         match hit {
-            Hit::FingerDown(e) if e.modifiers.alt => {
+            Hit::FingerDown(e)
+                if e.modifiers.alt
+                    || matches!(
+                        e.device,
+                        DigitDevice::Mouse {
+                            button: MouseButton::MIDDLE
+                        }
+                    )
+                    || matches!(self.workspace.tool, ActiveTool::Orbit | ActiveTool::Pan) =>
+            {
                 if let Some(p) = self.pixel(cx, e.abs) {
                     cx.set_key_focus(area);
-                    self.nav_drag = Some((p, e.modifiers.shift));
+                    self.nav_drag = Some((
+                        p,
+                        e.modifiers.shift || self.workspace.tool == ActiveTool::Pan,
+                    ));
                 }
                 return true;
             }
@@ -748,13 +1910,30 @@ impl SceneEditorPane {
                 return true;
             }
         }
+        self.update_model_camera(cx, camera);
+        true
+    }
+
+    pub(super) fn toggle_projection(&mut self, cx: &mut Cx) {
+        let camera = self
+            .model
+            .as_ref()
+            .map(|d| d.camera)
+            .unwrap_or_else(|| self.camera());
+        self.update_model_camera(cx, camera.with_perspective(!camera.is_perspective()));
+    }
+
+    pub(super) fn update_model_camera(&mut self, cx: &mut Cx, camera: Camera) {
+        self.update_viewport_context(cx, camera);
         if let Some(d) = &mut self.model {
             d.camera = camera;
         } else {
+            self.top = camera.view_direction()[2] > 1. - 1e-8;
             self.scene_camera = Some(camera);
         }
-        self.draw_frame(cx);
-        true
+        if let Some(mut v) = self.view.model_viewport(cx, ids!(canvas)).borrow_mut() {
+            v.camera(cx, camera);
+        }
     }
     fn finish_sketch(&mut self, cx: &mut Cx) -> Result<(), String> {
         let d = self.model.as_mut().unwrap();
@@ -782,14 +1961,20 @@ impl SceneEditorPane {
                 if self.model.as_ref().unwrap().sketch.is_some() {
                     let z = self.number(cx, ids!(sketch_z), "drawing plane height")?;
                     let d = self.model.as_mut().unwrap();
-                    let hit = self
-                        .frame
-                        .as_ref()
-                        .and_then(|f| f.pick_mesh(&d.state.mesh, d.camera, Mode::Vertex, x, y));
+                    let hit = d.pick(Mode::Vertex, x, y);
                     let point = if let Some(Element::Vertex(i)) = hit {
                         (Some(i), d.state.mesh.vertices[i])
                     } else {
-                        let [a, b] = d.camera.floor(x, y, z);
+                        if d.camera.view_direction()[2].abs() < 1e-6 {
+                            return Err(
+                                "Orbit or use Top view to place a corner on the drawing plane"
+                                    .into(),
+                            );
+                        }
+                        let [a, b] = d
+                            .camera
+                            .plane_hit(x, y, z)
+                            .ok_or("Choose a point on the visible drawing plane")?;
                         (None, [a, b, z])
                     };
                     let pts = d.sketch.as_mut().unwrap();
@@ -804,27 +1989,48 @@ impl SceneEditorPane {
                     drag.start = [x, y];
                     return Ok(());
                 }
+                let transform = match self.workspace.tool {
+                    ActiveTool::Move => Some(0),
+                    ActiveTool::Rotate => Some(1),
+                    ActiveTool::Scale => Some(2),
+                    _ => None,
+                };
                 if !e.modifiers.shift {
-                    if let Some(axis) = d.pivot().and_then(|p| d.camera.handle_at(p, x, y)) {
+                    if let Some(part) = d
+                        .pivot()
+                        .and_then(|p| gpu::gizmo_hit(d.camera, p, x, y, self.workspace.tool, true, 0.))
+                    {
+                        let (axis, plane) = match part {
+                            gpu::GizmoPart::Axis(k) => (k, None),
+                            gpu::GizmoPart::Plane(k) => (k, Some(k)),
+                            gpu::GizmoPart::Uniform => (3, None),
+                        };
                         d.slide = Some(Slide {
                             before: d.state.clone(),
                             start: [x, y],
-                            tool: 0,
+                            tool: transform.unwrap_or(0),
                             axis,
+                            plane,
                         });
                         return Ok(());
                     }
                 }
-                let hit = self
-                    .frame
-                    .as_ref()
-                    .and_then(|f| f.pick_mesh(&d.state.mesh, d.camera, d.mode, x, y));
+                let hit = d.pick(d.mode, x, y);
                 if !e.modifiers.shift {
                     d.state.selection.clear();
                 }
                 if let Some(v) = hit {
                     if !d.state.selection.insert(v.clone()) && e.modifiers.shift {
                         d.state.selection.remove(&v);
+                    }
+                    if let Some(tool) = transform.filter(|_| !e.modifiers.shift) {
+                        d.slide = Some(Slide {
+                            start: [x, y],
+                            before: d.state.clone(),
+                            tool,
+                            axis: if tool == 2 { 3 } else { 2 },
+                            plane: (tool == 0).then(|| d.camera.grid_normal()),
+                        });
                     }
                 }
                 self.model_sync(cx);
@@ -838,33 +2044,40 @@ impl SceneEditorPane {
                     if !slide.start[0].is_finite() {
                         return Ok(());
                     }
-                    let origin = d.camera.project([0.; 3]);
-                    let mut unit = [0.; 3];
-                    unit[slide.axis.min(2)] = 1.;
-                    let endpoint = d.camera.project(unit);
-                    let (dx, dy) = (endpoint[0] - origin[0], endpoint[1] - origin[1]);
-                    let screen = p[0] - slide.start[0] - (p[1] - slide.start[1]);
-                    let amount = match slide.tool {
-                        0 => {
-                            let norm = dx * dx + dy * dy;
-                            if norm < 1. {
-                                screen * 0.003
-                            } else {
-                                ((p[0] - slide.start[0]) * dx + (p[1] - slide.start[1]) * dy) / norm
-                            }
-                        }
-                        1 => screen * 0.6,
-                        _ => (screen / 120.).exp(),
-                    };
                     let mut next = slide.before.clone();
-                    let tool = match slide.tool {
-                        0 => Tool::Move,
-                        1 => Tool::Rotate,
-                        _ => Tool::Scale,
-                    };
-                    next.mesh
-                        .edit(&mut next.selection, tool, slide.axis, amount)
-                        .map_err(|e| e.to_string())?;
+                    if let Some(normal) = slide.plane {
+                        let Some(pivot) = slide.before.pivot() else { return Ok(()) };
+                        let Some(delta) = d.camera.plane_delta(pivot, normal, slide.start, p) else { return Ok(()) };
+                        for vertex in next.mesh.selected_vertices(&next.selection) {
+                            for k in 0..3 { next.mesh.vertices[vertex][k] += delta[k]; }
+                        }
+                    } else {
+                        let screen = p[0] - slide.start[0] - (p[1] - slide.start[1]);
+                        let amount = match slide.tool {
+                            0 => {
+                                let Some(pivot) = slide.before.pivot() else {
+                                    return Ok(());
+                                };
+                                let axis = slide.axis.min(2);
+                                let (a, b) = d.camera.handle(pivot, axis);
+                                if (a[0] - b[0]).hypot(a[1] - b[1]) < 1. {
+                                    screen * 0.003
+                                } else {
+                                    d.camera.axis_distance_at(pivot, axis, slide.start, p)
+                                }
+                            }
+                            1 => screen * 0.6,
+                            _ => (screen / 120.).exp(),
+                        };
+                        let tool = match slide.tool {
+                            0 => Tool::Move,
+                            1 => Tool::Rotate,
+                            _ => Tool::Scale,
+                        };
+                        next.mesh
+                            .edit(&mut next.selection, tool, slide.axis, amount)
+                            .map_err(|e| e.to_string())?;
+                    }
                     if let Ok(tess) = next.mesh.tessellate() {
                         d.state = next;
                         d.tess = tess;
@@ -872,10 +2085,13 @@ impl SceneEditorPane {
                     }
                 }
             }
-            Hit::FingerUp(_) => {
+            Hit::FingerUp(e) => {
                 let d = self.model.as_mut().unwrap();
                 if let Some(slide) = d.slide.take() {
-                    if d.state.mesh != slide.before.mesh {
+                    if e.cancelled {
+                        d.state = slide.before;
+                        d.tess = d.state.mesh.tessellate().map_err(|e| e.to_string())?;
+                    } else if d.state.mesh != slide.before.mesh {
                         d.remember(slide.before);
                     }
                     self.model_sync(cx);
@@ -890,7 +2106,7 @@ impl SceneEditorPane {
                     _ if d.sketch.is_some()
                         && !matches!(k.key_code, KeyCode::ReturnKey | KeyCode::Escape) =>
                     {
-                        return Ok(())
+                        return Ok(());
                     }
                     KeyCode::KeyZ if k.modifiers.logo || k.modifiers.control => {
                         d.history(k.modifiers.shift)
@@ -910,17 +2126,28 @@ impl SceneEditorPane {
                             d.state.selection.clear();
                         }
                     }
+                    KeyCode::KeyJ if k.modifiers.alt && d.mode == Mode::Face => {
+                        self.set_mesh_operation(cx, 18);
+                        self.run_model_tool(cx)?;
+                        return Ok(());
+                    }
                     KeyCode::KeyA => d.state.selection = d.state.mesh.all(d.mode),
+                    KeyCode::KeyL if k.modifiers.control => {
+                        d.state.selection = d.state.mesh.select_linked(d.mode, &d.state.selection);
+                    }
+                    KeyCode::KeyI if k.modifiers.control => {
+                        d.state.selection = &d.state.mesh.all(d.mode) - &d.state.selection;
+                    }
                     KeyCode::KeyX | KeyCode::KeyY | KeyCode::KeyZ if d.slide.is_some() => {
                         let axis = match k.key_code {
                             KeyCode::KeyX => 0,
                             KeyCode::KeyY => 1,
                             _ => 2,
                         };
-                        d.slide.as_mut().unwrap().axis = axis;
+                        if let Some(slide) = &mut d.slide { slide.axis = axis; slide.plane = None; }
                         self.view
-                            .drop_down(cx, ids!(mesh_axis))
-                            .set_selected_item(cx, axis);
+                            .segmented_control(cx, ids!(mesh_axis))
+                            .set_selected(cx, axis);
                     }
                     KeyCode::KeyG | KeyCode::KeyR | KeyCode::KeyS
                         if !d.state.selection.is_empty() =>
@@ -930,17 +2157,37 @@ impl SceneEditorPane {
                             KeyCode::KeyR => 1,
                             _ => 2,
                         };
+                        let amount = self.view.text_input(cx, ids!(mesh_value));
+                        d.set_operation(cx, amount, tool);
                         self.view
                             .drop_down(cx, ids!(mesh_tools))
                             .set_selected_item(cx, tool);
-                        let axis = self.view.drop_down(cx, ids!(mesh_axis)).selected_item();
+                        let axis = self
+                            .view
+                            .segmented_control(cx, ids!(mesh_axis))
+                            .borrow()
+                            .map_or(2, |control| control.selected);
                         d.slide = Some(Slide {
                             before: d.state.clone(),
                             start: [f64::NAN; 2],
                             tool,
                             axis,
+                            plane: None,
                         });
-                        self.note(cx,"Drag to transform · X / Y / Z constrains the axis · release to apply · Esc to cancel");
+                        let active = match tool {
+                            1 => ActiveTool::Rotate,
+                            2 => ActiveTool::Scale,
+                            _ => ActiveTool::Move,
+                        };
+                        let input = NumericTransform {
+                            tool: active,
+                            axis: match active {
+                                ActiveTool::Rotate => Some(2),
+                                _ => None,
+                            },
+                            value: String::new(),
+                        };
+                        self.show_numeric_transform(cx, input);
                     }
                     KeyCode::Key1 | KeyCode::Key2 | KeyCode::Key3 => {
                         let mode = match k.key_code {
@@ -953,9 +2200,8 @@ impl SceneEditorPane {
                     }
                     KeyCode::Backspace | KeyCode::Delete => d.change(Tool::Delete, 0, 0.)?,
                     KeyCode::KeyE | KeyCode::KeyI => {
-                        self.view
-                            .drop_down(cx, ids!(mesh_tools))
-                            .set_selected_item(cx, if k.key_code == KeyCode::KeyE { 3 } else { 4 });
+                        let tool = if k.key_code == KeyCode::KeyE { 3 } else { 4 };
+                        self.set_mesh_operation(cx, tool);
                         self.run_model_tool(cx)?;
                         return Ok(());
                     }

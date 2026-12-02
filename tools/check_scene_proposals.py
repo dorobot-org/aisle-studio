@@ -66,7 +66,7 @@ def main():
 
     def page():
         app.click("tabs.plugin_tab_aisle_scene")
-        app.click("aisle_scene.composer_mode")
+        app.click(PANE + "focus_editor")
 
     with app.launch():
         page()
@@ -82,8 +82,8 @@ def main():
         show("summary", "1 changed")
         show("selected_name", "Right chair")
         show("source_label", provider)
-        assert math.isclose(float(app.control(PANE + "y")["text"]), -1.5)
-        assert math.isclose(float(app.control(PANE + "yaw")["text"]), 30)
+        assert math.isclose(app.control(PANE + "y")["value"], -1.5)
+        assert math.isclose(app.control(PANE + "yaw")["value"], 30)
         edit("yaw", "37")
         click("update")
         show("feedback", "Preview pose updated")
@@ -93,12 +93,12 @@ def main():
         show("feedback", "Proposal applied")
         click("undo")
         show("header", "Saved")
-        assert math.isclose(float(app.control(PANE + "y")["text"]), -1.7)
-        assert math.isclose(float(app.control(PANE + "yaw")["text"]), 0)
+        assert math.isclose(app.control(PANE + "y")["value"], -1.7)
+        assert math.isclose(app.control(PANE + "yaw")["value"], 0)
         click("redo")
         show("header", "Unsaved edits")
         show("source_label", provider)
-        assert math.isclose(float(app.control(PANE + "yaw")["text"]), 37)
+        assert math.isclose(app.control(PANE + "yaw")["value"], 37)
         click("save")
         show("feedback", "Scene revision saved")
     edited = json.loads((scenes / "2.json").read_bytes())
@@ -141,7 +141,7 @@ def main():
             sha(frozen) == task_sha
             and json.loads(frozen.read_bytes())["scene"] == edited
         )
-        app.click("aisle_task.select_scene")
+        app.click("aisle_task.task_controller")
         app.click("aisle_task.reference")
         app.wait(
             lambda s: (s["state"]["controller"] or {}).get("bound_task_sha256")

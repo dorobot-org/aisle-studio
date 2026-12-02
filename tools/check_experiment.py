@@ -242,7 +242,7 @@ def main():
         show(bind + "selection", "Red cube")
         app.click(bind + "activate")
         show(bind + "result", "saved")
-        app.click("aisle_task.select_scene")
+        app.click("aisle_task.task_controller")
         app.click("aisle_task." + args.provider)
         app.wait(
             lambda s: isinstance(s["state"]["controller"], dict)

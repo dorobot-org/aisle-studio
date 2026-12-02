@@ -157,12 +157,13 @@ def main():
 
     def editor():
         app.click("tabs.plugin_tab_aisle_scene")
-        state = app.wait(lambda s: s["state"]["page"] == "aisle_scene")
-        if state["controls"]["aisle_scene.composer_mode"].get("enabled") is not False:
-            app.click("aisle_scene.composer_mode")
+        app.wait(lambda s: s["state"]["page"] == "aisle_scene")
+        toggle = app.control("aisle_scene.composer.focus_editor")
+        if toggle["text"].startswith("‹"):
+            app.click("aisle_scene.composer.focus_editor")
 
     def return_to_task():
-        app.click("aisle_task.select_scene")
+        app.click("aisle_task.task_controller")
         show("aisle_task.binding_status", "Surveyed living room")
 
     measured = {}
@@ -276,9 +277,7 @@ def main():
             app.click("tabs.plugin_tab_aisle_evidence")
             grab("evidence")
         editor()
-        app.scroll_to(edit + "objects", edit + "inspector")
-        choose(edit + "objects", 1)
-        show(edit + "selected_name", "Red cube")
+        app.select_scene_object("Red cube")
         app.scroll_to(edit + "selected_name", edit + "inspector")
         change(edit + "selected_name", "Renamed red cube")
         app.scroll_to(edit + "update", edit + "inspector")

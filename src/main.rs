@@ -21,18 +21,33 @@ script_mod! {
                 window.title: "AISLE Studio"
                 window.inner_size: vec2(1280, 800)
                 pass.clear_color: mod.theme.color_bg_app
+                caption_bar +: {
+                    draw_bg +: {
+                        modeling: instance(0.0)
+                        pixel: fn(){
+                            let normal=if self.color_unfocused.x<0.0 {self.color} else {mix(self.color_unfocused,self.color,self.window_focus)}
+                            return mix(normal,#26272a,self.modeling)
+                        }
+                    }
+                    caption_label +: { label +: { draw_text +: {
+                        modeling: instance(0.0)
+                        get_color: fn(){
+                            let normal=if self.color_unfocused.x<0.0 {self.color} else {mix(self.color_unfocused,self.color,self.window_focus)}
+                            return mix(normal,#d9dce2,self.modeling)
+                        }
+                    }}}
+                }
                 body +: {
                     flow: Down
-                    header := View{
-                        width: Fill height: 66 flow: Right align: Align{y: 0.5}
+                    header := SolidView{
+                        width: Fill height: 56 flow: Right align: Align{y: 0.5} draw_bg.color:#xF6F7F9
                         padding: Inset{left: 24 right: 24}
                         View{width:Fill height:Fill align:Align{y:0.5}
                             Label{text:"AISLE Studio" draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:15}}}
                         }
-                        tabs := RoundedView{
-                            width: Fit height: 52 flow: Right spacing: 1 padding: 4
+                        tabs := View{
+                            width: Fit height: 48 flow: Right spacing: 3 padding: 0
                             align: Align{y:0.5}
-                            draw_bg.color: #xFFFFFF draw_bg.border_radius: 26
                         }
                         View{width:Fill height:Fill align:Align{x:1.0 y:0.5}
                             back := mod.widgets.ux.ToolButton{text:"Back to evidence" visible:false}
@@ -57,6 +72,14 @@ fn backend() -> FileBackend {
     FileBackend::new(dorobot_studio_core::runtime::user_data().join("datasets"))
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum TaskView {
+    #[default]
+    Controller,
+    Scene,
+    Skills,
+}
+
 #[derive(Script, ScriptHook)]
 struct App {
     #[live]
@@ -72,7 +95,11 @@ struct App {
     #[rust]
     last_tick: Option<std::time::Instant>,
     #[rust]
-    binding_open: bool,
+    last_idle_model_sync: Option<std::time::Instant>,
+    #[rust]
+    task_view: TaskView,
+    #[rust]
+    modeling_layout: bool,
     #[rust]
     bound_robot: Option<Robot>,
     #[rust]
@@ -109,6 +136,16 @@ impl App {
             Err(e) => Some((e.to_string(), String::new())),
         };
     }
+    fn select_task_view(&mut self, cx: &mut Cx, view: TaskView) {
+        if self.task_view == TaskView::Scene && view != TaskView::Scene {
+            self.update_bound_status();
+            if let Some((_, task)) = &self.bound_status {
+                self.ui.text_input(cx, ids!(aisle_task.instruction)).set_text(cx, task);
+            }
+        }
+        self.task_view = view;
+    }
+
     fn navigate(&mut self, page: &str) {
         self.update_bound_status();
         self.replay = false;
@@ -128,6 +165,7 @@ impl App {
             .widget(cx, ids!(page_play))
             .set_visible(cx, self.replay);
         self.ui.widget(cx, ids!(back)).set_visible(cx, self.replay);
+        self.ui.widget(cx, ids!(aisle_task.skill_panel)).set_visible(cx, self.task_view == TaskView::Skills);
         self.pages.sync_navigation(cx, Screen::Library);
         if self.replay {
             self.ui
@@ -145,49 +183,69 @@ impl App {
                 },
             );
         }
+        let composer = self.ui.widget(cx, ids!(aisle_scene.composer));
+        let modeling = !self.replay
+            && self.pages.selected() == Some("aisle_scene")
+            && self.ui.scene_editor_pane(cx, ids!(aisle_scene.composer)).expanded()
+            && composer.visible();
+        if self.modeling_layout != modeling {
+            self.modeling_layout = modeling;
+            let tint = if modeling { 1.0 } else { 0.0 };
+            let mut caption = self.ui.widget(cx, ids!(main_window.caption_bar));
+            script_apply_eval!(cx,caption,{draw_bg +: {modeling:#(tint)}});
+            let mut title = self.ui.widget(cx, ids!(main_window.caption_bar.caption_label.label));
+            script_apply_eval!(cx,title,{draw_text +: {modeling:#(tint)}});
+            let mut page = self.ui.widget(cx, ids!(aisle_scene));
+            if modeling {
+                script_apply_eval!(cx,page,{padding:0 spacing:0});
+            } else {
+                script_apply_eval!(cx,page,{padding:mod.turtle.Inset{left:22 right:22 top:8 bottom:12} spacing:10});
+            }
+            // On macOS real traffic lights occupy the upper left of the client
+            // surface. The project header doubles as a native window drag region.
+            if matches!(cx.os_type(), OsType::Macos) && !cx.in_makepad_studio() {
+                let mut rail = composer.widget(cx,ids!(modeling_header));
+                let leading = if modeling { 71.0 } else { 7.0 };
+                script_apply_eval!(cx,rail,{padding:mod.turtle.Inset{left:#(leading) right:14}});
+                let region = modeling.then(|| {
+                    let controls = [ids!(focus_editor), ids!(file_menu), ids!(doc_name), ids!(save),
+                        ids!(mode_switch), ids!(mesh_apply), ids!(mesh_cancel), ids!(undo), ids!(redo)]
+                        .into_iter().map(|id| composer.widget(cx,id)).collect();
+                    (composer.widget(cx,ids!(header_stack)), controls)
+                });
+                self.ui.window(cx,ids!(main_window)).set_drag_region(cx,region);
+            }
+            self.ui.widget(cx,ids!(header)).set_visible(cx,!modeling);
+            self.ui.widget(cx,ids!(aisle_scene.status)).set_visible(cx,!modeling);
+            self.ui.redraw(cx);
+        }
         if self.bound_robot != self.backend.aisle().map(|w| w.robot) {
             self.update_bound_status();
         }
         if self.pages.selected() == Some("aisle_task") {
             let controller_matches = self.backend.aisle().is_some_and(|w| w.prepared.is_some()
                 && w.plan["bound_task_sha256"].as_str() == self.bound_digest.as_deref());
-            self.ui.widget(cx, ids!(aisle_task.next_run)).set_visible(cx, !self.binding_open && controller_matches);
-            self.ui
-                .widget(cx, ids!(aisle_task.project_task))
-                .set_visible(cx, self.binding_open);
-            self.ui.label(cx, ids!(aisle_task.task_heading)).set_text(
-                cx,
-                if self.binding_open {
-                    "Bind scene task"
-                } else {
-                    "Robot task"
-                },
-            );
-            if self.binding_open {
-                self.ui.label(cx, ids!(aisle_task.context_label)).set_text(
-                    cx,
-                    if self.bound_robot == Some(Robot::G1) {
-                        "Unitree G1   /   AISLE · Nexus   /   Standing reach"
-                    } else {
-                        "Adora Nano   /   AISLE · Nexus   /   Mobile manipulation"
-                    },
-                );
+            let controller = self.task_view == TaskView::Controller;
+            let binding = self.task_view == TaskView::Scene;
+            self.ui.widget(cx, ids!(aisle_task.next_run)).set_visible(cx, controller && controller_matches);
+            self.ui.widget(cx, ids!(aisle_task.project_task)).set_visible(cx, binding);
+            self.ui.widget(cx, ids!(aisle_task.row)).set_visible(cx, controller);
+            for (id, view) in [
+                (ids!(aisle_task.task_controller) as &[LiveId], TaskView::Controller),
+                (ids!(aisle_task.select_scene), TaskView::Scene),
+                (ids!(aisle_task.skill_mode), TaskView::Skills),
+            ] {
+                frame::sync_nav_button(cx, &self.ui.widget(cx, id), self.task_view == view, frame::light_mode());
             }
-            self.ui
-                .widget(cx, ids!(aisle_task.row))
-                .set_visible(cx, !self.binding_open);
-            self.ui.button(cx, ids!(aisle_task.select_scene)).set_text(
-                cx,
-                if self.binding_open {
-                    "Return to task"
-                } else {
-                    "Select scene"
-                },
-            );
+            self.ui.label(cx, ids!(aisle_task.task_heading)).set_text(cx, match self.task_view {
+                TaskView::Controller => "Robot task",
+                TaskView::Scene => "Bind scene task",
+                TaskView::Skills => "Task skills",
+            });
             let active = self.bound_status.as_ref();
             self.ui
                 .widget(cx, ids!(aisle_task.binding_status))
-                .set_visible(cx, !self.binding_open && active.is_some());
+                .set_visible(cx, controller && active.is_some());
             self.ui
                 .button(cx, ids!(aisle_task.select_scene))
                 .set_enabled(cx, self.backend.aisle().is_some());
@@ -244,6 +302,10 @@ impl App {
                         "tabs.plugin_tab_aisle_evidence",
                         "aisle_scene.create_bound_task",
                         "aisle_task.binding_status",
+                        "aisle_task.task_controller",
+                        "aisle_task.skill_panel",
+                        "aisle_task.row",
+                        "aisle_task.project_task",
                         "aisle_task.select_scene",
                         "aisle_task.skill_mode",
                         "aisle_task.skill_sources",
@@ -349,15 +411,27 @@ impl App {
                         "aisle_scene.composer.save",
                         "aisle_scene.composer.save_as",
                         "aisle_scene.composer.header",
+                        "aisle_scene.composer.doc_name",
                         "aisle_scene.composer.focus_editor",
                         "aisle_scene.composer.top_view",
                         "aisle_scene.composer.undo",
                         "aisle_scene.composer.redo",
                         "aisle_scene.composer.viewpoint",
+                        "aisle_scene.composer.room_photo_panel",
+                        "aisle_scene.composer.photo_source.video_area.frame_image",
+                        "aisle_scene.composer.photo_back",
+                        "aisle_scene.composer.photo_width",
+                        "aisle_scene.composer.photo_depth",
+                        "aisle_scene.composer.photo_height",
+                        "aisle_scene.composer.photo_instruction",
+                        "aisle_scene.composer.photo_filename",
+                        "aisle_scene.composer.photo_error",
+                        "aisle_scene.composer.photo_place",
+                        "aisle_scene.composer.photo_cancel",
+                        "aisle_scene.composer.photo_rectified",
                         "aisle_scene.composer.mesh_panel",
                         "aisle_scene.composer.place_parts",
                         "aisle_scene.composer.mesh_create",
-                        "aisle_scene.composer.mesh_edit",
                         "aisle_scene.composer.mesh_import",
                         "aisle_scene.composer.primitive",
                         "aisle_scene.composer.mesh_name",
@@ -365,19 +439,43 @@ impl App {
                         "aisle_scene.composer.vertices",
                         "aisle_scene.composer.edges",
                         "aisle_scene.composer.faces",
-                        "aisle_scene.composer.mesh_all",
-                        "aisle_scene.composer.mesh_clear",
+                        "aisle_scene.composer.mesh_selection",
                         "aisle_scene.composer.mesh_stats",
+                        "aisle_scene.composer.measure_title",
+                        "aisle_scene.composer.measure_value",
+                        "aisle_scene.composer.mesh_target",
+                        "aisle_scene.composer.mesh_extent",
+                        "aisle_scene.composer.mesh_identity_name",
+                        "aisle_scene.composer.properties_title",
+                        "aisle_scene.composer.center_fold",
+                        "aisle_scene.composer.center_fields",
+                        "aisle_scene.composer.center_x",
+                        "aisle_scene.composer.center_y",
+                        "aisle_scene.composer.center_z",
                         "aisle_scene.composer.mesh_tools",
                         "aisle_scene.composer.mesh_axis",
                         "aisle_scene.composer.mesh_value",
+                        "aisle_scene.composer.mesh_grip",
+                        "aisle_scene.composer.shortcuts",
+                        "aisle_scene.composer.mode_hint",
                         "aisle_scene.composer.mesh_unit",
                         "aisle_scene.composer.mesh_color",
+                        "aisle_scene.composer.finish_title",
+                        "aisle_scene.composer.finish_roughness",
+                        "aisle_scene.composer.finish_metallic",
+                        "aisle_scene.composer.apply_finish",
                         "aisle_scene.composer.mesh_run",
                         "aisle_scene.composer.mesh_help",
                         "aisle_scene.composer.mesh_apply",
-                        "aisle_scene.composer.mesh_export",
                         "aisle_scene.composer.mesh_cancel",
+                        "aisle_scene.composer.local_fold",
+                        "aisle_scene.composer.pose_fold",
+                        "aisle_scene.composer.size_fold",
+                        "aisle_scene.composer.size_x",
+                        "aisle_scene.composer.size_y",
+                        "aisle_scene.composer.size_z",
+                        "aisle_scene.composer.apply_size",
+                        "aisle_scene.composer.placement_fold",
                         "aisle_scene.composer.object_transform",
                         "aisle_scene.composer.object_axis",
                         "aisle_scene.composer.object_amount",
@@ -390,10 +488,95 @@ impl App {
                         "aisle_scene.composer.focus_object",
                         "aisle_scene.composer.hide_object",
                         "aisle_scene.composer.reveal_objects",
+                        "aisle_scene.composer.outliner_options",
+                        "aisle_scene.composer.tree_options_panel",
+                        "aisle_scene.composer.tree_visibility",
+                        "aisle_scene.composer.pick_column",
                         "aisle_scene.composer.grid_lock",
                         "aisle_scene.composer.fit_view",
+                        "aisle_scene.composer.tool_shelf",
+                        "aisle_scene.composer.shelf_labels",
+                        "aisle_scene.composer.local_view",
+                        "aisle_scene.composer.mesh_preview",
+                        "aisle_scene.composer.nav_zoom",
+                        "aisle_scene.composer.solid_shading",
+                        "aisle_scene.composer.flat_shading",
+                        "aisle_scene.composer.file_menu",
+                        "aisle_scene.composer.tool_orbit",
+                        "aisle_scene.composer.tool_pan",
+                        "aisle_scene.composer.side",
+                        "aisle_scene.composer.view_menu",
+                        "aisle_scene.composer.wire_overlay",
+                        "aisle_scene.composer.select_menu",
+                        "aisle_scene.composer.add_menu",
+                        "aisle_scene.composer.object_menu",
+                        "aisle_scene.composer.mesh_menu",
+                        "aisle_scene.composer.component_menu",
+                        "aisle_scene.composer.side_grip",
+                        "aisle_scene.composer.tree_grip",
+                        "aisle_scene.composer.outliner",
+                        "aisle_scene.composer.tree_filter",
+                        "aisle_scene.composer.move_collection",
+                        "aisle_scene.composer.collection_bar",
+                        "aisle_scene.composer.collection_target",
+                        "aisle_scene.composer.collection_choices",
+                        "aisle_scene.composer.collection_name",
+                        "aisle_scene.composer.collection_cancel",
+                        "aisle_scene.composer.collection_apply",
+                        "aisle_scene.composer.tree_fold",
+                        "aisle_scene.composer.tree_count",
+                        "aisle_scene.composer.selection_fold",
+                        "aisle_scene.composer.selection_details",
+                        "aisle_scene.composer.props_object",
+                        "aisle_scene.composer.mesh_tool_tab",
+                        "aisle_scene.composer.mesh_model_tab",
+                        "aisle_scene.composer.mesh_color_tab",
+                        "aisle_scene.composer.material_gold",
+                        "aisle_scene.composer.props_asset",
+                        "aisle_scene.composer.asset_drawer",
+                        "aisle_scene.composer.asset_grid",
+                        "aisle_scene.composer.asset_filter",
+                        "aisle_scene.composer.asset_count",
+                        "aisle_scene.composer.asset_empty",
+                        "aisle_scene.composer.selected_asset_info",
+                        "aisle_scene.composer.place_cursor",
+                        "aisle_scene.composer.asset_detail_preview",
+                        "aisle_scene.composer.close_browser",
+                        "aisle_scene.composer.edit_library_asset",
+                        "aisle_scene.composer.props_room",
+                        "aisle_scene.composer.mode_switch",
+                        "aisle_scene.composer.tool_select",
+                        "aisle_scene.composer.box_select",
+                        "aisle_scene.composer.find_tool",
+                        "aisle_scene.composer.tool_search",
+                        "aisle_scene.composer.tool_move",
+                        "aisle_scene.composer.tool_rotate",
+                        "aisle_scene.composer.tool_scale",
+                        "aisle_scene.composer.tool_extrude",
+                        "aisle_scene.composer.tool_inset",
+                        "aisle_scene.composer.tool_bevel",
+                        "aisle_scene.composer.tool_loop",
+                        "aisle_scene.composer.tool_pan",
+                        "aisle_scene.composer.tool_orbit",
+                        "aisle_scene.composer.tool_frame",
+                        "aisle_scene.composer.context_popup",
+                        "aisle_scene.composer.context_title",
+                        "aisle_scene.composer.context_a",
+                        "aisle_scene.composer.context_b",
+                        "aisle_scene.composer.context_c",
+                        "aisle_scene.composer.context_d",
+                        "aisle_scene.composer.context_e",
+                        "aisle_scene.composer.context_f",
+                        "aisle_scene.composer.viewport_context",
+                        "aisle_scene.composer.tool_hint",
+                        "aisle_scene.composer.mesh_edit",
+                        "aisle_scene.composer.component_bar",
+                        "aisle_scene.composer.transform_panel",
+                        "aisle_scene.composer.transform_readout",
+                        "aisle_scene.composer.transform_value",
+                        "aisle_scene.composer.room_panel",
+                        "aisle_scene.composer.assets_panel",
                         "aisle_scene.composer.canvas",
-                        "aisle_scene.composer.canvas.video_area.frame_image",
                         "aisle_scene.composer.instruction",
                         "aisle_scene.composer.propose",
                         "aisle_scene.composer.proposal_provider",
@@ -416,7 +599,6 @@ impl App {
                         "aisle_scene.composer.palette_tile",
                         "aisle_scene.composer.add",
                         "aisle_scene.composer.inspector",
-                        "aisle_scene.composer.objects",
                         "aisle_scene.composer.selected_name",
                         "aisle_scene.composer.x",
                         "aisle_scene.composer.y",
@@ -669,6 +851,15 @@ impl MatchEvent for App {
                 }
             }
         }
+        // Pointer events already update the local editor. Only external workspace changes need polling here.
+        if self.modeling_layout && !self.replay && std::env::var_os("DOROBOT_UX_REPORT").is_none()
+            && self.backend.aisle().is_some_and(|w| !w.busy())
+        {
+            if self.last_idle_model_sync.is_some_and(|last| now.duration_since(last).as_secs_f64() < 0.5) {
+                return;
+            }
+            self.last_idle_model_sync = Some(now);
+        }
         self.sync(cx);
     }
 
@@ -683,7 +874,7 @@ impl MatchEvent for App {
             self.navigate("aisle_robot");
         } else if self.ui.button(cx, ids!(aisle_run.prepare_run)).clicked(actions)
             || self.ui.button(cx, ids!(aisle_scene.next_task)).clicked(actions) {
-            self.binding_open = false;
+            self.select_task_view(cx, TaskView::Controller);
             self.navigate("aisle_task");
         } else if self.ui.button(cx, ids!(aisle_evidence.prepare_evidence)).clicked(actions) {
             let ready = self.backend.aisle().is_some_and(|w| w.prepared.is_some());
@@ -699,7 +890,7 @@ impl MatchEvent for App {
                 .task_scene()
             {
                 self.navigate("aisle_task");
-                self.binding_open = true;
+                self.select_task_view(cx, TaskView::Scene);
                 self.sync(cx);
                 self.ui
                     .task_binding(cx, ids!(aisle_task.project_task))
@@ -710,19 +901,15 @@ impl MatchEvent for App {
             .button(cx, ids!(aisle_task.select_scene))
             .clicked(actions)
         {
-            self.binding_open = !self.binding_open;
-            if self.binding_open {
-                self.ui
-                    .task_binding(cx, ids!(aisle_task.project_task))
+            if self.task_view != TaskView::Scene {
+                self.select_task_view(cx, TaskView::Scene);
+                self.ui.task_binding(cx, ids!(aisle_task.project_task))
                     .browse(cx, None, self.bound_robot.unwrap_or(Robot::Nano));
-            } else {
-                self.update_bound_status();
-                if let Some((_, task)) = &self.bound_status {
-                    self.ui
-                        .text_input(cx, ids!(aisle_task.instruction))
-                        .set_text(cx, task);
-                }
             }
+        } else if self.ui.button(cx, ids!(aisle_task.task_controller)).clicked(actions) {
+            self.select_task_view(cx, TaskView::Controller);
+        } else if self.ui.button(cx, ids!(aisle_task.skill_mode)).clicked(actions) {
+            self.select_task_view(cx, TaskView::Skills);
         } else if let Some(page) = self.pages.tab_selection(actions) {
             self.navigate(page.id);
         } else if self.ui.button(cx, ids!(back)).clicked(actions) {
