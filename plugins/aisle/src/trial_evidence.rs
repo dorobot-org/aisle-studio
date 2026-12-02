@@ -1,3 +1,4 @@
+use crate::replay_scrubber::ReplayCursor;
 use dorobot_studio_core::{
     api::{
         aisle::{python_command, Workbench},
@@ -101,9 +102,7 @@ pub struct TrialEvidence {
     #[rust]
     clip: Option<Replay>,
     #[rust]
-    cursor: usize,
-    #[rust]
-    playing: Option<Instant>,
+    replay: ReplayCursor,
     #[rust]
     layout: Value,
     #[rust]
@@ -223,8 +222,7 @@ impl TrialEvidence {
     fn select(&mut self, cx: &mut Cx, index: usize) -> Res<()> {
         self.current = self.visible_entries.get(index).copied();
         self.clip = None;
-        self.cursor = 0;
-        self.playing = None;
+        self.replay.reset(0);
         VideoPlayerWidgetRefExt::as_video_player(&self.view.widget(cx, ids!(ev_image))).clear(cx);
         self.view.button(cx, ids!(ev_play)).set_text(cx, "Play");
         self.view
@@ -468,6 +466,7 @@ impl TrialEvidence {
         .collect::<Vec<_>>()
         .join(" · ");
         self.label(cx, ids!(ev_files), &artifacts);
+        self.replay.reset(clip.steps.len());
         self.clip = Some(clip);
         self.history(cx);
         self.frame(cx)?;
@@ -661,11 +660,11 @@ impl TrialEvidence {
             return Ok(());
         }
         let n = clip.steps.len();
-        self.cursor = self.cursor.min(n - 1);
-        let tick = clip.steps[self.cursor];
+        self.replay.set_len(n);
+        let tick = clip.steps[self.replay.index];
         let sim_seconds = tick as f64 * clip.tick_ns as f64 / 1e9;
         if let Some(camera) = clip.cameras.get(ci) {
-            let rgb = clip.rgb(self.cursor, camera).map_err(msg)?;
+            let rgb = clip.rgb(self.replay.index, camera).map_err(msg)?;
             VideoPlayerWidgetRefExt::as_video_player(&self.view.widget(cx, ids!(ev_image)))
                 .set_frame(
                     cx,
@@ -706,12 +705,12 @@ impl TrialEvidence {
             &format!(
                 "{:.2} s   ·   {unit} {} / {n}",
                 sim_seconds,
-                self.cursor + 1
+                self.replay.index + 1
             ),
         );
         self.view
             .slider(cx, ids!(ev_scrub))
-            .set_value(cx, self.cursor as f64 / (n - 1).max(1) as f64);
+            .set_value(cx, self.replay.normalized());
         Ok(())
     }
     fn operation(&self, op: &str, data: Option<String>) -> Res<String> {
@@ -879,40 +878,31 @@ impl TrialEvidence {
                     .get(self.index(cx, ids!(ev_phase)))
                     .and_then(|p| p["tick"].as_u64())
                 {
-                    self.cursor = c.index_at(t);
+                    let idx = c.index_at(t);
+                    self.replay.seek_index(idx);
                     self.frame(cx)?;
                 }
             }
         }
         if let Some(v) = self.view.slider(cx, ids!(ev_scrub)).slided(a) {
-            self.cursor = (v * len.saturating_sub(1) as f64).round() as usize;
+            self.replay.seek_norm(v);
             self.frame(cx)?;
         }
         if click!(ev_back) || click!(ev_forward) {
-            self.cursor = if click!(ev_back) {
-                self.cursor.saturating_sub(1)
+            if click!(ev_back) {
+                self.replay.step_back();
             } else {
-                (self.cursor + 1).min(len.saturating_sub(1))
-            };
+                self.replay.step_forward();
+            }
+            self.view.button(cx, ids!(ev_play)).set_text(cx, "Play");
             self.frame(cx)?;
         }
         if click!(ev_play) && len > 0 {
-            self.playing = if self.playing.is_some() {
-                None
-            } else {
-                if self.cursor + 1 >= len {
-                    self.cursor = 0;
-                }
-                Some(Instant::now())
-            };
-            self.view.button(cx, ids!(ev_play)).set_text(
-                cx,
-                if self.playing.is_some() {
-                    "Pause"
-                } else {
-                    "Play"
-                },
-            );
+            let playing = self.replay.toggle_play(Instant::now());
+            self.view
+                .button(cx, ids!(ev_play))
+                .set_text(cx, if playing { "Pause" } else { "Play" });
+            self.frame(cx)?;
         }
         if click!(ev_parent) {
             let id = self.entry()?.row["parent_run_id"]
@@ -990,18 +980,12 @@ impl TrialEvidence {
         }
         self.children
             .retain_mut(|c| c.try_wait().ok().flatten().is_none());
-        if let Some(at) = self.playing {
-            let elapsed = at.elapsed().as_millis()
-                / self.clip.as_ref().map_or(200, |c| c.interval_ms as u128);
-            if elapsed > 0 {
-                self.cursor += elapsed as usize;
-                let n = self.clip.as_ref().map_or(0, |c| c.steps.len());
-                self.playing = (self.cursor + 1 < n).then(Instant::now);
-                if self.playing.is_none() {
-                    self.view.button(cx, ids!(ev_play)).set_text(cx, "Play");
-                }
-                self.frame(cx)?;
+        let interval = self.clip.as_ref().map_or(200, |c| c.interval_ms);
+        if self.replay.advance(Instant::now(), interval) {
+            if !self.replay.is_playing() {
+                self.view.button(cx, ids!(ev_play)).set_text(cx, "Play");
             }
+            self.frame(cx)?;
         }
         if self
             .next_poll

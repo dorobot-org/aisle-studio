@@ -1189,7 +1189,9 @@ impl SceneEditorPane {
                 (ids!(faces), "Select faces  ·  3"),
                 (ids!(props_object), "Object properties"),
                 (ids!(props_asset), "Browse and place assets"),
-                (ids!(props_room), "Scene dimensions and physics"),
+                (ids!(props_room), "Scene dimensions and room registration · drag markers in 3D"),
+                (ids!(focus_editor), "Toggle fullscreen viewport · Shift+Space"),
+                (ids!(registration_mode), "Robot start and fixed cameras · drag markers in 3D"),
                 (ids!(mesh_tool_tab), "Active tool settings"),
                 (ids!(mesh_model_tab), "Mesh data and selection centre"),
                 (ids!(mesh_color_tab), "Face materials"),
@@ -1739,6 +1741,7 @@ impl SceneEditorPane {
             if click(id) {
                 self.workspace.properties = tab;
                 self.workspace_sync(cx);
+                self.draw_frame(cx);
                 return Ok(true);
             }
         }

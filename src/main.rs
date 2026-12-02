@@ -301,7 +301,7 @@ impl App {
             self.ui.button(cx, ids!(aisle_task.reference)).set_text(
                 cx,
                 if active.is_some() {
-                    "Use reference controller"
+                    "Use reference"
                 } else {
                     "Use reference task"
                 },
@@ -834,6 +834,11 @@ impl App {
                         "aisle_evidence.ev_catalog.ev_params_json_toggle",
                         "aisle_evidence.ev_catalog.ev_edit_scene",
                         "aisle_evidence.trial_selector",
+                        "aisle_evidence.run_scrubber.scrub",
+                        "aisle_evidence.run_scrubber.play",
+                        "aisle_evidence.run_scrubber.back",
+                        "aisle_evidence.run_scrubber.forward",
+                        "aisle_evidence.run_scrubber.clock",
                         "aisle_run.worker_choice",
                         "aisle_evidence.ev_catalog.ev_save_notes",
                         "aisle_evidence.ev_catalog.ev_revisions",
@@ -1077,6 +1082,23 @@ impl AppMain for App {
                     self.sync(cx);
                     return;
                 }
+            }
+            if key.key_code == KeyCode::Space
+                && key.modifiers.shift
+                && !key.modifiers.logo
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && !self.replay
+                && self.pages.selected() == Some("aisle_scene")
+                && !cx.text_input_has_focus()
+                && self.ui.widget(cx, ids!(aisle_scene.composer)).visible()
+                && self
+                    .ui
+                    .scene_editor_pane(cx, ids!(aisle_scene.composer))
+                    .toggle_fullscreen(cx)
+            {
+                self.sync(cx);
+                return;
             }
         }
         self.match_event(cx, event);

@@ -478,6 +478,7 @@ struct Overlays {
     yaw: f64,
     paths: Vec<Vec<[f64; 3]>>,
     markers: Vec<[f64; 3]>,
+    registration_gizmo: Option<[f64; 3]>,
 }
 
 #[derive(Script, ScriptHook, WidgetRef, WidgetRegister)]
@@ -533,6 +534,8 @@ pub struct ModelViewport {
     #[rust]
     start_pad: Option<[f64; 3]>,
     #[rust]
+    registration_handles: bool,
+    #[rust]
     vertices: bool,
     #[rust]
     camera: Option<Camera>,
@@ -577,6 +580,15 @@ impl ModelViewport {
     pub(super) fn set_constraint(&mut self, cx: &mut Cx, constraint: Option<Constraint>) {
         if self.overlays.constraint != constraint {
             self.overlays.constraint = constraint;
+            self.area.redraw(cx);
+        }
+    }
+
+    pub(super) fn set_registration_handles(&mut self, cx: &mut Cx, active: bool) {
+        let next = if active { self.start_pad } else { None };
+        if self.registration_handles != active || self.overlays.registration_gizmo != next {
+            self.registration_handles = active;
+            self.overlays.registration_gizmo = next;
             self.area.redraw(cx);
         }
     }
@@ -721,6 +733,7 @@ impl ModelViewport {
         let [x, y, yaw] = scene.registration.robot_xy_yaw;
         // The surface shader paints the start footprint the simulator keeps clear onto the visible floor.
         self.start_pad = Some([x, y, yaw.to_radians()]);
+        self.overlays.registration_gizmo = self.registration_handles.then_some([x, y, yaw.to_radians()]);
         self.overlays.markers.extend(
             scene
                 .registration
@@ -1126,11 +1139,32 @@ impl Overlays {
                 }
             }
         }
+        if let Some([rx, ry, yaw]) = self.registration_gizmo {
+            let base = [rx, ry, 0.02];
+            let tip = [rx + 0.42 * yaw.cos(), ry + 0.42 * yaw.sin(), 0.02];
+            segment(base, tip, 2.2, [0.22, 0.80, 0.72]);
+            if camera.homogeneous(base)[3] >= NEAR_W {
+                let c = project(base);
+                pen.disc(c, 6.0, [0.11, 0.14, 0.16]);
+                pen.disc(c, 4.4, [0.22, 0.80, 0.72]);
+            }
+            if camera.homogeneous(tip)[3] >= NEAR_W {
+                let c = project(tip);
+                pen.disc(c, 5.4, [0.11, 0.14, 0.16]);
+                pen.disc(c, 3.8, [0.50, 0.95, 0.88]);
+            }
+        }
         for &p in &self.markers {
             if camera.homogeneous(p)[3] < NEAR_W {
                 continue;
             }
-            pen.disc(project(p), 3.5, [0.97, 0.57, 0.17]);
+            let c = project(p);
+            if self.registration_gizmo.is_some() {
+                pen.disc(c, 5.6, [0.11, 0.14, 0.16]);
+                pen.disc(c, 4.1, [0.97, 0.57, 0.17]);
+            } else {
+                pen.disc(c, 3.5, [0.97, 0.57, 0.17]);
+            }
         }
         let scale = (size.x / WIDTH as f64).min(size.y / HEIGHT as f64);
         let screen = |q: [f64; 2]| {

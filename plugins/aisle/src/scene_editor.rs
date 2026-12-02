@@ -6,7 +6,7 @@ use dorobot_studio_core::{
         scene::{
             Registration, Revision, Scene, SceneEditor, StartArea,
             validation::{DropPlacement, Support},
-            viewport::{Camera, HEIGHT, WIDTH, pick_component, pick_object},
+            viewport::{Camera, HEIGHT, NEAR_W, WIDTH, pick_component, pick_object},
         },
     },
 };
@@ -450,6 +450,7 @@ script_mod! {
                 Row{Txt{text:"W"} room_w := Field{} Txt{text:"D"} room_d := Field{} apply_room := Tool{text:"Set"}}
                 registration_mode := Tool{text:"Room registration"}
                 registration_panel := View{visible:false width:Fill height:Fit flow:Down spacing:6
+                    Caption{text:"Drag teal robot pad or camera markers in 3D · Shift+drag turns heading or camera Z"}
                     Caption{text:"Robot start · X Y (m), heading (°)"}
                     robot_start := Field{height:44 empty_text:"0 0 0"}
                     Caption{text:"Fixed cameras · one per line: name X Y Z (m) roll pitch yaw (°)"}
@@ -643,11 +644,29 @@ pub struct SceneEditorPane {
     review: agents::Review,
     #[rust]
     drag: Option<Drag>,
+    #[rust]
+    reg_drag: Option<RegDrag>,
     /// The viewport pixel under the pointer, so shortcuts follow it as in Blender.
     #[rust]
     pointer: Option<[f64; 2]>,
     #[rust]
     asset_placement: Option<AssetPlacement>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RegTarget {
+    RobotStart,
+    RobotHeading,
+    FixedCamera(String),
+}
+
+struct RegDrag {
+    before: Scene,
+    target: RegTarget,
+    start: [f64; 2],
+    orig_robot: [f64; 3],
+    orig_cam: Option<[f64; 6]>,
+    moved: bool,
 }
 
 enum AssetPlacement {
@@ -903,13 +922,52 @@ impl SceneEditorPane {
         Some(gpu::Constraint { axis, direction, kind, modal: drag.modal || kind != ActiveTool::Rotate })
     }
 
+    fn registration_gizmos_active(&self) -> bool {
+        self.model.is_none()
+            && !self.review_active()
+            && self.workspace.local_view.is_none()
+            && (self.workspace.properties == workspace::Properties::Scene || self.registration_open)
+    }
+
+    fn sync_registration_fields(&self, cx: &mut Cx) {
+        let s = self.visible_scene();
+        self.view.text_input(cx, ids!(robot_start)).set_text(
+            cx,
+            &s.registration.robot_xy_yaw.map(|v| v.to_string()).join(" "),
+        );
+        self.view.text_input(cx, ids!(camera_poses)).set_text(
+            cx,
+            &s.registration
+                .fixed_cameras
+                .iter()
+                .map(|(name, pose)| format!("{name} {}", pose.map(|v| v.to_string()).join(" ")))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+
+    pub(super) fn toggle_fullscreen(&mut self, cx: &mut Cx) {
+        self.expanded = !self.expanded;
+        self.view.button(cx, ids!(focus_editor)).set_text(
+            cx,
+            if self.expanded {
+                "‹   Studio"
+            } else {
+                "Fullscreen"
+            },
+        );
+        self.sync(cx);
+    }
+
     fn draw_frame(&mut self, cx: &mut Cx) {
         let constraint = self.gizmo_constraint(cx);
+        let reg_handles = self.registration_gizmos_active();
         let viewport = self.view.model_viewport(cx, ids!(canvas));
         if let Some(mut v) = viewport.borrow_mut() {
             if let Some(d) = &self.model {
                 v.mesh(cx, d);
                 v.set_constraint(cx, constraint);
+                v.set_registration_handles(cx, false);
                 v.camera(cx, d.camera);
             } else {
                 v.scene(
@@ -923,6 +981,7 @@ impl SceneEditorPane {
                     self.section,
                 );
                 v.set_constraint(cx, constraint);
+                v.set_registration_handles(cx, reg_handles);
                 v.camera(cx, self.camera());
             }
         };
@@ -1066,25 +1125,13 @@ impl SceneEditorPane {
             (ids!(room_w), s.room_m[0].to_string()),
             (ids!(room_d), s.room_m[1].to_string()),
             (
-                ids!(robot_start),
-                s.registration.robot_xy_yaw.map(|v| v.to_string()).join(" "),
-            ),
-            (
-                ids!(camera_poses),
-                s.registration
-                    .fixed_cameras
-                    .iter()
-                    .map(|(name, pose)| format!("{name} {}", pose.map(|v| v.to_string()).join(" ")))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ),
-            (
                 ids!(selected_name),
                 item.map(|v| v.name.clone()).unwrap_or_default(),
             ),
         ] {
             self.view.text_input(cx, id).set_text(cx, &value);
         }
+        self.sync_registration_fields(cx);
         let edit_pose = item.is_some() && (!self.review_active() || self.candidate.is_some());
         for (id, value) in [
             (ids!(x), p[0]),
@@ -1553,6 +1600,36 @@ impl SceneEditorPane {
         true
     }
 
+    fn drag_registration_to(&mut self, cx: &mut Cx, point: [f64; 2], shift: bool) {
+        let camera = self.camera();
+        let grid = self.grid;
+        let room = self.editor.scene.room_m;
+        let Some(drag) = self.reg_drag.as_mut() else {
+            return;
+        };
+        if !drag.moved && (point[0] - drag.start[0]).hypot(point[1] - drag.start[1]) < 3. {
+            return;
+        }
+        drag.moved = true;
+        let note = apply_registration_drag(
+            camera,
+            room,
+            grid,
+            &drag.target,
+            drag.start,
+            point,
+            shift,
+            drag.orig_robot,
+            drag.orig_cam,
+            &mut self.editor.scene.registration,
+        );
+        self.sync_registration_fields(cx);
+        self.draw_frame(cx);
+        if let Some(msg) = note {
+            self.note(cx, &msg);
+        }
+    }
+
     /// Update the object being dragged by a handle, a click-drag or a pointer-following G, R or S.
     fn drag_to(&mut self, cx: &mut Cx, [x, y]: [f64; 2]) {
         let camera = self.camera();
@@ -1671,16 +1748,7 @@ impl SceneEditorPane {
             return Ok(());
         }
         if self.view.button(cx, ids!(focus_editor)).clicked(a) {
-            self.expanded = !self.expanded;
-            self.view.button(cx, ids!(focus_editor)).set_text(
-                cx,
-                if self.expanded {
-                    "‹   Studio"
-                } else {
-                    "Fullscreen"
-                },
-            );
-            self.sync(cx);
+            self.toggle_fullscreen(cx);
             return Ok(());
         }
         if self.model_actions(cx, a)? {
@@ -2166,6 +2234,35 @@ impl Widget for SceneEditorPane {
                     return;
                 };
                 cx.set_key_focus(frame);
+                if self.registration_gizmos_active() {
+                    if let Some(target) = pick_registration_marker(
+                        self.camera(),
+                        &self.editor.scene.registration,
+                        [x, y],
+                    ) {
+                        let orig_cam = match &target {
+                            RegTarget::FixedCamera(name) => {
+                                self.editor.scene.registration.fixed_cameras.get(name).copied()
+                            }
+                            _ => None,
+                        };
+                        self.reg_drag = Some(RegDrag {
+                            before: self.editor.scene.clone(),
+                            target,
+                            start: [x, y],
+                            orig_robot: self.editor.scene.registration.robot_xy_yaw,
+                            orig_cam,
+                            moved: false,
+                        });
+                        if !self.registration_open {
+                            self.registration_open = true;
+                            self.view
+                                .widget(cx, ids!(registration_panel))
+                                .set_visible(cx, true);
+                        }
+                        return;
+                    }
+                }
                 if let Some(obj) = self
                     .editor
                     .scene
@@ -2233,10 +2330,25 @@ impl Widget for SceneEditorPane {
             }
             Hit::FingerMove(e) => {
                 if let Some(p) = self.pixel(cx, e.abs) {
-                    self.drag_to(cx, p);
+                    if self.reg_drag.is_some() {
+                        self.drag_registration_to(cx, p, e.modifiers.shift);
+                    } else {
+                        self.drag_to(cx, p);
+                    }
                 }
             }
             Hit::FingerUp(e) => {
+                if let Some(reg) = self.reg_drag.take() {
+                    if e.cancelled || !reg.moved {
+                        self.editor.scene = reg.before;
+                        self.sync(cx);
+                    } else {
+                        let next = std::mem::replace(&mut self.editor.scene, reg.before);
+                        self.commit(cx, next);
+                        self.note(cx, "Room registration updated · Undo to restore");
+                    }
+                    return;
+                }
                 if let Some(drag) = self.drag.take() {
                     if e.cancelled {
                         self.editor.scene = drag.before;
@@ -2272,7 +2384,11 @@ impl Widget for SceneEditorPane {
                 }
             }
             Hit::KeyDown(k) => {
-                if k.key_code == KeyCode::Escape && self.drag.is_some() {
+                if k.key_code == KeyCode::Escape && self.reg_drag.is_some() {
+                    self.editor.scene = self.reg_drag.take().unwrap().before;
+                    self.sync(cx);
+                    self.note(cx, "Registration drag cancelled");
+                } else if k.key_code == KeyCode::Escape && self.drag.is_some() {
                     self.editor.scene = self.drag.take().unwrap().before;
                     self.sync(cx);
                 } else if k.key_code == KeyCode::KeyZ && (k.modifiers.logo || k.modifiers.control) {
@@ -2324,6 +2440,16 @@ impl SceneEditorPaneRef {
     pub fn expanded(&self) -> bool {
         self.borrow().is_some_and(|w| w.expanded)
     }
+    pub fn toggle_fullscreen(&self, cx: &mut Cx) -> bool {
+        let Some(mut w) = self.borrow_mut() else {
+            return false;
+        };
+        if w.review_active() || w.room_photo.is_some() {
+            return false;
+        }
+        w.toggle_fullscreen(cx);
+        true
+    }
     pub fn take_open_request(&self) -> bool {
         self.borrow_mut()
             .map(|mut w| std::mem::take(&mut w.open_requested))
@@ -2358,5 +2484,255 @@ impl SceneEditorPaneRef {
             return None;
         }
         w.editor.scene.reference()
+    }
+}
+
+const REG_HEADING_HANDLE_M: f64 = 0.42;
+
+fn pick_registration_marker(
+    camera: Camera,
+    reg: &Registration,
+    point: [f64; 2],
+) -> Option<RegTarget> {
+    let mut best_cam: Option<(String, f64)> = None;
+    for (name, pose) in &reg.fixed_cameras {
+        let world = [pose[0], pose[1], pose[2]];
+        if camera.homogeneous(world)[3] < NEAR_W {
+            continue;
+        }
+        let proj = camera.project(world);
+        let dist = (point[0] - proj[0]).hypot(point[1] - proj[1]);
+        if dist <= 12. && best_cam.as_ref().is_none_or(|(_, d)| dist < *d) {
+            best_cam = Some((name.clone(), dist));
+        }
+    }
+    if let Some((name, _)) = best_cam {
+        return Some(RegTarget::FixedCamera(name));
+    }
+    let [rx, ry, yaw_deg] = reg.robot_xy_yaw;
+    let yaw = yaw_deg.to_radians();
+    let tip = [
+        rx + REG_HEADING_HANDLE_M * yaw.cos(),
+        ry + REG_HEADING_HANDLE_M * yaw.sin(),
+        0.02,
+    ];
+    if camera.homogeneous(tip)[3] >= NEAR_W {
+        let proj = camera.project(tip);
+        if (point[0] - proj[0]).hypot(point[1] - proj[1]) <= 12. {
+            return Some(RegTarget::RobotHeading);
+        }
+    }
+    let base = [rx, ry, 0.02];
+    if camera.homogeneous(base)[3] >= NEAR_W {
+        let proj = camera.project(base);
+        if (point[0] - proj[0]).hypot(point[1] - proj[1]) <= 16. {
+            return Some(RegTarget::RobotStart);
+        }
+    }
+    if let Some([fx, fy]) = camera.plane_hit(point[0], point[1], 0.0) {
+        let rel = [fx - rx, fy - ry];
+        let (sn, cs) = yaw.sin_cos();
+        let local_x = cs * rel[0] + sn * rel[1];
+        let local_y = cs * rel[1] - sn * rel[0];
+        if local_x.abs() <= 0.31 && local_y.abs() <= 0.33 {
+            return Some(RegTarget::RobotStart);
+        }
+    }
+    None
+}
+
+fn clamp_robot_in_room(xy: [f64; 2], room: [f64; 2]) -> [f64; 2] {
+    std::array::from_fn(|k| {
+        let half = (room[k] * 0.5).max(0.02);
+        let limit = (half - 0.05).max(half * 0.5).min(half - 1e-3);
+        let rounded = (xy[k] * 100.).round() / 100.;
+        rounded.clamp(-limit, limit)
+    })
+}
+
+fn normalize_deg(deg: f64) -> f64 {
+    let mut a = deg % 360.;
+    if a > 180. {
+        a -= 360.;
+    } else if a <= -180. {
+        a += 360.;
+    }
+    a.round()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_registration_drag(
+    camera: Camera,
+    room: [f64; 2],
+    grid: bool,
+    target: &RegTarget,
+    start: [f64; 2],
+    point: [f64; 2],
+    shift: bool,
+    orig_robot: [f64; 3],
+    orig_cam: Option<[f64; 6]>,
+    reg: &mut Registration,
+) -> Option<String> {
+    let snap = |v: f64| {
+        if grid {
+            (v * 10.).round() / 10.
+        } else {
+            (v * 100.).round() / 100.
+        }
+    };
+    match target {
+        RegTarget::RobotStart if shift => {
+            let yaw = normalize_deg(orig_robot[2] + (point[0] - start[0]) * 0.8);
+            reg.robot_xy_yaw = [orig_robot[0], orig_robot[1], yaw];
+            Some(format!(
+                "Robot start · X {:.2} m · Y {:.2} m · {:.0}°",
+                orig_robot[0], orig_robot[1], yaw
+            ))
+        }
+        RegTarget::RobotStart => {
+            let delta = camera.plane_delta([orig_robot[0], orig_robot[1], 0.], 2, start, point)?;
+            let next = clamp_robot_in_room(
+                [snap(orig_robot[0] + delta[0]), snap(orig_robot[1] + delta[1])],
+                room,
+            );
+            reg.robot_xy_yaw = [next[0], next[1], orig_robot[2]];
+            Some(format!(
+                "Robot start · X {:.2} m · Y {:.2} m · {:.0}°",
+                next[0], next[1], orig_robot[2]
+            ))
+        }
+        RegTarget::RobotHeading => {
+            let yaw = if let Some([fx, fy]) = camera.plane_hit(point[0], point[1], 0.) {
+                let (dx, dy) = (fx - orig_robot[0], fy - orig_robot[1]);
+                if dx.hypot(dy) > 0.02 {
+                    normalize_deg(dy.atan2(dx).to_degrees())
+                } else {
+                    orig_robot[2]
+                }
+            } else {
+                normalize_deg(orig_robot[2] + (point[0] - start[0]) * 0.8)
+            };
+            reg.robot_xy_yaw = [orig_robot[0], orig_robot[1], yaw];
+            Some(format!(
+                "Robot heading · {:.0}° (X {:.2} m, Y {:.2} m)",
+                yaw, orig_robot[0], orig_robot[1]
+            ))
+        }
+        RegTarget::FixedCamera(name) => {
+            let mut pose = orig_cam?;
+            if shift {
+                let dz = camera.axis_distance_at([pose[0], pose[1], pose[2]], 2, start, point);
+                pose[2] = snap((pose[2] + dz).max(0.05));
+            } else {
+                let delta = camera.plane_delta([pose[0], pose[1], pose[2]], 2, start, point)?;
+                pose[0] = snap(pose[0] + delta[0]);
+                pose[1] = snap(pose[1] + delta[1]);
+            }
+            reg.fixed_cameras.insert(name.clone(), pose);
+            Some(format!(
+                "Camera {name} · X {:.2} m · Y {:.2} m · Z {:.2} m",
+                pose[0], pose[1], pose[2]
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod registration_gizmo_tests {
+    use super::*;
+
+    #[test]
+    fn picks_robot_pad_heading_and_fixed_camera_markers() {
+        let camera = Camera::new([4., 4.], true);
+        let mut reg = Registration {
+            robot_xy_yaw: [0.4, -0.2, 0.],
+            ..Default::default()
+        };
+        reg.fixed_cameras
+            .insert("overhead".into(), [-0.8, 0.9, 2.2, 0., 90., 0.]);
+
+        let robot_px = camera.project([0.4, -0.2, 0.02]);
+        assert_eq!(
+            pick_registration_marker(camera, &reg, [robot_px[0], robot_px[1]]),
+            Some(RegTarget::RobotStart)
+        );
+
+        let tip_px = camera.project([0.4 + REG_HEADING_HANDLE_M, -0.2, 0.02]);
+        assert_eq!(
+            pick_registration_marker(camera, &reg, [tip_px[0], tip_px[1]]),
+            Some(RegTarget::RobotHeading)
+        );
+
+        let cam_px = camera.project([-0.8, 0.9, 2.2]);
+        assert_eq!(
+            pick_registration_marker(camera, &reg, [cam_px[0], cam_px[1]]),
+            Some(RegTarget::FixedCamera("overhead".into()))
+        );
+    }
+
+    #[test]
+    fn clamps_dragged_robot_strictly_inside_room_walls() {
+        let camera = Camera::new([3., 4.], true);
+        let mut reg = Registration::default();
+        let start = camera.project([0., 0., 0.]);
+        let far = camera.project([10., -10., 0.]);
+        apply_registration_drag(
+            camera,
+            [3., 4.],
+            false,
+            &RegTarget::RobotStart,
+            [start[0], start[1]],
+            [far[0], far[1]],
+            false,
+            [0., 0., 0.],
+            None,
+            &mut reg,
+        );
+        assert!(reg.check([3., 4.]).is_ok());
+        assert!(reg.robot_xy_yaw[0] > 1.0 && reg.robot_xy_yaw[0] < 1.5);
+        assert!(reg.robot_xy_yaw[1] < -1.5 && reg.robot_xy_yaw[1] > -2.0);
+    }
+
+    #[test]
+    fn heading_handle_rotates_robot_yaw_and_camera_drag_moves_xy() {
+        let camera = Camera::new([4., 4.], true);
+        let mut reg = Registration::default();
+        reg.fixed_cameras
+            .insert("side".into(), [0.5, 0.5, 1.5, 0., 45., 0.]);
+
+        let tip_start = camera.project([REG_HEADING_HANDLE_M, 0., 0.]);
+        let north = camera.project([0., 0.8, 0.]);
+        apply_registration_drag(
+            camera,
+            [4., 4.],
+            false,
+            &RegTarget::RobotHeading,
+            [tip_start[0], tip_start[1]],
+            [north[0], north[1]],
+            false,
+            [0., 0., 0.],
+            None,
+            &mut reg,
+        );
+        assert!((reg.robot_xy_yaw[2] - 90.).abs() <= 1.0);
+
+        let cam_start = camera.project([0.5, 0.5, 1.5]);
+        let cam_end = camera.project([1.1, -0.3, 1.5]);
+        apply_registration_drag(
+            camera,
+            [4., 4.],
+            false,
+            &RegTarget::FixedCamera("side".into()),
+            [cam_start[0], cam_start[1]],
+            [cam_end[0], cam_end[1]],
+            false,
+            [0., 0., 0.],
+            Some([0.5, 0.5, 1.5, 0., 45., 0.]),
+            &mut reg,
+        );
+        let moved = reg.fixed_cameras["side"];
+        assert!((moved[0] - 1.1).abs() <= 0.02);
+        assert!((moved[1] + 0.3).abs() <= 0.02);
+        assert!((moved[2] - 1.5).abs() <= 1e-6);
     }
 }
