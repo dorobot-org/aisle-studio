@@ -1,0 +1,423 @@
+//! Codex native stdio transport (`codex app-server`) modeled on Hagency Desktop
+//! (`crates/hagency-client/native/hagency-runtime/src/codex/`).
+//!
+//! Mandatory invariants:
+//! - Never uses `codex exec --json` (which skips permission hooks).
+//! - Injects `aisle_studio` MCP server via `-c mcp_servers.aisle_studio.*` with env_vars allowlist.
+//! - Preserves exact dual-level sandbox casing: kebab-case in `thread/start`, camelCase in `turn/start`.
+//! - Uses `60_000 ms` startup acknowledgement timeout (`ACKNOWLEDGEMENT_MS`).
+
+use crate::security::{
+    apply_sanitized_env, BridgeCredentials, ProcessGroupChild, ENV_AGENT_CAPABILITY,
+    ENV_CONTROL_SOCK, ENV_FENCE_GEN, ENV_SESSION_ID,
+};
+use crate::types::{AgentError, BridgeEvent, RuntimeKind, TurnOutcome};
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// Hagency-verified acknowledgement timeout for startup RPCs carrying a required MCP server.
+pub const CODEX_ACKNOWLEDGEMENT_MS: u64 = 60_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodexSandbox {
+    ReadOnly,
+    WorkspaceWrite,
+}
+
+impl CodexSandbox {
+    /// Kebab-case for `thread/start` (`read-only` / `workspace-write`).
+    pub fn thread_start_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::WorkspaceWrite => "workspace-write",
+        }
+    }
+
+    /// Camel-case for `turn/start` (`readOnly` / `workspaceWrite`).
+    pub fn turn_start_policy(self) -> Value {
+        match self {
+            Self::ReadOnly => json!({ "type": "readOnly", "networkAccess": false }),
+            Self::WorkspaceWrite => json!({ "type": "workspaceWrite", "networkAccess": false }),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CodexLaunchConfig {
+    pub binary: PathBuf,
+    pub cwd: PathBuf,
+    pub mcp_bridge_binary: PathBuf,
+    pub mcp_bridge_args: Vec<String>,
+    pub model: Option<String>,
+    pub sandbox: CodexSandbox,
+    pub ack_timeout_ms: u64,
+}
+
+impl CodexLaunchConfig {
+    /// Builds `codex app-server` CLI args injecting the Studio MCP bridge via `-c` overrides.
+    /// Never passes `--yolo` or `--dangerously-bypass-approvals-and-sandbox`.
+    pub fn build_args(&self) -> Vec<String> {
+        let mut args = vec!["app-server".to_owned()];
+        let bridge_cmd = toml_string(&self.mcp_bridge_binary.to_string_lossy());
+        let bridge_args = toml_string_array(&self.mcp_bridge_args);
+        let env_vars = toml_string_array(&[
+            ENV_CONTROL_SOCK.to_owned(),
+            ENV_AGENT_CAPABILITY.to_owned(),
+            ENV_SESSION_ID.to_owned(),
+            ENV_FENCE_GEN.to_owned(),
+        ]);
+        args.push("-c".into());
+        args.push(format!("mcp_servers.aisle_studio.command={bridge_cmd}"));
+        args.push("-c".into());
+        args.push(format!("mcp_servers.aisle_studio.args={bridge_args}"));
+        args.push("-c".into());
+        args.push(format!("mcp_servers.aisle_studio.env_vars={env_vars}"));
+        args.push("-c".into());
+        args.push("mcp_servers.aisle_studio.required=true".into());
+        args.push("-c".into());
+        args.push("mcp_servers.aisle_studio.startup_timeout_sec=10".into());
+        if let Some(model) = &self.model {
+            args.push("-c".into());
+            args.push(format!("model={}", toml_string(model)));
+        }
+        args
+    }
+}
+
+/// Active `codex app-server` JSON-RPC 2.0 session over stdin/stdout.
+pub struct CodexAppServerSession {
+    child: ProcessGroupChild,
+    stdin: std::process::ChildStdin,
+    rx: mpsc::Receiver<Result<String, String>>,
+    next_id: u64,
+    ack_timeout: Duration,
+}
+
+impl CodexAppServerSession {
+    pub fn spawn(
+        cfg: &CodexLaunchConfig,
+        creds: Option<&BridgeCredentials>,
+    ) -> Result<Self, AgentError> {
+        let mut cmd = Command::new(&cfg.binary);
+        cmd.args(cfg.build_args());
+        cmd.current_dir(&cfg.cwd);
+        apply_sanitized_env(&mut cmd, creds);
+
+        let mut child = ProcessGroupChild::spawn(cmd)
+            .map_err(|e| AgentError::ProcessFailed(format!("spawn codex app-server: {e}")))?;
+        let stdin = child
+            .inner_mut()
+            .stdin
+            .take()
+            .ok_or_else(|| AgentError::ProcessFailed("codex stdin unavailable".into()))?;
+        let stdout = child
+            .inner_mut()
+            .stdout
+            .take()
+            .ok_or_else(|| AgentError::ProcessFailed("codex stdout unavailable".into()))?;
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("aisle-codex-stdout".into())
+            .spawn(move || {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines() {
+                    match line {
+                        Ok(l) => {
+                            if tx.send(Ok(l)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e.to_string()));
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|e| AgentError::ProcessFailed(e.to_string()))?;
+
+        Ok(Self {
+            child,
+            stdin,
+            rx,
+            next_id: 0,
+            ack_timeout: Duration::from_millis(cfg.ack_timeout_ms),
+        })
+    }
+
+    pub fn initialize(&mut self) -> Result<Value, AgentError> {
+        let result = self.rpc_call(
+            "initialize",
+            json!({
+                "clientInfo": {
+                    "name": "aisle-studio",
+                    "title": "AISLE Studio",
+                    "version": env!("CARGO_PKG_VERSION")
+                },
+                "capabilities": { "experimentalApi": true }
+            }),
+        )?;
+        self.send_json(&json!({
+            "jsonrpc": "2.0",
+            "method": "initialized",
+            "params": {}
+        }))?;
+        Ok(result)
+    }
+
+    pub fn thread_start(&mut self, cwd: &Path, sandbox: CodexSandbox) -> Result<String, AgentError> {
+        let res = self.rpc_call(
+            "thread/start",
+            json!({
+                "cwd": cwd.to_string_lossy(),
+                "sandbox": sandbox.thread_start_str(),
+                "approvalPolicy": "on-request"
+            }),
+        )?;
+        res.get("thread")
+            .and_then(|t| t.get("id"))
+            .or_else(|| res.get("threadId"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| AgentError::Protocol(format!("thread/start missing thread id: {res}")))
+    }
+
+    pub fn turn_start(
+        &mut self,
+        thread_id: &str,
+        prompt: &str,
+        sandbox: CodexSandbox,
+    ) -> Result<Value, AgentError> {
+        self.rpc_call(
+            "turn/start",
+            json!({
+                "threadId": thread_id,
+                "input": [{ "type": "text", "text": prompt }],
+                "sandboxPolicy": sandbox.turn_start_policy()
+            }),
+        )
+    }
+
+    /// Reads the next JSON-RPC line with deadline enforcement and translates notifications/requests
+    /// into normalized `BridgeEvent`s. Server approval requests default-deny when `approve_cb` returns false.
+    pub fn next_event<F>(
+        &mut self,
+        timeout: Duration,
+        mut approve_cb: F,
+    ) -> Result<Option<BridgeEvent>, AgentError>
+    where
+        F: FnMut(&str, &Value) -> bool,
+    {
+        let raw = match self.rx.recv_timeout(timeout) {
+            Ok(Ok(line)) => line,
+            Ok(Err(e)) => return Err(AgentError::Protocol(format!("stdout read error: {e}"))),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err(AgentError::Timeout(timeout.as_millis() as u64))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+        };
+        let frame: Value = serde_json::from_str(&raw)
+            .map_err(|e| AgentError::Protocol(format!("malformed Codex JSONL: {e}")))?;
+
+        // Server-initiated approval request (has both `id` and `method`).
+        if let (Some(req_id), Some(method)) = (frame.get("id"), frame.get("method").and_then(Value::as_str)) {
+            if is_codex_approval_method(method) {
+                let params = frame.get("params").cloned().unwrap_or_else(|| json!({}));
+                let allow = approve_cb(method, &params);
+                let decision = if allow { "accept" } else { "decline" };
+                self.send_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": { "decision": decision }
+                }))?;
+                return Ok(Some(BridgeEvent::ApprovalRequested {
+                    id: req_id.to_string(),
+                    tool: method.to_owned(),
+                    title: format!("Codex approval ({decision})"),
+                    args_summary: params.to_string(),
+                }));
+            }
+        }
+
+        Ok(parse_codex_notification(&frame))
+    }
+
+    /// Hard-cancels the entire Codex process group cleanly.
+    pub fn interrupt_and_kill(&mut self) {
+        self.child.kill_group();
+    }
+
+    fn rpc_call(&mut self, method: &str, params: Value) -> Result<Value, AgentError> {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }))?;
+        let deadline = std::time::Instant::now() + self.ack_timeout;
+        loop {
+            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+            if rem.is_zero() {
+                return Err(AgentError::Timeout(self.ack_timeout.as_millis() as u64));
+            }
+            let raw = match self.rx.recv_timeout(rem) {
+                Ok(Ok(line)) => line,
+                Ok(Err(e)) => return Err(AgentError::Protocol(format!("codex read error: {e}"))),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(AgentError::Timeout(self.ack_timeout.as_millis() as u64))
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(AgentError::ProcessFailed(format!(
+                        "codex exited before answering `{method}`"
+                    )))
+                }
+            };
+            if raw.trim().is_empty() {
+                continue;
+            }
+            let frame: Value = serde_json::from_str(&raw)
+                .map_err(|e| AgentError::Protocol(format!("malformed Codex JSONL: {e}")))?;
+            if frame.get("id").and_then(Value::as_u64) == Some(id) {
+                if let Some(err) = frame.get("error") {
+                    return Err(AgentError::Protocol(format!("codex RPC `{method}` error: {err}")));
+                }
+                return Ok(frame.get("result").cloned().unwrap_or(Value::Null));
+            }
+        }
+    }
+
+    fn send_json(&mut self, value: &Value) -> Result<(), AgentError> {
+        let encoded = serde_json::to_string(value).map_err(|e| AgentError::Protocol(e.to_string()))?;
+        writeln!(self.stdin, "{encoded}")
+            .and_then(|_| self.stdin.flush())
+            .map_err(|e| AgentError::ProcessFailed(format!("codex stdin write failed: {e}")))
+    }
+}
+
+pub fn is_codex_approval_method(method: &str) -> bool {
+    matches!(
+        method,
+        "mcpServer/elicitation/request"
+            | "item/commandExecution/requestApproval"
+            | "item/fileChange/requestApproval"
+            | "item/permissions/requestApproval"
+    )
+}
+
+pub fn parse_codex_notification(frame: &Value) -> Option<BridgeEvent> {
+    let method = frame.get("method").and_then(Value::as_str)?;
+    let params = frame.get("params").unwrap_or(&Value::Null);
+    match method {
+        "item/started" => {
+            let item = params.get("item").unwrap_or(params);
+            let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+            if kind == "mcpToolCall" || kind == "commandExecution" {
+                let call_id = item.get("id").and_then(Value::as_str).unwrap_or("call").to_owned();
+                let name = item
+                    .get("tool")
+                    .or_else(|| item.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(kind)
+                    .to_owned();
+                return Some(BridgeEvent::ToolStarted {
+                    call_id,
+                    name,
+                    detail: "running".into(),
+                });
+            }
+            None
+        }
+        "item/completed" => {
+            let item = params.get("item").unwrap_or(params);
+            let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+            match kind {
+                "agentMessage" => {
+                    let text = item
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let turn_id = params
+                        .get("turnId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("turn")
+                        .to_owned();
+                    Some(BridgeEvent::AssistantMessage { turn_id, text })
+                }
+                "mcpToolCall" | "commandExecution" => {
+                    let call_id = item.get("id").and_then(Value::as_str).unwrap_or("call").to_owned();
+                    let name = item
+                        .get("tool")
+                        .or_else(|| item.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(kind)
+                        .to_owned();
+                    let ok = item.get("status").and_then(Value::as_str) != Some("failed");
+                    Some(BridgeEvent::ToolCompleted {
+                        call_id,
+                        name,
+                        ok,
+                        detail: if ok { "ok".into() } else { "failed".into() },
+                    })
+                }
+                _ => None,
+            }
+        }
+        "item/agentMessage/delta" => {
+            let delta = params.get("delta").and_then(Value::as_str)?.to_owned();
+            let turn_id = params
+                .get("turnId")
+                .and_then(Value::as_str)
+                .unwrap_or("turn")
+                .to_owned();
+            Some(BridgeEvent::AssistantDelta { turn_id, text: delta })
+        }
+        "turn/completed" => {
+            let turn_id = params
+                .get("turn")
+                .and_then(|t| t.get("id"))
+                .or_else(|| params.get("turnId"))
+                .and_then(Value::as_str)
+                .unwrap_or("turn")
+                .to_owned();
+            let status = params
+                .get("turn")
+                .and_then(|t| t.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or("completed");
+            let outcome = match status {
+                "completed" => TurnOutcome::Completed,
+                "interrupted" => TurnOutcome::Interrupted,
+                _ => TurnOutcome::Errored,
+            };
+            Some(BridgeEvent::TurnCompleted { turn_id, outcome })
+        }
+        "error" => Some(BridgeEvent::Notice(format!(
+            "Codex runtime notice: {}",
+            params
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error")
+        ))),
+        _ => {
+            let _ = RuntimeKind::Codex;
+            None
+        }
+    }
+}
+
+fn toml_string(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+fn toml_string_array(items: &[String]) -> String {
+    let inner: Vec<String> = items.iter().map(|s| toml_string(s)).collect();
+    format!("[{}]", inner.join(","))
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = [".", "crates/dorobot-ux", "crates/dorobot-types", "crates/dorobot-studio-core", "crates/dorobot-studio-plugin", "plugins/aisle"]
+members = [".", "crates/dorobot-ux", "crates/dorobot-types", "crates/dorobot-studio-core", "crates/dorobot-studio-plugin", "crates/dorobot-agent-bridge", "plugins/aisle"]
 default-members = ["."]
 
 [package]
@@ -13,6 +13,7 @@ description = "Native AISLE robotics workbench for Nexus simulation"
 makepad-widgets.workspace = true
 dorobot-studio-core = { path = "crates/dorobot-studio-core", default-features = false }
 dorobot-studio-plugin = { path = "crates/dorobot-studio-plugin" }
+dorobot-agent-bridge = { path = "crates/dorobot-agent-bridge" }
 dorobot-plugin-aisle = { path = "plugins/aisle" }
 serde_json.workspace = true
 

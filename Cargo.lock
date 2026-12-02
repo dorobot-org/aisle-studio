@@ -57,6 +57,7 @@ dependencies = [
 name = "aisle-studio"
 version = "0.1.0-rc.2"
 dependencies = [
+ "dorobot-agent-bridge",
  "dorobot-plugin-aisle",
  "dorobot-studio-core",
  "dorobot-studio-plugin",
@@ -656,6 +657,17 @@ dependencies = [
  "option-ext",
  "redox_users",
  "windows-sys 0.48.0",
+]
+
+[[package]]
+name = "dorobot-agent-bridge"
+version = "0.1.0-rc.2"
+dependencies = [
+ "anyhow",
+ "log",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
