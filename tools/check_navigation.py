@@ -71,19 +71,29 @@ def capture(app, folder, page, width, height, rects, receipt):
             # The current destination has a blue underline across the tab.
             r, g, b = rgb.getpixel((round(x + w / 2), round(y + h - 2)))
             assert (b - r > 15) == (name == page), (name, page, r, g, b)
-        bright_cards = {
+        themed_cards = {
             "robot": "aisle_robot.inspector",
             "run": "aisle_run.empty_run",
         }
-        if page in bright_cards:
-            x, y, w, _ = app.control(bright_cards[page])["rect"]
+        if page in themed_cards:
+            x, y, w, _ = app.control(themed_cards[page])["rect"]
             paper = rgb.getpixel((round(x + w - 22), round(y + 20)))
-            assert min(paper) >= 235, (page, "card background", paper)
             heading = rgb.crop(
                 (round(x + 12), round(y + 6), round(x + w - 20), round(y + 45))
             ).convert("L")
-            # Dark glyph interiors against the light surface, excluding borders.
-            assert sum(heading.histogram()[:90]) >= 35, (page, "unreadable heading")
+            hist = heading.histogram()
+            if max(paper) <= 70:
+                # Dark Studio card surface: crisp bright heading ink over dark paper.
+                assert min(paper) >= 18 and max(paper) <= 70, (
+                    page,
+                    "dark card background",
+                    paper,
+                )
+                assert sum(hist[175:]) >= 35, (page, "unreadable dark-mode heading")
+            else:
+                # Light Studio card surface: dark glyph interiors over bright paper.
+                assert min(paper) >= 235, (page, "card background", paper)
+                assert sum(hist[:90]) >= 35, (page, "unreadable heading")
             receipt["card_background_rgb"] = paper
     return image.name
 

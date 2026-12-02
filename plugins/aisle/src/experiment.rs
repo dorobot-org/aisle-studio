@@ -27,9 +27,12 @@ script_mod! {
         draw_bg +:{pixel:fn(){
             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
             sdf.box(0.5,1.0,self.rect_size.x-1.0,self.rect_size.y-2.0,4.0)
-            let base=mix(#xFFFFFF,#xE8F1FD,self.on)
-            let face=mix(base,#xF2F6FC,self.hover*(1.0-self.on))
-            let edge=mix(#xE2E5EC,#x2D7BE0,self.on)
+            let idle=mix(#x23252A,#xFFFFFF,self.light)
+            let sel=mix(#x19334D,#xE8F1FD,self.light)
+            let hov=mix(#x2C2F37,#xF2F6FC,self.light)
+            let base=mix(idle,sel,self.on)
+            let face=mix(base,hov,self.hover*(1.0-self.on))
+            let edge=mix(mix(#x363942,#xE2E5EC,self.light),mix(#x0A84FF,#x007AFF,self.light),self.on)
             sdf.fill_keep(face)
             sdf.stroke(edge,1.0)
             return sdf.result
@@ -51,7 +54,7 @@ script_mod! {
                         exp_row_list := PortalList{width:Fill height:Fill
                             TrialRow := View{width:Fill height:44 flow:Right spacing:8 align:Align{y:0.5} padding:Inset{top:3 bottom:3}
                                 row_btn := RowButton{width:Fill text:""}
-                                status_chip := mod.widgets.ux.Chip{width:92 draw_bg +:{light:1.0} label +:{draw_text +:{light:1.0}}}
+                                status_chip := mod.widgets.ux.Chip{width:92 draw_bg +:{light:mod.widgets.ux.LIGHT} label +:{draw_text +:{light:mod.widgets.ux.LIGHT}}}
                             }
                         }
                     }
@@ -1266,9 +1269,10 @@ impl Widget for ExperimentPane {
                         "#{}   ·   Seed {}   ·   Trace {}   ·   History {}",
                         r["repetition"], r["seed"], trace, hist
                     );
+                    let light = dorobot_studio_core::ui::frame::light_mode();
                     let mut btn = row.widget(cx, ids!(row_btn));
                     btn.set_text(cx, &label);
-                    script_apply_eval!(cx, btn, {draw_bg +: {on: #(on)} draw_text +: {on: #(on)}});
+                    script_apply_eval!(cx, btn, {draw_bg +: {on: #(on) light: #(light)} draw_text +: {on: #(on) light: #(light)}});
                     let status = r["status"].as_str().unwrap_or("planned");
                     let tone: f64 = match status {
                         "completed" => 1.0,
@@ -1278,10 +1282,11 @@ impl Widget for ExperimentPane {
                         _ => 0.0,
                     };
                     let mut chip = row.widget(cx, ids!(status_chip));
-                    chip.label(cx, ids!(label)).set_text(cx, status);
+                    chip.label(cx, ids!(label))
+                        .set_text(cx, &dorobot_studio_core::i18n::tr(status));
                     script_apply_eval!(cx, chip, {
-                        draw_bg +: {tone: #(tone) light: 1.0}
-                        label +: {draw_text +: {tone: #(tone) light: 1.0}}
+                        draw_bg +: {tone: #(tone) light: #(light)}
+                        label +: {draw_text +: {tone: #(tone) light: #(light)}}
                     });
                     row.draw_all(cx, scope);
                 }

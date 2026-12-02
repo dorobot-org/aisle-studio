@@ -97,7 +97,7 @@ impl StudioPlugin for AislePlugin {
             root: WidgetRef::script_from_value(vm, value),
             page: panel.into(),
             model: Default::default(),
-            light: None,
+            theme_rev: 0,
             frame: None,
             draft: None,
             room_preview: None,
@@ -107,11 +107,11 @@ impl StudioPlugin for AislePlugin {
             joint_index: 0,
             survey_open: false,
             composer_open: panel == "aisle_scene",
-            scene_bar_dark: None,
+            scene_bar_compact: None,
             providers_checked: false,
             worker_aliases: Vec::new(),
             workers_loaded: false,
-            history_labels_key: (0, None),
+            history_labels_key: (0, None, 0),
             robot_mode: RobotMode::Model,
             experiment_open:false,
             trial_catalog_open:false,
@@ -120,6 +120,17 @@ impl StudioPlugin for AislePlugin {
             skills:Default::default(),
             qualification:Default::default(),
         }))
+    }
+    fn reapply(&self, panel: &str, root: &mut WidgetRef, vm: &mut ScriptVm) {
+        let value = match panel {
+            "aisle_robot" => script_eval!(vm, { use mod.widgets.* AisleRobot{} }),
+            "aisle_task" => script_eval!(vm, { use mod.widgets.* AisleTask{} }),
+            "aisle_scene" => script_eval!(vm, { use mod.widgets.* AisleScene{} }),
+            "aisle_run" => script_eval!(vm, { use mod.widgets.* AisleRun{} }),
+            "aisle_evidence" => script_eval!(vm, { use mod.widgets.* AisleEvidence{} }),
+            _ => return,
+        };
+        root.script_apply(vm, &Apply::ScriptReapply, &mut Scope::empty(), value);
     }
     fn can_disable(&self, b: &dyn Backend) -> Result<(), String> {
         if b.aisle().is_some_and(|w| w.busy()) {
@@ -132,43 +143,53 @@ impl StudioPlugin for AislePlugin {
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
-    let Title=Label{width:Fill text:"" draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:22}}}
+    let Title=Label{width:Fill text:"" draw_text +:{text_style:mod.widgets.ux.TEXT_H1{}}}
     let Section=Label{width:Fill text:"" draw_text +:{text_style:mod.widgets.ux.TEXT_META{}}}
     let Body=Label{width:Fill max_lines:12 text:""}
-    let Card=mod.widgets.ux.Card{padding:16.0 spacing:10.0 flow:Down draw_bg +:{light:1.0 border_radius:6.0}}
+    let Card=mod.widgets.ux.Card{padding:16.0 spacing:10.0 flow:Down draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:6.0}}
     let Bar=View{width:Fill height:Fit flow:Right spacing:8.0 align:Align{y:0.5}}
     let Page=View{width:Fill height:Fill flow:Down padding:Inset{left:22 right:22 top:8 bottom:12} spacing:10.0}
-    let FormTitle=Label{width:Fill draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:14}}}
+    let FormTitle=Label{width:Fill draw_text +:{text_style:mod.widgets.ux.TEXT_TITLE{}}}
     let FormButton=mod.widgets.ux.ToolButton{
-        height:44 draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12.5}}
+        height:44 draw_text +:{text_style:mod.widgets.ux.TEXT_NAV{}}
     }
     let Segment=FormButton{
         width:Fill
         draw_bg +:{pixel:fn(){
             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
             sdf.box(1.0,1.0,self.rect_size.x-2.0,self.rect_size.y-2.0,4.0)
-            sdf.fill_keep(mix(mix(#xEEF0F4,#xE5E9EF,self.hover),#xFFFFFF,self.on))
-            sdf.stroke(mix(mix(#xEEF0F4,#xD0D5DC,self.on),#x0A66CF,self.focus),1.0)
+            let idle=mix(#x1A1C21,#xEEF0F4,self.light)
+            let hov=mix(#x262932,#xE5E9EF,self.light)
+            let sel=mix(#x2F3440,#xFFFFFF,self.light)
+            let edge_idle=mix(#x1A1C21,#xEEF0F4,self.light)
+            let edge_sel=mix(#x454B58,#xD0D5DC,self.light)
+            let accent=mix(#x0A84FF,#x007AFF,self.light)
+            sdf.fill_keep(mix(mix(idle,hov,self.hover),sel,self.on))
+            sdf.stroke(mix(mix(edge_idle,edge_sel,self.on),accent,self.focus),1.0)
             return sdf.result
         }}
-        draw_text +:{get_color:fn(){return mix(#x555D6A,#x125DB7,self.on)}}
+        draw_text +:{get_color:fn(){
+            let idle=mix(#xA8AFBC,#x555D6A,self.light)
+            let active=mix(#x64B5FF,#x0066CC,self.light)
+            return mix(idle,active,self.on)
+        }}
     }
     let ModeBar=View{width:Fit height:44 flow:Right spacing:2}
     let Mode=FormButton{width:Fit height:44 padding:Inset{left:12 right:12}
-        draw_text +:{dark:instance(0.0) get_color:fn(){
-            let idle=mix(#x515966,#xC6CBD4,self.dark)
-            let active=mix(#x165C9F,#x6BB5FF,self.dark)
+        draw_text +:{get_color:fn(){
+            let idle=mix(#xB8BEC9,#x515966,self.light)
+            let active=mix(#x64B5FF,#x0066CC,self.light)
             return mix(idle,active,self.on)
         }}
-        draw_bg +:{dark:instance(0.0) pixel:fn(){
+        draw_bg +:{pixel:fn(){
             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
             sdf.box(0.5,2.0,self.rect_size.x-1.0,self.rect_size.y-4.0,4.0)
-            let base=mix(#xF6F7F9,#x25262B,self.dark)
-            let hov=mix(#xE9EFF7,#x353840,self.dark)
-            let dn=mix(#xDDE7F3,#x3E434D,self.dark)
-            let idle=mix(base,hov,self.hover)
+            let hov=mix(#x2C2F37,#xE9EFF7,self.light)
+            let dn=mix(#x353944,#xDDE7F3,self.light)
+            let clear=vec4(hov.xyz,0.0)
+            let idle=mix(clear,hov,self.hover)
             sdf.fill(mix(idle,dn,self.down))
-            let bar=mix(#x206AB2,#x3B95FF,self.dark)
+            let bar=mix(#x0A84FF,#x007AFF,self.light)
             sdf.rect(9.,self.rect_size.y-3.5,self.rect_size.x-18.,2.0)
             sdf.fill(mix(vec4(bar.xyz,0.0),bar,self.on))
             sdf.rect(9.,self.rect_size.y-6.5,self.rect_size.x-18.,1.0)
@@ -180,29 +201,79 @@ script_mod! {
         draw_bg +:{pixel:fn(){
             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
             sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
-            sdf.fill_keep(mix(#xF4F5F8,#xEDF0F5,self.hover))
-            sdf.stroke(mix(#x00000000,#x0A66CF,self.focus),1.5)
+            let base=mix(#x2B2E35,#xF4F5F8,self.light)
+            let hov=mix(#x333740,#xEDF0F5,self.light)
+            let edge0=mix(#x3E424B,#x00000000,self.light)
+            let focus_c=mix(#x0A84FF,#x007AFF,self.light)
+            sdf.fill_keep(mix(base,hov,self.hover))
+            sdf.stroke(mix(edge0,focus_c,self.focus),1.2)
             let sx=self.rect_size.x-53.0
             sdf.box(sx,10.0,42.0,24.0,12.0)
-            sdf.fill(mix(#x939AA5,#x13774B,self.on))
+            let track_off=mix(#x4C515C,#x939AA5,self.light)
+            let track_on=mix(#x30D158,#x13774B,self.light)
+            sdf.fill(mix(track_off,track_on,self.on))
             sdf.circle(sx+12.0+18.0*self.on,22.0,9.5)
             sdf.fill(#xFFFFFF)
             return sdf.result
         }}
-        draw_text +:{get_color:fn(){return #x28303D}}
+        draw_text +:{get_color:fn(){return mix(#xF5F5F7,#x28303D,self.light)}}
     }
     let PreviewRobot=RobotView{
         width:Fill height:Fill keyboard_controls:false
-        sky_zenith:#xE1E8F2 sky_horizon:#xF5F7FA
-        ground_color:#xE5E9EF ground2_color:#xE5E9EF grid_color:#x9FAABD
+        sky_zenith:#(if frame::light_mode() > 0.5 { vec4(0.882, 0.910, 0.949, 1.0) } else { vec4(0.102, 0.114, 0.141, 1.0) })
+        sky_horizon:#(if frame::light_mode() > 0.5 { vec4(0.961, 0.969, 0.980, 1.0) } else { vec4(0.153, 0.173, 0.212, 1.0) })
+        ground_color:#(if frame::light_mode() > 0.5 { vec4(0.898, 0.914, 0.937, 1.0) } else { vec4(0.125, 0.137, 0.169, 1.0) })
+        ground2_color:#(if frame::light_mode() > 0.5 { vec4(0.898, 0.914, 0.937, 1.0) } else { vec4(0.125, 0.137, 0.169, 1.0) })
+        grid_color:#(if frame::light_mode() > 0.5 { vec4(0.624, 0.667, 0.741, 1.0) } else { vec4(0.243, 0.271, 0.325, 1.0) })
+    }
+    let InstructionInputBase=TextInput{
+        width:Fill height:85 is_multiline:true
+        padding:12 draw_text.text_style.font_size:14
+        draw_bg +:{
+            light:instance(0.0)
+            pixel:fn(){
+                let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                sdf.box(1.0,1.0,self.rect_size.x-2.0,self.rect_size.y-2.0,6.0)
+                let fill=mix(#x1A1C21,#xF9FAFC,self.light)
+                let edge0=mix(#x3A3E48,#xC7CCD4,self.light)
+                let accent=mix(#x0A84FF,#x007AFF,self.light)
+                sdf.fill_keep(fill) sdf.stroke(mix(edge0,accent,self.focus),1.3)
+                return sdf.result
+            }
+        }
+    }
+    let RobotTrackBase=View{
+        width:Fill height:48 flow:Right padding:2 show_bg:true
+        draw_bg +:{
+            light:instance(0.0)
+            pixel:fn(){
+                let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,5.0)
+                sdf.fill_keep(mix(#x1A1C21,#xEEF0F4,self.light))
+                sdf.stroke(mix(#x323640,#xDDE1E8,self.light),1.0)
+                return sdf.result
+            }
+        }
+    }
+    let SceneModesBase=View{
+        width:Fill height:Fit flow:Right spacing:8.0 align:Align{y:0.5} show_bg:true
+        draw_bg +:{
+            light:instance(0.0)
+            pixel:fn(){
+                let base=mix(#x202227,#xF6F7F9,self.light)
+                let edge=mix(#x141519,#xE5E7EC,self.light)
+                let t=step(self.rect_size.y-1.0,self.pos.y*self.rect_size.y)
+                return mix(base,edge,t)
+            }
+        }
     }
     mod.widgets.AisleTask=Page{
         Bar{task_heading := Title{width:Fill text:"Robot task"} next_run := mod.widgets.ux.PrimaryButton{visible:false height:44 text:"Open Run"}}
         context_label := Section{}
         ModeBar{task_controller := Mode{text:"Controller"} select_scene := Mode{text:"Scene binding"} skill_mode := Mode{text:"Skill library"}}
         binding_status := Body{visible:false max_lines:2}
-        binding_stale := mod.widgets.ux.Card{visible:false width:Fill height:Fit padding:10 spacing:4 flow:Down draw_bg +:{light:1.0 border_radius:6.0}
-            Label{width:Fill max_lines:2 text:"Scene binding changed — prepare a matching controller before opening Run." draw_text +:{color:#x996300 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12}}}
+        binding_stale := mod.widgets.ux.Card{visible:false width:Fill height:Fit padding:10 spacing:4 flow:Down draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:6.0}
+            Label{width:Fill max_lines:2 text:"Scene binding changed — prepare a matching controller before opening Run." draw_text +:{color:#(if frame::light_mode() > 0.5 { vec4(0.600, 0.388, 0.0, 1.0) } else { vec4(1.0, 0.702, 0.251, 1.0) }) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12}}}
         }
         skill_panel := View{visible:false width:Fill height:Fit flow:Down spacing:4
             Bar{skill_sources := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}} skill_use := mod.widgets.ux.ToolButton{text:"Use selected skill"} skill_clear := mod.widgets.ux.ToolButton{text:"Use direct AISLE"} skill_refresh := mod.widgets.ux.ToolButton{text:"Refresh"}}
@@ -213,14 +284,8 @@ script_mod! {
             editor := Card{width:394 height:Fill padding:0
                 form_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:18 spacing:12
                     FormTitle{text:"Task instruction" margin:Inset{top:4}}
-                    instruction := TextInput{width:Fill height:85 is_multiline:true
-                        padding:12 draw_text.text_style.font_size:14
-                        draw_bg +:{pixel:fn(){
-                            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-                            sdf.box(1.0,1.0,self.rect_size.x-2.0,self.rect_size.y-2.0,9.0)
-                            sdf.fill_keep(#xF9FAFC) sdf.stroke(mix(#xC7CCD4,#x0877E4,self.focus),1.3)
-                            return sdf.result
-                        }}
+                    instruction := InstructionInputBase{
+                        draw_bg +:{light:mod.widgets.ux.LIGHT}
                         empty_text:"Describe the robot task"}
                     onboard := SwitchRow{text:"Onboard RGB off"}
                     turned_stance := FormButton{width:Fill visible:false text:"30° left stance"}
@@ -229,32 +294,44 @@ script_mod! {
                         draw_bg +:{promote:instance(1.0) pixel:fn(){
                             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
                             sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
-                            let normal=mix(mix(#xFFFFFF,#xE5F0FF,self.hover*0.5),#xD5E5F9,self.down)
-                            let accent=mix(mix(#x0878EE,#x0055B8,self.hover*0.35),#x0055B8,self.down)
+                            let base=mix(#x2B2E35,#xFFFFFF,self.light)
+                            let hov=mix(#x19334D,#xE5F0FF,self.light)
+                            let dn=mix(#x234263,#xD5E5F9,self.light)
+                            let normal=mix(mix(base,hov,self.hover*0.5),dn,self.down)
+                            let accent_base=mix(#x0A84FF,#x007AFF,self.light)
+                            let accent_press=mix(#x0066CC,#x0055B8,self.light)
+                            let accent=mix(mix(accent_base,accent_press,self.hover*0.35),accent_press,self.down)
                             let fill=mix(normal,accent,self.promote)
-                            sdf.fill_keep(mix(fill,#xE5E5EA,self.disabled))
-                            sdf.stroke(mix(mix(#xD1D1D6,#x0878EE,self.promote),#x0060CC,self.focus),1.0)
+                            sdf.fill_keep(mix(fill,mix(#x25272D,#xE5E5EA,self.light),self.disabled))
+                            let edge0=mix(#x3E424B,#xD1D1D6,self.light)
+                            sdf.stroke(mix(mix(edge0,accent_base,self.promote),mix(#x64B5FF,#x0060CC,self.light),self.focus),1.0)
                             return sdf.result
                         }}
                         draw_text +:{promote:instance(1.0) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:14} get_color:fn(){
-                            let idle=mix(#x232933,#xFFFFFF,self.promote)
-                            return mix(idle,#x636366,self.disabled)
+                            let idle=mix(mix(#xE5E7EC,#x232933,self.light),#xFFFFFF,self.promote)
+                            return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
                         }}
                     }
                     Bar{reference := FormButton{width:Fill text:"Use reference task"
                         draw_bg +:{promote:instance(0.0) pixel:fn(){
                             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
                             sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
-                            let normal=mix(mix(#xFFFFFF,#xE5F0FF,self.hover*0.5),#xD5E5F9,self.down)
-                            let accent=mix(mix(#x0878EE,#x0055B8,self.hover*0.35),#x0055B8,self.down)
+                            let base=mix(#x2B2E35,#xFFFFFF,self.light)
+                            let hov=mix(#x19334D,#xE5F0FF,self.light)
+                            let dn=mix(#x234263,#xD5E5F9,self.light)
+                            let normal=mix(mix(base,hov,self.hover*0.5),dn,self.down)
+                            let accent_base=mix(#x0A84FF,#x007AFF,self.light)
+                            let accent_press=mix(#x0066CC,#x0055B8,self.light)
+                            let accent=mix(mix(accent_base,accent_press,self.hover*0.35),accent_press,self.down)
                             let fill=mix(normal,accent,self.promote)
-                            sdf.fill_keep(mix(fill,#xE5E5EA,self.disabled))
-                            sdf.stroke(mix(mix(#xD1D1D6,#x0878EE,self.promote),#x0060CC,self.focus),1.0)
+                            sdf.fill_keep(mix(fill,mix(#x25272D,#xE5E5EA,self.light),self.disabled))
+                            let edge0=mix(#x3E424B,#xD1D1D6,self.light)
+                            sdf.stroke(mix(mix(edge0,accent_base,self.promote),mix(#x64B5FF,#x0060CC,self.light),self.focus),1.0)
                             return sdf.result
                         }}
                         draw_text +:{promote:instance(0.0) get_color:fn(){
-                            let idle=mix(#x232933,#xFFFFFF,self.promote)
-                            return mix(idle,#x636366,self.disabled)
+                            let idle=mix(mix(#xE5E7EC,#x232933,self.light),#xFFFFFF,self.promote)
+                            return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
                         }}
                     } codex := FormButton{width:Fill text:"Ask Codex"}}
                     controller_section := View{width:Fill height:Fit flow:Down spacing:8
@@ -281,7 +358,7 @@ script_mod! {
             inspector := Card{width:340 height:Fill padding:0
                 fixture_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:16 spacing:10
                     FormTitle{text:"Robot profile"}
-                    RoundedView{width:Fill height:48 flow:Right padding:2 draw_bg.color:#xEEF0F4 draw_bg.border_radius:5
+                    robot_switch := RobotTrackBase{draw_bg +:{light:mod.widgets.ux.LIGHT}
                         nano := Segment{text:"Adora Nano"} g1 := Segment{text:"Unitree G1"}}
                     fixture_controls := View{width:Fill height:Fit flow:Down spacing:8
                 Section{text:"Simulation fixture"} fixture_kind := Body{}
@@ -325,13 +402,7 @@ script_mod! {
     mod.widgets.AisleScene=Page{
         scene_title_bar := Bar{scene_heading := Title{width:Fill text:"Scene editor"}}
         context_label := Section{}
-        scene_modes := View{width:Fill height:Fit flow:Right spacing:8.0 align:Align{y:0.5} show_bg:true
-            draw_bg +:{dark:instance(0.0) pixel:fn(){
-                let base=mix(#xF6F7F9,#x25262B,self.dark)
-                let edge=mix(#xF6F7F9,#x17181C,self.dark)
-                let t=step(self.rect_size.y-1.0,self.pos.y*self.rect_size.y)
-                return mix(base,edge,t)
-            }}
+        scene_modes := SceneModesBase{draw_bg +:{light:mod.widgets.ux.LIGHT}
             ModeBar{composer_mode := Mode{text:"Layout"} asset_mode := Mode{text:"Photos & assets"} room_mode := Mode{visible:false text:"Room survey"} conditions_mode := Mode{text:"Physics"}}
             Filler{}
             next_task := FormButton{height:32 min_height:32 text:"Open Task"}
@@ -506,7 +577,7 @@ struct Panel {
     root: WidgetRef,
     page: String,
     model: RobotModelLoader,
-    light: Option<f64>,
+    theme_rev: u64,
     frame: Option<(PathBuf, u64)>,
     draft: Option<(Robot, Option<PathBuf>)>,
     room_preview: Option<PathBuf>,
@@ -517,11 +588,11 @@ struct Panel {
     robot_mode: RobotMode,
     survey_open: bool,
     composer_open: bool,
-    scene_bar_dark: Option<bool>,
+    scene_bar_compact: Option<bool>,
     providers_checked: bool,
     worker_aliases: Vec<String>,
     workers_loaded: bool,
-    history_labels_key: (usize, Option<PathBuf>),
+    history_labels_key: (usize, Option<PathBuf>, u64),
     experiment_open:bool,
     trial_catalog_open:bool,
     run_replay: ReplayCursor,
@@ -646,15 +717,26 @@ impl PluginPanel for Panel {
             return;
         };
         let light = frame::light_mode();
-        if self.light != Some(light) {
+        let theme_rev = frame::theme_revision();
+        if self.theme_rev != theme_rev {
             frame::apply_light(
                 cx,
                 &self.root,
                 &[
                     (ids!(editor), Themed::Bg),
+                    (ids!(binding_stale), Themed::Bg),
+                    (ids!(instruction), Themed::Bg),
+                    (ids!(robot_switch), Themed::Bg),
+                    (ids!(scene_modes), Themed::Bg),
+                    (ids!(next_task), Themed::Both),
+                    (ids!(octos), Themed::Both),
+                    (ids!(reference), Themed::Both),
+                    (ids!(codex), Themed::Both),
+                    (ids!(onboard), Themed::Both),
                     (ids!(inspector), Themed::Bg),
                     (ids!(model_card), Themed::Bg),
                     (ids!(viewport), Themed::Bg),
+                    (ids!(empty_run), Themed::Bg),
                     (ids!(fleet_controls), Themed::Bg),
                     (ids!(photo_card), Themed::Bg),
                     (ids!(cohort), Themed::Bg),
@@ -679,7 +761,9 @@ impl PluginPanel for Panel {
                 ],
                 light,
             );
-            self.light = Some(light);
+            self.scene_bar_compact = None;
+            self.providers_checked = false;
+            self.theme_rev = theme_rev;
         }
         if self.page=="aisle_evidence" {
             let standard = !self.trial_catalog_open && !self.qualification.open;

@@ -66,7 +66,7 @@ impl SceneEditorPane {
             return;
         };
         let (target, title) = if self.model.is_some() {
-            (Target::Mesh, "Mesh tools".to_owned())
+            (Target::Mesh, i18n::tr("Mesh tools"))
         } else if let Some(index) = self.object_at(x, y) {
             let object = &self.editor.scene.instances[index];
             let name = object.name.clone();
@@ -74,7 +74,7 @@ impl SceneEditorPane {
             self.sync(cx);
             (Target::Object, name)
         } else {
-            (Target::Background, "Scene".to_owned())
+            (Target::Background, i18n::tr("Scene"))
         };
         let canvas = self.view.widget(cx, ids!(canvas)).area();
         let rect = canvas.rect(cx);

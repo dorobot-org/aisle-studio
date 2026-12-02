@@ -32,7 +32,7 @@ script_mod! {
             View{width:Fill height:Fill flow:Down spacing:6
                 Line{ev_camera := AisleChoice{width:160} ev_clock := Txt{}}
                 View{width:Fill height:Fill flow:Overlay
-                    ev_empty := mod.widgets.ux.Card{visible:false width:Fill height:Fill padding:24 spacing:8 flow:Down align:Align{x:0.5 y:0.5} draw_bg +:{light:1.0 border_radius:6.0}
+                    ev_empty := mod.widgets.ux.Card{visible:false width:Fill height:Fill padding:24 spacing:8 flow:Down align:Align{x:0.5 y:0.5} draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:6.0}
                         Label{width:Fit text:"No experiment trials yet" draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:15}}}
                         Label{width:Fit max_lines:3 text:"Start a batch in Run → Experiments to replay recordings, compare trials, and derive variants."}
                     }

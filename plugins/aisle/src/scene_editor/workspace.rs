@@ -147,7 +147,7 @@ impl SceneEditorPane {
         } else {
             &["File", "Scene library…", "Save scene    Ctrl/Cmd S", "Save As…", "Import 3D model…", "Room from photo…"]
         };
-        self.view.drop_down(cx, ids!(file_menu)).set_labels(cx, files.iter().map(|s| (*s).to_owned()).collect());
+        self.view.drop_down(cx, ids!(file_menu)).set_labels(cx, i18n::tr_list(files));
         let pointer_hint = match (editing, self.workspace.tool) {
             (true, _) => "Select component",
             (false, ActiveTool::Select) => "Select / drag",
@@ -314,11 +314,11 @@ impl SceneEditorPane {
         self.sync_palette(cx);
         if let Some(d) = &self.model {
             let (title, operations) = Self::component_commands(d.mode);
-            let labels = std::iter::once(title.to_owned()).chain(operations.iter().map(|&i| {
+            let labels: Vec<String> = std::iter::once(title.to_owned()).chain(operations.iter().map(|&i| {
                 if i == 18 { "Tris to Quads    Alt J".to_owned() }
                 else { modeling::MESH_TOOLS[i].to_owned() }
             })).collect();
-            self.view.drop_down(cx, ids!(component_menu)).set_labels(cx, labels);
+            self.view.drop_down(cx, ids!(component_menu)).set_labels(cx, i18n::tr_list(&labels));
             for (id, m) in [
                 (ids!(vertices) as &[LiveId], Mode::Vertex),
                 (ids!(edges), Mode::Edge),
@@ -384,7 +384,7 @@ impl SceneEditorPane {
         }
         self.view
             .drop_down(cx, ids!(view_menu))
-            .set_labels(cx, view_commands.into_iter().map(str::to_owned).collect());
+            .set_labels(cx, i18n::tr_list(&view_commands));
         let labels: &[&str] = if editing {
             &["Select", "All components    A", "Clear selection", "Select linked    Ctrl L", "Invert selection    Ctrl I", "Box select    B"]
         } else {
@@ -398,7 +398,7 @@ impl SceneEditorPane {
         };
         self.view
             .drop_down(cx, ids!(select_menu))
-            .set_labels(cx, labels.iter().map(|s| s.to_string()).collect());
+            .set_labels(cx, i18n::tr_list(labels));
         self.view
             .widget(cx, ids!(wire_overlay))
             .set_visible(cx, !editing);
@@ -411,26 +411,25 @@ impl SceneEditorPane {
             .iter()
             .find(|o| Some(&o.id) == self.selected.as_ref())
             .map(|o| o.name.as_str());
+        let fallback = i18n::tr("Scene Collection");
         let object = self
             .model
             .as_ref()
             .and_then(modeling::Draft::unplaced_name)
             .or(selected)
-            .unwrap_or("Scene Collection");
-        let projection = if camera.is_perspective() {
+            .unwrap_or(fallback.as_str());
+        let projection = i18n::tr(if camera.is_perspective() {
             "Perspective"
         } else {
             "Orthographic"
-        };
+        });
         let local = if self.model.is_some() || self.workspace.local_view.is_some() {
-            " · Local"
+            format!(" · {}", i18n::tr("Local"))
         } else {
-            ""
+            String::new()
         };
-        let text = format!(
-            "{} {projection}{local}\n{object}",
-            camera.orientation_name()
-        );
+        let orient = i18n::tr(camera.orientation_name());
+        let text = format!("{orient} {projection}{local}\n{object}");
         self.view
             .label(cx, ids!(viewport_context))
             .set_text(cx, &text);
@@ -825,8 +824,10 @@ impl SceneEditorPane {
                             let instance = &self.visible_scene().instances[*index];
                             let row = list.item(cx, k, id!(DataRow));
                             if let Some(asset) = self.pinned.get(&instance.asset) {
+                                let fallback;
                                 let name = if asset.name == instance.name {
-                                    if asset.mesh.is_some() { "Mesh data" } else { "Collider geometry" }
+                                    fallback = i18n::tr(if asset.mesh.is_some() { "Mesh data" } else { "Collider geometry" });
+                                    fallback.as_str()
                                 } else { &asset.name };
                                 row.button(cx, ids!(data_name)).set_text(cx, &format!("{name} · v{}", asset.revision));
                             }
@@ -890,7 +891,7 @@ impl SceneEditorPane {
                 if let Flow::Right { wrap: flow_wrap, .. } = &mut header.layout.flow {
                     *flow_wrap = wrap;
                 }
-                header.walk.height = if wrap { Size::fit() } else { Size::Fixed(30.) };
+                header.walk.height = if wrap { Size::fit() } else { Size::Fixed(34.) };
                 header.layout.padding.top = if wrap { 3. } else { 0. };
                 header.layout.padding.bottom = if wrap { 3. } else { 0. };
             }
@@ -913,8 +914,8 @@ impl SceneEditorPane {
             return;
         };
         let mut options = vec![
-            "New collection…".to_owned(),
-            "Original hierarchy".to_owned(),
+            i18n::tr("New collection…"),
+            i18n::tr("Original hierarchy"),
         ];
         let groups: std::collections::BTreeSet<_> = self
             .editor

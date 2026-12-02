@@ -143,10 +143,20 @@ script_mod! {
         scrub := Slider {
             width: Fill height: 30 min: 0 max: 1
             draw_bg +: {
-                color: #xd8e1eb color_hover: #xccd8e6 color_focus: #xccd8e6 color_drag: #xc2d1e2
-                val_color: #x2563eb val_color_hover: #x1d4ed8 val_color_focus: #x2563eb val_color_drag: #x1d4ed8
-                handle_color: #x1d4ed8 handle_color_hover: #x1e40af handle_color_focus: #x1d4ed8 handle_color_drag: #x1e40af
-                border_color: #xcbd5e1 border_color_2: #xcbd5e1
+                color: #(if frame::light_mode() > 0.5 { vec4(0.847, 0.882, 0.922, 1.0) } else { vec4(0.204, 0.220, 0.259, 1.0) })
+                color_hover: #(if frame::light_mode() > 0.5 { vec4(0.800, 0.847, 0.902, 1.0) } else { vec4(0.247, 0.267, 0.314, 1.0) })
+                color_focus: #(if frame::light_mode() > 0.5 { vec4(0.800, 0.847, 0.902, 1.0) } else { vec4(0.247, 0.267, 0.314, 1.0) })
+                color_drag: #(if frame::light_mode() > 0.5 { vec4(0.761, 0.820, 0.886, 1.0) } else { vec4(0.278, 0.302, 0.357, 1.0) })
+                val_color: #(if frame::light_mode() > 0.5 { vec4(0.0, 0.478, 1.0, 1.0) } else { vec4(0.039, 0.518, 1.0, 1.0) })
+                val_color_hover: #(if frame::light_mode() > 0.5 { vec4(0.0, 0.400, 0.850, 1.0) } else { vec4(0.250, 0.620, 1.0, 1.0) })
+                val_color_focus: #(if frame::light_mode() > 0.5 { vec4(0.0, 0.478, 1.0, 1.0) } else { vec4(0.039, 0.518, 1.0, 1.0) })
+                val_color_drag: #(if frame::light_mode() > 0.5 { vec4(0.0, 0.400, 0.850, 1.0) } else { vec4(0.250, 0.620, 1.0, 1.0) })
+                handle_color: #(if frame::light_mode() > 0.5 { vec4(0.0, 0.478, 1.0, 1.0) } else { vec4(0.392, 0.710, 1.0, 1.0) })
+                handle_color_hover: #(if frame::light_mode() > 0.5 { vec4(0.0, 0.360, 0.800, 1.0) } else { vec4(0.550, 0.800, 1.0, 1.0) })
+                handle_color_focus: #(if frame::light_mode() > 0.5 { vec4(0.0, 0.478, 1.0, 1.0) } else { vec4(0.392, 0.710, 1.0, 1.0) })
+                handle_color_drag: #(if frame::light_mode() > 0.5 { vec4(0.0, 0.360, 0.800, 1.0) } else { vec4(0.550, 0.800, 1.0, 1.0) })
+                border_color: #(if frame::light_mode() > 0.5 { vec4(0.796, 0.835, 0.882, 1.0) } else { vec4(0.243, 0.259, 0.294, 1.0) })
+                border_color_2: #(if frame::light_mode() > 0.5 { vec4(0.796, 0.835, 0.882, 1.0) } else { vec4(0.243, 0.259, 0.294, 1.0) })
             }
         }
         View { width: Fill height: Fit flow: Right spacing: 6 align: Align { y: 0.5 }

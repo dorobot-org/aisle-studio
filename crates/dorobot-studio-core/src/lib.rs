@@ -26,9 +26,17 @@ pub mod widgets;
 /// viewer's app modules went with its binary.
 pub mod playback_controls;
 
+/// Keep Makepad's desktop stylesheet synchronized with Studio's Dark/Light polarity.
+pub fn sync_appearance(cx: &mut makepad_widgets::Cx, light: bool) {
+    dorobot_ux::sync_appearance(cx, light);
+}
+
 /// 宿主先注册共享依赖，再注册插件自己的界面类型。
-pub fn register_ui(vm: &mut makepad_widgets::ScriptVm) -> makepad_widgets::ScriptValue {
-    dorobot_ux::install_ios(vm, !std::env::args().any(|a| a == "--dark"));
+pub fn register_ui_with_theme(
+    vm: &mut makepad_widgets::ScriptVm,
+    light: bool,
+) -> makepad_widgets::ScriptValue {
+    dorobot_ux::install_ios(vm, light);
     makepad_widgets::script_mod(vm);
     dorobot_ux::script_mod(vm);
     makepad_urdf_player::makepad_xr::script_mod(vm);
@@ -40,6 +48,11 @@ pub fn register_ui(vm: &mut makepad_widgets::ScriptVm) -> makepad_widgets::Scrip
     widgets::script_mod(vm);
     playback_controls::script_mod(vm);
     ui::script_mod(vm)
+}
+
+/// 宿主先注册共享依赖，再注册插件自己的界面类型。
+pub fn register_ui(vm: &mut makepad_widgets::ScriptVm) -> makepad_widgets::ScriptValue {
+    register_ui_with_theme(vm, !std::env::args().any(|a| a == "--dark"))
 }
 
 pub mod survey;

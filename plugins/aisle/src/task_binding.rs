@@ -29,7 +29,7 @@ script_mod! {
         scene_label := LabelLine{}
         View{width:Fill height:Fill flow:Right spacing:12
             View{width:Fill height:Fill flow:Overlay
-                empty_scene := mod.widgets.ux.Card{visible:false width:Fill height:Fill padding:24 spacing:10 flow:Down align:Align{x:0.5 y:0.5} draw_bg +:{light:1.0 border_radius:6.0}
+                empty_scene := mod.widgets.ux.Card{visible:false width:Fill height:Fill padding:24 spacing:10 flow:Down align:Align{x:0.5 y:0.5} draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:6.0}
                     Label{width:Fit text:"No saved room yet" draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:15}}}
                     Label{width:Fit max_lines:3 text:"Create or import a room in Scene and save a revision before binding objects or surfaces."}
                     open_scene_btn := mod.widgets.ux.PrimaryButton{height:40 text:"Open Scene"}
@@ -97,7 +97,7 @@ impl TaskBinding {
         self.saved = p.scenes().map_err(|e| e.to_string())?;
         let library = self.view.drop_down(cx, ids!(library));
         if self.saved.is_empty() {
-            library.set_labels(cx, vec!["No saved scenes".into()]);
+            library.set_labels(cx, vec![dorobot_studio_core::i18n::tr("No saved scenes")]);
             library.set_selected_item(cx, 0);
             library.set_disabled(cx, true);
         } else {
@@ -155,7 +155,7 @@ impl TaskBinding {
                 .unwrap_or_default();
             self.view.drop_down(cx, ids!(g1_joint)).set_labels(
                 cx,
-                vec!["Left shoulder pitch".into(), "Right shoulder pitch".into()],
+                dorobot_studio_core::i18n::tr_list(&["Left shoulder pitch", "Right shoulder pitch"]),
             );
             self.view
                 .drop_down(cx, ids!(g1_joint))
@@ -191,7 +191,7 @@ impl TaskBinding {
                 (ids!(placement), "No saved scene"),
             ] {
                 let dd = self.view.drop_down(cx, id);
-                dd.set_labels(cx, vec![placeholder.into()]);
+                dd.set_labels(cx, vec![dorobot_studio_core::i18n::tr(placeholder)]);
                 dd.set_selected_item(cx, 0);
                 dd.set_disabled(cx, true);
             }

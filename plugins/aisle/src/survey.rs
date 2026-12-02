@@ -43,7 +43,7 @@ script_mod! {
         }
         workspace := View{width:Fill height:Fill flow:Right spacing:10
             preview_area := View{width:Fill height:Fill flow:Overlay
-                empty_photos := mod.widgets.ux.Card{visible:true width:Fill height:Fill padding:24 spacing:8 flow:Down align:Align{x:0.5 y:0.5} draw_bg +:{light:1.0 border_radius:6.0}
+                empty_photos := mod.widgets.ux.Card{visible:true width:Fill height:Fill padding:24 spacing:8 flow:Down align:Align{x:0.5 y:0.5} draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:6.0}
                     Label{width:Fit text:"No photos imported yet" draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:15}}}
                     Label{width:Fit max_lines:3 text:"Drop room or object photos here, or click Import photos above to begin measuring assets."}
                 }
@@ -54,9 +54,9 @@ script_mod! {
                     geometry_info := Caption{}
                 }
             }
-            asset_inspector := View{visible:false width:320 height:Fill spacing:5 padding:6 flow:Down
-                asset_version := Caption{text:"New asset"}
-                form_scroll := ScrollYView{width:Fill height:Fill spacing:6 flow:Down
+            asset_inspector := mod.widgets.ux.Card{visible:false width:330 height:Fill spacing:6 padding:12 flow:Down draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:6.0}
+                asset_version := Label{width:Fill max_lines:1 text:"New asset" draw_text +:{text_style:mod.widgets.ux.TEXT_TITLE{}}}
+                form_scroll := ScrollYView{width:Fill height:Fill spacing:7 flow:Down
                 Line{older_asset := Tool{text:"Previous asset"} next_asset := Tool{text:"Next"} new_asset := Tool{text:"New"}}
                 asset_name := Field{empty_text:"Asset name"} category := Field{empty_text:"Category"}
                 Line{spacing:4 edit_marks := Tool{padding:Inset{left:8 right:8} text:"Photo marks"} edit_physics := Tool{padding:Inset{left:8 right:8} text:"Physics"} edit_suggestions := Tool{padding:Inset{left:8 right:8} text:"Suggestions"}}
@@ -121,6 +121,8 @@ pub struct SurveyPane {
     imports: Option<Receiver<Import>>,
     #[rust]
     queue: Option<Sender<Import>>,
+    #[rust]
+    applied_lang_rev: u64,
 }
 
 enum Import {
@@ -238,6 +240,10 @@ impl SurveyPane {
                 );
             }
         } else {
+            self.view.label(cx, ids!(file_label)).set_text(
+                cx,
+                &dorobot_studio_core::i18n::tr("Drop room or object photos here"),
+            );
             player.clear(cx);
         }
     }
@@ -398,8 +404,10 @@ impl Widget for SurveyPane {
         }
     }
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        let lang_rev = dorobot_studio_core::i18n::language_revision();
         if !self.loaded {
             self.loaded = true;
+            self.applied_lang_rev = lang_rev;
             match project().list() {
                 Ok(photos) => self.photos = photos,
                 Err(e) => self
@@ -408,6 +416,9 @@ impl Widget for SurveyPane {
                     .set_text(cx, &e.to_string()),
             }
             self.show(cx);
+        } else if self.applied_lang_rev != lang_rev {
+            self.applied_lang_rev = lang_rev;
+            self.show_photo(cx);
         }
         self.view.draw_walk(cx, scope, walk)
     }

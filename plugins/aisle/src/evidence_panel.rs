@@ -553,12 +553,16 @@ impl Panel {
             .history
             .iter()
             .position(|p| Some(p) == w.selected.as_ref());
-        let history_key = (w.history.len(), w.selected.clone());
+        let history_key = (
+            w.history.len(),
+            w.selected.clone(),
+            dorobot_studio_core::i18n::language_revision(),
+        );
         if self.history_labels_key != history_key {
             self.history_labels_key = history_key;
             let drop = self.root.drop_down(cx, ids!(trial_selector));
             if w.history.is_empty() {
-                drop.set_labels(cx, vec!["No recorded runs".into()]);
+                drop.set_labels(cx, vec![dorobot_studio_core::i18n::tr("No recorded runs")]);
                 drop.set_selected_item(cx, 0);
                 drop.set_disabled(cx, true);
             } else {
@@ -576,7 +580,7 @@ impl Panel {
                                     && !rest.is_empty()
                             })
                             .map_or(raw, |(_, rest)| rest);
-                        format!("Run {} · {short}", i + 1)
+                        dorobot_studio_core::i18n::tr(&format!("Run {} · {short}", i + 1))
                     })
                     .collect();
                 drop.set_labels(cx, labels);

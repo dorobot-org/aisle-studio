@@ -6,7 +6,9 @@ use dorobot_plugin_aisle::{
 };
 use dorobot_studio_core::{
     api::{aisle::Robot, files::FileBackend, Backend, Intent, Screen},
+    i18n::{self, Language, Localizer},
     playback_controls::PlaybackAction,
+    preferences,
     ui::{frame, play::PlayScreenWidgetRefExt},
     widgets::timeline::TimelineAction,
 };
@@ -15,28 +17,53 @@ use makepad_widgets::*;
 
 app_main!(App, font_assets: [INTER_FONT_ASSET]);
 
+fn preferences_path() -> std::path::PathBuf {
+    dorobot_studio_core::runtime::user_data().join("preferences.json")
+}
+
+fn load_preferences() -> preferences::Session {
+    let mut prefs = preferences::load(&preferences_path()).unwrap_or_else(|| preferences::Session {
+        dark: true,
+        language: Language::English,
+        ..Default::default()
+    });
+    if std::env::args().any(|a| a == "--light") {
+        prefs.dark = false;
+    } else if std::env::args().any(|a| a == "--dark") {
+        prefs.dark = true;
+    }
+    prefs
+}
+
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
+    let PagesGroundBase = View{
+        width: Fill height: Fill flow: Overlay show_bg: true
+        draw_bg +: {
+            light: instance(0.0)
+            pixel: fn() { return mix(#x18191D, #xF2F2F7, self.light) }
+        }
+    }
     startup() do #(App::script_component(vm)){
         ui: Root{
             main_window := Window{
                 window.title: "AISLE Studio"
                 window.inner_size: vec2(1280, 800)
-                pass.clear_color: mod.theme.color_bg_app
+                pass.clear_color: #(if frame::light_mode() > 0.5 { vec4(0.949, 0.949, 0.969, 1.0) } else { vec4(0.094, 0.098, 0.114, 1.0) })
                 caption_bar +: {
                     draw_bg +: {
-                        modeling: instance(0.0)
+                        light: instance(0.0)
                         pixel: fn(){
                             let normal=if self.color_unfocused.x<0.0 {self.color} else {mix(self.color_unfocused,self.color,self.window_focus)}
-                            return mix(normal,#26272a,self.modeling)
+                            return mix(#x202227,normal,self.light)
                         }
                     }
                     caption_label +: { label +: { draw_text +: {
-                        modeling: instance(0.0)
+                        light: instance(0.0)
                         get_color: fn(){
                             let normal=if self.color_unfocused.x<0.0 {self.color} else {mix(self.color_unfocused,self.color,self.window_focus)}
-                            return mix(normal,#d9dce2,self.modeling)
+                            return mix(#xE7EAF0,normal,self.light)
                         }
                     }}}
                 }
@@ -45,10 +72,10 @@ script_mod! {
                     header := SolidView{
                         width: Fill height: 50 flow: Right align: Align{y: 0.5}
                         draw_bg +: {
-                            dark: instance(0.0)
+                            light: instance(0.0)
                             pixel: fn() {
-                                let base = mix(#xF6F7F9, #x222327, self.dark)
-                                let border = mix(#xE5E7EC, #x151619, self.dark)
+                                let base = mix(#x202227, #xF6F7F9, self.light)
+                                let border = mix(#x141519, #xE5E7EC, self.light)
                                 let t = step(self.rect_size.y - 1.0, self.pos.y * self.rect_size.y)
                                 return mix(base, border, t)
                             }
@@ -57,21 +84,32 @@ script_mod! {
                         spacing: 4
                         View{width:Fill height:Fill align:Align{y:0.5}
                             brand := Label{width:Fit max_lines:1 text:"AISLE Studio" draw_text +:{
-                                dark: instance(0.0)
+                                light: instance(0.0)
                                 text_style:mod.widgets.ux.FONT_BOLD{font_size:13.5}
-                                get_color: fn() { return mix(#x1C1E23, #xE7EAF0, self.dark) }
+                                get_color: fn() { return mix(#xE7EAF0, #x1C1E23, self.light) }
                             }}
                         }
                         tabs := View{
                             width: Fit height: 46 flow: Right spacing: 2 padding: 0
                             align: Align{y:0.5}
                         }
-                        View{width:Fill height:Fill align:Align{x:1.0 y:0.5}
-                            back := mod.widgets.ux.ToolButton{text:"Back to evidence" visible:false}
+                        View{width:Fill height:Fill flow:Right spacing:6 align:Align{x:1.0 y:0.5}
+                            back := mod.widgets.ux.ToolButton{height:28 min_height:28 padding:Inset{left:10 right:10} text:"Back to evidence" visible:false}
+                            lang_toggle := mod.widgets.ux.ToolButton{height:28 min_height:28 padding:Inset{left:9 right:9} text:"中文" a11y_name:"Switch language"}
+                            theme_toggle := mod.widgets.ux.ToolButton{height:28 min_height:28 padding:Inset{left:9 right:9} text:"Light" a11y_name:"Toggle theme"}
                         }
                     }
-                    pages := View{width: Fill height: Fill flow: Overlay}
+                    pages := PagesGroundBase{draw_bg +: {light: mod.widgets.ux.LIGHT}}
                     page_play := PlayScreen{width: Fill height: Fill visible: false}
+                    studio_status_bar := mod.widgets.ux.StatusStrip{
+                        draw_bg +: {light: mod.widgets.ux.LIGHT}
+                        shell_status := mod.widgets.ux.StatusHint{width: Fill text:"Ready"}
+                        mod.widgets.ux.KeyCap{mod.widgets.ux.KeyName{text:"⌘1–5"}}
+                        mod.widgets.ux.StatusHint{text:"Tabs"}
+                        mod.widgets.ux.KeyCap{mod.widgets.ux.KeyName{text:"⌘⇧L"}}
+                        mod.widgets.ux.StatusHint{text:"Theme"}
+                        shell_context := mod.widgets.ux.StatusHint{text:""}
+                    }
                 }
             }
         }
@@ -118,7 +156,17 @@ struct App {
     #[rust]
     modeling_layout: bool,
     #[rust]
-    scene_dark: bool,
+    composer_chrome: Option<bool>,
+    #[rust]
+    started: bool,
+    #[rust(true)]
+    dark: bool,
+    #[rust]
+    language: Language,
+    #[rust]
+    localizer: Localizer,
+    #[rust]
+    applied_theme_rev: u64,
     #[rust]
     bound_robot: Option<Robot>,
     #[rust]
@@ -128,6 +176,192 @@ struct App {
 }
 
 impl App {
+    fn save_preferences(&self) {
+        let mut prefs = load_preferences();
+        prefs.dark = self.dark;
+        prefs.language = self.language;
+        if let Err(error) = preferences::save(&preferences_path(), &prefs) {
+            log!("Could not save Studio preferences: {}", error);
+        }
+    }
+
+    fn toggle_theme(&mut self, cx: &mut Cx) {
+        self.dark = !self.dark;
+        let light = if self.dark { 0.0 } else { 1.0 };
+        frame::set_light_mode(light);
+        self.save_preferences();
+        dorobot_studio_core::sync_appearance(cx, !self.dark);
+        self.applied_theme_rev = 0;
+        self.sync(cx);
+    }
+
+    fn toggle_language(&mut self, cx: &mut Cx) {
+        self.language = match self.language {
+            Language::English => Language::Chinese,
+            Language::Chinese => Language::English,
+        };
+        i18n::set_language(self.language);
+        self.save_preferences();
+        self.sync(cx);
+    }
+
+    fn localize(&mut self, cx: &mut Cx) {
+        self.ui.button(cx, ids!(lang_toggle)).set_text(
+            cx,
+            match self.language {
+                Language::English => "中文",
+                Language::Chinese => "EN",
+            },
+        );
+        let mut protected = std::collections::HashSet::new();
+        let mut protect = |path: &str| {
+            let ids: Vec<_> = path.split('.').map(LiveId::from_str).collect();
+            let widget = self.ui.widget(cx, &ids);
+            if !widget.is_empty() {
+                protected.insert(widget.widget_uid());
+            }
+        };
+        for path in [
+            "main_window.caption_bar",
+            "brand",
+            "lang_toggle",
+            "aisle_robot.nano",
+            "aisle_robot.g1",
+            "aisle_robot.joint_name",
+            "aisle_robot.joint_detail",
+            "aisle_robot.calibration_detail",
+            "aisle_robot.device_result",
+            "aisle_robot.device_info",
+            "aisle_task.binding_status",
+            "aisle_task.skill_contract",
+            "aisle_task.skill_status",
+            "aisle_task.skill_applied",
+            "aisle_task.controller_changes",
+            "aisle_scene.composer.photo_filename",
+            "aisle_scene.composer.mesh_identity_name",
+            "aisle_scene.composer.mesh_axis",
+            "aisle_scene.composer.context_title",
+            "aisle_scene.composer.viewport_context",
+            "aisle_scene.composer.selected_asset_info",
+            "aisle_scene.composer.room_detail",
+            "aisle_scene.project_survey.file_label",
+            "aisle_run.experiment_pane.exp_context",
+            "aisle_run.experiment_pane.exp_detail",
+            "aisle_run.experiment_pane.exp_worker_info",
+            "aisle_run.experiment_pane.exp_preview_values",
+            "aisle_evidence.ev_catalog.ev_identity",
+            "aisle_evidence.ev_catalog.ev_event_detail",
+            "aisle_evidence.ev_catalog.ev_revision_detail",
+            "aisle_evidence.ev_catalog.ev_diff",
+            "aisle_evidence.ev_catalog.ev_files",
+            "aisle_evidence.qa_identity",
+            "aisle_evidence.qa_failures",
+            "aisle_evidence.failure_detail",
+        ] {
+            protect(path);
+        }
+        if !self.replay {
+            protect("page_play");
+        }
+        self.localizer
+            .apply(cx, &self.ui, self.language, &protected);
+        let static_dropdowns: &[(&[LiveId], &[&str])] = &[
+            (
+                ids!(aisle_scene.composer.mode_switch),
+                &["Object Mode", "Edit Mode"],
+            ),
+            (
+                ids!(aisle_scene.composer.add_menu),
+                &[
+                    "Add",
+                    "Cube",
+                    "Plane",
+                    "Cylinder",
+                    "UV sphere",
+                    "Import mesh…",
+                    "Room from photo…",
+                    "Browse assets…",
+                    "Find and place…    Shift A",
+                ],
+            ),
+            (
+                ids!(aisle_scene.composer.object_menu),
+                &[
+                    "Object",
+                    "Edit mesh    Tab",
+                    "Duplicate",
+                    "Delete",
+                    "Move to collection…    M",
+                ],
+            ),
+            (
+                ids!(aisle_scene.composer.mesh_menu),
+                &["Mesh", "Subdivide", "Mirror", "Delete selection"],
+            ),
+            (
+                ids!(aisle_scene.composer.primitive),
+                &["Cube", "Plane", "Cylinder", "UV sphere"],
+            ),
+            (
+                ids!(aisle_scene.composer.tree_visibility),
+                &["All objects", "Visible only", "Hidden only"],
+            ),
+            (
+                ids!(aisle_scene.composer.proposal_provider),
+                &["Local commands", "Codex", "DeepSeek via Octos"],
+            ),
+        ];
+        for (path, sources) in static_dropdowns {
+            let widget = self.ui.widget(cx, path);
+            self.localizer
+                .apply_drop_down(cx, &widget, sources, self.language);
+        }
+    }
+
+    fn apply_tab_symbols(&self, cx: &mut Cx) {
+        for (id, symbol) in [
+            (ids!(tabs.plugin_tab_aisle_robot) as &[LiveId], 4.0),
+            (ids!(tabs.plugin_tab_aisle_task), 0.0),
+            (ids!(tabs.plugin_tab_aisle_scene), 1.0),
+            (ids!(tabs.plugin_tab_aisle_run), 2.0),
+            (ids!(tabs.plugin_tab_aisle_evidence), 3.0),
+        ] {
+            let mut tab = self.ui.widget(cx, id);
+            script_apply_eval!(cx, tab, {draw_bg +: {symbol: #(symbol)}});
+        }
+    }
+
+    fn sync_shell_theme(&mut self, cx: &mut Cx) {
+        let rev = frame::theme_revision();
+        if self.applied_theme_rev == rev {
+            return;
+        }
+        self.applied_theme_rev = rev;
+        let light = frame::light_mode();
+        let mut caption = self.ui.widget(cx, ids!(main_window.caption_bar));
+        script_apply_eval!(cx, caption, {draw_bg +: {light: #(light)}});
+        let mut title = self.ui.widget(cx, ids!(main_window.caption_bar.caption_label.label));
+        script_apply_eval!(cx, title, {draw_text +: {light: #(light)}});
+        frame::apply_light(
+            cx,
+            &self.ui,
+            &[
+                (ids!(header), frame::Themed::Bg),
+                (ids!(brand), frame::Themed::Text),
+                (ids!(pages), frame::Themed::Bg),
+                (ids!(studio_status_bar), frame::Themed::Bg),
+                (ids!(back), frame::Themed::Both),
+                (ids!(lang_toggle), frame::Themed::Both),
+                (ids!(theme_toggle), frame::Themed::Both),
+            ],
+            light,
+        );
+        self.ui
+            .button(cx, ids!(theme_toggle))
+            .set_text(cx, if self.dark { "Light" } else { "Dark" });
+        self.ui.redraw(cx);
+    }
+
     fn update_bound_status(&mut self) {
         let p = dorobot_studio_core::survey::Survey::new(
             dorobot_studio_core::runtime::user_data().join("aisle/survey"),
@@ -202,40 +436,37 @@ impl App {
                 },
             );
         }
+        self.sync_shell_theme(cx);
         let composer = self.ui.widget(cx, ids!(aisle_scene.composer));
-        let scene_dark = !self.replay
+        let composer_chrome = !self.replay
             && self.pages.selected() == Some("aisle_scene")
             && composer.visible();
-        let modeling = scene_dark
+        let modeling = composer_chrome
             && self.ui.scene_editor_pane(cx, ids!(aisle_scene.composer)).expanded();
-        if self.scene_dark != scene_dark {
-            self.scene_dark = scene_dark;
-            let tint = if scene_dark { 1.0 } else { 0.0 };
-            let mut caption = self.ui.widget(cx, ids!(main_window.caption_bar));
-            script_apply_eval!(cx,caption,{draw_bg +: {modeling:#(tint)}});
-            let mut title = self.ui.widget(cx, ids!(main_window.caption_bar.caption_label.label));
-            script_apply_eval!(cx,title,{draw_text +: {modeling:#(tint)}});
-            let mut hdr = self.ui.widget(cx, ids!(header));
-            script_apply_eval!(cx,hdr,{draw_bg +: {dark:#(tint)}});
-            let mut brand = self.ui.widget(cx, ids!(brand));
-            script_apply_eval!(cx,brand,{draw_text +: {dark:#(tint)}});
-            for id in [
-                ids!(tabs.plugin_tab_aisle_robot) as &[LiveId],
-                ids!(tabs.plugin_tab_aisle_scene),
-                ids!(tabs.plugin_tab_aisle_task),
-                ids!(tabs.plugin_tab_aisle_run),
-                ids!(tabs.plugin_tab_aisle_evidence),
-            ] {
-                let mut tab = self.ui.widget(cx, id);
-                script_apply_eval!(cx,tab,{draw_bg +: {dark:#(tint)} draw_text +: {dark:#(tint)}});
+        self.ui
+            .widget(cx, ids!(studio_status_bar))
+            .set_visible(cx, !composer_chrome);
+        if !composer_chrome {
+            if let Some(w) = self.backend.aisle() {
+                let msg = if w.status.is_empty() { "Ready" } else { &w.status };
+                self.ui.label(cx, ids!(shell_status)).set_text(cx, msg);
+                let mode_label = if self.dark { "Dark" } else { "Light" };
+                self.ui
+                    .label(cx, ids!(shell_context))
+                    .set_text(cx, &format!("{}   ·   {}", w.robot.name(), mode_label));
             }
+        }
+        if self.composer_chrome != Some(composer_chrome) {
+            self.composer_chrome = Some(composer_chrome);
             let mut page = self.ui.widget(cx, ids!(aisle_scene));
-            if scene_dark {
-                script_apply_eval!(cx,page,{padding:0 spacing:0});
+            if composer_chrome {
+                script_apply_eval!(cx, page, {padding:0 spacing:0});
             } else {
-                script_apply_eval!(cx,page,{padding:mod.turtle.Inset{left:22 right:22 top:8 bottom:12} spacing:10});
+                script_apply_eval!(cx, page, {padding:mod.turtle.Inset{left:22 right:22 top:8 bottom:12} spacing:10});
             }
-            self.ui.widget(cx,ids!(aisle_scene.status)).set_visible(cx,!scene_dark);
+            self.ui
+                .widget(cx, ids!(aisle_scene.status))
+                .set_visible(cx, !composer_chrome);
             self.ui.redraw(cx);
         }
         if self.modeling_layout != modeling {
@@ -307,12 +538,15 @@ impl App {
                 },
             );
         }
+        self.localize(cx);
         if std::env::var_os("DOROBOT_UX_REPORT").is_some() {
             if let Some(w) = self.backend.aisle() {
                 dorobot_studio_core::ux_probe::write(
                     cx,
                     &self.ui,
                     serde_json::json!({"app":"AISLE Studio","page":self.pages.selected(),"replay":self.replay,
+                        "dark":self.dark,"language":self.language.code(),
+                        "untranslated":self.localizer.untranslated(),
                         "busy":w.busy(),"status":w.status,"controller":w.plan,"result":w.evidence,
                         "selected":w.selected,"progress":w.progress}),
                     &[
@@ -883,6 +1117,8 @@ impl App {
                         "aisle_scene.scene_heading",
                         "aisle_run.run_heading",
                         "back",
+                        "lang_toggle",
+                        "theme_toggle",
                     ],
                 );
             }
@@ -892,27 +1128,24 @@ impl App {
 
 impl MatchEvent for App {
     fn handle_startup(&mut self, cx: &mut Cx) {
+        let prefs = load_preferences();
+        self.dark = prefs.dark;
+        self.language = prefs.language;
+        i18n::set_language(self.language);
+        frame::set_light_mode(if self.dark { 0.0 } else { 1.0 });
+        dorobot_studio_core::sync_appearance(cx, !self.dark);
         if let Some(page) = self.backend.aisle().and_then(|w| w.last_page()) {
             let _ = self.pages.select(&page);
         }
         self.update_bound_status();
-        frame::set_light_mode(1.0);
         self.pages
             .mount(cx, &self.ui.widget(cx, ids!(pages)))
             .expect("Mount pages");
         self.pages
             .mount_tabs(cx, &self.ui.widget(cx, ids!(tabs)))
             .expect("Mount navigation");
-        for (id, symbol) in [
-            (ids!(tabs.plugin_tab_aisle_robot) as &[LiveId], 4.0),
-            (ids!(tabs.plugin_tab_aisle_task), 0.0),
-            (ids!(tabs.plugin_tab_aisle_scene), 1.0),
-            (ids!(tabs.plugin_tab_aisle_run), 2.0),
-            (ids!(tabs.plugin_tab_aisle_evidence), 3.0),
-        ] {
-            let mut tab = self.ui.widget(cx, id);
-            script_apply_eval!(cx, tab, {draw_bg +: {symbol: #(symbol)}});
-        }
+        self.apply_tab_symbols(cx);
+        self.started = true;
         self.timer = cx.start_interval(1.0 / 30.0);
         self.sync(cx);
     }
@@ -947,6 +1180,14 @@ impl MatchEvent for App {
     }
 
     fn handle_actions(&mut self, cx: &mut Cx, actions: &Actions) {
+        if self.ui.button(cx, ids!(lang_toggle)).clicked(actions) {
+            self.toggle_language(cx);
+            return;
+        }
+        if self.ui.button(cx, ids!(theme_toggle)).clicked(actions) {
+            self.toggle_theme(cx);
+            return;
+        }
         if self.ui.button(cx, ids!(aisle_task.next_run)).clicked(actions)
             || self.ui.button(cx, ids!(aisle_robot.run_preflight_trial)).clicked(actions) {
             self.navigate("aisle_run");
@@ -1057,17 +1298,44 @@ impl MatchEvent for App {
 
 impl AppMain for App {
     fn script_mod(vm: &mut ScriptVm) -> ScriptValue {
-        dorobot_studio_core::register_ui(vm);
+        static INIT_THEME: std::sync::Once = std::sync::Once::new();
+        INIT_THEME.call_once(|| {
+            let prefs = load_preferences();
+            frame::set_light_mode(if prefs.dark { 0.0 } else { 1.0 });
+        });
+        dorobot_studio_core::register_ui_with_theme(vm, frame::light_mode() > 0.5);
         registry().register_widgets(vm);
         self::script_mod(vm)
     }
     fn handle_event(&mut self, cx: &mut Cx, event: &Event) {
+        if matches!(event, Event::LiveEdit | Event::ScriptReapply) && self.started {
+            self.pages.reapply(cx);
+            let pages = self.ui.widget(cx, ids!(pages));
+            let tabs = self.ui.widget(cx, ids!(tabs));
+            if let Err(error) = self
+                .pages
+                .mount(cx, &pages)
+                .and_then(|_| self.pages.mount_tabs(cx, &tabs))
+            {
+                log!("Plugin reload failed: {}", error);
+            }
+            self.apply_tab_symbols(cx);
+            frame::bump_theme_revision();
+            self.applied_theme_rev = 0;
+            self.composer_chrome = None;
+            self.sync(cx);
+            return;
+        }
         if let Event::KeyDown(key) = event {
             let primary = if cfg!(target_os = "macos") {
                 key.modifiers.logo && !key.modifiers.control
             } else {
                 (key.modifiers.control || key.modifiers.logo) && !(key.modifiers.control && key.modifiers.logo)
             };
+            if primary && key.modifiers.shift && !key.modifiers.alt && key.key_code == KeyCode::KeyL {
+                self.toggle_theme(cx);
+                return;
+            }
             if primary && !key.modifiers.shift && !key.modifiers.alt {
                 let page = match key.key_code {
                     KeyCode::Key1 => Some("aisle_robot"),

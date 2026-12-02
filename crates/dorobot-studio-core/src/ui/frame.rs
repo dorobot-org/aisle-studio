@@ -16,6 +16,8 @@ script_mod! {
 
     // Namespace object for the UX design tokens.
     mod.widgets.ux = {}
+    mod.widgets.ux.LIGHT = #(light_mode())
+    mod.widgets.ux.DARK = #(if light_mode() > 0.5 { 0.0f64 } else { 1.0f64 })
 
     // ---------------------------------------------------------------- color --
     // The dorobot-ux palette, dark theme. These were a private copy that had
@@ -25,10 +27,10 @@ script_mod! {
     // chips looked dull. They are colours designed for a white background.
     //
     // Names are dorobot_ux::tokens::pal's, so a drift is greppable next time.
-    mod.widgets.ux.GROUND      = #x1C1C1E   // pal::DEEP_D
-    mod.widgets.ux.SURFACE     = #x2C2C2E   // pal::LIFT_D
-    mod.widgets.ux.ELEVATED    = #x38383A   // pal::EDGE_D
-    mod.widgets.ux.LINE        = #x38383A   // pal::EDGE_D
+    mod.widgets.ux.GROUND      = #x18191D   // studio dark ground
+    mod.widgets.ux.SURFACE     = #x23252A   // studio card surface
+    mod.widgets.ux.ELEVATED    = #x2B2E35   // studio raised control
+    mod.widgets.ux.LINE        = #x363942   // studio hairline
     mod.widgets.ux.INK         = #xF5F5F7   // pal::INK_D
     mod.widgets.ux.INK_2       = #xD1D1D6   // pal::INK2_D
     mod.widgets.ux.INK_3       = #xAEAEB2   // pal::DIM_D
@@ -45,12 +47,14 @@ script_mod! {
     mod.widgets.ux.FONT_BOLD = mod.widgets.nx.FONT_B{}
 
     // Lighter, smaller, airier than before — the previous scale read as heavy.
-    mod.widgets.ux.TEXT_H1    = mod.widgets.ux.FONT_BOLD{font_size: 22.0}
+    mod.widgets.ux.TEXT_H1    = mod.widgets.ux.FONT_BOLD{font_size: 18.0}
     mod.widgets.ux.TEXT_TITLE = mod.widgets.ux.FONT_MEDIUM{font_size: 13.0}
     mod.widgets.ux.TEXT_BODY  = mod.widgets.ux.FONT_REGULAR{font_size: 11.5}
     mod.widgets.ux.TEXT_META  = mod.widgets.ux.FONT_REGULAR{font_size: 11.0}
     mod.widgets.ux.TEXT_CHIP  = mod.widgets.ux.FONT_MEDIUM{font_size: 10.0}
     mod.widgets.ux.TEXT_NAV   = mod.widgets.ux.FONT_MEDIUM{font_size: 12.0}
+    mod.widgets.ux.TEXT_INSP  = mod.widgets.ux.FONT_REGULAR{font_size: 10.5}
+    mod.widgets.ux.TEXT_INSP_M = mod.widgets.ux.FONT_MEDIUM{font_size: 10.5}
 
     // Shared toolbar treatment, including pressed, focused and selected states.
     mod.widgets.ux.ToolButton = mod.widgets.nx.NxBtn{
@@ -58,19 +62,28 @@ script_mod! {
         margin: 0.0
         align: Align{x: 0.5 y: 0.5}
         padding: Inset{left: 10. right: 10. top: 0. bottom: 0.}
-        draw_text +: {light: instance(1.0) text_style: mod.widgets.ux.TEXT_BODY{}}
+        draw_text +: {
+            light: mod.widgets.ux.LIGHT
+            text_style: mod.widgets.ux.TEXT_BODY{}
+            get_color: fn() {
+                let idle = mix(#xE5E7EC, #x232933, self.light)
+                let vio = mix(#x64B5FF, #x0066CC, self.light)
+                let c = mix(idle, vio, max(self.on, self.hover * 0.65))
+                return mix(c, mix(#x7E8490, #x8E8E93, self.light), self.disabled)
+            }
+        }
         draw_bg +: {
-            light: instance(1.0)
+            light: mod.widgets.ux.LIGHT
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                let base = mix(#x242428, #xFFFFFF, self.light)
+                let base = mix(#x2B2E35, #xFFFFFF, self.light)
                 let tint = mix(#x19334D, #xE5F0FF, self.light)
                 let fill = mix(base, tint, max(self.on, self.hover * 0.5))
-                let pressed = mix(#x34404E, #xD5E5F9, self.light)
-                let edge = mix(#x48484A, #xD1D1D6, self.light)
+                let pressed = mix(#x234263, #xD5E5F9, self.light)
+                let edge = mix(#x3E424B, #xD1D1D6, self.light)
                 sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, 4.0)
-                sdf.fill_keep(mix(fill, pressed, self.down))
-                sdf.stroke(mix(edge, mix(#x64B5FF, #x0060CC, self.light), self.focus), 1.0)
+                sdf.fill_keep(mix(mix(fill, pressed, self.down), mix(#x23252A, #xF0F1F4, self.light), self.disabled))
+                sdf.stroke(mix(edge, mix(#x0A84FF, #x007AFF, self.light), max(self.focus, self.on * 0.7)), 1.0)
                 return sdf.result
             }
         }
@@ -81,7 +94,7 @@ script_mod! {
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, 4.0)
-                let tint = mix(#x303036, #xE9EDF3, self.light)
+                let tint = mix(#x30333B, #xE9EDF3, self.light)
                 let clear = vec4(tint.xyz, 0.0)
                 sdf.fill_keep(mix(clear, tint, max(self.hover, self.on)))
                 sdf.stroke(mix(#x0A84FF00, #x0A84FF, self.focus), 1.0)
@@ -94,8 +107,8 @@ script_mod! {
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, 4.0)
-                let idle = mix(#x25252A, #xF2F3F5, self.light)
-                let selected = mix(#x1D3855, #xE5F0FF, self.light)
+                let idle = mix(#x23252A, #xF2F3F5, self.light)
+                let selected = mix(#x19334D, #xE5F0FF, self.light)
                 sdf.fill_keep(mix(idle, selected, max(self.on, self.hover * 0.4)))
                 sdf.stroke(mix(#x0A84FF00, #x0A84FF, self.focus), 1.0)
                 return sdf.result
@@ -106,31 +119,29 @@ script_mod! {
         width: Fit height: 44 min_height: 44
         padding: Inset{left: 33 right: 11 top: 0 bottom: 0}
         draw_text +: {
-            dark: instance(0.0)
             text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 13}
             get_color: fn() {
-                let idle = mix(#x404753, #xC9CED6, self.dark)
-                let active = mix(#x0758B6, #x6BB5FF, self.dark)
+                let idle = mix(#xB8BEC9, #x404753, self.light)
+                let active = mix(#x64B5FF, #x0066CC, self.light)
                 return mix(idle, active, self.on)
             }
         }
         draw_bg +: {
-            dark: instance(0.0)
             symbol: instance(0.0)
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, 3.0)
-                let bg = mix(#xF6F7F9, #x222327, self.dark)
-                let hov = mix(#xE9EDF2, #x31333A, self.dark)
-                let dn = mix(#xDDE5EF, #x3B3F48, self.dark)
+                let bg = mix(#x202227, #xF6F7F9, self.light)
+                let hov = mix(#x2C2F37, #xE9EDF2, self.light)
+                let dn = mix(#x353944, #xDDE5EF, self.light)
                 let idle = mix(bg, hov, self.hover)
                 sdf.fill(mix(idle, dn, self.down))
-                let bar = mix(#x1266B9, #x3B95FF, self.dark)
+                let bar = mix(#x0A84FF, #x007AFF, self.light)
                 sdf.rect(8.0, self.rect_size.y-3.0, self.rect_size.x-16.0, 2.5)
                 sdf.fill(mix(vec4(bar.xyz, 0.0), bar, self.on))
                 sdf.rect(8.0, self.rect_size.y-7.0, self.rect_size.x-16.0, 1.0)
                 sdf.fill(mix(#x8EA6C100, #x8EA6C1, self.focus*(1.0-self.on)))
-                let ink = mix(mix(#x454C58, #xC4C9D2, self.dark), mix(#x0758B6, #x6BB5FF, self.dark), self.on)
+                let ink = mix(mix(#xB8BEC9, #x454C58, self.light), mix(#x64B5FF, #x0066CC, self.light), self.on)
                 if self.symbol < 0.5 {
                     sdf.box(12.0, 14.0, 15.0, 16.0, 3.0)
                     sdf.stroke(ink, 1.7)
@@ -167,15 +178,17 @@ script_mod! {
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, self.border_radius)
-                let base = mix(#x0878EE, #xD72F3D, self.danger)
-                let press = mix(#x0055B8, #xA31E2B, self.danger)
+                let accent = mix(#x0A84FF, #x007AFF, self.light)
+                let stop = mix(#xFF453A, #xD72F3D, self.light)
+                let base = mix(accent, stop, self.danger)
+                let press = mix(mix(#x0066CC, #x0055B8, self.light), #xB5202B, self.danger)
                 let fill = mix(base, press, max(self.down, self.hover * 0.35))
-                sdf.fill_keep(mix(fill, mix(#x333338, #xE5E5EA, self.light), self.disabled))
+                sdf.fill_keep(mix(fill, mix(#x2B2E35, #xE5E5EA, self.light), self.disabled))
                 sdf.stroke(mix(#x00000000, #xAFD6FF, self.focus), 1.5)
                 return sdf.result
             }
         }
-        draw_text +: {get_color: fn() {return mix(#xFFFFFF, mix(#x8E8E93, #x636366, self.light), self.disabled)}}
+        draw_text +: {get_color: fn() {return mix(#xFFFFFF, mix(#x7E8490, #x636366, self.light), self.disabled)}}
     }
     mod.widgets.ux.StopButton = mod.widgets.ux.PrimaryButton{draw_bg +: {danger: 1.0}}
 
@@ -194,12 +207,109 @@ script_mod! {
             border_radius: 0.0
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                let fill = mix(#x1C1C1E, #xFFFFFF, self.light)
-                let edge = mix(#x38383A, #xE5E5EA, self.light)
+                let fill = mix(#x23252A, #xFFFFFF, self.light)
+                let edge = mix(#x363942, #xE5E5EA, self.light)
                 sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, self.border_radius)
                 sdf.fill_keep(fill)
                 sdf.stroke(edge, 1.0)
                 return sdf.result
+            }
+        }
+    }
+
+    // Shared collapsible inspector accordion & scrubbable metric field primitives.
+    mod.widgets.ux.InspectorSection = SolidView{
+        width: Fill height: Fit flow: Down spacing: 1
+        draw_bg.color: #(theme_rgb(0x23252A, 0xFFFFFF))
+    }
+    mod.widgets.ux.SectionTitle = ButtonFlat{
+        width: Fill height: 26 min_height: 0 margin: 0
+        padding: Inset{left: 24 right: 8 top: 2 bottom: 2}
+        align: Align{x: 0.0 y: 0.5}
+        draw_bg +: {
+            color: #(theme_rgb(0x2A2D34, 0xEEF1F6))
+            light: uniform(mod.widgets.ux.LIGHT)
+            expanded: instance(1.0)
+            pixel: fn() {
+                let p = self.pos * self.rect_size
+                let sdf = Sdf2d.viewport(p)
+                let cy = self.rect_size.y * 0.5
+                if self.expanded > 0.5 {
+                    sdf.move_to(8.0, cy - 2.0) sdf.line_to(12.0, cy + 2.0) sdf.line_to(16.0, cy - 2.0)
+                } else {
+                    sdf.move_to(10.0, cy - 4.0) sdf.line_to(14.0, cy) sdf.line_to(10.0, cy + 4.0)
+                }
+                let chev_c = mix(#xB8BEC9, #x4B525E, self.light)
+                let chevron = sdf.stroke(chev_c, 1.45).a
+                let hov_c = mix(#x343842, #xE2E7F0, self.light)
+                let border_c = mix(#x18191D, #xD8DCE4, self.light)
+                let face = mix(self.color, hov_c, self.hover * 0.65)
+                return mix(mix(face, border_c, step(self.rect_size.y - 1.0, p.y)), chev_c, chevron)
+            }
+        }
+        draw_text +: {
+            color: #(theme_rgb(0xF5F5F7, 0x1C1C1E))
+            get_color: fn() { return self.color }
+            text_style: mod.widgets.ux.TEXT_INSP_M{}
+        }
+    }
+    mod.widgets.ux.ScrubField = ValueInput{
+        width: Fill height: 22 min_height: 0 min: 0 max: 0 step: 0.01 snap: 0.1 precision: 3 suffix: " m"
+        arrow_zone: 10 pad: 4
+        draw_bg +: {
+            color: #(theme_rgb(0x2B2E35, 0xEEF1F6))
+            color_hover: #(theme_rgb(0x353944, 0xE2E7F0))
+            color_drag: #(theme_rgb(0x19334D, 0xCFE3FF))
+            radius: 4.0
+        }
+        draw_label +: {
+            color: #(theme_rgb(0xC8CDD6, 0x4B525E))
+            text_style.font_size: 9.5
+        }
+        draw_text +: {
+            color: #(theme_rgb(0xF5F5F7, 0x1C1C1E))
+            text_style.font_size: 9.5
+        }
+    }
+    mod.widgets.ux.KeyCap = SolidView{
+        width: Fit height: 16 align: Align{x: 0.5 y: 0.5}
+        padding: Inset{left: 5 right: 5}
+        draw_bg +: {
+            light: uniform(mod.widgets.ux.LIGHT)
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 3.0)
+                sdf.fill_keep(mix(#x2D313A, #xE5E8EF, self.light))
+                sdf.stroke(mix(#x3E424B, #xCED3DC, self.light), 1.0)
+                return sdf.result
+            }
+        }
+    }
+    mod.widgets.ux.KeyName = Label{
+        padding: 0 margin: 0 max_lines: 1
+        draw_text +: {
+            color: #(theme_rgb(0xE7EAF0, 0x232933))
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 8.5}
+        }
+    }
+    mod.widgets.ux.StatusHint = Label{
+        padding: 0 margin: 0 max_lines: 1
+        draw_text +: {
+            color: #(theme_rgb(0x9EA5B2, 0x5B6270))
+            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 9.5}
+        }
+    }
+    mod.widgets.ux.StatusStrip = View{
+        width: Fill height: 26 flow: Right align: Align{y: 0.5}
+        padding: Inset{left: 10 right: 10} spacing: 7
+        show_bg: true
+        draw_bg +: {
+            light: instance(0.0)
+            pixel: fn() {
+                let base = mix(#x202227, #xF6F7F9, self.light)
+                let edge = mix(#x141519, #xE5E7EC, self.light)
+                let top = 1.0 - step(1.0, self.pos.y * self.rect_size.y)
+                return mix(base, edge, top)
             }
         }
     }
@@ -695,14 +805,42 @@ use std::cell::Cell;
 thread_local! {
     /// 0.0 = dark, 1.0 = light. Read by screens when they repaint.
     static LIGHT: Cell<f64> = const { Cell::new(0.0) };
+    /// Monotonic counter bumped whenever the active theme polarity or stylesheet reloads.
+    static THEME_REVISION: Cell<u64> = const { Cell::new(1) };
 }
 
 pub fn light_mode() -> f64 {
     LIGHT.with(|l| l.get())
 }
 
+/// Convert a `(dark_hex, light_hex)` pair into a `Vec4f` matching the active theme polarity.
+pub fn theme_rgb(dark: u32, light: u32) -> Vec4f {
+    let hex = if light_mode() > 0.5 { light } else { dark };
+    vec4(
+        ((hex >> 16) & 0xff) as f32 / 255.0,
+        ((hex >> 8) & 0xff) as f32 / 255.0,
+        (hex & 0xff) as f32 / 255.0,
+        1.0,
+    )
+}
+
+pub fn theme_revision() -> u64 {
+    THEME_REVISION.with(|r| r.get())
+}
+
+pub fn bump_theme_revision() {
+    THEME_REVISION.with(|r| r.set(r.get().wrapping_add(1)));
+}
+
 pub fn set_light_mode(v: f64) {
-    LIGHT.with(|l| l.set(v));
+    let changed = LIGHT.with(|l| {
+        let prev = l.get();
+        l.set(v);
+        (prev - v).abs() > f64::EPSILON
+    });
+    if changed {
+        bump_theme_revision();
+    }
 }
 
 pub fn toggle_light_mode() -> f64 {

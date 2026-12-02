@@ -458,10 +458,9 @@ impl SceneEditorPane {
         self.view
             .segmented_control(cx, ids!(mesh_axis))
             .set_selected(cx, d.axes[d.operation]);
-        self.view.drop_down(cx, ids!(mesh_tools)).set_labels(
-            cx,
-            MESH_TOOLS.iter().map(|label| (*label).to_owned()).collect(),
-        );
+        self.view
+            .drop_down(cx, ids!(mesh_tools))
+            .set_labels(cx, i18n::tr_list(&MESH_TOOLS));
         self.view
             .drop_down(cx, ids!(mesh_tools))
             .set_selected_item(cx, 0);
@@ -645,10 +644,14 @@ impl SceneEditorPane {
             self.highlight(cx, button, op == operation);
         }
         if let Some(mut axes) = self.view.segmented_control(cx, ids!(mesh_axis)).borrow_mut() {
-            let fourth = match op { 2 => Some("All"), 16 => None, _ => Some("Normal") };
-            if axes.options.get(3).map(String::as_str) != fourth {
+            let fourth = match op {
+                2 => Some(i18n::tr("All")),
+                16 => None,
+                _ => Some(i18n::tr("Normal")),
+            };
+            if axes.options.get(3) != fourth.as_ref() {
                 axes.options.truncate(3);
-                if let Some(label) = fourth { axes.options.push(label.into()); }
+                if let Some(label) = fourth { axes.options.push(label); }
                 if axes.selected >= axes.options.len() { axes.set_selected(cx, 2); }
                 axes.redraw(cx);
             }

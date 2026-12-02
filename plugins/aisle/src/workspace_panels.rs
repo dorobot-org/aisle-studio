@@ -416,41 +416,18 @@ impl Panel {
         self.root
             .widget(cx, ids!(scene_modes))
             .set_visible(cx, !expanded);
-        if self.scene_bar_dark != Some(self.composer_open) {
-            self.scene_bar_dark = Some(self.composer_open);
-            let dark = if self.composer_open { 1.0 } else { 0.0 };
-            let mode_light = 1.0 - dark;
+        if self.scene_bar_compact != Some(self.composer_open) {
+            self.scene_bar_compact = Some(self.composer_open);
             let mut bar = self.root.widget(cx, ids!(scene_modes));
             if self.composer_open {
                 script_apply_eval!(cx, bar, {
                     padding: mod.turtle.Inset{left:10 right:10 top:0 bottom:0}
-                    draw_bg +: {dark: #(dark)}
                 });
             } else {
                 script_apply_eval!(cx, bar, {
                     padding: 0
-                    draw_bg +: {dark: #(dark)}
                 });
             }
-            let height = if self.composer_open { 36.0 } else { 44.0 };
-            for id in [
-                ids!(composer_mode) as &[LiveId],
-                ids!(asset_mode),
-                ids!(room_mode),
-                ids!(conditions_mode),
-            ] {
-                let mut mode = self.root.widget(cx, id);
-                script_apply_eval!(cx, mode, {
-                    height: #(height)
-                    draw_bg +: {dark: #(dark)}
-                    draw_text +: {dark: #(dark)}
-                });
-            }
-            let mut next = self.root.widget(cx, ids!(next_task));
-            script_apply_eval!(cx, next, {
-                draw_bg +: {light: #(mode_light)}
-                draw_text +: {light: #(mode_light)}
-            });
         }
         self.root
             .widget(cx, ids!(row))

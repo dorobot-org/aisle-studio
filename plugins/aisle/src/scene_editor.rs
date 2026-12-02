@@ -1,5 +1,5 @@
 use dorobot_studio_core::{
-    runtime,
+    i18n, runtime,
     survey::{
         Survey,
         asset::Asset,
@@ -9,6 +9,7 @@ use dorobot_studio_core::{
             viewport::{Camera, HEIGHT, NEAR_W, WIDTH, pick_component, pick_object},
         },
     },
+    ui::frame::theme_rgb,
 };
 use dorobot_studio_plugin::*;
 use std::collections::HashMap;
@@ -27,392 +28,487 @@ script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
     mod.widgets.SceneEditorPaneBase = #(SceneEditorPane::register_widget(vm))
-    let Panel = SolidView{draw_bg.color:#28292c}
+    let Panel = SolidView{draw_bg.color:#(theme_rgb(0x23252A, 0xFFFFFF))}
     let Row = View{width:Fill height:Fit flow:Right spacing:4 align:Align{y:0.5}}
-    let Txt = Label{padding:0 margin:0 draw_text.color:#e0e2e6 draw_text.text_style.font_size:9.5}
-    let Heading=Txt{draw_text +: {color:#f2f4f6 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9.5}}}
-    let KeyCap=SolidView{width:Fit height:13 align:Align{x:0.5 y:0.5} padding:Inset{left:4 right:4} draw_bg.color:#3a3d43}
-    let KeyName=Heading{max_lines:1 draw_text.color:#edf0f5 draw_text.text_style.font_size:8}
-    let Hint=Txt{max_lines:1 margin:Inset{right:6} draw_text.color:#c4c8ce draw_text.text_style.font_size:8.5}
-    let Caption = Txt{width:Fill max_lines:3}
-    let Tool = ButtonFlat{height:23 min_height:0 margin:0 padding:Inset{left:7 right:7 top:2 bottom:2}
-        draw_bg +: {color:#414348 active:instance(0.0) pixel:fn(){return mix(mix(self.color,#426b96,self.active),#59616d,self.hover*0.6)}}
-        draw_text +: {color:#e1e3e8 get_color:fn(){return mix(self.color,#888b90,self.disabled)} text_style.font_size:9.5}}
-    let Command = Tool{draw_bg +: {pixel:fn(){
-        let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-        sdf.box(0.6,0.6,self.rect_size.x-1.2,self.rect_size.y-1.2,3.0)
-        let face=mix(mix(self.color,#426b96,self.active),#636a75,self.hover*0.6)
-        sdf.fill_keep(face) sdf.stroke(mix(#54565c,#8ba8ca,self.focus),0.8)
-        return sdf.result
-    }}}
-    let ContextItem = Tool{width:Fill height:25 align:Align{x:0 y:0.5} padding:Inset{left:10 right:10}
-        draw_bg +:{color:#292a2d pixel:fn(){return mix(self.color,#3d5877,max(self.hover,self.active))}}
-        draw_text +:{color:#f1f1f4 text_style.font_size:10}}
-    let Primary = Command{draw_bg.color:#405d79}
-    let Field = TextInput{width:Fill height:23 min_height:0 margin:0 padding:Inset{left:6 right:5 top:2 bottom:2}
+    let Txt = Label{padding:0 margin:0 draw_text.color:#(theme_rgb(0xE2E5EC, 0x232933)) draw_text.text_style.font_size:10.5}
+    let Heading=Txt{draw_text +: {color:#(theme_rgb(0xF5F5F7, 0x1C1C1E)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}
+    let KeyCap=mod.widgets.ux.KeyCap{}
+    let KeyName=mod.widgets.ux.KeyName{}
+    let Hint=mod.widgets.ux.StatusHint{margin:Inset{right:6}}
+    let Caption = Txt{width:Fill max_lines:3 draw_text.color:#(theme_rgb(0xC8CDD6, 0x4B525E))}
+    let Tool = ButtonFlat{height:26 min_height:0 margin:0 padding:Inset{left:8 right:8 top:2 bottom:2}
+        draw_bg +: {
+            color:#(theme_rgb(0x2B2E35, 0xEEF1F6))
+            light:uniform(mod.widgets.ux.LIGHT)
+            active:instance(0.0)
+            pixel:fn(){
+                let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
+                let acc=mix(#x0A84FF,#x007AFF,self.light)
+                let hov=mix(#x363A45,#xE2E7F0,self.light)
+                sdf.fill(mix(mix(self.color,acc,self.active),hov,self.hover*0.65*(1.0-self.active)))
+                return sdf.result
+            }
+        }
+        draw_text +: {
+            color:#(theme_rgb(0xE5E7EC, 0x232933))
+            light:uniform(mod.widgets.ux.LIGHT)
+            get_color:fn(){return mix(self.color,mix(#x7E8490,#x8E8E93,self.light),self.disabled)}
+            text_style.font_size:10.5
+        }}
+    let Command = Tool{
+        draw_icon.color:#(theme_rgb(0xE3E7EB, 0x3A414D))
         draw_bg +: {pixel:fn(){
             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-            sdf.box(0.55,0.55,self.rect_size.x-1.1,self.rect_size.y-1.1,3.2)
-            sdf.fill_keep(mix(#202125,#2d3035,self.hover*0.65))
-            sdf.stroke(mix(#4b4d52,#82ace0,self.focus),1.0)
+            sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
+            let acc=mix(#x0A84FF,#x007AFF,self.light)
+            let hov=mix(#x363A45,#xE2E7F0,self.light)
+            let edge=mix(#x3E424B,#xD1D1D6,self.light)
+            let face=mix(mix(self.color,acc,self.active),hov,self.hover*0.65*(1.0-self.active))
+            sdf.fill_keep(face) sdf.stroke(mix(edge,acc,max(self.focus,self.active)),1.0)
             return sdf.result
-        }}
-        draw_text +: {color:#dddfe4 get_color:fn(){return self.color} text_style.font_size:9.5}}
+        }}}
+    let ContextItem = Tool{width:Fill height:26 align:Align{x:0 y:0.5} padding:Inset{left:10 right:10}
+        draw_bg +:{color:#(theme_rgb(0x23252A, 0xFFFFFF)) pixel:fn(){return mix(self.color,mix(#x19334D,#xE5F0FF,self.light),max(self.hover,self.active))}}
+        draw_text +:{color:#(theme_rgb(0xF5F5F7, 0x1C1C1E)) text_style.font_size:10.5}}
+    let Primary = Command{
+        draw_bg +:{
+            color:#(theme_rgb(0x0A84FF, 0x007AFF))
+            pixel:fn(){
+                let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
+                let press=mix(#x0066CC,#x0055B8,self.light)
+                let dis=mix(#x2B2E35,#xE5E5EA,self.light)
+                let face=mix(self.color,press,max(self.down,self.hover*0.35))
+                sdf.fill_keep(mix(face,dis,self.disabled))
+                sdf.stroke(mix(vec4(0.0,0.0,0.0,0.0),#xAFD6FF,self.focus),1.2)
+                return sdf.result
+            }
+        }
+        draw_text +:{
+            color:#xFFFFFF
+            get_color:fn(){return mix(#xFFFFFF,mix(#x7E8490,#x636366,self.light),self.disabled)}
+            text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}
+        }
+    }
+    let Field = TextInput{width:Fill height:26 min_height:0 margin:0 padding:Inset{left:7 right:6 top:3 bottom:3}
+        draw_bg +: {
+            light:uniform(mod.widgets.ux.LIGHT)
+            pixel:fn(){
+                let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
+                let base=mix(#x1A1C21,#xFFFFFF,self.light)
+                let hov=mix(#x22252C,#xF7F9FC,self.light)
+                let edge=mix(#x3A3E48,#xC7CCD4,self.light)
+                let acc=mix(#x0A84FF,#x007AFF,self.light)
+                sdf.fill_keep(mix(base,hov,self.hover*0.65))
+                sdf.stroke(mix(edge,acc,self.focus),1.0)
+                return sdf.result
+            }
+        }
+        draw_text +: {color:#(theme_rgb(0xF5F5F7, 0x1C1C1E)) get_color:fn(){return self.color} text_style.font_size:10.5}}
     let EditorPopup = PopupMenuFlat{
         width:Fit{max:FitBound.Rel{base:Base.Full factor:0.94}} padding:4
-        draw_bg +:{pixel:fn(){
-            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-            sdf.box(0.5,0.5,self.rect_size.x-1.,self.rect_size.y-1.,3.)
-            sdf.fill_keep(#303237) sdf.stroke(#626870,1.) return sdf.result
-        }}
+        draw_bg +:{
+            light:uniform(mod.widgets.ux.LIGHT)
+            pixel:fn(){
+                let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                sdf.box(0.5,0.5,self.rect_size.x-1.,self.rect_size.y-1.,4.)
+                sdf.fill_keep(mix(#x23252A,#xFFFFFF,self.light)) sdf.stroke(mix(#x626870,#xC5CBD3,self.light),1.) return sdf.result
+            }
+        }
         menu_item:PopupMenuItem{
-            height:24 padding:Inset{left:10 right:12} margin:0
-            draw_bg +:{pixel:fn(){
-                return mix(mix(#303237,#3b5068,self.active),#445f7b,self.hover)
-            }}
-            draw_icon.color:#e4e8ee
-            draw_text +:{color:#eaedf2 color_active:#fff color_hover:#fff color_disabled:#929aa5
-                text_style:mod.widgets.ux.FONT_REGULAR{font_size:10}}
+            height:26 padding:Inset{left:10 right:12} margin:0
+            draw_bg +:{
+                light:uniform(mod.widgets.ux.LIGHT)
+                pixel:fn(){
+                    let base=mix(#x23252A,#xFFFFFF,self.light)
+                    let act=mix(#x19334D,#xE5F0FF,self.light)
+                    let hov=mix(#x1F4063,#xD8EAFF,self.light)
+                    return mix(mix(base,act,self.active),hov,self.hover)
+                }
+            }
+            draw_icon.color:#(theme_rgb(0xE4E8EE, 0x3A414D))
+            draw_text +:{
+                color:#(theme_rgb(0xF0F2F6, 0x1C1C1E))
+                color_active:#(theme_rgb(0xFFFFFF, 0x0066CC))
+                color_hover:#(theme_rgb(0xFFFFFF, 0x0055B8))
+                color_disabled:#(theme_rgb(0x7E8490, 0x8E8E93))
+                text_style:mod.widgets.ux.FONT_REGULAR{font_size:10.5}}
         }
     }
     let Choice = DropDownFlat{popup_menu:EditorPopup{} popup_menu_position:PopupMenuPosition.BelowInput
-        width:Fill height:23 draw_text +:{max_lines:1 text_overflow:Ellipsis} min_height:0 margin:0
+        width:Fill height:26 draw_text +:{max_lines:1 text_overflow:Ellipsis} min_height:0 margin:0
+        draw_bg +: {
+            light:uniform(mod.widgets.ux.LIGHT)
+            pixel:fn(){
+                let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
+                let base=mix(#x2B2E35,#xFFFFFF,self.light)
+                let hov=mix(#x343842,#xF2F5FA,self.light)
+                let edge=mix(#x3E424B,#xD1D1D6,self.light)
+                let acc=mix(#x0A84FF,#x007AFF,self.light)
+                sdf.fill_keep(mix(base,hov,self.hover))
+                sdf.stroke(mix(edge,acc,max(self.focus,self.active)),1.0)
+                let x=self.rect_size.x-11.0
+                let y=self.rect_size.y*0.5
+                sdf.move_to(x-3.0,y-1.4) sdf.line_to(x,y+1.4) sdf.line_to(x+3.0,y-1.4)
+                sdf.stroke(mix(#xC8CDD6,#x555D6A,self.light),1.2)
+                return sdf.result
+            }
+        }
+        draw_text +: {color:#(theme_rgb(0xF0F2F6, 0x1C1C1E)) get_color:fn(){return self.color} text_style.font_size:10.5}}
+    let Menu=Choice{width:56 height:26 padding:Inset{left:7 right:3 top:2 bottom:2}
         draw_bg +: {pixel:fn(){
             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-            let x=self.rect_size.x-11.0
-            let y=self.rect_size.y*0.5
-            sdf.move_to(x-3.0,y-1.4) sdf.line_to(x,y+1.4) sdf.line_to(x+3.0,y-1.4)
-            return mix(mix(#414348,#51545b,self.hover),#d2d6dd,sdf.stroke(#fff,1.1).a)
-        }}
-        draw_text +: {color:#e2e4e8 get_color:fn(){return self.color} text_style.font_size:9.5}}
-    let Menu=Choice{width:54 height:23 padding:Inset{left:6 right:2 top:2 bottom:2}
-        draw_bg +: {pixel:fn(){return mix(#292a2d,#4d5057,self.hover)}}
-        draw_text +: {color:#f2f3f6 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9.5}}}
-    let Group = View{width:Fill height:Fit flow:Down spacing:5}
-    let Strip = Panel{width:Fill height:25 flow:Right align:Align{y:0.5} padding:Inset{left:6 right:6} spacing:5 draw_bg.color:#35363a}
-    let Glyph = Command{text:"" width:28 height:26 min_height:0 margin:0 padding:0 spacing:0
-        align:Align{x:0.5 y:0.5} icon_walk:Walk{width:16 height:16} draw_bg.color:#303236 draw_icon.color:#e3e7eb}
-    let ShelfTool = Glyph{width:Fill height:30 flow:Right spacing:0 padding:0 align:Align{x:0.5 y:0.5}
-        icon_walk:Walk{width:20 height:20} draw_icon.color:#e3e6eb
-        draw_bg +:{pixel:fn(){
-            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-            sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,3.0)
-            sdf.fill_keep(mix(mix(#27292d,#365d8a,self.active),#526170,self.hover*0.7))
-            sdf.stroke(mix(#27292d,#94badf,max(self.active,self.focus)),1.0)
+            sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
+            sdf.fill(mix(mix(#x202227,#xF6F7F9,self.light),mix(#x30343E,#xE5E9F0,self.light),self.hover))
             return sdf.result
         }}
-        draw_text +:{color:#f3f5f8 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:8}}}
-    let Rail = Tool{draw_bg.color:#343538 width:48 height:43 padding:Inset{top:1 bottom:1}
-        flow:Down spacing:1 align:Align{x:0.5 y:0.5} icon_walk:Walk{width:22 height:22}
-        draw_text +: {text_style:mod.widgets.ux.FONT_MEDIUM{font_size:7.5} color:#f0f1f4}
-        draw_icon.color:#e2e6eb}
-    let ContextTab = Rail{width:42 height:38 spacing:2 padding:Inset{left:1 right:1 top:3 bottom:2} draw_bg.color:#242529 icon_walk:Walk{width:16 height:16}
-        draw_text +:{color:#c9ced6 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:7}}}
-    let Measure = ValueInput{width:Fill height:19 min_height:0 min:0 max:0 step:0.01 snap:0.1 precision:3 suffix:" m"
-        arrow_zone:10 pad:4 draw_bg +:{color:#37383c color_hover:#44474c color_drag:#426386 radius:3.}
-        draw_label +:{color:#d6d8dc text_style.font_size:8.5}
-        draw_text +:{color:#f2f3f5 text_style.font_size:8.5}}
-    let VectorRow = Row{spacing:4 align:Align{y:0.5}
-        caption := Txt{width:Fit min_width:54 margin:0 max_lines:1 draw_text.color:#d4d6da draw_text.text_style.font_size:8.5}}
-    let AxisTriplet = View{width:Fill height:Fit flow:Right spacing:2}
-    let AxisValue = Measure{arrow_zone:5 pad:2 join:ValueInputJoin.Both}
-    let MetricAxis = AxisValue{suffix:"" join:ValueInputJoin.None draw_bg +:{color:#3f4248 color_hover:#4a4e55}}
-    let VectorUnit = Txt{width:12 max_lines:1 draw_text.color:#d8dce1 draw_text.text_style.font_size:8.5}
-    let VectorLabel = Txt{max_lines:1 draw_text.color:#d4d6da draw_text.text_style.font_size:9}
-    let InspectorSection = Panel{width:Fill height:Fit flow:Down spacing:1 draw_bg.color:#303135}
-    let SectionTitle = Tool{width:Fill height:23 padding:Inset{left:24 right:7} align:Align{x:0 y:0.5}
-        draw_bg +:{color:#373a40 expanded:instance(1.0) pixel:fn(){
-            let p=self.pos*self.rect_size
-            let sdf=Sdf2d.viewport(p)
-            let cy=self.rect_size.y*0.5
-            if self.expanded>0.5{
-                sdf.move_to(8.,cy-2.) sdf.line_to(12.,cy+2.) sdf.line_to(16.,cy-2.)
-            }else{
-                sdf.move_to(10.,cy-4.) sdf.line_to(14.,cy) sdf.line_to(10.,cy+4.)
+        draw_text +: {color:#(theme_rgb(0xF0F2F6, 0x1C1C1E)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}
+    let Group = View{width:Fill height:Fit flow:Down spacing:5}
+    let Strip = Panel{width:Fill height:28 flow:Right align:Align{y:0.5} padding:Inset{left:7 right:7} spacing:5 draw_bg.color:#(theme_rgb(0x282B31, 0xEEF1F6))}
+    let Glyph = Command{text:"" width:28 height:26 min_height:0 margin:0 padding:0 spacing:0
+        align:Align{x:0.5 y:0.5} icon_walk:Walk{width:16 height:16} draw_bg.color:#(theme_rgb(0x282B31, 0xFFFFFF)) draw_icon.color:#(theme_rgb(0xE3E7EB, 0x3A414D))}
+    let ShelfTool = Glyph{width:Fill height:32 flow:Right spacing:0 padding:0 align:Align{x:0.5 y:0.5}
+        icon_walk:Walk{width:20 height:20} draw_icon.color:#(theme_rgb(0xE3E6EB, 0x2C3340))
+        draw_bg +:{pixel:fn(){
+            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+            sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
+            let idle=mix(#x23252A,#xFFFFFF,self.light)
+            let acc=mix(#x0A84FF,#x007AFF,self.light)
+            let hov=mix(#x343842,#xE5F0FF,self.light)
+            sdf.fill_keep(mix(mix(idle,acc,self.active),hov,self.hover*0.75*(1.0-self.active)))
+            sdf.stroke(mix(idle,mix(#x64B5FF,#x0066CC,self.light),max(self.active,self.focus)),1.0)
+            return sdf.result
+        }}
+        draw_text +:{color:#(theme_rgb(0xF3F5F8, 0x1C1C1E)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9}}}
+    let Rail = Tool{draw_bg.color:#(theme_rgb(0x282B31, 0xEEF1F6)) width:48 height:44 padding:Inset{top:2 bottom:2}
+        flow:Down spacing:2 align:Align{x:0.5 y:0.5} icon_walk:Walk{width:20 height:20}
+        draw_text +: {text_style:mod.widgets.ux.FONT_MEDIUM{font_size:8.5} color:#(theme_rgb(0xE5E7EC, 0x232933))}
+        draw_icon.color:#(theme_rgb(0xE2E6EB, 0x3A414D))}
+    let ContextTab = Rail{width:46 height:42 spacing:2 padding:Inset{left:2 right:1 top:3 bottom:2} draw_bg.color:#(theme_rgb(0x1E2025, 0xEAECEF)) icon_walk:Walk{width:16 height:16}
+        draw_bg +: {
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 4.0)
+                let soft = mix(#x19334D, #xDCEBFF, self.light)
+                let hov = mix(#x2B2F39, #xE2E7F0, self.light)
+                let acc = mix(#x0A84FF, #x007AFF, self.light)
+                let face = mix(mix(self.color, soft, self.active), hov, self.hover * 0.65 * (1.0 - self.active))
+                sdf.fill_keep(face)
+                sdf.stroke(mix(vec4(0.0, 0.0, 0.0, 0.0), acc, max(self.focus, self.active * 0.45)), 1.0)
+                sdf.rect(0.5, 5.0, 3.0, self.rect_size.y - 10.0)
+                sdf.fill(mix(vec4(acc.xyz, 0.0), acc, self.active))
+                return sdf.result
             }
-            let chevron=sdf.stroke(#c9cdd4,1.45).a
-            let face=mix(self.color,#4b5059,self.hover*0.55)
-            return mix(mix(face,#222428,step(self.rect_size.y-1.,p.y)),#dce0e6,chevron)
-        }}
-        draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9.5} color:#f2f4f6}}
-    let SectionBody = Group{padding:6 spacing:5}
-    let Entry = Tool{width:Fill height:20 label_walk:Walk{width:Fill height:Fit} draw_text +:{max_lines:1 text_overflow:Ellipsis} align:Align{x:0. y:0.5} padding:Inset{left:3 right:3} draw_bg.color:#343539}
-    let Disclosure = Entry{width:17 height:20 text:"" padding:0 align:Align{x:0.5 y:0.5}
-        icon_walk:Walk{width:12 height:12} draw_icon.color:#c4cbd2 draw_bg.color:#303135}
-    let Component = Command{height:22 width:24 align:Align{x:0.5 y:0.5} padding:0
-        icon_walk:Walk{width:14 height:14} draw_icon.color:#dbe3eb}
-    let AssetSlot = View{width:Fill height:100 flow:Overlay
-        card := Panel{width:Fill height:Fill flow:Down padding:2 spacing:1 draw_bg.color:#393b40
+        }
+        draw_text +:{color:#(theme_rgb(0xD6DBE4, 0x232933)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:8.5}}}
+    let Measure = mod.widgets.ux.ScrubField{}
+    let VectorRow = Row{spacing:4 align:Align{y:0.5}
+        caption := Txt{width:Fit min_width:56 margin:0 max_lines:1 draw_text.color:#(theme_rgb(0xC8CDD6, 0x4B525E)) draw_text.text_style.font_size:9.5}}
+    let AxisTriplet = View{width:Fill height:Fit flow:Right spacing:2}
+    let AxisValue = Measure{arrow_zone:5 pad:3 join:ValueInputJoin.Both}
+    let MetricAxis = AxisValue{suffix:"" join:ValueInputJoin.None draw_bg +:{color:#(theme_rgb(0x2B2E35, 0xEEF1F6)) color_hover:#(theme_rgb(0x363A45, 0xE2E7F0))}}
+    let VectorUnit = Txt{width:14 max_lines:1 draw_text.color:#(theme_rgb(0xC8CDD6, 0x4B525E)) draw_text.text_style.font_size:9.5}
+    let VectorLabel = Txt{max_lines:1 draw_text.color:#(theme_rgb(0xC8CDD6, 0x4B525E)) draw_text.text_style.font_size:9.5}
+    let InspectorSection = mod.widgets.ux.InspectorSection{}
+    let SectionTitle = mod.widgets.ux.SectionTitle{}
+    let SectionBody = Group{padding:7 spacing:6}
+    let Entry = Tool{width:Fill height:24 label_walk:Walk{width:Fill height:Fit} draw_text +:{max_lines:1 text_overflow:Ellipsis text_style.font_size:10} align:Align{x:0. y:0.5} padding:Inset{left:4 right:4} draw_bg.color:#(theme_rgb(0x23252A, 0xFFFFFF))}
+    let Disclosure = Entry{width:18 height:24 text:"" padding:0 align:Align{x:0.5 y:0.5}
+        icon_walk:Walk{width:12 height:12} draw_icon.color:#(theme_rgb(0xB8BEC9, 0x555D6A)) draw_bg.color:#(theme_rgb(0x23252A, 0xFFFFFF))}
+    let Component = Command{height:24 width:26 align:Align{x:0.5 y:0.5} padding:0
+        icon_walk:Walk{width:14 height:14} draw_icon.color:#(theme_rgb(0xDBE3EB, 0x3A414D))}
+    let AssetSlot = View{width:Fill height:104 flow:Overlay
+        card := Panel{width:Fill height:Fill flow:Down padding:2 spacing:1 draw_bg.color:#(theme_rgb(0x2B2E35, 0xF2F4F8))
             preview := ModelViewport{width:Fill height:Fill thumbnail:true}
-            title := Entry{height:24 draw_bg.color:#393b40}
+            title := Entry{height:24 draw_bg.color:#(theme_rgb(0x2B2E35, 0xF2F4F8))}
         }}
-    let Eye = Tool{text:"" width:24 height:20 padding:0 align:Align{x:0.5 y:0.5} draw_bg.color:#303135 icon_walk:Walk{width:16 height:16} draw_icon.color:#e4e8ed}
-    let PickToggle = Eye{width:19 icon_walk:Walk{width:13 height:13} draw_icon.color:#9ca5ae}
-    let TreeIndent = View{width:2 height:20}
-    let TreeGuide = SolidView{width:16 height:20 draw_bg +:{pixel:fn(){
+    let Eye = Tool{text:"" width:24 height:24 padding:0 align:Align{x:0.5 y:0.5} draw_bg.color:#(theme_rgb(0x23252A, 0xFFFFFF)) icon_walk:Walk{width:16 height:16} draw_icon.color:#(theme_rgb(0xD8DDE6, 0x4B525E))}
+    let PickToggle = Eye{width:20 icon_walk:Walk{width:13 height:13} draw_icon.color:#(theme_rgb(0x9CA5AE, 0x6E7480))}
+    let TreeIndent = View{width:2 height:24}
+    let TreeGuide = SolidView{width:16 height:24 draw_bg +:{light:uniform(mod.widgets.ux.LIGHT) pixel:fn(){
         let p=self.pos*self.rect_size
         let vertical=1.0-smoothstep(0.45,1.0,abs(p.x-7.0))
         let branch=step(7.0,p.x)*(1.0-smoothstep(0.45,1.0,abs(p.y-self.rect_size.y*0.5)))
         let alpha=0.62*max(vertical,branch)
-        return vec4(#76808a.xyz*alpha,alpha)
+        let c=mix(#x76808A,#xA0A8B5,self.light)
+        return vec4(c.xyz*alpha,alpha)
     }}}
-    let TreeRow = SolidView{width:Fill height:20 flow:Right spacing:2 align:Align{y:0.5} padding:Inset{left:0 right:13} draw_bg.color:#303135
-        row_marker := SolidView{width:3 height:Fill draw_bg.color:#303135} indent := TreeIndent{}
+    let TreeRow = SolidView{width:Fill height:24 flow:Right spacing:2 align:Align{y:0.5} padding:Inset{left:0 right:13} draw_bg.color:#(theme_rgb(0x23252A, 0xFFFFFF))
+        row_marker := SolidView{width:3 height:Fill draw_bg.color:#(theme_rgb(0x23252A, 0xFFFFFF))} indent := TreeIndent{}
         branch := Disclosure{a11y_name:"Expand geometry" draw_icon.svg:crate_resource("self:resources/modeling/disclosure-closed.svg")}
         branch_open := Disclosure{visible:false a11y_name:"Collapse geometry" draw_icon.svg:crate_resource("self:resources/modeling/disclosure-open.svg")}
-        branch_space := View{visible:false width:17 height:20}
-        type_icon := Icon{width:17 height:17 icon_walk:Walk{width:15 height:15} draw_icon +: {svg:crate_resource("self:resources/modeling/mesh.svg") color:#f1ad68}}
-        solid_icon := Icon{visible:false width:17 height:17 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#deb078}}
-        object := Entry{draw_bg.color:#303135 draw_text.text_style.font_size:9}
+        branch_space := View{visible:false width:18 height:24}
+        type_icon := Icon{width:17 height:17 icon_walk:Walk{width:15 height:15} draw_icon +: {svg:crate_resource("self:resources/modeling/mesh.svg") color:#(theme_rgb(0xF1AD68, 0xC97A24))}}
+        solid_icon := Icon{visible:false width:17 height:17 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#(theme_rgb(0xDEB078, 0xB87324))}}
+        object := Entry{draw_bg.color:#(theme_rgb(0x23252A, 0xFFFFFF)) draw_text.text_style.font_size:10}
         allow_pick := PickToggle{a11y_name:"Let viewport clicks pass through this object" draw_icon.svg:crate_resource("self:resources/modeling/select.svg")}
-        skip_pick := PickToggle{visible:false a11y_name:"Enable viewport selection" draw_icon +:{svg:crate_resource("self:resources/modeling/click-through.svg") color:#ffbc71}}
+        skip_pick := PickToggle{visible:false a11y_name:"Enable viewport selection" draw_icon +:{svg:crate_resource("self:resources/modeling/click-through.svg") color:#(theme_rgb(0xFFBC71, 0xC77000))}}
         eye := Eye{a11y_name:"Hide object" draw_icon.svg:crate_resource("self:resources/modeling/eye.svg")}
         eye_closed := Eye{visible:false a11y_name:"Show object" draw_icon.svg:crate_resource("self:resources/modeling/hidden.svg")}}
-    let MutedRow = TreeRow{object +:{draw_text.color:#aeb4bd} type_icon +:{draw_icon.color:#ad967e}}
-    let ActiveRow = TreeRow{draw_bg.color:#2c4e78 branch +:{draw_bg.color:#2c4e78} branch_open +:{draw_bg.color:#2c4e78} row_marker +: {width:4 draw_bg.color:#ffc17c} type_icon +:{draw_icon.color:#ffe0a1} solid_icon +:{draw_icon.color:#ffe0a1} object +: {draw_bg.color:#2c4e78 draw_text +: {color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9}}} allow_pick +:{draw_bg.color:#2c4e78 draw_icon.color:#dae2ed} skip_pick +:{draw_bg.color:#2c4e78} eye +: {draw_bg.color:#2c4e78} eye_closed +: {draw_bg.color:#2c4e78}}
+    let MutedRow = TreeRow{object +:{draw_text.color:#(theme_rgb(0x8E95A0, 0x8E95A0))} type_icon +:{draw_icon.color:#(theme_rgb(0x9E8C78, 0xA89885))}}
+    let ActiveRow = TreeRow{
+        draw_bg.color:#(theme_rgb(0x19334D, 0xE5F0FF))
+        branch +:{draw_bg.color:#(theme_rgb(0x19334D, 0xE5F0FF))}
+        branch_open +:{draw_bg.color:#(theme_rgb(0x19334D, 0xE5F0FF))}
+        row_marker +: {width:4 draw_bg.color:#(theme_rgb(0x0A84FF, 0x007AFF))}
+        type_icon +:{draw_icon.color:#(theme_rgb(0xFFE0A1, 0xC97A24))}
+        solid_icon +:{draw_icon.color:#(theme_rgb(0xFFE0A1, 0xB87324))}
+        object +: {draw_bg.color:#(theme_rgb(0x19334D, 0xE5F0FF)) draw_text +: {color:#(theme_rgb(0xFFFFFF, 0x0055B8)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10}}}
+        allow_pick +:{draw_bg.color:#(theme_rgb(0x19334D, 0xE5F0FF)) draw_icon.color:#(theme_rgb(0xDAE2ED, 0x0066CC))}
+        skip_pick +:{draw_bg.color:#(theme_rgb(0x19334D, 0xE5F0FF))}
+        eye +: {draw_bg.color:#(theme_rgb(0x19334D, 0xE5F0FF))}
+        eye_closed +: {draw_bg.color:#(theme_rgb(0x19334D, 0xE5F0FF))}}
     mod.widgets.SceneEditorPane = set_type_default() do mod.widgets.SceneEditorPaneBase{
-        width:Fill height:Fill flow:Down spacing:1 show_bg:true draw_bg +: { pixel:fn(){return #202124} }
-        header_stack := Panel{width:Fill height:Fit flow:Down spacing:1 draw_bg.color:#141518
-        modeling_header := Strip{height:30 padding:Inset{left:7 right:12} spacing:4 draw_bg.color:#292a2d
-            project_group := SolidView{width:Fit height:Fit flow:Right spacing:4 align:Align{y:0.5} draw_bg.color:#292a2d
-            focus_editor := Tool{text:"Fullscreen" a11y_name:"Toggle fullscreen modeling workspace" draw_bg.color:#292a2d draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}
-            SolidView{width:1 height:17 draw_bg.color:#494b50}
-            file_menu := Menu{width:39 labels:["File" "Scene library…" "Save scene" "Save As…" "Import 3D model…" "Room from photo…"]}
-            Icon{width:16 height:16 icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#d4c19e}}
-            doc_name := Choice{width:220 height:24 padding:Inset{left:8 right:19} draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5} color:#f5f5f5}}
-            save := Glyph{width:26 height:24 a11y_name:"Save scene" draw_bg.color:#292a2d draw_icon.svg:crate_resource("self:resources/modeling/save.svg")}
-            mode_switch := Choice{width:142 height:24 padding:Inset{left:8 right:20}
+        width:Fill height:Fill flow:Down spacing:1 show_bg:true draw_bg +: { light:uniform(mod.widgets.ux.LIGHT) pixel:fn(){return mix(#x18191D,#xE5E7EC,self.light)} }
+        header_stack := Panel{width:Fill height:Fit flow:Down spacing:1 draw_bg.color:#(theme_rgb(0x141519, 0xDCE0E8))
+        modeling_header := Strip{height:34 padding:Inset{left:8 right:12} spacing:4 draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9))
+            project_group := SolidView{width:Fit height:Fit flow:Right spacing:4 align:Align{y:0.5} draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9))
+            focus_editor := Tool{text:"Fullscreen" a11y_name:"Toggle fullscreen modeling workspace" draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9)) draw_text +:{color:#(theme_rgb(0xF5F5F7, 0x1C1C1E)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}}
+            SolidView{width:1 height:18 draw_bg.color:#(theme_rgb(0x363942, 0xD1D1D6))}
+            file_menu := Menu{width:44 labels:["File" "Scene library…" "Save scene" "Save As…" "Import 3D model…" "Room from photo…"]}
+            Icon{width:16 height:16 icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#(theme_rgb(0xD4C19E, 0x9E7E46))}}
+            doc_name := Choice{width:220 height:26 padding:Inset{left:8 right:20} draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5} color:#(theme_rgb(0xF5F5F7, 0x1C1C1E))}}
+            save := Glyph{width:28 height:26 a11y_name:"Save scene" draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9)) draw_icon.svg:crate_resource("self:resources/modeling/save.svg")}
+            mode_switch := Choice{width:148 height:26 padding:Inset{left:8 right:20}
                 labels:["Object Mode" "Edit Mode"]
                 icons:[crate_resource("self:resources/modeling/object.svg") crate_resource("self:resources/modeling/edit-mode.svg")]
-                icon_walk:Walk{width:14 height:14 margin:Inset{right:5}} draw_icon.color:#e9ecef
+                icon_walk:Walk{width:14 height:14 margin:Inset{right:5}} draw_icon.color:#(theme_rgb(0xE9ECEF, 0x232933))
                 draw_bg +:{pixel:fn(){
                     let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-                    sdf.box(0.55,0.55,self.rect_size.x-1.1,self.rect_size.y-1.1,3.)
-                    sdf.fill_keep(mix(#303337,#484d53,self.hover)) sdf.stroke(mix(#737980,#a3bcd5,self.focus),1.)
+                    sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.)
+                    let base=mix(#x2B2E35,#xFFFFFF,self.light)
+                    let hov=mix(#x363A45,#xEEF3FA,self.light)
+                    let edge=mix(#x4A4F5C,#xC5CBD3,self.light)
+                    let acc=mix(#x0A84FF,#x007AFF,self.light)
+                    sdf.fill_keep(mix(base,hov,self.hover)) sdf.stroke(mix(edge,acc,self.focus),1.)
                     let x=self.rect_size.x-12.5 let y=self.rect_size.y*0.5
                     sdf.move_to(x-3.5,y-1.7) sdf.line_to(x,y+1.8) sdf.line_to(x+3.5,y-1.7)
-                    sdf.stroke(#f0f1f3,1.35) return sdf.result
+                    sdf.stroke(mix(#xE5E7EC,#x4B525E,self.light),1.35) return sdf.result
                 }}
-                draw_text +:{color:#f8f9fa text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}
+                draw_text +:{color:#(theme_rgb(0xF5F5F7, 0x1C1C1E)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}
             mesh_commit_bar := Row{visible:false width:Fit spacing:6
-                mesh_apply := Primary{height:24 text:"Done" padding:Inset{left:10 right:10}
-                    draw_bg.color:#456a91 draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9.5}}}
-                mesh_cancel := Command{height:24 text:"Discard" draw_bg.color:#34363a}}
-            SolidView{width:1 height:15 margin:Inset{left:2 right:2} draw_bg.color:#4b4e54}}
-            command_strip := SolidView{width:Fit height:Fit flow:Right spacing:2 align:Align{y:0.5} draw_bg.color:#292a2d
-                component_bar := Row{visible:false width:Fit spacing:1
+                mesh_apply := Primary{height:26 text:"Done" padding:Inset{left:10 right:10}}
+                mesh_cancel := Command{height:26 text:"Discard"}}
+            SolidView{width:1 height:16 margin:Inset{left:2 right:2} draw_bg.color:#(theme_rgb(0x363942, 0xD1D1D6))}}
+            command_strip := SolidView{width:Fit height:Fit flow:Right spacing:2 align:Align{y:0.5} draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9))
+                component_bar := Row{visible:false width:Fit spacing:2
                 vertices := Component{text:"" a11y_name:"Vertex select (1)" draw_icon.svg:crate_resource("self:resources/modeling/component-vertex.svg")}
                 edges := Component{text:"" a11y_name:"Edge select (2)" draw_icon.svg:crate_resource("self:resources/modeling/component-edge.svg")}
                 faces := Component{text:"" a11y_name:"Face select (3)" draw_icon.svg:crate_resource("self:resources/modeling/component-face.svg")}}
-            view_menu := Menu{width:42 labels:["View" "Frame selected    F" "Frame all" "Top view" "Toggle toolbar    T" "Toggle sidebar    N" "Cutaway room from view"]}
-            select_menu := Menu{width:49 labels:["Select" "Next object" "Previous object" "Hide selected" "Show all"]}
-            add_menu := Menu{width:38 labels:["Add" "Cube" "Plane" "Cylinder" "UV sphere" "Import mesh…" "Room from photo…" "Browse assets…" "Find and place…    Shift A"]}
-            object_menu := Menu{width:51 labels:["Object" "Edit mesh    Tab" "Duplicate" "Delete" "Move to collection…    M"]}
-            mesh_menu := Menu{width:46 visible:false labels:["Mesh" "Subdivide" "Mirror" "Delete selection"]}
-            component_menu := Menu{width:50 visible:false}
-            SolidView{width:1 height:15 margin:Inset{left:2 right:2} draw_bg.color:#515359}
-            find_tool := Tool{height:23 padding:Inset{left:4 right:5} spacing:4 text:"Find tool  ·  F3"
+            view_menu := Menu{width:48 labels:["View" "Frame selected    F" "Frame all" "Top view" "Toggle toolbar    T" "Toggle sidebar    N" "Cutaway room from view"]}
+            select_menu := Menu{width:56 labels:["Select" "Next object" "Previous object" "Hide selected" "Show all"]}
+            add_menu := Menu{width:44 labels:["Add" "Cube" "Plane" "Cylinder" "UV sphere" "Import mesh…" "Room from photo…" "Browse assets…" "Find and place…    Shift A"]}
+            object_menu := Menu{width:58 labels:["Object" "Edit mesh    Tab" "Duplicate" "Delete" "Move to collection…    M"]}
+            mesh_menu := Menu{width:52 visible:false labels:["Mesh" "Subdivide" "Mirror" "Delete selection"]}
+            component_menu := Menu{width:58 visible:false}
+            SolidView{width:1 height:16 margin:Inset{left:2 right:2} draw_bg.color:#(theme_rgb(0x363942, 0xD1D1D6))}
+            find_tool := Tool{height:26 padding:Inset{left:6 right:7} spacing:4 text:"Find tool  ·  F3"
                 a11y_name:"Search modeling tools (F3)" icon_walk:Walk{width:13 height:13}
-                draw_bg.color:#292a2d draw_icon +:{svg:crate_resource("self:resources/modeling/search.svg") color:#cdd4dd}}
-            ai_drawer_btn := Tool{height:23 padding:Inset{left:6 right:6} text:"AI edit"
+                draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9)) draw_icon +:{svg:crate_resource("self:resources/modeling/search.svg") color:#(theme_rgb(0xC8CDD6, 0x4B525E))}}
+            ai_drawer_btn := Tool{height:26 padding:Inset{left:7 right:7} text:"AI edit"
                 a11y_name:"Toggle AI room composition drawer"
-                draw_bg.color:#292a2d draw_text +:{color:#dce2ea text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9.5}}}
+                draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9)) draw_text +:{color:#(theme_rgb(0xE5E7EC, 0x232933)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}
             }
             header_fill := View{width:Fill height:1}
-            view_group := SolidView{width:Fit height:Fit flow:Right spacing:4 align:Align{y:0.5} draw_bg.color:#292a2d
+            view_group := SolidView{width:Fit height:Fit flow:Right spacing:4 align:Align{y:0.5} draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9))
             viewport_options := Row{width:Fit spacing:4
-            local_view := Command{height:22 text:"Local view" a11y_name:"Isolate selection or return to the room view"}
-            grid_lock := Glyph{width:25 height:23 a11y_name:"Snap moves to a 10 cm grid" draw_icon.svg:crate_resource("self:resources/modeling/snap.svg")}
-            wire_overlay := Glyph{width:25 height:23 a11y_name:"Show wireframe overlay" draw_icon.svg:crate_resource("self:resources/modeling/wire.svg")}
-            shading_bar := Row{width:Fit spacing:1
-                solid_shading := Glyph{width:24 height:22 a11y_name:"Studio lighting" draw_icon.svg:crate_resource("self:resources/modeling/solid.svg")}
-                flat_shading := Glyph{width:24 height:22 a11y_name:"Flat material color" draw_icon.svg:crate_resource("self:resources/modeling/flat.svg")}}}
-            SolidView{width:1 height:15 draw_bg.color:#484b50}
+            local_view := Command{height:24 text:"Local view" a11y_name:"Isolate selection or return to the room view"}
+            grid_lock := Glyph{width:26 height:24 a11y_name:"Snap moves to a 10 cm grid" draw_icon.svg:crate_resource("self:resources/modeling/snap.svg")}
+            wire_overlay := Glyph{width:26 height:24 a11y_name:"Show wireframe overlay" draw_icon.svg:crate_resource("self:resources/modeling/wire.svg")}
+            shading_bar := Row{width:Fit spacing:2
+                solid_shading := Glyph{width:26 height:24 a11y_name:"Studio lighting" draw_icon.svg:crate_resource("self:resources/modeling/solid.svg")}
+                flat_shading := Glyph{width:26 height:24 a11y_name:"Flat material color" draw_icon.svg:crate_resource("self:resources/modeling/flat.svg")}}}
+            SolidView{width:1 height:16 draw_bg.color:#(theme_rgb(0x363942, 0xD1D1D6))}
             undo := Glyph{width:26 height:24 a11y_name:"Undo" draw_icon.svg:crate_resource("self:resources/modeling/undo.svg")}
             redo := Glyph{width:26 height:24 a11y_name:"Redo" draw_icon.svg:crate_resource("self:resources/modeling/redo.svg")}}}
         }
-        SolidView{width:Fill height:2 draw_bg +:{pixel:fn(){return mix(#5a5d63,#15171a,step(0.5,self.pos.y))}}}
+        SolidView{width:Fill height:1 draw_bg.color:#(theme_rgb(0x141519, 0xDCE0E8))}
         tool_search := CommandPalette{max_rows:9
-            draw_panel +:{color:#303237 border_color:#61656b} draw_label +:{color:#e1e4e9 color_active:#fff color_match:#9dcaff}
-            draw_row +:{color_active:#3a5778 color_hover:#40444a} draw_heading.color:#b3becd draw_meta.color:#b8c0cb}
-        library_bar := Row{library := Choice{width:210} open_scene := Tool{text:"Open"}
+            draw_panel +:{color:#(theme_rgb(0x23252A, 0xFFFFFF)) border_color:#(theme_rgb(0x4A4F5C, 0xC5CBD3))}
+            draw_label +:{color:#(theme_rgb(0xE5E7EC, 0x1C1C1E)) color_active:#(theme_rgb(0xFFFFFF, 0x0055B8)) color_match:#(theme_rgb(0x64B5FF, 0x007AFF))}
+            draw_row +:{color_active:#(theme_rgb(0x19334D, 0xE5F0FF)) color_hover:#(theme_rgb(0x2D313A, 0xF0F4FA))}
+            draw_heading.color:#(theme_rgb(0xA8B2C1, 0x5B6270)) draw_meta.color:#(theme_rgb(0x98A0AD, 0x6E7480))}
+        library_bar := Row{padding:Inset{left:8 right:8 top:4 bottom:4} library := Choice{width:210} open_scene := Tool{text:"Open"}
             new_scene := Tool{text:"New"} scene_name := Field{empty_text:"Scene name"}
              save_as := Tool{text:"Save As"}}
 
-        room_photo_panel := Panel{visible:false width:Fill height:Fill flow:Down spacing:1 draw_bg.color:#232529
-            Strip{height:38 padding:Inset{left:12 right:12} Heading{text:"Room from photo"}
-                photo_filename := Caption{max_lines:1} photo_cancel := Command{text:"Cancel"}}
-            View{width:Fill height:Fill flow:Right spacing:2
+        room_photo_panel := Panel{visible:false width:Fill height:Fill flow:Down spacing:1 draw_bg.color:#(theme_rgb(0x18191D, 0xF2F2F7))
+            Strip{height:40 padding:Inset{left:14 right:14} draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9))
+                Heading{text:"Room from photo" draw_text.text_style:mod.widgets.ux.TEXT_TITLE{}}
+                photo_filename := Caption{max_lines:1} photo_cancel := Command{height:28 text:"Cancel"}}
+            View{width:Fill height:Fill flow:Right spacing:10 padding:10
                 photo_source := VideoPlayer{width:Fill height:Fill}
-                Panel{width:285 height:Fill flow:Down padding:12 spacing:8 draw_bg.color:#303135
-                    Heading{text:"Rear wall"} photo_instruction := Caption{}
-                    photo_back := Command{text:"Undo last corner"}
-                    photo_rectified := VideoPlayer{visible:false width:Fill height:110}
-                    SolidView{width:Fill height:1 draw_bg.color:#4b4e54}
-                    Heading{text:"Room dimensions"} Caption{text:"Enter the inside measurements in metres."}
-                    Row{Txt{width:57 text:"Width"} photo_width := Field{text:"6"} Txt{text:"m"}}
-                    Row{Txt{width:57 text:"Depth"} photo_depth := Field{text:"4"} Txt{text:"m"}}
-                    Row{Txt{width:57 text:"Height"} photo_height := Field{text:"2.6"} Txt{text:"m"}}
+                mod.widgets.ux.Card{width:330 height:Fill flow:Down padding:14 spacing:9 draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:6.0}
+                    Heading{text:"Rear wall" draw_text.text_style:mod.widgets.ux.TEXT_TITLE{}} photo_instruction := Caption{}
+                    photo_back := Command{height:30 text:"Undo last corner"}
+                    photo_rectified := VideoPlayer{visible:false width:Fill height:114}
+                    SolidView{width:Fill height:1 draw_bg.color:#(theme_rgb(0x363942, 0xE2E5EC))}
+                    Heading{text:"Room dimensions" draw_text.text_style:mod.widgets.ux.TEXT_TITLE{}} Caption{text:"Enter the inside measurements in metres."}
+                    Row{Txt{width:62 text:"Width"} photo_width := Field{height:30 text:"6"} Txt{text:"m"}}
+                    Row{Txt{width:62 text:"Depth"} photo_depth := Field{height:30 text:"4"} Txt{text:"m"}}
+                    Row{Txt{width:62 text:"Height"} photo_height := Field{height:30 text:"2.6"} Txt{text:"m"}}
                     View{width:1 height:Fill}
-                    photo_error := Caption{draw_text.color:#ffc19b}
-                    photo_place := Primary{width:Fill height:34 text:"Place room shell"}}}}
+                    photo_error := Caption{draw_text.color:#(theme_rgb(0xFF9F6E, 0xC83E1D))}
+                    photo_place := Primary{width:Fill height:36 text:"Place room shell"}}}}
         modeling_body := View{width:Fill height:Fill flow:Right spacing:2
-            viewport_column := Panel{width:Fill height:Fill flow:Down spacing:0 draw_bg.color:#242528
+            viewport_column := Panel{width:Fill height:Fill flow:Down spacing:0 draw_bg.color:#(theme_rgb(0x1E2025, 0xE5E7EC))
                 viewport_body := Panel{width:Fill height:Fill flow:Overlay draw_bg.color:#27292c
                     canvas := ModelViewport{width:Fill height:Fill}
-                    view_readout := View{width:Fill height:Fill flow:Down padding:Inset{left:48 top:8 right:97 bottom:8}
-                        viewport_context := Txt{width:Fill max_lines:2 text_overflow:Ellipsis draw_text +:{color:#edf0f3 text_style.font_size:9}}
+                    view_readout := View{width:Fill height:Fill flow:Down padding:Inset{left:50 top:8 right:97 bottom:8}
+                        viewport_context := Txt{width:Fill max_lines:2 text_overflow:Ellipsis draw_text +:{color:#edf0f3 text_style.font_size:10}}
                         transform_readout := SolidView{visible:false width:Fit height:Fit margin:Inset{top:5}
-                            padding:Inset{left:9 right:9 top:5 bottom:5} draw_bg.color:#283849
+                            padding:Inset{left:10 right:10 top:5 bottom:5} draw_bg.color:#19334d
                             transform_value := Heading{max_lines:1 draw_text.color:#e9f2ff}}
                     }
-                    tool_shelf := Panel{width:40 height:Fit flow:Down padding:Inset{left:3 right:3 top:4 bottom:3} spacing:1
-                        draw_bg +:{pixel:fn(){
+                    tool_shelf := Panel{width:42 height:Fit flow:Down padding:Inset{left:3 right:3 top:4 bottom:3} spacing:2
+                        draw_bg +:{light:uniform(mod.widgets.ux.LIGHT) pixel:fn(){
                             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-                            sdf.box(-2.,-2.,self.rect_size.x+1.5,self.rect_size.y+1.5,3.)
-                            sdf.fill_keep(#27292d) sdf.stroke(#505359,1.) return sdf.result
+                            sdf.box(-2.,-2.,self.rect_size.x+1.5,self.rect_size.y+1.5,4.)
+                            sdf.fill_keep(mix(#x202227,#xF6F7F9,self.light)) sdf.stroke(mix(#x3E424B,#xD1D1D6,self.light),1.) return sdf.result
                         }}
                     tool_select := ShelfTool{text:"" a11y_name:"Select" draw_icon.svg:crate_resource("self:resources/modeling/select.svg")}
                     box_select := ShelfTool{visible:false text:"" a11y_name:"Box select mesh components (B)" draw_icon.svg:crate_resource("self:resources/modeling/box-select.svg")}
-                    SolidView{width:Fill height:1 margin:Inset{left:6 right:6 top:2 bottom:2} draw_bg.color:#555960}
+                    SolidView{width:Fill height:1 margin:Inset{left:6 right:6 top:2 bottom:2} draw_bg.color:#(theme_rgb(0x3E424B, 0xD1D1D6))}
                     tool_move := ShelfTool{text:"" a11y_name:"Move" draw_icon.svg:crate_resource("self:resources/modeling/move.svg")}
                     tool_rotate := ShelfTool{text:"" a11y_name:"Rotate" draw_icon.svg:crate_resource("self:resources/modeling/rotate.svg")}
                     tool_scale := ShelfTool{text:"" a11y_name:"Scale" draw_icon.svg:crate_resource("self:resources/modeling/scale.svg")}
-                    mesh_shelf := Group{visible:false spacing:1 padding:Inset{top:3}
-                    SolidView{width:Fill height:1 margin:Inset{left:5 right:5 bottom:3} draw_bg.color:#505156}
-                    tool_extrude := ShelfTool{text:"" a11y_name:"Extrude" draw_icon +:{svg:crate_resource("self:resources/modeling/extrude.svg") color:#e3cba6}}
-                    tool_inset := ShelfTool{text:"" a11y_name:"Inset" draw_icon +:{svg:crate_resource("self:resources/modeling/inset.svg") color:#e3cba6}}
-                    tool_bevel := ShelfTool{text:"" a11y_name:"Bevel" draw_icon +:{svg:crate_resource("self:resources/modeling/bevel.svg") color:#e3cba6}}
-                    sketch := ShelfTool{text:"" a11y_name:"Draw face" draw_icon +:{svg:crate_resource("self:resources/modeling/draw-face.svg") color:#a7d0be}}
-                    tool_loop := ShelfTool{text:"" a11y_name:"Loop cut" draw_icon +:{svg:crate_resource("self:resources/modeling/loop.svg") color:#e3cba6}}
+                    mesh_shelf := Group{visible:false spacing:2 padding:Inset{top:3}
+                    SolidView{width:Fill height:1 margin:Inset{left:5 right:5 bottom:3} draw_bg.color:#(theme_rgb(0x3E424B, 0xD1D1D6))}
+                    tool_extrude := ShelfTool{text:"" a11y_name:"Extrude" draw_icon +:{svg:crate_resource("self:resources/modeling/extrude.svg") color:#(theme_rgb(0xE3CBA6, 0xA86E22))}}
+                    tool_inset := ShelfTool{text:"" a11y_name:"Inset" draw_icon +:{svg:crate_resource("self:resources/modeling/inset.svg") color:#(theme_rgb(0xE3CBA6, 0xA86E22))}}
+                    tool_bevel := ShelfTool{text:"" a11y_name:"Bevel" draw_icon +:{svg:crate_resource("self:resources/modeling/bevel.svg") color:#(theme_rgb(0xE3CBA6, 0xA86E22))}}
+                    sketch := ShelfTool{text:"" a11y_name:"Draw face" draw_icon +:{svg:crate_resource("self:resources/modeling/draw-face.svg") color:#(theme_rgb(0xA7D0BE, 0x267B5A))}}
+                    tool_loop := ShelfTool{text:"" a11y_name:"Loop cut" draw_icon +:{svg:crate_resource("self:resources/modeling/loop.svg") color:#(theme_rgb(0xE3CBA6, 0xA86E22))}}
                     }
-                    shelf_labels := Tool{width:Fill height:20 padding:0 text:"»" a11y_name:"Toggle wide toolbar" draw_bg.color:#303338}}
-                    View{width:Fill height:Fill flow:Down align:Align{x:1} padding:Inset{top:100 right:12} spacing:3
+                    shelf_labels := Tool{width:Fill height:22 padding:0 text:"»" a11y_name:"Toggle wide toolbar" draw_bg.color:#(theme_rgb(0x2B2E35, 0xE9ECF2))}}
+                    View{width:Fill height:Fill flow:Down align:Align{x:1} padding:Inset{top:100 right:12} spacing:4
                     nav_zoom := Glyph{a11y_name:"Zoom" draw_icon.svg:crate_resource("self:resources/modeling/zoom.svg")}
                     tool_pan := Glyph{a11y_name:"Pan" draw_icon.svg:crate_resource("self:resources/modeling/pan.svg")}
                     tool_orbit := Glyph{a11y_name:"Orbit" draw_icon.svg:crate_resource("self:resources/modeling/orbit.svg")}
                     tool_frame := Glyph{a11y_name:"Frame selection" draw_icon.svg:crate_resource("self:resources/modeling/frame.svg")}
                     }
-                    context_popup := Panel{visible:false width:196 height:Fit flow:Down padding:3 spacing:0
-                        draw_bg.color:#383a3f
-                        context_title := Heading{width:Fill height:23 max_lines:1 text_overflow:Ellipsis
-                            padding:Inset{left:9 right:5 top:3} draw_text.color:#b9c5d4}
+                    context_popup := Panel{visible:false width:206 height:Fit flow:Down padding:4 spacing:1
+                        draw_bg.color:#(theme_rgb(0x2B2E35, 0xFFFFFF))
+                        context_title := Heading{width:Fill height:24 max_lines:1 text_overflow:Ellipsis
+                            padding:Inset{left:9 right:5 top:3} draw_text.color:#(theme_rgb(0xB9C5D4, 0x5B6270))}
                         context_a := ContextItem{} context_b := ContextItem{} context_c := ContextItem{}
                         context_d := ContextItem{} context_e := ContextItem{} context_f := ContextItem{}}
                 }
-                asset_drawer := Panel{visible:false width:Fill height:154 flow:Down spacing:3 padding:4
-                    Strip{height:30 Icon{width:18 height:18 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/assets.svg") color:#b8c9df}}
+                asset_drawer := Panel{visible:false width:Fill height:164 flow:Down spacing:3 padding:4
+                    Strip{height:32 Icon{width:18 height:18 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/assets.svg") color:#(theme_rgb(0x64B5FF, 0x007AFF))}}
                         Heading{text:"Asset Browser"} asset_filter := Field{width:200 empty_text:"Search assets"}
                         asset_count := Caption{max_lines:1} close_browser := Tool{text:"Close"}}
                     asset_empty := Caption{visible:false text:"No matching assets"}
                     asset_grid := PortalList{width:Fill height:Fill
-                        AssetRow := Row{height:105 spacing:5
+                        AssetRow := Row{height:108 spacing:5
                             a := AssetSlot{} b := AssetSlot{} c := AssetSlot{} d := AssetSlot{}}}
                 }
                 viewpoint := Caption{visible:false}
-                agent_bar := Row{proposal_provider := Choice{width:158 labels:["Local commands" "Codex" "DeepSeek via Octos"]} instruction := Field{empty_text:"Describe a room edit"} propose := Tool{text:"Preview"}}
-                reference_row := Row{reference_prompt := Caption{} reference_choices := Choice{width:150} confirm_reference := Tool{text:"Use selection"}}
-                source_label := Caption{}
-                proposal_row := Row{summary := Caption{} apply := Tool{text:"Apply proposal"} cancel := Tool{text:"Discard proposal"}}
+                agent_bar := Row{padding:Inset{left:6 right:6 top:4 bottom:4} proposal_provider := Choice{width:162 labels:["Local commands" "Codex" "DeepSeek via Octos"]} instruction := Field{empty_text:"Describe a room edit"} propose := Tool{text:"Preview"}}
+                reference_row := Row{padding:Inset{left:6 right:6} reference_prompt := Caption{} reference_choices := Choice{width:156} confirm_reference := Tool{text:"Use selection"}}
+                source_label := Caption{padding:Inset{left:6 right:6}}
+                proposal_row := Row{padding:Inset{left:6 right:6 bottom:4} summary := Caption{} apply := Primary{text:"Apply proposal"} cancel := Tool{text:"Discard proposal"}}
 
             }
-            side_grip := SolidView{width:4 height:Fill draw_bg.color:#17191c}
-            side := Panel{width:350 height:Fill flow:Down spacing:1
+            side_grip := SolidView{width:4 height:Fill draw_bg.color:#(theme_rgb(0x141519, 0xDCE0E8))}
+            side := Panel{width:360 height:Fill flow:Down spacing:1
                 Strip{Heading{text:"Outliner"} tree_filter := Field{empty_text:"Search objects"}
-                    outliner_options := Glyph{width:25 height:23 a11y_name:"Filter Outliner and set restriction columns" draw_icon.svg:crate_resource("self:resources/modeling/filter.svg")}
-                    move_collection := Glyph{width:25 height:23 a11y_name:"Move selected object to collection" draw_icon.svg:crate_resource("self:resources/modeling/move-collection.svg")}}
-                collection_bar := Panel{visible:false width:Fill height:Fit flow:Down padding:7 spacing:5 draw_bg.color:#34373c
+                    outliner_options := Glyph{width:26 height:24 a11y_name:"Filter Outliner and set restriction columns" draw_icon.svg:crate_resource("self:resources/modeling/filter.svg")}
+                    move_collection := Glyph{width:26 height:24 a11y_name:"Move selected object to collection" draw_icon.svg:crate_resource("self:resources/modeling/move-collection.svg")}}
+                collection_bar := Panel{visible:false width:Fill height:Fit flow:Down padding:8 spacing:5 draw_bg.color:#(theme_rgb(0x2A2D34, 0xF2F4F8))
                     collection_target := Heading{width:Fill max_lines:1}
                     collection_choices := Choice{width:Fill}
                     collection_name := Field{empty_text:"New collection name"}
                     Row{View{width:Fill height:1} collection_cancel := Command{text:"Cancel"} collection_apply := Primary{text:"Move"}}}
-                tree_options_panel := Panel{visible:false width:Fill height:Fit flow:Down padding:7 spacing:5 draw_bg.color:#34363a
-                    Row{spacing:6 Txt{width:48 text:"Display"} tree_visibility := Choice{width:Fill labels:["All objects" "Visible only" "Hidden only"]}}
+                tree_options_panel := Panel{visible:false width:Fill height:Fit flow:Down padding:8 spacing:5 draw_bg.color:#(theme_rgb(0x2A2D34, 0xF2F4F8))
+                    Row{spacing:6 Txt{width:52 text:"Display"} tree_visibility := Choice{width:Fill labels:["All objects" "Visible only" "Hidden only"]}}
                     Row{pick_column := Command{width:Fit text:"Picking column"}
                         View{width:Fill height:1}
-                        reveal_objects := Command{height:24 padding:Inset{left:5 right:6} spacing:4 a11y_name:"Reveal all hidden scene objects"
-                            draw_text +:{color:#e2e6eb text_style.font_size:8.5} icon_walk:Walk{width:16 height:16}
-                            draw_icon +:{svg:crate_resource("self:resources/modeling/hidden.svg") color:#cbd2dc}}}}
-                Strip{height:23 spacing:4 padding:Inset{left:2 right:15} draw_bg.color:#292b30
-                    tree_fold := SectionTitle{height:22 text:"Scene Collection" a11y_name:"Toggle scene collection"
-                        padding:Inset{left:22 right:2} spacing:5 draw_bg.color:#292b30
-                        icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#e2cea6}
-                        draw_text +:{color:#f1f3f6 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}
-                    tree_count := Heading{max_lines:1 draw_text.color:#cbd1d7}}
+                        reveal_objects := Command{height:26 padding:Inset{left:6 right:7} spacing:4 a11y_name:"Reveal all hidden scene objects"
+                            draw_text +:{color:#(theme_rgb(0xE2E6EB, 0x232933)) text_style.font_size:9.5} icon_walk:Walk{width:16 height:16}
+                            draw_icon +:{svg:crate_resource("self:resources/modeling/hidden.svg") color:#(theme_rgb(0xCBD2DC, 0x4B525E))}}}}
+                Strip{height:26 spacing:4 padding:Inset{left:2 right:15} draw_bg.color:#(theme_rgb(0x202227, 0xF2F4F8))
+                    tree_fold := SectionTitle{height:24 text:"Scene Collection" a11y_name:"Toggle scene collection"
+                        padding:Inset{left:22 right:2} spacing:5 draw_bg.color:#(theme_rgb(0x202227, 0xF2F4F8))
+                        icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#(theme_rgb(0xE2CEA6, 0x9E7E46))}
+                        draw_text +:{color:#(theme_rgb(0xF5F5F7, 0x1C1C1E)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}
+                    tree_count := Heading{max_lines:1 draw_text.color:#(theme_rgb(0xB8BEC9, 0x5B6270))}}
                 outliner := PortalList{width:Fill height:235
-                    scroll_bar +:{bar_size:9.0 bar_side_margin:2.0 draw_bg +:{size:4.0 color:#767d87 color_hover:#a8afb9 color_drag:#b9c2cb}}
-                    Assembly := SolidView{width:Fill height:20 flow:Right padding:Inset{left:4 right:13} spacing:2 align:Align{y:0.5} draw_bg.color:#292a2e
-                        group_toggle := Disclosure{a11y_name:"Expand collection" draw_bg.color:#292a2e draw_icon.svg:crate_resource("self:resources/modeling/disclosure-closed.svg")}
-                        group_collapse := Disclosure{visible:false a11y_name:"Collapse collection" draw_bg.color:#292a2e draw_icon.svg:crate_resource("self:resources/modeling/disclosure-open.svg")}
-                        Icon{width:15 height:15 icon_walk:Walk{width:13 height:13} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#d9c38e}}
-                        collection := Entry{draw_bg.color:#292a2e draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9}}}
-                        group_eye := Eye{a11y_name:"Hide collection" draw_icon.svg:crate_resource("self:resources/modeling/eye.svg")}
-                        group_hidden := Eye{visible:false a11y_name:"Show collection" draw_icon.svg:crate_resource("self:resources/modeling/hidden.svg")}}
-                    DataRow := Row{height:20 padding:Inset{left:27 right:5} spacing:3
-                        SolidView{width:1 height:Fill draw_bg.color:#51545a} SolidView{width:6 height:1 draw_bg.color:#51545a}
-                        Icon{width:16 height:16 icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#9fcca4}}
-                        data_name := Entry{draw_bg.color:#28292c draw_text.color:#bfd5c3}}
+                    scroll_bar +:{bar_size:9.0 bar_side_margin:2.0 draw_bg +:{size:4.0 color:#(theme_rgb(0x5A606B, 0xB8BFC9)) color_hover:#(theme_rgb(0x8890A0, 0x8F98A6)) color_drag:#(theme_rgb(0xA8B0C0, 0x6F7887))}}
+                    Assembly := SolidView{width:Fill height:24 flow:Right padding:Inset{left:4 right:13} spacing:2 align:Align{y:0.5} draw_bg.color:#(theme_rgb(0x202227, 0xF2F4F8))
+                        group_toggle := Disclosure{a11y_name:"Expand collection" draw_bg.color:#(theme_rgb(0x202227, 0xF2F4F8)) draw_icon.svg:crate_resource("self:resources/modeling/disclosure-closed.svg")}
+                        group_collapse := Disclosure{visible:false a11y_name:"Collapse collection" draw_bg.color:#(theme_rgb(0x202227, 0xF2F4F8)) draw_icon.svg:crate_resource("self:resources/modeling/disclosure-open.svg")}
+                        Icon{width:15 height:15 icon_walk:Walk{width:13 height:13} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#(theme_rgb(0xD9C38E, 0x9E7E46))}}
+                        collection := Entry{draw_bg.color:#(theme_rgb(0x202227, 0xF2F4F8)) draw_text +:{color:#(theme_rgb(0xF5F5F7, 0x1C1C1E)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10}}}
+                        group_eye := Eye{a11y_name:"Hide collection" draw_bg.color:#(theme_rgb(0x202227, 0xF2F4F8)) draw_icon.svg:crate_resource("self:resources/modeling/eye.svg")}
+                        group_hidden := Eye{visible:false a11y_name:"Show collection" draw_bg.color:#(theme_rgb(0x202227, 0xF2F4F8)) draw_icon.svg:crate_resource("self:resources/modeling/hidden.svg")}}
+                    DataRow := Row{height:24 padding:Inset{left:27 right:5} spacing:3
+                        SolidView{width:1 height:Fill draw_bg.color:#(theme_rgb(0x454954, 0xC5CBD3))} SolidView{width:6 height:1 draw_bg.color:#(theme_rgb(0x454954, 0xC5CBD3))}
+                        Icon{width:16 height:16 icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#(theme_rgb(0x74C98A, 0x248A3D))}}
+                        data_name := Entry{draw_bg.color:#(theme_rgb(0x23252A, 0xFFFFFF)) draw_text.color:#(theme_rgb(0xA4D4AE, 0x1D7A34))}}
                     Normal := TreeRow{} Grouped := TreeRow{indent := TreeGuide{}}
                     Muted := MutedRow{} GroupedMuted := MutedRow{indent := TreeGuide{}}
                     Selected := ActiveRow{} GroupedSelected := ActiveRow{indent := TreeGuide{}}}
-                tree_grip := SolidView{height:4 width:Fill draw_bg.color:#181a1e}
-                Strip{height:27 spacing:6 padding:Inset{left:9 right:6} Icon{width:15 height:15 icon_walk:Walk{width:13 height:13} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#bdc7d8}}
-                    properties_title := Heading{text:"Object Properties"}
-                    View{width:Fill height:1}
-                    object_actions := Row{width:Fit height:Fit spacing:3
-                        focus_object := Command{height:21 text:"Frame" a11y_name:"Frame selected object"}
-                        hide_object := Command{height:21 text:"Hide" a11y_name:"Toggle visibility of selected object"}
-                        duplicate := Glyph{width:23 height:21 a11y_name:"Duplicate object" draw_icon.svg:crate_resource("self:resources/modeling/duplicate.svg")}
-                        remove := Glyph{width:23 height:21 a11y_name:"Delete object" draw_icon.svg:crate_resource("self:resources/modeling/delete.svg")}}}
+                tree_grip := SolidView{height:4 width:Fill draw_bg.color:#(theme_rgb(0x141519, 0xDCE0E8))}
+                Strip{height:30 spacing:5 padding:Inset{left:8 right:6} Icon{width:15 height:15 icon_walk:Walk{width:13 height:13} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#(theme_rgb(0x64B5FF, 0x007AFF))}}
+                    properties_title := Heading{width:Fill max_lines:1 text_overflow:Ellipsis text:"Object Properties"}
+                    object_actions := Row{width:Fit height:Fit spacing:2
+                        focus_object := Command{height:24 padding:Inset{left:6 right:6 top:2 bottom:2} text:"Frame" a11y_name:"Frame selected object"}
+                        hide_object := Command{height:24 padding:Inset{left:6 right:6 top:2 bottom:2} text:"Hide" a11y_name:"Toggle visibility of selected object"}
+                        duplicate := Glyph{width:24 height:24 a11y_name:"Duplicate object" draw_icon.svg:crate_resource("self:resources/modeling/duplicate.svg")}
+                        remove := Glyph{width:24 height:24 a11y_name:"Delete object" draw_icon.svg:crate_resource("self:resources/modeling/delete.svg")}}}
                 View{width:Fill height:Fill flow:Right spacing:1
-                    Panel{width:46 height:Fill flow:Down spacing:2 padding:Inset{top:3} align:Align{x:0.5} draw_bg.color:#242529
-                        props_object := ContextTab{text:"Object" a11y_name:"Object properties" draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#e6a568}}
-                        props_asset := ContextTab{text:"Assets" a11y_name:"Asset library" draw_icon +:{svg:crate_resource("self:resources/modeling/assets.svg") color:#99b6df}}
-                        props_room := ContextTab{text:"Room" a11y_name:"Scene properties" draw_icon +:{svg:crate_resource("self:resources/modeling/room.svg") color:#a8c69f}}
-                        mesh_tool_tab := ContextTab{visible:false text:"Tool" a11y_name:"Active tool settings" draw_icon +:{svg:crate_resource("self:resources/modeling/active-tool.svg") color:#c1d6e9}}
-                        mesh_model_tab := ContextTab{visible:false text:"Mesh" a11y_name:"Mesh data and selection centre" draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#9fc7a8}}
-                        mesh_color_tab := ContextTab{visible:false text:"Color" a11y_name:"Face materials" draw_icon +:{svg:crate_resource("self:resources/modeling/color.svg") color:#cf9699}}}
-                inspector := ScrollYView{width:Fill height:Fill flow:Down spacing:5 padding:6
+                    Panel{width:52 height:Fill flow:Down spacing:3 padding:Inset{top:4} align:Align{x:0.5} draw_bg.color:#(theme_rgb(0x1E2025, 0xEEF1F6))
+                        props_object := ContextTab{text:"Object" a11y_name:"Object properties" draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#(theme_rgb(0xE6A568, 0xC47626))}}
+                        props_asset := ContextTab{text:"Assets" a11y_name:"Asset library" draw_icon +:{svg:crate_resource("self:resources/modeling/assets.svg") color:#(theme_rgb(0x64B5FF, 0x007AFF))}}
+                        props_room := ContextTab{text:"Room" a11y_name:"Scene properties" draw_icon +:{svg:crate_resource("self:resources/modeling/room.svg") color:#(theme_rgb(0x74C98A, 0x248A3D))}}
+                        mesh_tool_tab := ContextTab{visible:false text:"Tool" a11y_name:"Active tool settings" draw_icon +:{svg:crate_resource("self:resources/modeling/active-tool.svg") color:#(theme_rgb(0x64B5FF, 0x007AFF))}}
+                        mesh_model_tab := ContextTab{visible:false text:"Mesh" a11y_name:"Mesh data and selection centre" draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#(theme_rgb(0x74C98A, 0x248A3D))}}
+                        mesh_color_tab := ContextTab{visible:false text:"Color" a11y_name:"Face materials" draw_icon +:{svg:crate_resource("self:resources/modeling/color.svg") color:#(theme_rgb(0xE88A8E, 0xC93B44))}}}
+                inspector := ScrollYView{width:Fill height:Fill flow:Down spacing:6 padding:6
                     transform_panel := Group{
                         Row{spacing:6
-                            Icon{width:16 height:16 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#e6a568}}
+                            Icon{width:16 height:16 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#(theme_rgb(0xE6A568, 0xC47626))}}
                             selected_name := Field{empty_text:"Instance name"}}
                         InspectorSection{
                             pose_fold := SectionTitle{text:"Transform"}
                             pose_fields := SectionBody{
                             VectorRow{caption +:{text:"Location"} position_axes := AxisTriplet{
-                                x := MetricAxis{label:"X" draw_label.color:#f2a4a4}
-                                y := MetricAxis{label:"Y" draw_label.color:#b3d99f}
-                                z := MetricAxis{label:"Z" draw_label.color:#a1c0f2}
+                                x := MetricAxis{label:"X" draw_label.color:#(theme_rgb(0xF29494, 0xCC3333))}
+                                y := MetricAxis{label:"Y" draw_label.color:#(theme_rgb(0x98D98E, 0x248A3D))}
+                                z := MetricAxis{label:"Z" draw_label.color:#(theme_rgb(0x7BB5FF, 0x0066CC))}
                             } VectorUnit{text:"m"}}
                             VectorRow{caption +:{text:"Rotation"} rotation_axes := AxisTriplet{
-                                tilt_x := MetricAxis{label:"X" step:1 snap:5 precision:2 draw_label.color:#f2a4a4}
-                                tilt_y := MetricAxis{label:"Y" step:1 snap:5 precision:2 draw_label.color:#b3d99f}
-                                yaw := MetricAxis{label:"Z" step:1 snap:5 precision:2 draw_label.color:#a1c0f2}
+                                tilt_x := MetricAxis{label:"X" step:1 snap:5 precision:2 draw_label.color:#(theme_rgb(0xF29494, 0xCC3333))}
+                                tilt_y := MetricAxis{label:"Y" step:1 snap:5 precision:2 draw_label.color:#(theme_rgb(0x98D98E, 0x248A3D))}
+                                yaw := MetricAxis{label:"Z" step:1 snap:5 precision:2 draw_label.color:#(theme_rgb(0x7BB5FF, 0x0066CC))}
                             } VectorUnit{width:14 text:"°"}}
                             VectorRow{caption +:{text:"Scale"} scale_axes := AxisTriplet{
-                                scale_x := MetricAxis{label:"X" step:0.01 snap:0.1 precision:3 draw_label.color:#f2a4a4}
-                                scale_y := MetricAxis{label:"Y" step:0.01 snap:0.1 precision:3 draw_label.color:#b3d99f}
-                                scale_z := MetricAxis{label:"Z" step:0.01 snap:0.1 precision:3 draw_label.color:#a1c0f2}
+                                scale_x := MetricAxis{label:"X" step:0.01 snap:0.1 precision:3 draw_label.color:#(theme_rgb(0xF29494, 0xCC3333))}
+                                scale_y := MetricAxis{label:"Y" step:0.01 snap:0.1 precision:3 draw_label.color:#(theme_rgb(0x98D98E, 0x248A3D))}
+                                scale_z := MetricAxis{label:"Z" step:0.01 snap:0.1 precision:3 draw_label.color:#(theme_rgb(0x7BB5FF, 0x0066CC))}
                             } VectorUnit{width:14 text:"×"}}
-                            update := Command{height:21 text:"Apply pose"}
+                            update := Command{height:24 text:"Apply pose"}
                         }}
                         InspectorSection{size_fold := SectionTitle{text:"Geometry"}
                             size_fields := SectionBody{
                             VectorRow{caption +:{text:"Size"} dimensions_axes := AxisTriplet{
-                                size_x := MetricAxis{label:"X" draw_label.color:#f2a4a4}
-                                size_y := MetricAxis{label:"Y" draw_label.color:#b3d99f}
-                                size_z := MetricAxis{label:"Z" draw_label.color:#a1c0f2}
+                                size_x := MetricAxis{label:"X" draw_label.color:#(theme_rgb(0xF29494, 0xCC3333))}
+                                size_y := MetricAxis{label:"Y" draw_label.color:#(theme_rgb(0x98D98E, 0x248A3D))}
+                                size_z := MetricAxis{label:"Z" draw_label.color:#(theme_rgb(0x7BB5FF, 0x0066CC))}
                             } VectorUnit{text:"m"}}
-                            apply_size := Command{height:21 text:"Resize mesh"}
-                            View{width:Fill height:27 flow:Overlay
+                            apply_size := Command{height:24 text:"Resize mesh"}
+                            View{width:Fill height:28 flow:Overlay
                                 mesh_edit := Tool{width:Fill height:Fill text:"Edit mesh" a11y_name:"Edit the selected instance geometry"
-                                    align:Align{x:0 y:0.5} spacing:6 padding:Inset{left:7 right:4}
+                                    align:Align{x:0 y:0.5} spacing:6 padding:Inset{left:8 right:4}
                                     icon_walk:Walk{width:14 height:14}
-                                    draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#a9ceb0}
-                                    draw_bg.color:#383b40 draw_text.text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9.5}}
-                                View{width:Fill height:Fill padding:Inset{left:84 right:7} align:Align{x:1 y:0.5}
-                                    pin := Txt{width:Fit max_lines:1 text_overflow:Ellipsis draw_text.color:#c5cad0 draw_text.text_style.font_size:8.5}}
+                                    draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#(theme_rgb(0x74C98A, 0x248A3D))}
+                                    draw_bg.color:#(theme_rgb(0x2B2E35, 0xEEF1F6)) draw_text.text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}
+                                View{width:Fill height:Fill padding:Inset{left:88 right:8} align:Align{x:1 y:0.5}
+                                    pin := Txt{width:Fit max_lines:1 text_overflow:Ellipsis draw_text.color:#(theme_rgb(0xB8BEC9, 0x5B6270)) draw_text.text_style.font_size:9.5}}
                             }
                         }}
                 InspectorSection{placement_fold := SectionTitle{draw_bg.expanded:0. text:"Placement"}
@@ -422,23 +518,23 @@ script_mod! {
                     }}
                     }
                     assets_panel := Group{visible:false
-                        mesh_creation := Group{spacing:4
+                        mesh_creation := Group{spacing:5
                             Row{mesh_create := Primary{text:"Add mesh"} mesh_import := Tool{text:"Import…"}}
                             primitive := Choice{width:Fill labels:["Cube" "Plane" "Cylinder" "UV sphere"]}
                         }
                         InspectorSection{
-                            Strip{height:30 padding:Inset{left:7 right:4} spacing:5
+                            Strip{height:32 padding:Inset{left:7 right:5} spacing:5
                                 palette := Choice{width:Fill height:26}
-                                reload := Tool{text:"Refresh" height:24 draw_bg.color:#35363a}}
+                                reload := Tool{text:"Refresh" height:26 draw_bg.color:#(theme_rgb(0x2B2E35, 0xFFFFFF))}}
                             palette_tile := Panel{width:Fill height:114 flow:Overlay draw_bg.color:#27292d
                                 asset_detail_preview := ModelViewport{width:Fill height:Fill thumbnail:true}}
                             SectionBody{spacing:6
                                 selected_asset_info := Caption{}
                                 Row{spacing:5
-                                    place_cursor := Primary{text:"Place in scene" width:Fill height:27}
-                                    edit_library_asset := Command{text:"Edit asset" width:Fit height:27}}
-                                add := Tool{text:"Place at centre" height:23 align:Align{x:0. y:0.5}
-                                    padding:Inset{left:2 right:4} draw_bg.color:#303135 draw_text.color:#c2cad4}
+                                    place_cursor := Primary{text:"Place in scene" width:Fill height:28}
+                                    edit_library_asset := Command{text:"Edit asset" width:Fit height:28}}
+                                add := Tool{text:"Place at centre" height:26 align:Align{x:0. y:0.5}
+                                    padding:Inset{left:6 right:6} draw_bg.color:#(theme_rgb(0x23252A, 0xFFFFFF)) draw_text.color:#(theme_rgb(0xC2CAD4, 0x4B525E))}
                             }
                         }
                     }
@@ -452,10 +548,10 @@ script_mod! {
                 registration_panel := View{visible:false width:Fill height:Fit flow:Down spacing:6
                     Caption{text:"Drag teal robot pad or camera markers in 3D · Shift+drag turns heading or camera Z"}
                     Caption{text:"Robot start · X Y (m), heading (°)"}
-                    robot_start := Field{height:44 empty_text:"0 0 0"}
+                    robot_start := Field{height:36 empty_text:"0 0 0"}
                     Caption{text:"Fixed cameras · one per line: name X Y Z (m) roll pitch yaw (°)"}
                     camera_poses := Field{width:Fill height:76 is_multiline:true empty_text:"e.g. ceiling 0 1 2.4 0 90 0"}
-                    apply_registration := Tool{height:44 text:"Apply registration"}
+                    apply_registration := Primary{height:36 text:"Apply registration"}
                 }
 
                         discard := Tool{text:"Reopen saved layout"}
@@ -478,58 +574,59 @@ script_mod! {
                 }
                 mesh_panel := ScrollYView{visible:false width:Fill height:Fill flow:Down spacing:6 padding:6
                 Group{spacing:1 padding:Inset{left:3 right:3 top:1 bottom:3}
-                mesh_identity := Row{height:21
-                    Icon{width:16 height:16 icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#9fc7a8}}
+                mesh_identity := Row{height:22
+                    Icon{width:16 height:16 icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#(theme_rgb(0x74C98A, 0x248A3D))}}
                     mesh_identity_name := Heading{width:Fill max_lines:1 text_overflow:Ellipsis}}
-                mesh_target := Caption{max_lines:1 text_overflow:Ellipsis margin:Inset{left:21} draw_text.color:#adb4be draw_text.text_style.font_size:8.5}}
+                mesh_target := Caption{max_lines:1 text_overflow:Ellipsis margin:Inset{left:21} draw_text.color:#(theme_rgb(0xA8B0BC, 0x5B6270)) draw_text.text_style.font_size:9.5}}
                 mesh_parts_row := Row{Txt{text:"Part"} mesh_parts := Choice{width:Fill} place_parts := Command{visible:false text:"Place all parts"}}
                 mesh_data_section := InspectorSection{visible:false
-                    Strip{height:25 Heading{text:"Geometry"}}
+                    Strip{height:26 Heading{text:"Geometry"}}
                     SectionBody{spacing:6
-                        Row{Txt{width:50 text:"Name"} mesh_name := Field{empty_text:"Asset name"}}
-                        Row{Txt{width:50 text:"Size"} mesh_extent := Caption{max_lines:2}}
+                        Row{Txt{width:54 text:"Name"} mesh_name := Field{empty_text:"Asset name"}}
+                        Row{Txt{width:54 text:"Size"} mesh_extent := Caption{max_lines:2}}
                     }}
                 mesh_op_section := InspectorSection{
-                Strip{height:29 padding:0 spacing:0 draw_bg.color:#373a40
+                Strip{height:30 padding:0 spacing:0 draw_bg.color:#(theme_rgb(0x2A2D34, 0xEEF1F6))
                     material_heading := Heading{visible:false width:Fill max_lines:1 text:"Material"}
                     operation_picker := Row{width:Fill
-                    mesh_tools := Choice{width:Fill height:29 padding:Inset{left:9 right:21}
+                    mesh_tools := Choice{width:Fill height:30 padding:Inset{left:9 right:21}
                         icons:[crate_resource("self:resources/modeling/move.svg") crate_resource("self:resources/modeling/rotate.svg")
                               crate_resource("self:resources/modeling/scale.svg") crate_resource("self:resources/modeling/extrude.svg")
                               crate_resource("self:resources/modeling/inset.svg")]
-                        icon_walk:Walk{width:15 height:15 margin:Inset{right:6}} draw_icon.color:#e5edf7
+                        icon_walk:Walk{width:15 height:15 margin:Inset{right:6}} draw_icon.color:#(theme_rgb(0xE5EDF7, 0x232933))
                         draw_bg +:{pixel:fn(){
                             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
                             let x=self.rect_size.x-13.0 let y=self.rect_size.y*0.5
                             sdf.move_to(x-4.,y-2.) sdf.line_to(x,y+2.) sdf.line_to(x+4.,y-2.)
-                            let arrow=sdf.stroke(#e2ecf5,1.3).a
-                            let face=mix(#373a40,#455362,self.hover)
-                            return mix(mix(face,#202225,step(self.rect_size.y-1.,self.pos.y*self.rect_size.y)),#e2ecf5,arrow)
+                            let arr_c=mix(#xDCE4F0,#x4B525E,self.light)
+                            let arrow=sdf.stroke(arr_c,1.3).a
+                            let face=mix(mix(#x2A2D34,#xEEF1F6,self.light),mix(#x353944,#xE2E7F0,self.light),self.hover)
+                            return mix(mix(face,mix(#x18191D,#xD8DCE4,self.light),step(self.rect_size.y-1.,self.pos.y*self.rect_size.y)),arr_c,arrow)
                         }}
-                        draw_text +:{color:#fafbfd text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}}}
+                        draw_text +:{color:#(theme_rgb(0xF5F5F7, 0x1C1C1E)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}}}
                 SectionBody{spacing:7 padding:Inset{left:8 right:8 top:8 bottom:8}
-                mesh_axis_row := Row{spacing:4 Txt{width:66 max_lines:1 text:"Axis"} mesh_axis := PropSegmented{width:Fill height:24 min_height:0 segment_height:24 segment_padding:2 options:["X" "Y" "Z" "Normal"] selected:2
-                    draw_bg.color:#242529 draw_pill +:{color:#496685 color_hover:#444950}
-                    draw_text +:{color:#c9cdd3 text_style.font_size:9.5} draw_text_selected +:{color:#fff text_style.font_size:9.5}}}
-                mesh_value_row := Row{height:27 spacing:4
-                    mesh_grip := Command{width:66 height:26 text:"Distance" a11y_name:"Drag to adjust the tool amount or click to type"
-                        align:Align{x:0. y:0.5} padding:Inset{left:11 right:0} draw_text +:{color:#e1e6ed text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9.5}}
+                mesh_axis_row := Row{spacing:4 Txt{width:66 max_lines:1 text:"Axis"} mesh_axis := PropSegmented{width:Fill height:26 min_height:0 segment_height:26 segment_padding:2 options:["X" "Y" "Z" "Normal"] selected:2
+                    draw_bg.color:#(theme_rgb(0x1A1C21, 0xE5E8EF)) draw_pill +:{color:#(theme_rgb(0x0A84FF, 0x007AFF)) color_hover:#(theme_rgb(0x343842, 0xD8DEE8))}
+                    draw_text +:{color:#(theme_rgb(0xC8CDD6, 0x3A414D)) text_style.font_size:10} draw_text_selected +:{color:#xFFFFFF text_style.font_size:10}}}
+                mesh_value_row := Row{height:28 spacing:4
+                    mesh_grip := Command{width:70 height:26 text:"Distance" a11y_name:"Drag to adjust the tool amount or click to type"
+                        align:Align{x:0. y:0.5} padding:Inset{left:12 right:0} draw_text +:{color:#(theme_rgb(0xE1E6ED, 0x232933)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10}}
                         draw_bg +:{pixel:fn(){
                             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
                             let y=self.rect_size.y*0.5
                             sdf.move_to(3.,y-4.) sdf.line_to(3.,y+4.)
                             sdf.move_to(6.,y-4.) sdf.line_to(6.,y+4.)
-                            return mix(mix(#303135,#425065,self.hover),#9faab8,sdf.stroke(#fff,1.).a)
+                            return mix(mix(mix(#x23252A,#xF2F4F8,self.light),mix(#x19334D,#xE5F0FF,self.light),self.hover),mix(#x9FAAB8,#x5B6270,self.light),sdf.stroke(#fff,1.).a)
                         }}}
-                    Panel{width:Fill height:26 flow:Right padding:Inset{left:1 right:7} align:Align{y:0.5} draw_bg.color:#232529
-                        mesh_value := Field{height:26 text:"0.1" draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}}
-                        mesh_unit := Heading{width:Fit margin:Inset{left:5} max_lines:1 text:"m" draw_text.color:#c5cbd2}}}
-                mesh_color_row := Row{visible:false Txt{width:64 text:"Face color"} mesh_color := Field{text:"#6297AC" empty_text:"#RRGGBB"}}
+                    Panel{width:Fill height:26 flow:Right padding:Inset{left:1 right:7} align:Align{y:0.5} draw_bg.color:#(theme_rgb(0x1A1C21, 0xFFFFFF))
+                        mesh_value := Field{height:26 text:"0.1" draw_text +:{color:#(theme_rgb(0xF5F5F7, 0x1C1C1E)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}}
+                        mesh_unit := Heading{width:Fit margin:Inset{left:5} max_lines:1 text:"m" draw_text.color:#(theme_rgb(0xB8BEC9, 0x5B6270))}}}
+                mesh_color_row := Row{visible:false Txt{width:68 text:"Face color"} mesh_color := Field{text:"#6297AC" empty_text:"#RRGGBB"}}
                 color_palette := Row{visible:false
-                    material_gray := Tool{width:Fill text:"Clay" draw_bg.color:#50575d}
-                    material_blue := Tool{width:Fill text:"Blue" draw_bg.color:#395779}
-                    material_gold := Tool{width:Fill text:"Gold" draw_bg.color:#806234}}
-                finish_panel := Group{visible:false spacing:4
+                    material_gray := Tool{width:Fill text:"Clay" draw_bg.color:#50575d draw_text.color:#xFFFFFF}
+                    material_blue := Tool{width:Fill text:"Blue" draw_bg.color:#395779 draw_text.color:#xFFFFFF}
+                    material_gold := Tool{width:Fill text:"Gold" draw_bg.color:#806234 draw_text.color:#xFFFFFF}}
+                finish_panel := Group{visible:false spacing:5
                     finish_title := Heading{text:"Surface finish"}
                     finish_roughness := Measure{label:"Roughness" suffix:"" min:0 max:1 precision:2}
                     finish_metallic := Measure{label:"Metallic" suffix:"" min:0 max:1 precision:2}
@@ -537,38 +634,39 @@ script_mod! {
 
 
                 sketch_row := Row{visible:false Txt{text:"Plane Z"} sketch_z := Field{text:"0"} sketch_end := Tool{text:"Finish face"}}
-                mesh_help := Caption{draw_text.color:#bfc6cf draw_text.text_style.font_size:8.5}
+                mesh_help := Caption{draw_text.color:#(theme_rgb(0xB8BEC9, 0x5B6270)) draw_text.text_style.font_size:9.5}
                 mesh_action_bar := Row{height:28 spacing:5
-                    mesh_preview := Command{width:30 height:26 padding:0 text:"" spacing:4 icon_walk:Walk{width:14 height:14} a11y_name:"Preview operation" draw_icon.svg:crate_resource("self:resources/modeling/eye.svg")}
-                    mesh_run := Primary{width:Fill height:26 text:"Apply tool" draw_bg.color:#385676 draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}}
+                    mesh_preview := Command{width:30 height:28 padding:0 text:"" spacing:4 icon_walk:Walk{width:14 height:14} a11y_name:"Preview operation" draw_icon.svg:crate_resource("self:resources/modeling/eye.svg")}
+                    mesh_run := Primary{width:Fill height:28 text:"Apply tool"}}
                 }}
                 InspectorSection{
                     selection_fold := SectionTitle{text:"Selection"}
                     selection_details := SectionBody{spacing:5 padding:Inset{left:9 right:9 top:7 bottom:7}
-                        mesh_selection := Heading{width:Fill max_lines:1 draw_text +:{color:#f1f3f6 text_style.font_size:10.5}}
-                        mesh_stats := Caption{max_lines:1 draw_text.color:#bbc2cb}
-                        component_measure := Row{visible:false height:22 spacing:6
-                            measure_title := Txt{width:Fill max_lines:1 text_overflow:Ellipsis draw_text.color:#c1c8d1 draw_text.text_style.font_size:9.5}
+                        mesh_selection := Heading{width:Fill max_lines:1 draw_text +:{color:#(theme_rgb(0xF5F5F7, 0x1C1C1E)) text_style.font_size:10.5}}
+                        mesh_stats := Caption{max_lines:1 draw_text.color:#(theme_rgb(0xB8BEC9, 0x5B6270))}
+                        component_measure := Row{visible:false height:24 spacing:6
+                            measure_title := Txt{width:Fill max_lines:1 text_overflow:Ellipsis draw_text.color:#(theme_rgb(0xC1C8D1, 0x4B525E)) draw_text.text_style.font_size:10}
                             measure_value := Heading{max_lines:1 draw_text.text_style.font_size:10.5}}}
                 }
                 mesh_centre_section := InspectorSection{center_fold := SectionTitle{text:"Median"}
                     center_fields := SectionBody{visible:false
                         VectorRow{caption +:{text:"Local"} centre_axes := AxisTriplet{
-                            center_x := MetricAxis{label:"X" draw_label.color:#f2a4a4}
-                            center_y := MetricAxis{label:"Y" draw_label.color:#b3d99f}
-                            center_z := MetricAxis{label:"Z" draw_label.color:#a1c0f2}
+                            center_x := MetricAxis{label:"X" draw_label.color:#(theme_rgb(0xF29494, 0xCC3333))}
+                            center_y := MetricAxis{label:"Y" draw_label.color:#(theme_rgb(0x98D98E, 0x248A3D))}
+                            center_z := MetricAxis{label:"Z" draw_label.color:#(theme_rgb(0x7BB5FF, 0x0066CC))}
                         } VectorUnit{text:"m"}}
                         world_row := VectorRow{caption +:{text:"Global"} centre_world_axes := AxisTriplet{
-                            world_x := MetricAxis{label:"X" draw_label.color:#f2a4a4}
-                            world_y := MetricAxis{label:"Y" draw_label.color:#b3d99f}
-                            world_z := MetricAxis{label:"Z" draw_label.color:#a1c0f2}
+                            world_x := MetricAxis{label:"X" draw_label.color:#(theme_rgb(0xF29494, 0xCC3333))}
+                            world_y := MetricAxis{label:"Y" draw_label.color:#(theme_rgb(0x98D98E, 0x248A3D))}
+                            world_z := MetricAxis{label:"Z" draw_label.color:#(theme_rgb(0x7BB5FF, 0x0066CC))}
                         } VectorUnit{text:"m"}}
                     }
                 }}
                 }
             }
         }
-        Strip{height:20 padding:Inset{left:8 right:8} spacing:7 draw_bg.color:#252629
+        mod.widgets.ux.StatusStrip{
+            draw_bg +: {light: mod.widgets.ux.LIGHT}
             status_text := Row{width:Fill
             shortcuts := Row{width:Fill spacing:4
                 KeyCap{KeyName{text:"LMB"}} pointer_hint := Hint{text:"Select / drag"}
@@ -576,9 +674,9 @@ script_mod! {
                 KeyCap{KeyName{text:"MMB"}} Hint{text:"Orbit"}
                 KeyCap{KeyName{text:"Tab"}} mode_hint := Hint{text:"Edit mode"}
                 component_hint := Row{width:Fit visible:false KeyCap{KeyName{text:"1 / 2 / 3"}} Hint{text:"Components"}}}
-            feedback := Caption{visible:false max_lines:1 text_overflow:Ellipsis draw_text.text_style.font_size:8.5}}
+            feedback := Caption{visible:false max_lines:1 text_overflow:Ellipsis draw_text.text_style.font_size:9.5}}
             tool_hint := Hint{visible:false width:Fill max_lines:1 text_overflow:Ellipsis}
-            header := Txt{max_lines:1 draw_text.text_style.font_size:8.5}
+            header := mod.widgets.ux.StatusHint{}
         }
     }
 }
@@ -651,6 +749,8 @@ pub struct SceneEditorPane {
     pointer: Option<[f64; 2]>,
     #[rust]
     asset_placement: Option<AssetPlacement>,
+    #[rust]
+    applied_lang_rev: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1033,7 +1133,7 @@ impl SceneEditorPane {
         self.view.label(cx, ids!(summary)).set_text(cx, &summary);
         let supports = self.supports();
         let support = self.view.drop_down(cx, ids!(support));
-        let mut labels = vec!["Floor".to_string()];
+        let mut labels = vec![i18n::tr("Floor")];
         labels.extend(supports.iter().map(|(label, _)| label.clone()));
         support.set_labels(cx, labels.clone());
         let area = item.and_then(|i| i.start_area.as_ref());
@@ -2426,10 +2526,24 @@ impl Widget for SceneEditorPane {
         if !self.loaded {
             self.loaded = true;
             self.expanded = false;
+            self.applied_lang_rev = i18n::language_revision();
             self.show_shortcuts(cx);
             match self.refresh(cx) {
                 Ok(()) => self.open(cx, self.saved.first().cloned().unwrap_or_default()),
                 Err(e) => self.note(cx, &e),
+            }
+        } else {
+            let lang_rev = i18n::language_revision();
+            if self.applied_lang_rev != lang_rev {
+                self.applied_lang_rev = lang_rev;
+                if self.model.is_some() {
+                    self.view
+                        .drop_down(cx, ids!(mesh_tools))
+                        .set_labels(cx, i18n::tr_list(&modeling::MESH_TOOLS));
+                    self.model_sync(cx);
+                } else {
+                    self.sync(cx);
+                }
             }
         }
         self.draw_outliner(cx, scope, walk)
