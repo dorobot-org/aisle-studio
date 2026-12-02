@@ -408,27 +408,11 @@ impl Panel {
         let expanded = self.composer_open
             && self.root.scene_editor_pane(cx, ids!(composer)).expanded();
         self.root
-            .widget(cx, ids!(scene_title_bar))
-            .set_visible(cx, !self.composer_open);
-        self.root
             .widget(cx, ids!(context_label))
-            .set_visible(cx, !self.composer_open && !self.survey_open);
+            .set_visible(cx, false);
         self.root
             .widget(cx, ids!(scene_modes))
             .set_visible(cx, !expanded);
-        if self.scene_bar_compact != Some(self.composer_open) {
-            self.scene_bar_compact = Some(self.composer_open);
-            let mut bar = self.root.widget(cx, ids!(scene_modes));
-            if self.composer_open {
-                script_apply_eval!(cx, bar, {
-                    padding: mod.turtle.Inset{left:10 right:10 top:0 bottom:0}
-                });
-            } else {
-                script_apply_eval!(cx, bar, {
-                    padding: 0
-                });
-            }
-        }
         self.root
             .widget(cx, ids!(row))
             .set_visible(cx, room || conditions);
@@ -446,10 +430,8 @@ impl Panel {
             },
         );
         if self.survey_open || self.composer_open {
-            self.root.widget(cx, ids!(context_label)).set_visible(cx, false);
             return;
         }
-        self.root.widget(cx, ids!(context_label)).set_visible(cx, true);
         self.root.widget(cx, ids!(inspector)).set_visible(cx, conditions);
         for id in [ids!(photo_card), ids!(survey_card)] {
             self.root.widget(cx, id).set_visible(cx, room);

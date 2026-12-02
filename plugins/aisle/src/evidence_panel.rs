@@ -78,7 +78,7 @@ impl Panel {
         );
         self.root
             .widget(cx, ids!(context_label))
-            .set_visible(cx, !trial || w.selected.is_some());
+            .set_visible(cx, false);
         self.root
             .widget(cx, ids!(room_actions))
             .set_visible(cx, show_baseline);

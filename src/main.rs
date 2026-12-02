@@ -50,39 +50,26 @@ script_mod! {
             main_window := Window{
                 window.title: "AISLE Studio"
                 window.inner_size: vec2(1280, 800)
+                window.caption_bar_height_override: 48.0
                 pass.clear_color: #(if frame::light_mode() > 0.5 { vec4(0.949, 0.949, 0.969, 1.0) } else { vec4(0.094, 0.098, 0.114, 1.0) })
                 caption_bar +: {
+                    height: 48
                     draw_bg +: {
                         light: instance(0.0)
                         pixel: fn(){
-                            let normal=if self.color_unfocused.x<0.0 {self.color} else {mix(self.color_unfocused,self.color,self.window_focus)}
-                            return mix(#x202227,normal,self.light)
+                            let base = mix(#x202227, #xF6F7F9, self.light)
+                            let border = mix(#x141519, #xE5E7EC, self.light)
+                            let t = step(self.rect_size.y - 1.0, self.pos.y * self.rect_size.y)
+                            return mix(base, border, t)
                         }
                     }
-                    caption_label +: { label +: { draw_text +: {
-                        light: instance(0.0)
-                        get_color: fn(){
-                            let normal=if self.color_unfocused.x<0.0 {self.color} else {mix(self.color_unfocused,self.color,self.window_focus)}
-                            return mix(#xE7EAF0,normal,self.light)
-                        }
-                    }}}
-                }
-                body +: {
-                    flow: Down
-                    header := SolidView{
-                        width: Fill height: 50 flow: Right align: Align{y: 0.5}
-                        draw_bg +: {
-                            light: instance(0.0)
-                            pixel: fn() {
-                                let base = mix(#x202227, #xF6F7F9, self.light)
-                                let border = mix(#x141519, #xE5E7EC, self.light)
-                                let t = step(self.rect_size.y - 1.0, self.pos.y * self.rect_size.y)
-                                return mix(base, border, t)
-                            }
-                        }
+                    caption_label +: { visible: false }
+                    header := View{
+                        width: Fill height: Fill flow: Right align: Align{y: 0.5}
                         padding: Inset{left: 14 right: 14}
                         spacing: 4
-                        View{width:Fill height:Fill align:Align{y:0.5}
+                        View{width:Fill height:Fill flow:Right align:Align{y:0.5}
+                            caption_window_gap := View{visible: false width: 68 height: 1}
                             brand := Label{width:Fit max_lines:1 text:"AISLE Studio" draw_text +:{
                                 light: instance(0.0)
                                 text_style:mod.widgets.ux.FONT_BOLD{font_size:13.5}
@@ -99,6 +86,9 @@ script_mod! {
                             theme_toggle := mod.widgets.ux.ToolButton{height:28 min_height:28 padding:Inset{left:9 right:9} text:"Light" a11y_name:"Toggle theme"}
                         }
                     }
+                }
+                body +: {
+                    flow: Down
                     pages := PagesGroundBase{draw_bg +: {light: mod.widgets.ux.LIGHT}}
                     page_play := PlayScreen{width: Fill height: Fill visible: false}
                     studio_status_bar := mod.widgets.ux.StatusStrip{
@@ -222,7 +212,7 @@ impl App {
             }
         };
         for path in [
-            "main_window.caption_bar",
+            "main_window.caption_bar.caption_label",
             "brand",
             "lang_toggle",
             "aisle_robot.nano",
@@ -340,13 +330,10 @@ impl App {
         let light = frame::light_mode();
         let mut caption = self.ui.widget(cx, ids!(main_window.caption_bar));
         script_apply_eval!(cx, caption, {draw_bg +: {light: #(light)}});
-        let mut title = self.ui.widget(cx, ids!(main_window.caption_bar.caption_label.label));
-        script_apply_eval!(cx, title, {draw_text +: {light: #(light)}});
         frame::apply_light(
             cx,
             &self.ui,
             &[
-                (ids!(header), frame::Themed::Bg),
                 (ids!(brand), frame::Themed::Text),
                 (ids!(pages), frame::Themed::Bg),
                 (ids!(studio_status_bar), frame::Themed::Bg),
@@ -458,15 +445,9 @@ impl App {
         }
         if self.composer_chrome != Some(composer_chrome) {
             self.composer_chrome = Some(composer_chrome);
-            let mut page = self.ui.widget(cx, ids!(aisle_scene));
-            if composer_chrome {
-                script_apply_eval!(cx, page, {padding:0 spacing:0});
-            } else {
-                script_apply_eval!(cx, page, {padding:mod.turtle.Inset{left:22 right:22 top:8 bottom:12} spacing:10});
-            }
             self.ui
                 .widget(cx, ids!(aisle_scene.status))
-                .set_visible(cx, !composer_chrome);
+                .set_visible(cx, false);
             self.ui.redraw(cx);
         }
         if self.modeling_layout != modeling {
@@ -488,7 +469,8 @@ impl App {
                 });
                 self.ui.window(cx,ids!(main_window)).set_drag_region(cx,region);
             }
-            self.ui.widget(cx,ids!(header)).set_visible(cx,!modeling);
+            self.ui.widget(cx, ids!(main_window.caption_bar)).set_visible(cx, !modeling);
+            self.ui.widget(cx, ids!(header)).set_visible(cx, !modeling);
             self.ui.redraw(cx);
         }
         if self.bound_robot != self.backend.aisle().map(|w| w.robot) {
