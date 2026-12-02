@@ -872,7 +872,9 @@ impl SceneEditorPane {
                 .map_or(2, |control| control.selected);
             return d.constraint(self.workspace.tool, panel);
         }
-        let drag = self.drag.as_ref().filter(|drag| drag.modal)?;
+        // A keyboard transform (G, R or S) and a drag on one handle both show only that handle, as in
+        // Blender. A press on a handle that has not moved yet keeps the whole gizmo.
+        let drag = self.drag.as_ref().filter(|drag| drag.modal || drag.moved)?;
         let gpu::GizmoPart::Axis(axis) = drag.handle else { return None };
         let obj = self.editor.scene.instances.iter().find(|o| o.id == drag.id)?;
         let direction = if drag.tool == ActiveTool::Scale {
@@ -881,8 +883,12 @@ impl SceneEditorPane {
         } else {
             std::array::from_fn(|k| if k == axis { 1. } else { 0. })
         };
-        let kind = if drag.tool == ActiveTool::Scale { ActiveTool::Scale } else { ActiveTool::Move };
-        Some(gpu::Constraint { axis, direction, kind, modal: true })
+        let kind = match drag.tool {
+            ActiveTool::Scale | ActiveTool::Rotate => drag.tool,
+            _ => ActiveTool::Move,
+        };
+        // The guide line marks the axis a move or resize follows. A rotation ring needs none.
+        Some(gpu::Constraint { axis, direction, kind, modal: drag.modal || kind != ActiveTool::Rotate })
     }
 
     fn draw_frame(&mut self, cx: &mut Cx) {
