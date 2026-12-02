@@ -145,7 +145,7 @@ impl SceneEditorPane {
         let files: &[&str] = if editing {
             &["File", "Export mesh…"]
         } else {
-            &["File", "Scene library…", "Save scene    Ctrl/Cmd S", "Import 3D model…", "Room from photo…"]
+            &["File", "Scene library…", "Save scene    Ctrl/Cmd S", "Save As…", "Import 3D model…", "Room from photo…"]
         };
         self.view.drop_down(cx, ids!(file_menu)).set_labels(cx, files.iter().map(|s| (*s).to_owned()).collect());
         let pointer_hint = match (editing, self.workspace.tool) {
@@ -170,10 +170,10 @@ impl SceneEditorPane {
         self.highlight(cx, ids!(flat_shading), self.workspace.flat_shading);
         self.view
             .widget(cx, ids!(update))
-            .set_visible(cx, !self.expanded);
+            .set_visible(cx, self.candidate.is_some());
         self.view
             .widget(cx, ids!(apply_size))
-            .set_visible(cx, !self.expanded);
+            .set_visible(cx, false);
         let title = if let Some(draft) = self.model.as_ref() {
             draft.inspector.title()
         } else {
@@ -303,8 +303,8 @@ impl SceneEditorPane {
             cx,
             !editing && self.workspace.properties == Properties::Object && self.selected.is_some(),
         );
-        let browsing = !editing && self.workspace.properties == Properties::Assets && self.expanded;
-        self.view.widget(cx, ids!(mesh_creation)).set_visible(cx, !self.expanded);
+        let browsing = !editing && self.workspace.properties == Properties::Assets;
+        self.view.widget(cx, ids!(mesh_creation)).set_visible(cx, false);
         self.view
             .widget(cx, ids!(asset_drawer))
             .set_visible(cx, browsing);
@@ -662,7 +662,6 @@ impl SceneEditorPane {
     pub(super) fn browser_pointer(&mut self, cx: &mut Cx, event: &Event) -> bool {
         if self.model.is_some()
             || self.review_active()
-            || !self.expanded
             || self.workspace.properties != Properties::Assets
         {
             return false;
@@ -727,7 +726,7 @@ impl SceneEditorPane {
         let content_height = ((self.visible_scene().instances.len() + 1) as f64 * 20.).max(54.);
         let default_height = (area.y - 90. - properties_reserve).max((area.y - 90.) * 0.25).min(content_height);
         let preferred = self.workspace.outliner_heights[usize::from(editing)].unwrap_or(default_height);
-        let limit = if self.expanded { (area.y * 0.70).max(54.) } else { 108. };
+        let limit = (area.y * 0.70).max(54.);
         // The default split shows whole rows, so the last visible object is never cut in half.
         // A height the user dragged is kept exactly.
         let tree_height = if self.workspace.outliner_heights[usize::from(editing)].is_some() {
@@ -947,10 +946,12 @@ impl SceneEditorPane {
         self.workspace_sync(cx);
     }
 
-    fn scene_search_tools() -> [(&'static str, LiveId); 14] {
+    fn scene_search_tools() -> [(&'static str, LiveId); 16] {
         [
             ("Save scene", id!(save)),
+            ("Save scene as", id!(open_save_as)),
             ("Open scene library", id!(show_library)),
+            ("AI room edit", id!(toggle_ai_drawer)),
             ("Import 3D model", id!(mesh_import)),
             ("Build room from photo", id!(photo_import)),
             ("Move to collection", id!(move_collection)),
@@ -1063,7 +1064,7 @@ impl SceneEditorPane {
                 return if self.model.is_some() {
                     (i == 1).then_some(id!(mesh_export))
                 } else {
-                    [id!(show_library), id!(save), id!(mesh_import), id!(photo_import)].get(i - 1).copied()
+                    [id!(show_library), id!(save), id!(open_save_as), id!(mesh_import), id!(photo_import)].get(i - 1).copied()
                 };
             }
             if menu == id!(view_menu) {

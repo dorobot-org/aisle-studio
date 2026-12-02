@@ -186,12 +186,17 @@ impl SurveyPane {
         self.view
             .label(cx, ids!(measured_values))
             .set_text(cx, &values);
+        let show_geom = e.open && e.physics;
+        let has_photo = self.photos.get(self.index).is_some();
         self.view
             .widget(cx, ids!(geometry_panel))
-            .set_visible(cx, e.open && e.physics);
+            .set_visible(cx, show_geom);
+        self.view
+            .widget(cx, ids!(empty_photos))
+            .set_visible(cx, !show_geom && !has_photo);
         self.view
             .widget(cx, ids!(photo_canvas))
-            .set_visible(cx, !e.open || !e.physics);
+            .set_visible(cx, !show_geom && has_photo);
         if e.physics {
             let player = VideoPlayerWidgetRefExt::as_video_player(
                 &self.view.widget(cx, ids!(geometry_view)),

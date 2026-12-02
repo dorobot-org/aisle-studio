@@ -21,6 +21,20 @@ script_mod! {
     let Text=Label{width:Fill max_lines:4}
     let Field=TextInput{width:Fill height:32}
     let Tool=mod.widgets.ux.ToolButton{}
+    let RowButton=mod.widgets.ux.ToolButton{
+        width:Fill height:36 min_height:36 align:Align{x:0.0 y:0.5}
+        padding:Inset{left:10 right:10 top:0 bottom:0}
+        draw_bg +:{pixel:fn(){
+            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+            sdf.box(0.5,1.0,self.rect_size.x-1.0,self.rect_size.y-2.0,4.0)
+            let base=mix(#xFFFFFF,#xE8F1FD,self.on)
+            let face=mix(base,#xF2F6FC,self.hover*(1.0-self.on))
+            let edge=mix(#xE2E5EC,#x2D7BE0,self.on)
+            sdf.fill_keep(face)
+            sdf.stroke(edge,1.0)
+            return sdf.result
+        }}
+    }
     mod.widgets.ExperimentPane=set_type_default() do mod.widgets.ExperimentPaneBase{
         width:Fill height:Fill flow:Down spacing:7
         exp_context := Text{}
@@ -31,8 +45,17 @@ script_mod! {
               exp_batch_history := View{width:Fill height:Fill flow:Down spacing:6
                 Line{exp_batches := AisleChoice{width:Fill} exp_refresh := Tool{text:"Refresh batches"}}
                 exp_summary := Text{text:"No batch selected"}
-                exp_rows_scroll := ScrollYView{width:Fill height:Fill flow:Down
-                    exp_rows := Label{width:Fill max_lines:0 text:"Start a batch to see its repetitions."}}
+                View{width:Fill height:Fill flow:Overlay
+                    exp_rows := Label{width:Fill max_lines:0 text:"Start a batch to see its repetitions."}
+                    exp_row_list_wrap := View{visible:false width:Fill height:Fill
+                        exp_row_list := PortalList{width:Fill height:Fill
+                            TrialRow := View{width:Fill height:44 flow:Right spacing:8 align:Align{y:0.5} padding:Inset{top:3 bottom:3}
+                                row_btn := RowButton{width:Fill text:""}
+                                status_chip := mod.widgets.ux.Chip{width:92 draw_bg +:{light:1.0} label +:{draw_text +:{light:1.0}}}
+                            }
+                        }
+                    }
+                }
                 Line{exp_prev := Tool{text:"Previous" a11y_name:"Previous trial"} exp_next := Tool{text:"Next" a11y_name:"Next trial"} exp_cancel := Tool{text:"Cancel trial"} exp_retry := Tool{text:"Retry" a11y_name:"Retry trial"}}
                 exp_detail := Text{}
               }
@@ -310,13 +333,16 @@ impl ExperimentPane {
             })
             .unwrap_or_else(|| "Prepare a scene-bound controller in Task".into());
         self.view.label(cx, ids!(exp_context)).set_text(cx, &text);
-        self.view.button(cx, ids!(exp_start)).set_enabled(
+        dorobot_studio_core::ui::frame::set_button_enabled(
             cx,
+            &self.view.widget(cx, ids!(exp_start)),
             self.task.is_some() && self.workers.ready && self.workers.start.is_none(),
         );
-        self.view
-            .button(cx, ids!(exp_preview))
-            .set_enabled(cx, self.task.is_some());
+        dorobot_studio_core::ui::frame::set_button_enabled(
+            cx,
+            &self.view.widget(cx, ids!(exp_preview)),
+            self.task.is_some(),
+        );
         self.poll_preview(cx);
         self.children
             .retain_mut(|p| p.try_wait().ok().flatten().is_none());
@@ -547,18 +573,26 @@ impl ExperimentPane {
             .into_iter()
             .filter(|p| p.extension().is_some_and(|x| x == "json"))
             .collect();
-        self.view.drop_down(cx, ids!(exp_configs)).set_labels(
-            cx,
-            self.configs
-                .iter()
-                .map(|p| {
-                    json_file(p)
-                        .ok()
-                        .and_then(|v| v["name"].as_str().map(String::from))
-                        .unwrap_or_else(|| "Unavailable configuration".into())
-                })
-                .collect(),
-        );
+        let configs_dd = self.view.drop_down(cx, ids!(exp_configs));
+        if self.configs.is_empty() {
+            configs_dd.set_labels(cx, vec!["No saved configurations".into()]);
+            configs_dd.set_selected_item(cx, 0);
+            configs_dd.set_disabled(cx, true);
+        } else {
+            configs_dd.set_labels(
+                cx,
+                self.configs
+                    .iter()
+                    .map(|p| {
+                        json_file(p)
+                            .ok()
+                            .and_then(|v| v["name"].as_str().map(String::from))
+                            .unwrap_or_else(|| "Unavailable configuration".into())
+                    })
+                    .collect(),
+            );
+            configs_dd.set_disabled(cx, false);
+        }
         self.batches = files(store.join("experiments"))?
             .into_iter()
             .filter(|p| p.join("batch.json").is_file())
@@ -569,24 +603,32 @@ impl ExperimentPane {
                 .and_then(|v| v["created"].as_str().map(String::from))
                 .unwrap_or_default()
         });
-        self.view.drop_down(cx, ids!(exp_batches)).set_labels(
-            cx,
-            self.batches
-                .iter()
-                .map(|p| {
-                    json_file(&p.join("batch.json"))
-                        .ok()
-                        .map(|v| {
-                            format!(
-                                "{} · {}",
-                                v["configuration"]["name"].as_str().unwrap_or("Batch"),
-                                v["created"].as_str().unwrap_or("").get(..19).unwrap_or("")
-                            )
-                        })
-                        .unwrap_or_else(|| "Unavailable batch".into())
-                })
-                .collect(),
-        );
+        let batches_dd = self.view.drop_down(cx, ids!(exp_batches));
+        if self.batches.is_empty() {
+            batches_dd.set_labels(cx, vec!["No batches yet".into()]);
+            batches_dd.set_selected_item(cx, 0);
+            batches_dd.set_disabled(cx, true);
+        } else {
+            batches_dd.set_labels(
+                cx,
+                self.batches
+                    .iter()
+                    .map(|p| {
+                        json_file(&p.join("batch.json"))
+                            .ok()
+                            .map(|v| {
+                                format!(
+                                    "{} · {}",
+                                    v["configuration"]["name"].as_str().unwrap_or("Batch"),
+                                    v["created"].as_str().unwrap_or("").get(..19).unwrap_or("")
+                                )
+                            })
+                            .unwrap_or_else(|| "Unavailable batch".into())
+                    })
+                    .collect(),
+            );
+            batches_dd.set_disabled(cx, false);
+        }
         if self.batch.is_none() {
             self.batch = self.batches.last().cloned();
         }
@@ -614,9 +656,19 @@ impl ExperimentPane {
         }
     }
     fn rows(&mut self, cx: &mut Cx) {
-        let Some(rows) = self.job["repetitions"].as_array() else {
+        let rows = self.job["repetitions"].as_array().map(Vec::as_slice).unwrap_or_default();
+        self.view
+            .widget(cx, ids!(exp_row_list_wrap))
+            .set_visible(cx, !rows.is_empty());
+        self.view
+            .widget(cx, ids!(exp_rows))
+            .set_visible(cx, rows.is_empty());
+        if rows.is_empty() {
+            self.view
+                .label(cx, ids!(exp_rows))
+                .set_text(cx, "Start a batch to see its repetitions.");
             return;
-        };
+        }
         self.selected = self.selected.min(rows.len().saturating_sub(1));
         let Some(selected) = rows.get(self.selected) else {
             return;
@@ -654,6 +706,7 @@ impl ExperimentPane {
         self.view
             .label(cx, ids!(exp_rows))
             .set_text(cx, &lines.join("\n"));
+        self.view.redraw(cx);
         let sampled = selected["sampled_values"]
             .as_object()
             .into_iter()
@@ -1132,6 +1185,17 @@ impl ExperimentPane {
             self.note(cx, "Preparing batch");
             return Ok(());
         }
+        let row_list = self.view.portal_list(cx, ids!(exp_row_list));
+        for (item_id, item) in row_list.items_with_actions(a) {
+            if item.button(cx, ids!(row_btn)).clicked(a) {
+                let n = self.job["repetitions"].as_array().map_or(0, Vec::len);
+                if item_id < n {
+                    self.selected = item_id;
+                    self.rows(cx);
+                    return Ok(());
+                }
+            }
+        }
         if clicked!(ids!(exp_prev)) || clicked!(ids!(exp_next)) {
             let n = self.job["repetitions"].as_array().map_or(0, Vec::len);
             if n > 0 {
@@ -1185,6 +1249,44 @@ impl Widget for ExperimentPane {
         }
     }
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        self.view.draw_walk(cx, scope, walk)
+        while let Some(item) = self.view.draw_walk(cx, scope, walk).step() {
+            if let Some(mut list) = item.as_portal_list().borrow_mut() {
+                let rows = self.job["repetitions"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                list.set_item_range(cx, 0, rows.len());
+                while let Some(item_id) = list.next_visible_item(cx) {
+                    let Some(r) = rows.get(item_id) else { continue };
+                    let row = list.item(cx, item_id, id!(TrialRow));
+                    let on = if item_id == self.selected { 1.0 } else { 0.0 };
+                    let trace = if r["recording"]["robot_trace"] == true { "on" } else { "off" };
+                    let hist = if r["recording"]["agent_history"] == true { "on" } else { "off" };
+                    let label = format!(
+                        "#{}   ·   Seed {}   ·   Trace {}   ·   History {}",
+                        r["repetition"], r["seed"], trace, hist
+                    );
+                    let mut btn = row.widget(cx, ids!(row_btn));
+                    btn.set_text(cx, &label);
+                    script_apply_eval!(cx, btn, {draw_bg +: {on: #(on)} draw_text +: {on: #(on)}});
+                    let status = r["status"].as_str().unwrap_or("planned");
+                    let tone: f64 = match status {
+                        "completed" => 1.0,
+                        "failed" => 2.0,
+                        "running" => 3.0,
+                        "cancelled" => 4.0,
+                        _ => 0.0,
+                    };
+                    let mut chip = row.widget(cx, ids!(status_chip));
+                    chip.label(cx, ids!(label)).set_text(cx, status);
+                    script_apply_eval!(cx, chip, {
+                        draw_bg +: {tone: #(tone) light: 1.0}
+                        label +: {draw_text +: {tone: #(tone) light: 1.0}}
+                    });
+                    row.draw_all(cx, scope);
+                }
+            }
+        }
+        DrawStep::done()
     }
 }

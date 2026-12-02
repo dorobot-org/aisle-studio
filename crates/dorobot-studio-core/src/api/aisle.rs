@@ -23,7 +23,14 @@ pub fn python_command(studio: &Path) -> io::Result<Command> {
         });
     let repo = std::env::var_os("DOROBOT_AISLE_ROOT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| studio.join("../AISLE"));
+        .unwrap_or_else(|| {
+            let workbench = studio.join("../aisle-workbench-runtime");
+            if workbench.join("src/aisle").is_dir() {
+                workbench
+            } else {
+                studio.join("../AISLE")
+            }
+        });
     let mut cmd = Command::new(python);
     crate::runtime::configure(&mut cmd);
     if repo.join("src/aisle").is_dir() {
@@ -165,6 +172,7 @@ pub enum Action {
     Stop,
     Previous,
     Next,
+    SelectTrial(usize),
     Open,
     Export,
     ExportChange(RevisionSide),
@@ -1655,6 +1663,12 @@ impl Workbench {
                 .map(|()| self.scene = Value::Null),
             Action::Run => self.launch("run", Planner::Reference, None),
             Action::ToggleRoomBaseline => self.toggle_room_baseline(),
+            Action::SelectTrial(index) => {
+                if let Some(path) = self.history.get(index).cloned() {
+                    self.select_run(path);
+                }
+                Ok(())
+            }
             Action::Previous | Action::Next => {
                 if let Some(i) = self
                     .history

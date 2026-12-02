@@ -43,19 +43,23 @@ script_mod! {
         }
         workspace := View{width:Fill height:Fill flow:Right spacing:10
             preview_area := View{width:Fill height:Fill flow:Overlay
-                photo_canvas := VideoPlayer{width:Fill height:Fill}
+                empty_photos := mod.widgets.ux.Card{visible:true width:Fill height:Fill padding:24 spacing:8 flow:Down align:Align{x:0.5 y:0.5} draw_bg +:{light:1.0 border_radius:6.0}
+                    Label{width:Fit text:"No photos imported yet" draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:15}}}
+                    Label{width:Fit max_lines:3 text:"Drop room or object photos here, or click Import photos above to begin measuring assets."}
+                }
+                photo_canvas := VideoPlayer{visible:false width:Fill height:Fill}
                 geometry_panel := View{visible:false width:Fill height:Fill flow:Down spacing:4
                     geometry_heading := Caption{text:"Collision geometry"}
                     geometry_view := VideoPlayer{width:Fill height:Fill}
                     geometry_info := Caption{}
                 }
             }
-            asset_inspector := View{visible:false width:294 height:Fill spacing:5 padding:6 flow:Down
+            asset_inspector := View{visible:false width:320 height:Fill spacing:5 padding:6 flow:Down
                 asset_version := Caption{text:"New asset"}
                 form_scroll := ScrollYView{width:Fill height:Fill spacing:6 flow:Down
                 Line{older_asset := Tool{text:"Previous asset"} next_asset := Tool{text:"Next"} new_asset := Tool{text:"New"}}
                 asset_name := Field{empty_text:"Asset name"} category := Field{empty_text:"Category"}
-                Line{edit_marks := Tool{text:"Photo marks"} edit_physics := Tool{text:"Physics"} edit_suggestions := Tool{text:"Suggestions"}}
+                Line{spacing:4 edit_marks := Tool{padding:Inset{left:8 right:8} text:"Photo marks"} edit_physics := Tool{padding:Inset{left:8 right:8} text:"Physics"} edit_suggestions := Tool{padding:Inset{left:8 right:8} text:"Suggestions"}}
                 suggest_panel := View{visible:false width:Fill height:Fit flow:Down spacing:5
                     suggest_instruction := Field{empty_text:"Describe the target in the selected photo"}
                     suggest_scale := Field{empty_text:"Coplanar ruler length (m), optional"}
@@ -165,6 +169,14 @@ impl SurveyPane {
     fn show_photo(&mut self, cx: &mut Cx) {
         let player =
             VideoPlayerWidgetRefExt::as_video_player(&self.view.widget(cx, ids!(photo_canvas)));
+        let has_photo = self.photos.get(self.index).is_some();
+        let showing_geom = self.view.widget(cx, ids!(geometry_panel)).visible();
+        self.view
+            .widget(cx, ids!(empty_photos))
+            .set_visible(cx, !has_photo && !showing_geom);
+        self.view
+            .widget(cx, ids!(photo_canvas))
+            .set_visible(cx, has_photo && !showing_geom);
         if let Some(p) = self.photos.get(self.index) {
             self.view.label(cx, ids!(file_label)).set_text(
                 cx,
@@ -309,7 +321,7 @@ impl Widget for SurveyPane {
             }
         }
         self.handle_editor(cx, event, &actions);
-        let area = self.view.widget(cx, ids!(photo_canvas)).area();
+        let area = self.view.widget(cx, ids!(preview_area)).area();
         match event.drag_hits(cx, area) {
             DragHit::Drag(e)
                 if e.items

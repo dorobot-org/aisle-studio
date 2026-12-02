@@ -116,10 +116,14 @@ def main():
         click("focus_editor")
         app.wait(
             lambda s: s["controls"][PANE + "canvas"]["rect"][3]
-            < initial_h - 30,
-            "project panels restore",
+            > initial_h + 30,
+            "fullscreen viewport expand",
         )
         click("focus_editor")
+        app.wait(
+            lambda s: abs(s["controls"][PANE + "canvas"]["rect"][3] - initial_h) < 5,
+            "unified shell restore",
+        )
         checks.append(
             "Visible primary actions and reversible expanded viewport at 1280 × 800"
         )
@@ -534,7 +538,7 @@ def main():
         edit("y", "0.6")
         edit("yaw", "30")
         key("ReturnKey")
-        click("focus_editor")
+        app.modeling_menu("file", 1)
         edit("scene_name", "Mesh workshop")
         click("save")
         show("feedback", "Scene revision saved")

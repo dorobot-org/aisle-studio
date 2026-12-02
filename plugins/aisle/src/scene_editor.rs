@@ -175,9 +175,9 @@ script_mod! {
         header_stack := Panel{width:Fill height:Fit flow:Down spacing:1 draw_bg.color:#141518
         modeling_header := Strip{height:30 padding:Inset{left:7 right:12} spacing:4 draw_bg.color:#292a2d
             project_group := SolidView{width:Fit height:Fit flow:Right spacing:4 align:Align{y:0.5} draw_bg.color:#292a2d
-            focus_editor := Tool{text:"‹   Studio" a11y_name:"Return to Studio" draw_bg.color:#292a2d draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}
+            focus_editor := Tool{text:"Fullscreen" a11y_name:"Toggle fullscreen modeling workspace" draw_bg.color:#292a2d draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}
             SolidView{width:1 height:17 draw_bg.color:#494b50}
-            file_menu := Menu{width:39 labels:["File" "Scene library…" "Save scene" "Import 3D model…" "Room from photo…"]}
+            file_menu := Menu{width:39 labels:["File" "Scene library…" "Save scene" "Save As…" "Import 3D model…" "Room from photo…"]}
             Icon{width:16 height:16 icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#d4c19e}}
             doc_name := Choice{width:220 height:24 padding:Inset{left:8 right:19} draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5} color:#f5f5f5}}
             save := Glyph{width:26 height:24 a11y_name:"Save scene" draw_bg.color:#292a2d draw_icon.svg:crate_resource("self:resources/modeling/save.svg")}
@@ -214,6 +214,9 @@ script_mod! {
             find_tool := Tool{height:23 padding:Inset{left:4 right:5} spacing:4 text:"Find tool  ·  F3"
                 a11y_name:"Search modeling tools (F3)" icon_walk:Walk{width:13 height:13}
                 draw_bg.color:#292a2d draw_icon +:{svg:crate_resource("self:resources/modeling/search.svg") color:#cdd4dd}}
+            ai_drawer_btn := Tool{height:23 padding:Inset{left:6 right:6} text:"AI edit"
+                a11y_name:"Toggle AI room composition drawer"
+                draw_bg.color:#292a2d draw_text +:{color:#dce2ea text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9.5}}}
             }
             header_fill := View{width:Fill height:1}
             view_group := SolidView{width:Fit height:Fit flow:Right spacing:4 align:Align{y:0.5} draw_bg.color:#292a2d
@@ -621,6 +624,12 @@ pub struct SceneEditorPane {
     #[rust]
     expanded: bool,
     #[rust]
+    library_open: bool,
+    #[rust]
+    agent_open: bool,
+    #[rust]
+    open_requested: bool,
+    #[rust]
     section: Option<f64>,
     #[rust]
     hidden: std::collections::HashSet<String>,
@@ -653,6 +662,7 @@ struct Drag {
     start: [f64; 2],
     moved: bool,
     stretch: [f64; 3],
+    angle_deg: f64,
     tool: ActiveTool,
     handle: gpu::GizmoPart,
     /// Started by G, R or S: follows the pointer until a click or Enter confirms it.
@@ -877,7 +887,9 @@ impl SceneEditorPane {
         let drag = self.drag.as_ref().filter(|drag| drag.modal || drag.moved)?;
         let gpu::GizmoPart::Axis(axis) = drag.handle else { return None };
         let obj = self.editor.scene.instances.iter().find(|o| o.id == drag.id)?;
-        let direction = if drag.tool == ActiveTool::Scale {
+        let direction = if drag.tool == ActiveTool::Scale
+            || (drag.tool == ActiveTool::Rotate && axis != 2)
+        {
             let (s, c) = obj.yaw_deg.to_radians().sin_cos();
             [[c, s, 0.], [-s, c, 0.], [0., 0., 1.]][axis]
         } else {
@@ -1422,10 +1434,10 @@ impl SceneEditorPane {
         }) else {
             return;
         };
-        let handle = if tool == ActiveTool::Scale {
-            gpu::GizmoPart::Uniform
-        } else {
-            gpu::GizmoPart::Plane(self.camera().grid_normal())
+        let handle = match tool {
+            ActiveTool::Scale => gpu::GizmoPart::Uniform,
+            ActiveTool::Rotate => gpu::GizmoPart::Axis(2),
+            _ => gpu::GizmoPart::Plane(self.camera().grid_normal()),
         };
         self.drag = Some(Drag {
             before: self.editor.scene.clone(),
@@ -1434,6 +1446,7 @@ impl SceneEditorPane {
             start,
             moved: false,
             stretch: [1.; 3],
+            angle_deg: 0.,
             tool,
             handle,
             modal: true,
@@ -1459,8 +1472,7 @@ impl SceneEditorPane {
         }
     }
 
-    /// X, Y or Z constrains a pointer-following move or scale. The pointer turns objects about Z only,
-    /// so another rotation axis leaves the typed value to decide.
+    /// X, Y or Z constrains a pointer-following move, scale or rotation about that axis.
     pub(super) fn constrain_modal_transform(&mut self, cx: &mut Cx, axis: usize) {
         if self.modal_slide_active() {
             // `numeric_key` already set the slide's axis; recompute from where it started.
@@ -1468,19 +1480,14 @@ impl SceneEditorPane {
             return;
         }
         let Some(drag) = self.drag.as_mut().filter(|drag| drag.modal) else { return };
-        if drag.tool == ActiveTool::Rotate {
-            if axis != 2 {
-                self.end_modal_transform(cx, false);
-            }
-            return;
-        }
         drag.handle = gpu::GizmoPart::Axis(axis);
         drag.stretch = [1.; 3];
+        drag.angle_deg = 0.;
         let before = drag.before.clone();
         self.editor.scene = before;
-        match self.pointer {
-            Some(p) => self.drag_to(cx, p),
-            None => self.draw_frame(cx),
+        self.draw_frame(cx);
+        if let Some(p) = self.pointer {
+            self.drag_to(cx, p);
         }
     }
 
@@ -1498,6 +1505,18 @@ impl SceneEditorPane {
         } else if drag.tool == ActiveTool::Scale {
             self.editor.scene = drag.before;
             if let Err(e) = self.resize_selected(cx, drag.stretch) {
+                self.note(cx, &e);
+            }
+            self.draw_frame(cx);
+        } else if drag.tool == ActiveTool::Rotate
+            && matches!(drag.handle, gpu::GizmoPart::Axis(0 | 1))
+        {
+            let axis = match drag.handle {
+                gpu::GizmoPart::Axis(k) => k,
+                _ => 2,
+            };
+            self.editor.scene = drag.before;
+            if let Err(e) = self.rotate_selected_axis(cx, axis, drag.angle_deg) {
                 self.note(cx, &e);
             }
             self.draw_frame(cx);
@@ -1568,8 +1587,20 @@ impl SceneEditorPane {
                     drag.stretch = [(dx / 120.).exp().clamp(0.05, 20.); 3];
                 }
             } else if drag.tool == ActiveTool::Rotate {
-                if let Some(original) = drag.before.instances.iter().find(|o| o.id == obj.id) {
-                    obj.yaw_deg = original.yaw_deg + dx * 0.6;
+                let angle = dx * 0.6;
+                drag.angle_deg = angle;
+                let rot_axis = match drag.handle {
+                    gpu::GizmoPart::Axis(k) if k < 3 => k,
+                    _ => 2,
+                };
+                if rot_axis == 2 {
+                    if let Some(original) = drag.before.instances.iter().find(|o| o.id == obj.id) {
+                        obj.yaw_deg = original.yaw_deg + angle;
+                    }
+                } else {
+                    let (position, yaw, asset_pin) = (obj.position_m, obj.yaw_deg, obj.asset.clone());
+                    self.preview_object_rotation_axis(cx, position, yaw, &asset_pin, rot_axis, angle);
+                    return;
                 }
             } else {
                 match drag.handle {
@@ -1623,14 +1654,30 @@ impl SceneEditorPane {
             return Ok(());
         }
         let library_requested = self.workspace.command == Some(id!(show_library));
-        if self.view.button(cx, ids!(focus_editor)).clicked(a) || library_requested {
-            self.expanded = !library_requested && !self.expanded;
+        let save_as_requested = self.workspace.command == Some(id!(open_save_as));
+        let ai_requested = self.view.button(cx, ids!(ai_drawer_btn)).clicked(a)
+            || self.workspace.command == Some(id!(toggle_ai_drawer));
+        if library_requested || save_as_requested {
+            self.library_open = if save_as_requested { true } else { !self.library_open };
+            self.sync(cx);
+            if save_as_requested {
+                self.note(cx, "Edit the scene name above and choose Save As");
+            }
+            return Ok(());
+        }
+        if ai_requested {
+            self.agent_open = !self.agent_open;
+            self.sync(cx);
+            return Ok(());
+        }
+        if self.view.button(cx, ids!(focus_editor)).clicked(a) {
+            self.expanded = !self.expanded;
             self.view.button(cx, ids!(focus_editor)).set_text(
                 cx,
                 if self.expanded {
                     "‹   Studio"
                 } else {
-                    "Expand editor"
+                    "Fullscreen"
                 },
             );
             self.sync(cx);
@@ -2152,6 +2199,7 @@ impl Widget for SceneEditorPane {
                             start: [x, y],
                             moved: false,
                             stretch: [1.; 3],
+                            angle_deg: 0.,
                             tool: self.workspace.tool,
                             handle,
                             modal: false,
@@ -2173,6 +2221,7 @@ impl Widget for SceneEditorPane {
                     start: [x, y],
                     moved: false,
                     stretch: [1.; 3],
+                    angle_deg: 0.,
                     tool: self.workspace.tool,
                     before: self.editor.scene.clone(),
                     id: obj.id.clone(),
@@ -2199,6 +2248,20 @@ impl Widget for SceneEditorPane {
                     }
                     if drag.tool == ActiveTool::Scale {
                         if let Err(e) = self.resize_selected(cx, drag.stretch) {
+                            self.note(cx, &e);
+                        }
+                        self.draw_frame(cx);
+                        return;
+                    }
+                    if drag.tool == ActiveTool::Rotate
+                        && matches!(drag.handle, gpu::GizmoPart::Axis(0 | 1))
+                    {
+                        let axis = match drag.handle {
+                            gpu::GizmoPart::Axis(k) => k,
+                            _ => 2,
+                        };
+                        self.editor.scene = drag.before;
+                        if let Err(e) = self.rotate_selected_axis(cx, axis, drag.angle_deg) {
                             self.note(cx, &e);
                         }
                         self.draw_frame(cx);
@@ -2246,7 +2309,7 @@ impl Widget for SceneEditorPane {
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         if !self.loaded {
             self.loaded = true;
-            self.expanded = true;
+            self.expanded = false;
             self.show_shortcuts(cx);
             match self.refresh(cx) {
                 Ok(()) => self.open(cx, self.saved.first().cloned().unwrap_or_default()),
@@ -2260,6 +2323,30 @@ impl Widget for SceneEditorPane {
 impl SceneEditorPaneRef {
     pub fn expanded(&self) -> bool {
         self.borrow().is_some_and(|w| w.expanded)
+    }
+    pub fn take_open_request(&self) -> bool {
+        self.borrow_mut()
+            .map(|mut w| std::mem::take(&mut w.open_requested))
+            .unwrap_or(false)
+    }
+    pub fn open_by_name(&self, cx: &mut Cx, name: &str) -> bool {
+        let Some(mut w) = self.borrow_mut() else {
+            return false;
+        };
+        w.open_requested = true;
+        let _ = w.refresh(cx);
+        let needle = name.trim();
+        let target = w
+            .saved
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(needle) || s.id.eq_ignore_ascii_case(needle))
+            .cloned();
+        if let Some(scene) = target {
+            w.open(cx, scene);
+            true
+        } else {
+            false
+        }
     }
     pub fn task_scene(&self) -> Option<Revision> {
         let w = self.borrow()?;

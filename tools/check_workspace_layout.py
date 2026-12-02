@@ -12,7 +12,7 @@ VIEWS = {
     "robot": ["robot_mode", "joint_mode", "cameras_mode", "hardware_mode"],
     "scene": ["composer_mode", "asset_mode", "conditions_mode"],
     "task": ["task_controller", "select_scene", "skill_mode"],
-    "run": ["local_run", "experiment_mode", "workers"],
+    "run": ["local_run", "experiment_mode"],
     "evidence": ["trial_mode", "ev_mode", "evaluation_mode", "qa_mode", "device_mode"],
 }
 
@@ -88,18 +88,13 @@ def main():
                 nav = app.wait(lambda s: s["state"]["page"] == "aisle_" + page)[
                     "controls"
                 ]["tabs.plugin_tab_aisle_scene"]
-                if page == "scene" and (not nav["visible"] or nav["rect"][2] <= 0):
-                    app.click(prefix + "composer.focus_editor")
+                assert nav["visible"] and nav["rect"][2] > 0, (
+                    page,
+                    width,
+                    "top navigation bar must stay visible by default",
+                )
                 for mode in modes:
                     app.click(prefix + mode)
-                    if (
-                        page == "scene"
-                        and mode == "composer_mode"
-                        and app.control(prefix + "composer.focus_editor")[
-                            "text"
-                        ].startswith("‹")
-                    ):
-                        app.click(prefix + "composer.focus_editor")
                     if page == "task":
                         panel = {
                             "select_scene": "project_task",

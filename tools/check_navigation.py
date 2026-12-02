@@ -114,8 +114,6 @@ def main():
             for page in PAGES:
                 app.click(tab(page))
                 wait_page(app, page)
-                if page == "scene" and app.control("aisle_scene.composer.focus_editor")["text"].startswith("‹"):
-                    app.click("aisle_scene.composer.focus_editor")
                 time.sleep(0.2)
                 rects = {name: app.control(tab(name))["rect"] for name in PAGES}
                 for i, name in enumerate(PAGES):
@@ -142,7 +140,8 @@ def main():
                         hit = app.control("aisle_robot." + name)["rect"]
                         assert within(hit, width, height) and min(hit[2:]) >= 44, (name, hit)
                 if page == "scene":
-                    assert app.control("aisle_scene.scene_heading")["text"] == "Scene editor"
+                    assert app.control("aisle_scene.composer_mode")["text"] == "Layout"
+                    app.control("aisle_scene.next_task")
                     app.control("aisle_scene.composer.canvas")
                 receipt = dict(size=[width, height], page=page, tabs=rects)
                 if args.backend == "offscreen":
@@ -162,7 +161,6 @@ def main():
                 "run",
                 [
                     ("experiment_mode", "Repeat experiment"),
-                    ("workers", "Workers"),
                     ("local_run", "Live simulation"),
                 ],
             ),
@@ -178,6 +176,7 @@ def main():
             ),
         ]:
             app.click(tab(page))
+            wait_page(app, page)
             heading = (
                 "aisle_" + page + (".run_heading" if page == "run" else ".ev_heading")
             )
@@ -185,6 +184,9 @@ def main():
                 key = "aisle_" + page + "." + name
                 check_mode(app, key, heading, label)
                 check_mode(app, key, heading, label)
+            if page == "run":
+                check_mode(app, "aisle_run.workers", heading, "Remote worker")
+                check_mode(app, "aisle_run.workers", heading, "Live simulation")
         app.click(tab("robot"))
         app.click("aisle_robot.next_scene")
         wait_page(app, "scene")

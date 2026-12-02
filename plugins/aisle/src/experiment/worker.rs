@@ -49,19 +49,7 @@ impl ExperimentPane {
     }
 
     pub(super) fn load_workers(&mut self, cx: &mut Cx) -> Result<(), String> {
-        let mut aliases = vec!["local".to_string()];
-        if let Some(path) = std::env::var_os("DOROBOT_AISLE_WORKERS") {
-            let data = json_file(Path::new(&path))
-                .map_err(|e| format!("Cannot open worker registry: {e}"))?;
-            aliases.extend(
-                data.as_object()
-                    .ok_or("Invalid worker registry")?
-                    .keys()
-                    .filter(|n| *n != "local")
-                    .cloned(),
-            );
-        }
-        self.workers.aliases = aliases;
+        self.workers.aliases = crate::capabilities::registered_worker_aliases()?;
         self.show_worker_choice(cx);
         Ok(())
     }

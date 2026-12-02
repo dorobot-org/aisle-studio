@@ -415,15 +415,17 @@ impl SceneEditorPane {
         self.view
             .widget(cx, ids!(mesh_commit_bar))
             .set_visible(cx, on);
-        for id in [
-            ids!(inspector) as &[LiveId],
-            ids!(library_bar),
-            ids!(agent_bar),
-        ] {
-            self.view
-                .widget(cx, id)
-                .set_visible(cx, !on && (!self.expanded || id == ids!(inspector)));
-        }
+        self.view.widget(cx, ids!(inspector)).set_visible(cx, !on);
+        self.view
+            .widget(cx, ids!(library_bar))
+            .set_visible(cx, !on && self.library_open);
+        self.view
+            .widget(cx, ids!(agent_bar))
+            .set_visible(cx, !on && (self.agent_open || self.review_active()));
+        self.view
+            .widget(cx, ids!(ai_drawer_btn))
+            .set_visible(cx, !on);
+        self.highlight(cx, ids!(ai_drawer_btn), self.agent_open || self.review_active());
         if on {
             for id in [
                 ids!(reference_row) as &[LiveId],
@@ -904,36 +906,67 @@ impl SceneEditorPane {
         self.apply_mesh(cx)
     }
 
+    pub(super) fn rotate_selected_axis(
+        &mut self,
+        cx: &mut Cx,
+        axis: usize,
+        angle_deg: f64,
+    ) -> Result<(), String> {
+        if !angle_deg.is_finite() {
+            return Err("The transformed pose must be finite".into());
+        }
+        if angle_deg.abs() < 1e-9 {
+            self.draw_frame(cx);
+            return Ok(());
+        }
+        let mut d = self.selected_draft()?;
+        d.state.selection = d.state.mesh.all(Mode::Face);
+        d.change(Tool::Rotate, axis.min(2), angle_deg)?;
+        self.enter(cx, d);
+        self.apply_mesh(cx)
+    }
+
+    pub(super) fn preview_object_rotation_axis(
+        &self,
+        cx: &mut Cx,
+        position: [f64; 3],
+        yaw: f64,
+        asset_pin: &Revision,
+        axis: usize,
+        angle_deg: f64,
+    ) {
+        let Some(asset) = self.pinned.get(asset_pin) else { return };
+        let mut mesh = asset.mesh.clone().unwrap_or_else(|| collider_mesh(asset));
+        let mut selection = mesh.all(Mode::Face);
+        if mesh.edit(&mut selection, Tool::Rotate, axis.min(2), angle_deg).is_ok() {
+            if let Ok(tess) = mesh.tessellate() {
+                let canvas = self.view.model_viewport(cx, ids!(canvas));
+                if let Some(mut view) = canvas.borrow_mut() {
+                    view.preview_selected(cx, position, yaw, [1.; 3]);
+                    view.preview_object_mesh(cx, &mesh, &tess);
+                };
+            }
+        }
+    }
+
     /// Where a new object goes: on the floor at the centre of the view, inside the room and clear of
     /// the robot's registered start pose, which the simulator keeps free (`ROBOT_START_FOOTPRINT_M`).
     pub(super) fn new_object_position(&self, cx: &Cx, asset: &Asset) -> [f64; 3] {
         let area = self.view.widget(cx, ids!(canvas)).area().rect(cx);
-        let mut p = if area.size.x > 0. && area.size.y > 0. {
+        let desired = if area.size.x > 0. && area.size.y > 0. {
             let [x, y] = gpu::logical_point(area, area.center());
             self.camera().floor(x, y, 0.)
         } else {
             [0.; 2]
         };
         let (lo, hi) = asset.mesh.clone().unwrap_or_else(|| collider_mesh(asset)).bounds();
-        let half: [f64; 2] = std::array::from_fn(|k| lo[k].abs().max(hi[k].abs()));
-        let room = self.editor.scene.room_m;
-        for k in 0..2 {
-            let limit = (room[k] * 0.5 - half[k]).max(0.);
-            p[k] = if p[k].is_finite() { p[k].clamp(-limit, limit) } else { 0. };
-        }
-        // Treat the object as a disc so the clearance holds at any yaw.
-        let reach = half[0].hypot(half[1]) + 0.05;
-        let [rx, ry, heading] = self.editor.scene.registration.robot_xy_yaw;
-        let (s, c) = heading.to_radians().sin_cos();
-        let d = [p[0] - rx, p[1] - ry];
-        let mut local = [c * d[0] + s * d[1], c * d[1] - s * d[0]];
-        let keep = [ROBOT_START_FOOTPRINT_M[0] * 0.5 + reach, ROBOT_START_FOOTPRINT_M[1] * 0.5 + reach];
-        if local[0].abs() < keep[0] && local[1].abs() < keep[1] {
-            // Step out across the nearer side; in front of the robot when the view is centred on it.
-            let k = if keep[0] - local[0].abs() <= keep[1] - local[1].abs() { 0 } else { 1 };
-            local[k] = if local[k] < 0. { -keep[k] } else { keep[k] };
-            p = [rx + c * local[0] - s * local[1], ry + s * local[0] + c * local[1]];
-        }
+        let p = place_within_room_clear_of_robot(
+            desired,
+            lo,
+            hi,
+            self.editor.scene.room_m,
+            self.editor.scene.registration.robot_xy_yaw,
+        );
         [p[0], p[1], 0.]
     }
 
@@ -1713,11 +1746,7 @@ impl SceneEditorPane {
             ensure_scale(amount)?;
             self.resize_selected(cx, axis_scale(axis, amount))?;
         } else {
-            let mut d = self.selected_draft()?;
-            d.state.selection = d.state.mesh.all(Mode::Face);
-            d.change(tool, axis, amount)?;
-            self.enter(cx, d);
-            self.apply_mesh(cx)?;
+            self.rotate_selected_axis(cx, axis, amount)?;
         }
         self.note(cx, &format!("{} applied · Undo to restore", input.name()));
         Ok(())
@@ -1757,7 +1786,7 @@ impl SceneEditorPane {
                 if let Some(mut view) = canvas.borrow_mut() {
                     view.preview_selected(cx, position, yaw, [1.; 3]);
                     view.preview_object_mesh(cx, &mesh, &tess);
-                }
+                };
                 return Ok(());
             }
             if let Some(mut view) = canvas.borrow_mut() {
@@ -1796,6 +1825,7 @@ impl SceneEditorPane {
                         slide.axis = axis;
                         slide.plane = None;
                     }
+                    d.axes[d.operation] = axis;
                     self.view
                         .segmented_control(cx, ids!(mesh_axis))
                         .set_selected(cx, axis);
@@ -2415,6 +2445,7 @@ impl SceneEditorPane {
                             .segmented_control(cx, ids!(mesh_axis))
                             .borrow()
                             .map_or(2, |control| control.selected);
+                        let rot_axis = edit_rotation_axis(axis);
                         // Over the viewport the slide follows the pointer, as in Blender: a move starts
                         // free in the grid plane, a scale uniform and a rotation about the chosen axis.
                         let pointer = self.pointer;
@@ -2422,7 +2453,13 @@ impl SceneEditorPane {
                             before: d.state.clone(),
                             start: pointer.unwrap_or([f64::NAN; 2]),
                             tool,
-                            axis: if tool == 2 && pointer.is_some() { 3 } else { axis },
+                            axis: if tool == 2 && pointer.is_some() {
+                                3
+                            } else if tool == 1 {
+                                rot_axis
+                            } else {
+                                axis
+                            },
                             plane: (tool == 0 && pointer.is_some()).then(|| d.camera.grid_normal()),
                             modal: pointer.is_some(),
                         });
@@ -2434,7 +2471,7 @@ impl SceneEditorPane {
                         let input = NumericTransform {
                             tool: active,
                             axis: match active {
-                                ActiveTool::Rotate => Some(2),
+                                ActiveTool::Rotate => Some(rot_axis),
                                 _ => None,
                             },
                             value: String::new(),
@@ -2492,6 +2529,172 @@ fn ensure_scale(amount: f64) -> Result<(), String> {
     if amount > 1e-9 { Ok(()) } else { Err("Enter a positive scale factor".into()) }
 }
 
+/// Rotation axis used consistently by Edit Mode pointer slide, numeric entry, and prompt.
+fn edit_rotation_axis(selected: usize) -> usize {
+    selected.min(2)
+}
+
+/// Choose a floor position `[x, y]` for an axis-aligned (`yaw = 0`) asset with local bounds `[lo, hi]`
+/// that stays within the room walls AND clears the robot's registered start box at the final position.
+fn place_within_room_clear_of_robot(
+    desired: [f64; 2],
+    lo: [f64; 3],
+    hi: [f64; 3],
+    room: [f64; 2],
+    robot_xy_yaw: [f64; 3],
+) -> [f64; 2] {
+    let min_p = [-room[0] * 0.5 - lo[0], -room[1] * 0.5 - lo[1]];
+    let max_p = [room[0] * 0.5 - hi[0], room[1] * 0.5 - hi[1]];
+    let center_mid = [-(lo[0] + hi[0]) * 0.5, -(lo[1] + hi[1]) * 0.5];
+    let clamp_walls = |q: [f64; 2]| -> [f64; 2] {
+        std::array::from_fn(|k| {
+            let v = if q[k].is_finite() { q[k] } else { 0. };
+            if min_p[k] <= max_p[k] {
+                v.clamp(min_p[k], max_p[k])
+            } else {
+                center_mid[k]
+            }
+        })
+    };
+    let in_walls = |q: [f64; 2]| -> bool {
+        (0..2).all(|k| {
+            if min_p[k] <= max_p[k] {
+                q[k] >= min_p[k] - 1e-9 && q[k] <= max_p[k] + 1e-9
+            } else {
+                (q[k] - center_mid[k]).abs() <= 1e-9
+            }
+        })
+    };
+
+    let p0 = clamp_walls(desired);
+    let mid = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+    let oh = [(hi[0] - lo[0]).abs() * 0.5, (hi[1] - lo[1]).abs() * 0.5];
+    let [rx, ry, heading] = robot_xy_yaw;
+    let (s, c) = heading.to_radians().sin_cos();
+
+    // Exact 2D Separating Axis Theorem clearance between the yaw=0 object AABB and the
+    // robot's oriented start box (`ROBOT_START_FOOTPRINT_M` + symmetric `margin`).
+    let clearance = |q: [f64; 2], margin: f64| -> f64 {
+        let rh = [
+            ROBOT_START_FOOTPRINT_M[0] * 0.5 + margin,
+            ROBOT_START_FOOTPRINT_M[1] * 0.5 + margin,
+        ];
+        let dx = (q[0] + mid[0]) - rx;
+        let dy = (q[1] + mid[1]) - ry;
+        let sep_wx = dx.abs() - (oh[0] + rh[0] * c.abs() + rh[1] * s.abs());
+        let sep_wy = dy.abs() - (oh[1] + rh[0] * s.abs() + rh[1] * c.abs());
+        let lx = c * dx + s * dy;
+        let ly = -s * dx + c * dy;
+        let sep_rx = lx.abs() - (oh[0] * c.abs() + oh[1] * s.abs() + rh[0]);
+        let sep_ry = ly.abs() - (oh[0] * s.abs() + oh[1] * c.abs() + rh[1]);
+        sep_wx.max(sep_wy).max(sep_rx).max(sep_ry)
+    };
+
+    if clearance(p0, 0.05) >= -1e-9 {
+        return p0;
+    }
+
+    let front_score = |q: [f64; 2]| -> f64 {
+        let dx = (q[0] + mid[0]) - rx;
+        let dy = (q[1] + mid[1]) - ry;
+        c * dx + s * dy
+    };
+
+    let build_candidates = |margin: f64| -> Vec<[f64; 2]> {
+        let rh = [
+            ROBOT_START_FOOTPRINT_M[0] * 0.5 + margin,
+            ROBOT_START_FOOTPRINT_M[1] * 0.5 + margin,
+        ];
+        let wx_req = oh[0] + rh[0] * c.abs() + rh[1] * s.abs();
+        let wy_req = oh[1] + rh[0] * s.abs() + rh[1] * c.abs();
+        let rx_req = oh[0] * c.abs() + oh[1] * s.abs() + rh[0];
+        let ry_req = oh[0] * s.abs() + oh[1] * c.abs() + rh[1];
+        let dx0 = (p0[0] + mid[0]) - rx;
+        let dy0 = (p0[1] + mid[1]) - ry;
+        let lx0 = c * dx0 + s * dy0;
+        let ly0 = -s * dx0 + c * dy0;
+
+        let mut list = Vec::with_capacity(28);
+        // Push out along world X/Y from both the clamped view centre and the robot centre.
+        for base_y in [p0[1], clamp_walls([p0[0], ry - mid[1]])[1]] {
+            list.push([rx + wx_req - mid[0], base_y]);
+            list.push([rx - wx_req - mid[0], base_y]);
+        }
+        for base_x in [p0[0], clamp_walls([rx - mid[0], p0[1]])[0]] {
+            list.push([base_x, ry + wy_req - mid[1]]);
+            list.push([base_x, ry - wy_req - mid[1]]);
+        }
+        // Push out along the robot's local forward/lateral axes (both exact and wall-clamped).
+        for (lx, ly) in [
+            (rx_req, ly0),
+            (-rx_req, ly0),
+            (lx0, ry_req),
+            (lx0, -ry_req),
+            (rx_req, 0.),
+            (-rx_req, 0.),
+            (0., ry_req),
+            (0., -ry_req),
+        ] {
+            let world = [rx + c * lx - s * ly - mid[0], ry + s * lx + c * ly - mid[1]];
+            list.push(world);
+            list.push(clamp_walls(world));
+        }
+        // Wall corners and edge projections (always inside walls).
+        let x_lo = clamp_walls([min_p[0], p0[1]])[0];
+        let x_hi = clamp_walls([max_p[0], p0[1]])[0];
+        let y_lo = clamp_walls([p0[0], min_p[1]])[1];
+        let y_hi = clamp_walls([p0[0], max_p[1]])[1];
+        list.extend_from_slice(&[
+            [x_lo, y_lo],
+            [x_hi, y_lo],
+            [x_lo, y_hi],
+            [x_hi, y_hi],
+            [x_lo, p0[1]],
+            [x_hi, p0[1]],
+            [p0[0], y_lo],
+            [p0[0], y_hi],
+        ]);
+        list
+    };
+
+    // First look for a position strictly inside the walls AND clear of the robot start.
+    for margin in [0.05, 0.005] {
+        let mut best: Option<([f64; 2], f64, f64)> = None;
+        for cand in build_candidates(margin) {
+            if !in_walls(cand) || clearance(cand, margin) < -1e-9 {
+                continue;
+            }
+            let dist = (cand[0] - p0[0]).hypot(cand[1] - p0[1]);
+            let front = front_score(cand);
+            let better = match best {
+                None => true,
+                Some((_, best_dist, best_front)) => {
+                    dist + 1e-4 < best_dist || ((dist - best_dist).abs() <= 1e-4 && front > best_front)
+                }
+            };
+            if better {
+                best = Some((cand, dist, front));
+            }
+        }
+        if let Some((pos, _, _)) = best {
+            return pos;
+        }
+    }
+
+    // If the object is too large relative to the room to avoid the robot start anywhere inside
+    // the walls, never place it outside the walls — maximize clearance inside the room bounds.
+    let mut fallback = p0;
+    let mut best_clear = clearance(p0, 0.0);
+    for cand in build_candidates(0.0).into_iter().map(clamp_walls) {
+        let sep = clearance(cand, 0.0);
+        if sep > best_clear + 1e-9 {
+            best_clear = sep;
+            fallback = cand;
+        }
+    }
+    fallback
+}
+
 /// The plan footprint the simulator keeps clear at the robot's start pose (`tools/aisle_workbench/authored_scene.py`).
 const ROBOT_START_FOOTPRINT_M: [f64; 2] = [0.58, 0.62];
 
@@ -2506,5 +2709,92 @@ pub(super) fn import_collection(size: [f64; 3], position: [f64; 3], room: [f64; 
         "Furniture"
     } else {
         "Objects"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_inside_room(pos: [f64; 2], lo: [f64; 3], hi: [f64; 3], room: [f64; 2]) {
+        assert!(
+            pos[0] + lo[0] >= -room[0] * 0.5 - 1e-6 && pos[0] + hi[0] <= room[0] * 0.5 + 1e-6,
+            "X bounds [{}, {}] exceed room ±{}",
+            pos[0] + lo[0],
+            pos[0] + hi[0],
+            room[0] * 0.5
+        );
+        assert!(
+            pos[1] + lo[1] >= -room[1] * 0.5 - 1e-6 && pos[1] + hi[1] <= room[1] * 0.5 + 1e-6,
+            "Y bounds [{}, {}] exceed room ±{}",
+            pos[1] + lo[1],
+            pos[1] + hi[1],
+            room[1] * 0.5
+        );
+    }
+
+    fn clear_of_robot_box(pos: [f64; 2], lo: [f64; 3], hi: [f64; 3], robot: [f64; 3]) -> bool {
+        let mid = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+        let oh = [(hi[0] - lo[0]) * 0.5, (hi[1] - lo[1]) * 0.5];
+        let rh = [ROBOT_START_FOOTPRINT_M[0] * 0.5, ROBOT_START_FOOTPRINT_M[1] * 0.5];
+        let (s, c) = robot[2].to_radians().sin_cos();
+        let dx = pos[0] + mid[0] - robot[0];
+        let dy = pos[1] + mid[1] - robot[1];
+        let sep_wx = dx.abs() - (oh[0] + rh[0] * c.abs() + rh[1] * s.abs());
+        let sep_wy = dy.abs() - (oh[1] + rh[0] * s.abs() + rh[1] * c.abs());
+        let lx = c * dx + s * dy;
+        let ly = -s * dx + c * dy;
+        let sep_rx = lx.abs() - (oh[0] * c.abs() + oh[1] * s.abs() + rh[0]);
+        let sep_ry = ly.abs() - (oh[0] * s.abs() + oh[1] * c.abs() + rh[1]);
+        sep_wx.max(sep_wy).max(sep_rx).max(sep_ry) > 0.0
+    }
+
+    #[test]
+    fn place_at_centre_keeps_324cm_worktable_inside_3x5_room_and_clear_of_robot() {
+        let room = [3.0, 5.0];
+        let lo = [-0.54, -1.62, 0.0];
+        let hi = [0.54, 1.62, 0.90];
+        let robot = [0.0, 0.0, 0.0];
+        let pos = place_within_room_clear_of_robot([0.0, 0.0], lo, hi, room, robot);
+        assert_inside_room(pos, lo, hi, room);
+        assert!(clear_of_robot_box(pos, lo, hi, robot), "pos {pos:?} overlaps robot start");
+    }
+
+    #[test]
+    fn place_at_centre_respects_walls_with_rotated_robot_and_asymmetric_bounds() {
+        let room = [4.0, 4.0];
+        let lo = [-0.20, -0.80, 0.0];
+        let hi = [0.60, 0.40, 0.85];
+        let robot = [0.3, -0.2, 45.0];
+        let pos = place_within_room_clear_of_robot([0.3, -0.2], lo, hi, room, robot);
+        assert_inside_room(pos, lo, hi, room);
+        assert!(clear_of_robot_box(pos, lo, hi, robot), "pos {pos:?} overlaps rotated robot start");
+    }
+
+    #[test]
+    fn place_at_centre_never_pushes_oversized_object_through_walls() {
+        let room = [3.0, 5.0];
+        let lo = [-1.40, -2.40, 0.0];
+        let hi = [1.40, 2.40, 0.90];
+        let pos = place_within_room_clear_of_robot([0.0, 0.0], lo, hi, room, [0.0, 0.0, 0.0]);
+        assert_inside_room(pos, lo, hi, room);
+    }
+
+    #[test]
+    fn edit_mode_rotation_axis_matches_prompt_and_numeric_parameters() {
+        for (selected, label) in [(0, "Rotate · X"), (1, "Rotate · Y"), (2, "Rotate · Z")] {
+            let axis = edit_rotation_axis(selected);
+            let input = NumericTransform {
+                tool: ActiveTool::Rotate,
+                axis: Some(axis),
+                value: "30".into(),
+            };
+            assert!(input.prompt().starts_with(label), "prompt was {}", input.prompt());
+            let (tool, parsed_axis, amount) = input.parameters().unwrap();
+            assert!(matches!(tool, Tool::Rotate));
+            assert_eq!(parsed_axis, selected);
+            assert!((amount - 30.0).abs() < 1e-9);
+        }
+        assert_eq!(edit_rotation_axis(3), 2);
     }
 }

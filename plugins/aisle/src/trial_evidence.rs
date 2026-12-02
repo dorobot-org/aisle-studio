@@ -30,7 +30,13 @@ script_mod! {
         View{width:Fill height:Fill flow:Right spacing:12
             View{width:Fill height:Fill flow:Down spacing:6
                 Line{ev_camera := AisleChoice{width:160} ev_clock := Txt{}}
-                ev_image := VideoPlayer{width:Fill height:Fill}
+                View{width:Fill height:Fill flow:Overlay
+                    ev_empty := mod.widgets.ux.Card{visible:false width:Fill height:Fill padding:24 spacing:8 flow:Down align:Align{x:0.5 y:0.5} draw_bg +:{light:1.0 border_radius:6.0}
+                        Label{width:Fit text:"No experiment trials yet" draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:15}}}
+                        Label{width:Fit max_lines:3 text:"Start a batch in Run → Experiments to replay recordings, compare trials, and derive variants."}
+                    }
+                    ev_image := VideoPlayer{width:Fill height:Fill}
+                }
                 ev_scrub := Slider{width:Fill height:34 min:0 max:1}
                 Line{ev_play := Tool{text:"Play"} ev_back := Tool{text:"Previous frame"} ev_forward := Tool{text:"Next frame"} ev_phase := AisleChoice{width:Fill}}
                 ev_trace := Txt{} ev_channels := Txt{} ev_files := Txt{}
@@ -42,17 +48,26 @@ script_mod! {
                 Line{Label{width:62 text:"Name"} ev_name := Field{empty_text:"Run name"}}
                 Line{Label{width:62 text:"Notes"} ev_notes := Field{empty_text:"Observation"}}
                 Line{Label{width:62 text:"Tags"} ev_tags := Field{empty_text:"Comma-separated tags"}}
-                Line{Label{width:62 text:"Metadata"} ev_fields := Field{empty_text:"JSON object"}}
+                Label{text:"Metadata fields"}
+                ev_meta_summary := Txt{text:"No metadata fields"}
+                Line{ev_meta_key := Field{width:110 empty_text:"Key"} ev_meta_val := Field{empty_text:"Value"} ev_meta_set := Tool{text:"Set"} ev_meta_del := Tool{text:"Remove"}}
+                ev_json_toggle := Tool{text:"Edit raw JSON"}
+                ev_json_row := Line{visible:false Label{width:62 text:"JSON"} ev_fields := Field{empty_text:"JSON object"}}
                 Line{ev_save_notes := Tool{text:"Save notes"} ev_revisions := AisleChoice{width:Fill}}
                 ev_revision_detail := Txt{}
-                Label{text:"Derived configuration"} ev_variant_name := Field{empty_text:"Variant name"}
+                Line{Label{width:Fill text:"Derived configuration"} ev_edit_scene := Tool{text:"Edit scene in Layout"}}
+                ev_variant_name := Field{empty_text:"Variant name"}
                 Line{ev_object := AisleChoice{width:Fill} ev_axis := AisleChoice{width:64} ev_position := Field{empty_text:"Metres"}}
                 Line{Label{text:"Seeds"} ev_seed := Field{empty_text:"One per repetition"} ev_save_variant := Tool{text:"Save As"}}
                 ev_options := Tool{text:"Variant options"}
                 ev_options_body := View{visible:false width:Fill height:Fit flow:Down spacing:6
                     ev_task_source := AisleChoice{width:Fill}
                     ev_logs := AisleChoice{width:Fill} ev_capture := AisleChoice{width:Fill}
-                    Label{text:"Runtime features (JSON)"} ev_params := Field{}
+                    Label{text:"Runtime features"}
+                    ev_param_summary := Txt{text:"Default runtime parameters"}
+                    Line{ev_param_key := Field{width:110 empty_text:"Feature"} ev_param_val := Field{empty_text:"Value"} ev_param_set := Tool{text:"Set"} ev_param_del := Tool{text:"Remove"}}
+                    ev_params_json_toggle := Tool{text:"Edit raw JSON"}
+                    ev_params_json_row := Line{visible:false Label{width:62 text:"JSON"} ev_params := Field{empty_text:"JSON object"}}
                 }
                 ev_variants := AisleChoice{width:Fill}
                 ev_diff := Txt{}
@@ -73,6 +88,10 @@ pub struct TrialEvidence {
     prepared: Option<(std::path::PathBuf, String)>,
     #[rust]
     options_open: bool,
+    #[rust]
+    json_open: bool,
+    #[rust]
+    params_json_open: bool,
     #[rust]
     entries: Vec<Entry>,
     #[rust]
@@ -97,6 +116,21 @@ pub struct TrialEvidence {
 type Res<T> = Result<T, String>;
 fn msg(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+fn format_kv_summary(value: &Value, empty: &str) -> String {
+    value
+        .as_object()
+        .filter(|m| !m.is_empty())
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| {
+                    let rendered = v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string());
+                    format!("{k} = {rendered}")
+                })
+                .collect::<Vec<_>>()
+                .join("  ·  ")
+        })
+        .unwrap_or_else(|| empty.into())
 }
 fn file_or_null(path: &Path) -> Value {
     read(path).unwrap_or(Value::Null)
@@ -137,8 +171,25 @@ impl TrialEvidence {
     }
     fn items(&self, cx: &mut Cx, id: &[LiveId], list: Vec<String>, index: usize) {
         let drop = self.view.drop_down(cx, id);
-        drop.set_labels(cx, list);
-        drop.set_selected_item(cx, index);
+        if list.is_empty() {
+            let empty = match id.last().copied() {
+                Some(live_id!(ev_entries)) => "No experiment trials",
+                Some(live_id!(ev_revisions)) => "No note revisions",
+                Some(live_id!(ev_variants)) => "No saved variants",
+                Some(live_id!(ev_object)) => "No scene objects",
+                Some(live_id!(ev_camera)) => "No cameras",
+                Some(live_id!(ev_phase)) => "No recorded phases",
+                Some(live_id!(ev_events)) => "No agent events",
+                _ => "None available",
+            };
+            drop.set_labels(cx, vec![empty.into()]);
+            drop.set_selected_item(cx, 0);
+            drop.set_disabled(cx, true);
+        } else {
+            drop.set_labels(cx, list);
+            drop.set_selected_item(cx, index);
+            drop.set_disabled(cx, false);
+        }
     }
     fn entry(&self) -> Res<&Entry> {
         self.current
@@ -179,7 +230,18 @@ impl TrialEvidence {
         self.view
             .widget(cx, ids!(ev_inspector))
             .set_visible(cx, self.current.is_some());
+        self.view
+            .widget(cx, ids!(ev_empty))
+            .set_visible(cx, self.current.is_none());
+        self.view
+            .widget(cx, ids!(ev_image))
+            .set_visible(cx, self.current.is_some());
         let Some(i) = self.current else {
+            self.items(cx, ids!(ev_camera), vec![], 0);
+            self.items(cx, ids!(ev_phase), vec![], 0);
+            for id in [ids!(ev_play) as &[LiveId], ids!(ev_back), ids!(ev_forward)] {
+                dorobot_studio_core::ui::frame::set_button_enabled(cx, &self.view.widget(cx, id), false);
+            }
             for id in [
                 ids!(ev_identity) as &[LiveId],
                 ids!(ev_lineage),
@@ -197,6 +259,9 @@ impl TrialEvidence {
             self.label(cx, ids!(ev_feedback), "No matching trials");
             return Ok(());
         };
+        for id in [ids!(ev_play) as &[LiveId], ids!(ev_back), ids!(ev_forward)] {
+            dorobot_studio_core::ui::frame::set_button_enabled(cx, &self.view.widget(cx, id), true);
+        }
         let e = &self.entries[i];
         let r = &e.row;
         self.label(
@@ -227,9 +292,11 @@ impl TrialEvidence {
             ),
         );
         self.label(cx, ids!(ev_lineage), &self.comparison(e));
-        self.view
-            .button(cx, ids!(ev_parent))
-            .set_enabled(cx, r["parent_run_id"].is_string());
+        dorobot_studio_core::ui::frame::set_button_enabled(
+            cx,
+            &self.view.widget(cx, ids!(ev_parent)),
+            r["parent_run_id"].is_string(),
+        );
         self.layout = file_or_null(&e.trial().join("sampled-layout.json"));
         for (id, key) in [
             (ids!(ev_name) as &[LiveId], "name"),
@@ -249,6 +316,7 @@ impl TrialEvidence {
                 .join(", "),
         );
         self.set(cx, ids!(ev_fields), &e.notes["fields"].to_string());
+        self.sync_meta_summary(cx, &e.notes["fields"]);
         self.set(
             cx,
             ids!(ev_variant_name),
@@ -257,6 +325,7 @@ impl TrialEvidence {
         self.set(cx, ids!(ev_seed), &r["seed"].to_string());
         let cfg = file_or_null(&e.batch.join("batch.json"))["configuration"].clone();
         self.set(cx, ids!(ev_params), &cfg["parameters"].to_string());
+        self.sync_param_summary(cx, &cfg["parameters"]);
         self.items(
             cx,
             ids!(ev_task_source),
@@ -462,6 +531,14 @@ impl TrialEvidence {
         }
         lines.join("\n")
     }
+    fn sync_meta_summary(&self, cx: &mut Cx, fields: &Value) {
+        let summary = format_kv_summary(fields, "No metadata fields");
+        self.label(cx, ids!(ev_meta_summary), &summary);
+    }
+    fn sync_param_summary(&self, cx: &mut Cx, params: &Value) {
+        let summary = format_kv_summary(params, "Default runtime parameters");
+        self.label(cx, ids!(ev_param_summary), &summary);
+    }
     fn revision(&self, cx: &mut Cx) -> Res<()> {
         let e = self.entry()?;
         let revisions = e.revisions().map_err(msg)?;
@@ -495,9 +572,11 @@ impl TrialEvidence {
     }
     fn variant_detail(&self, cx: &mut Cx) {
         let v = self.variants.get(self.index(cx, ids!(ev_variants)));
-        self.view
-            .button(cx, ids!(ev_edited))
-            .set_enabled(cx, v.is_some());
+        dorobot_studio_core::ui::frame::set_button_enabled(
+            cx,
+            &self.view.widget(cx, ids!(ev_edited)),
+            v.is_some(),
+        );
         let mut lines = vec![];
         if let Some(v) = v {
             let c = &v["configuration"];
@@ -715,6 +794,68 @@ impl TrialEvidence {
                 .widget(cx, ids!(ev_options_body))
                 .set_visible(cx, self.options_open);
         }
+        if click!(ev_json_toggle) {
+            self.json_open = !self.json_open;
+            self.view
+                .widget(cx, ids!(ev_json_row))
+                .set_visible(cx, self.json_open);
+            self.view.button(cx, ids!(ev_json_toggle)).set_text(
+                cx,
+                if self.json_open { "Hide raw JSON" } else { "Edit raw JSON" },
+            );
+        }
+        if click!(ev_meta_set) || click!(ev_meta_del) {
+            let key = self.field(cx, ids!(ev_meta_key)).trim().to_owned();
+            if key.is_empty() {
+                return Err("Enter a metadata key".into());
+            }
+            let mut fields: Value = serde_json::from_str(&self.field(cx, ids!(ev_fields)))
+                .unwrap_or_else(|_| json!({}));
+            let obj = fields
+                .as_object_mut()
+                .ok_or("Metadata must be a JSON object")?;
+            if click!(ev_meta_del) {
+                obj.remove(&key);
+            } else {
+                let raw = self.field(cx, ids!(ev_meta_val)).trim().to_owned();
+                let parsed = serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw));
+                obj.insert(key, parsed);
+            }
+            self.set(cx, ids!(ev_fields), &fields.to_string());
+            self.sync_meta_summary(cx, &fields);
+            self.label(cx, ids!(ev_feedback), "Metadata updated · click Save notes to persist");
+        }
+        if click!(ev_params_json_toggle) {
+            self.params_json_open = !self.params_json_open;
+            self.view
+                .widget(cx, ids!(ev_params_json_row))
+                .set_visible(cx, self.params_json_open);
+            self.view.button(cx, ids!(ev_params_json_toggle)).set_text(
+                cx,
+                if self.params_json_open { "Hide raw JSON" } else { "Edit raw JSON" },
+            );
+        }
+        if click!(ev_param_set) || click!(ev_param_del) {
+            let key = self.field(cx, ids!(ev_param_key)).trim().to_owned();
+            if key.is_empty() {
+                return Err("Enter a runtime feature key".into());
+            }
+            let mut params: Value = serde_json::from_str(&self.field(cx, ids!(ev_params)))
+                .unwrap_or_else(|_| json!({}));
+            let obj = params
+                .as_object_mut()
+                .ok_or("Runtime features must be a JSON object")?;
+            if click!(ev_param_del) {
+                obj.remove(&key);
+            } else {
+                let raw = self.field(cx, ids!(ev_param_val)).trim().to_owned();
+                let parsed = serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw));
+                obj.insert(key, parsed);
+            }
+            self.set(cx, ids!(ev_params), &params.to_string());
+            self.sync_param_summary(cx, &params);
+            self.label(cx, ids!(ev_feedback), "Runtime feature updated · click Save As to save variant");
+        }
         if choose!(ev_revisions) {
             self.revision(cx)?;
         }
@@ -881,6 +1022,12 @@ impl TrialEvidence {
     }
 }
 impl TrialEvidenceRef {
+    pub fn selected_scene_name(&self) -> Option<String> {
+        let s = self.borrow()?;
+        let entry = s.entry().ok()?;
+        let name = entry.scene_name.trim();
+        (!name.is_empty()).then(|| name.to_owned())
+    }
     pub fn update(&self, cx: &mut Cx, workbench: &Workbench) {
         if let Some(mut s) = self.borrow_mut() {
             s.prepared = workbench
@@ -903,6 +1050,7 @@ impl Widget for TrialEvidence {
         if let Err(e) = self.actions(cx, &a) {
             self.label(cx, ids!(ev_feedback), &e);
         }
+        cx.extend_actions(a);
     }
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         self.view.draw_walk(cx, scope, walk)

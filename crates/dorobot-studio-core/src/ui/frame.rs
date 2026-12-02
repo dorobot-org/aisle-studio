@@ -82,8 +82,9 @@ script_mod! {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, 4.0)
                 let tint = mix(#x303036, #xE9EDF3, self.light)
-                sdf.fill_keep(mix(#x00000000, tint, max(self.hover, self.on)))
-                sdf.stroke(mix(#x00000000, #x0A84FF, self.focus), 1.0)
+                let clear = vec4(tint.xyz, 0.0)
+                sdf.fill_keep(mix(clear, tint, max(self.hover, self.on)))
+                sdf.stroke(mix(#x0A84FF00, #x0A84FF, self.focus), 1.0)
                 return sdf.result
             }
         }
@@ -96,53 +97,63 @@ script_mod! {
                 let idle = mix(#x25252A, #xF2F3F5, self.light)
                 let selected = mix(#x1D3855, #xE5F0FF, self.light)
                 sdf.fill_keep(mix(idle, selected, max(self.on, self.hover * 0.4)))
-                sdf.stroke(mix(#x00000000, #x0A84FF, self.focus), 1.0)
+                sdf.stroke(mix(#x0A84FF00, #x0A84FF, self.focus), 1.0)
                 return sdf.result
             }
         }
     }
     mod.widgets.ux.WorkspaceTab = mod.widgets.ux.QuietButton{
         width: Fit height: 44 min_height: 44
-        padding: Inset{left: 40 right: 17 top: 0 bottom: 0}
+        padding: Inset{left: 33 right: 11 top: 0 bottom: 0}
         draw_text +: {
+            dark: instance(0.0)
             text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 13}
-            get_color: fn() {return mix(#x404753, #x0758B6, self.on)}
+            get_color: fn() {
+                let idle = mix(#x404753, #xC9CED6, self.dark)
+                let active = mix(#x0758B6, #x6BB5FF, self.dark)
+                return mix(idle, active, self.on)
+            }
         }
         draw_bg +: {
+            dark: instance(0.0)
             symbol: instance(0.0)
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, 3.0)
-                let idle = mix(#xF6F7F9, #xE9EDF2, self.hover)
-                sdf.fill(mix(idle, #xDDE5EF, self.down))
+                let bg = mix(#xF6F7F9, #x222327, self.dark)
+                let hov = mix(#xE9EDF2, #x31333A, self.dark)
+                let dn = mix(#xDDE5EF, #x3B3F48, self.dark)
+                let idle = mix(bg, hov, self.hover)
+                sdf.fill(mix(idle, dn, self.down))
+                let bar = mix(#x1266B9, #x3B95FF, self.dark)
                 sdf.rect(8.0, self.rect_size.y-3.0, self.rect_size.x-16.0, 2.5)
-                sdf.fill(mix(#x00000000, #x1266B9, self.on))
+                sdf.fill(mix(vec4(bar.xyz, 0.0), bar, self.on))
                 sdf.rect(8.0, self.rect_size.y-7.0, self.rect_size.x-16.0, 1.0)
-                sdf.fill(mix(#x00000000, #x8EA6C1, self.focus*(1.0-self.on)))
-                let ink = mix(#x454C58, #x0758B6, self.on)
+                sdf.fill(mix(#x8EA6C100, #x8EA6C1, self.focus*(1.0-self.on)))
+                let ink = mix(mix(#x454C58, #xC4C9D2, self.dark), mix(#x0758B6, #x6BB5FF, self.dark), self.on)
                 if self.symbol < 0.5 {
-                    sdf.box(17.0, 14.0, 15.0, 16.0, 3.0)
+                    sdf.box(12.0, 14.0, 15.0, 16.0, 3.0)
                     sdf.stroke(ink, 1.7)
-                    sdf.move_to(20.0, 22.0) sdf.line_to(23.0, 25.0) sdf.line_to(29.0, 18.0)
+                    sdf.move_to(15.0, 22.0) sdf.line_to(18.0, 25.0) sdf.line_to(24.0, 18.0)
                 } else if self.symbol < 1.5 {
-                    sdf.move_to(16.0, 18.0) sdf.line_to(24.0, 13.5) sdf.line_to(32.0, 18.0)
-                    sdf.line_to(32.0, 26.0) sdf.line_to(24.0, 30.5) sdf.line_to(16.0, 26.0) sdf.close_path()
+                    sdf.move_to(11.0, 18.0) sdf.line_to(19.0, 13.5) sdf.line_to(27.0, 18.0)
+                    sdf.line_to(27.0, 26.0) sdf.line_to(19.0, 30.5) sdf.line_to(11.0, 26.0) sdf.close_path()
                     sdf.stroke(ink, 1.6)
-                    sdf.move_to(16.0, 18.0) sdf.line_to(24.0, 22.0) sdf.line_to(32.0, 18.0)
+                    sdf.move_to(11.0, 18.0) sdf.line_to(19.0, 22.0) sdf.line_to(27.0, 18.0)
                     sdf.stroke(ink, 1.5)
-                    sdf.move_to(24.0, 22.0) sdf.line_to(24.0, 30.0)
+                    sdf.move_to(19.0, 22.0) sdf.line_to(19.0, 30.0)
                 } else if self.symbol < 2.5 {
-                    sdf.move_to(19.0, 14.0) sdf.line_to(32.0, 22.0) sdf.line_to(19.0, 30.0) sdf.close_path()
+                    sdf.move_to(14.0, 14.0) sdf.line_to(27.0, 22.0) sdf.line_to(14.0, 30.0) sdf.close_path()
                 } else if self.symbol < 3.5 {
-                    sdf.move_to(17.0, 29.0) sdf.line_to(17.0, 23.0) sdf.stroke(ink, 2.4)
-                    sdf.move_to(24.0, 29.0) sdf.line_to(24.0, 18.0) sdf.stroke(ink, 2.4)
-                    sdf.move_to(31.0, 29.0) sdf.line_to(31.0, 13.0)
+                    sdf.move_to(12.0, 29.0) sdf.line_to(12.0, 23.0) sdf.stroke(ink, 2.4)
+                    sdf.move_to(19.0, 29.0) sdf.line_to(19.0, 18.0) sdf.stroke(ink, 2.4)
+                    sdf.move_to(26.0, 29.0) sdf.line_to(26.0, 13.0)
                 } else {
-                    sdf.box(16.0, 17.0, 16.0, 12.0, 3.0) sdf.stroke(ink, 1.7)
-                    sdf.move_to(24.0, 14.0) sdf.line_to(24.0, 17.0) sdf.stroke(ink, 1.7)
-                    sdf.circle(20.5, 22.5, 1.4) sdf.fill(ink)
-                    sdf.circle(27.5, 22.5, 1.4) sdf.fill(ink)
-                    sdf.move_to(22.0, 26.0) sdf.line_to(26.0, 26.0)
+                    sdf.box(11.0, 17.0, 16.0, 12.0, 3.0) sdf.stroke(ink, 1.7)
+                    sdf.move_to(19.0, 14.0) sdf.line_to(19.0, 17.0) sdf.stroke(ink, 1.7)
+                    sdf.circle(15.5, 22.5, 1.4) sdf.fill(ink)
+                    sdf.circle(22.5, 22.5, 1.4) sdf.fill(ink)
+                    sdf.move_to(17.0, 26.0) sdf.line_to(21.0, 26.0)
                 }
                 sdf.stroke(ink, 1.8)
                 return sdf.result
@@ -281,8 +292,8 @@ script_mod! {
         width: Fit
         // Intrinsic height: a fixed box clipped descenders at this type size.
         height: Fit
-        padding: Inset{left: 8. right: 8. top: 4. bottom: 4.}
-        align: Align{y: 0.5}
+        padding: Inset{left: 8. right: 8. top: 3. bottom: 3.}
+        align: Align{x: 0.5 y: 0.5}
         show_bg: true
         draw_bg +: {
             tone: instance(0.0)
@@ -299,14 +310,14 @@ script_mod! {
                 let l_accent = mix(l_stop, #x0A84FF, step(2.5, self.tone))
                 let line = mix(l_accent, #xFF9F0A, step(3.5, self.tone))
                 // light palette: tinted washes instead of dark fills
-                let lf_ok = mix(#xF2F2F7, #xF2F2F7, step(0.5, self.tone))
-                let lf_stop = mix(lf_ok, #xF2F2F7, step(1.5, self.tone))
-                let lf_accent = mix(lf_stop, #xF2F2F7, step(2.5, self.tone))
-                let lfill = mix(lf_accent, #xF2F2F7, step(3.5, self.tone))
-                let ll_ok = mix(#xE5E5EA, #xD1D1D6, step(0.5, self.tone))
+                let lf_ok = mix(#xF2F2F7, #xEAF7EE, step(0.5, self.tone))
+                let lf_stop = mix(lf_ok, #xFDECEC, step(1.5, self.tone))
+                let lf_accent = mix(lf_stop, #xEBF4FF, step(2.5, self.tone))
+                let lfill = mix(lf_accent, #xFFF6E5, step(3.5, self.tone))
+                let ll_ok = mix(#xE5E5EA, #x248A3D, step(0.5, self.tone))
                 let ll_stop = mix(ll_ok, #xD70015, step(1.5, self.tone))
                 let ll_accent = mix(ll_stop, #x007AFF, step(2.5, self.tone))
-                let lline = mix(ll_accent, #x996300, step(3.5, self.tone))
+                let lline = mix(ll_accent, #xB26B00, step(3.5, self.tone))
                 sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 14.0)
                 sdf.fill_keep(mix(fill, lfill, self.light))
                 sdf.stroke(mix(line, lline, self.light), 1.0)
@@ -653,6 +664,15 @@ pub fn sync_nav(cx: &mut Cx, rail: &WidgetRef, current: Screen) {
             });
         }
     }
+}
+
+/// Sync both click gating (`enabled`) and visual disabled shader state (`disabled`) on a button.
+pub fn set_button_enabled(cx: &mut Cx, widget: &WidgetRef, enabled: bool) {
+    if widget.is_empty() {
+        return;
+    }
+    widget.as_button().set_enabled(cx, enabled);
+    widget.set_disabled(cx, !enabled);
 }
 
 /// 插件分组与顶部标签共用的选中及主题状态。

@@ -28,7 +28,14 @@ script_mod! {
         Row{library := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}} reload_library := Tool{text:"Reload scenes"} earlier_scene := Tool{text:"Earlier revision"} later_scene := Tool{text:"Later revision"}}
         scene_label := LabelLine{}
         View{width:Fill height:Fill flow:Right spacing:12
-            viewport := VideoPlayer{width:Fill height:Fill}
+            View{width:Fill height:Fill flow:Overlay
+                empty_scene := mod.widgets.ux.Card{visible:false width:Fill height:Fill padding:24 spacing:10 flow:Down align:Align{x:0.5 y:0.5} draw_bg +:{light:1.0 border_radius:6.0}
+                    Label{width:Fit text:"No saved room yet" draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:15}}}
+                    Label{width:Fit max_lines:3 text:"Create or import a room in Scene and save a revision before binding objects or surfaces."}
+                    open_scene_btn := mod.widgets.ux.PrimaryButton{height:40 text:"Open Scene"}
+                }
+                viewport := VideoPlayer{width:Fill height:Fill}
+            }
             binding_inspector := ScrollYView{width:330 height:Fill flow:Down spacing:7
                 instruction_label := LabelLine{text:"Nano pickup instruction"}
                 bound_instruction := TextInput{width:Fill height:68 is_multiline:true}
@@ -52,7 +59,7 @@ script_mod! {
             }
         }
         result := LabelLine{}
-        Row{activate := mod.widgets.ux.PrimaryButton{text:"Use this task"} clear := Tool{text:"Use built-in scene"}}
+        Row{activate := mod.widgets.ux.PrimaryButton{text:"Use this task"} continue_controller := mod.widgets.ux.PrimaryButton{visible:false text:"Continue to Controller"} clear := Tool{text:"Use built-in scene"}}
     }
 }
 #[derive(Script, ScriptHook, Widget)]
@@ -88,9 +95,15 @@ impl TaskBinding {
     fn refresh(&mut self, cx: &mut Cx, preferred: Option<Revision>) -> Result<(), String> {
         let p = project();
         self.saved = p.scenes().map_err(|e| e.to_string())?;
-        self.view
-            .drop_down(cx, ids!(library))
-            .set_labels(cx, self.saved.iter().map(|s| s.name.clone()).collect());
+        let library = self.view.drop_down(cx, ids!(library));
+        if self.saved.is_empty() {
+            library.set_labels(cx, vec!["No saved scenes".into()]);
+            library.set_selected_item(cx, 0);
+            library.set_disabled(cx, true);
+        } else {
+            library.set_labels(cx, self.saved.iter().map(|s| s.name.clone()).collect());
+            library.set_disabled(cx, false);
+        }
         let active = p
             .active_task_for(self.robot.unwrap_or(Robot::Nano).name())
             .map_err(|e| e.to_string())?
@@ -159,9 +172,29 @@ impl TaskBinding {
             }
         }
         self.loaded = true;
+        self.view.widget(cx, ids!(continue_controller)).set_visible(cx, false);
         if let Some(pin) = preferred {
+            self.view.widget(cx, ids!(empty_scene)).set_visible(cx, false);
+            self.view.widget(cx, ids!(viewport)).set_visible(cx, true);
             self.open(cx, &pin)?;
         } else {
+            self.scene = None;
+            self.view.widget(cx, ids!(empty_scene)).set_visible(cx, true);
+            self.view.widget(cx, ids!(viewport)).set_visible(cx, false);
+            self.view.label(cx, ids!(scene_label)).set_text(cx, "No saved scenes in this project");
+            self.view.label(cx, ids!(selection)).set_text(cx, "");
+            for id in [ids!(earlier_scene) as &[LiveId], ids!(later_scene), ids!(activate)] {
+                dorobot_studio_core::ui::frame::set_button_enabled(cx, &self.view.widget(cx, id), false);
+            }
+            for (id, placeholder) in [
+                (ids!(pickup) as &[LiveId], "No saved scene"),
+                (ids!(placement), "No saved scene"),
+            ] {
+                let dd = self.view.drop_down(cx, id);
+                dd.set_labels(cx, vec![placeholder.into()]);
+                dd.set_selected_item(cx, 0);
+                dd.set_disabled(cx, true);
+            }
             self.note(cx, "Save a room in Scene editor first");
         }
         Ok(())
@@ -204,11 +237,14 @@ impl TaskBinding {
         self.view
             .drop_down(cx, ids!(library))
             .set_selected_item(cx, library_index);
-        self.view
-            .button(cx, ids!(earlier_scene))
-            .set_enabled(cx, s.revision > 1);
-        self.view.button(cx, ids!(later_scene)).set_enabled(
+        dorobot_studio_core::ui::frame::set_button_enabled(
             cx,
+            &self.view.widget(cx, ids!(earlier_scene)),
+            s.revision > 1,
+        );
+        dorobot_studio_core::ui::frame::set_button_enabled(
+            cx,
+            &self.view.widget(cx, ids!(later_scene)),
             self.saved
                 .get(library_index)
                 .is_some_and(|t| t.revision > s.revision),
@@ -244,7 +280,7 @@ impl TaskBinding {
             },
         );
         if standing {
-            self.view.button(cx, ids!(activate)).set_enabled(cx, true);
+            dorobot_studio_core::ui::frame::set_button_enabled(cx, &self.view.widget(cx, ids!(activate)), true);
             self.view.label(cx,ids!(selection)).set_text(cx,"Judge · foot support, wrist error, measured torso impact, recovery and furniture contacts");
             self.note(
                 cx,
@@ -297,6 +333,7 @@ impl TaskBinding {
             ),
         ] {
             let chooser = self.view.drop_down(cx, id);
+            chooser.set_disabled(cx, names.is_empty());
             chooser.set_labels(cx, std::iter::once(hint.to_string()).chain(names).collect());
             chooser.set_selected_item(cx, selection.map_or(0, |n| n + 1));
         }
@@ -309,9 +346,11 @@ impl TaskBinding {
         self.view
             .label(cx, ids!(selection))
             .set_text(cx, &format!("Pickup · {picked}\nSurface · {support}"));
-        self.view
-            .button(cx, ids!(activate))
-            .set_enabled(cx, pick.is_some() && place.is_some());
+        dorobot_studio_core::ui::frame::set_button_enabled(
+            cx,
+            &self.view.widget(cx, ids!(activate)),
+            pick.is_some() && place.is_some(),
+        );
         let message = if self.pickup.is_some() && pick.is_none() {
             "The bound pickup object was deleted from this revision. Choose a replacement."
         } else if self.placement.is_some() && place.is_none() {
@@ -445,10 +484,13 @@ impl Widget for TaskBinding {
                 }
                 .map_err(|e| e.to_string())?;
                 let sha = project().activate_task(&task).map_err(|e| e.to_string())?;
+                self.view
+                    .widget(cx, ids!(continue_controller))
+                    .set_visible(cx, true);
                 self.note(
                     cx,
                     &format!(
-                        "Task {} saved · return to Task to prepare the controller",
+                        "Task {} saved · continue to Controller to prepare it",
                         &sha[..10]
                     ),
                 );
@@ -458,6 +500,7 @@ impl Widget for TaskBinding {
         if let Err(e) = result {
             self.note(cx, &e);
         }
+        cx.extend_actions(actions);
     }
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         self.view.draw_walk(cx, scope, walk)

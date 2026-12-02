@@ -1,5 +1,8 @@
 use dorobot_plugin_aisle::{
-    scene_editor::SceneEditorPaneWidgetRefExt, task_binding::TaskBindingWidgetRefExt, AislePlugin,
+    scene_editor::SceneEditorPaneWidgetRefExt,
+    task_binding::TaskBindingWidgetRefExt,
+    trial_evidence::TrialEvidenceWidgetRefExt,
+    AislePlugin,
 };
 use dorobot_studio_core::{
     api::{aisle::Robot, files::FileBackend, Backend, Intent, Screen},
@@ -40,13 +43,27 @@ script_mod! {
                 body +: {
                     flow: Down
                     header := SolidView{
-                        width: Fill height: 56 flow: Right align: Align{y: 0.5} draw_bg.color:#xF6F7F9
-                        padding: Inset{left: 24 right: 24}
+                        width: Fill height: 50 flow: Right align: Align{y: 0.5}
+                        draw_bg +: {
+                            dark: instance(0.0)
+                            pixel: fn() {
+                                let base = mix(#xF6F7F9, #x222327, self.dark)
+                                let border = mix(#xE5E7EC, #x151619, self.dark)
+                                let t = step(self.rect_size.y - 1.0, self.pos.y * self.rect_size.y)
+                                return mix(base, border, t)
+                            }
+                        }
+                        padding: Inset{left: 14 right: 14}
+                        spacing: 4
                         View{width:Fill height:Fill align:Align{y:0.5}
-                            Label{text:"AISLE Studio" draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:15}}}
+                            brand := Label{width:Fit max_lines:1 text:"AISLE Studio" draw_text +:{
+                                dark: instance(0.0)
+                                text_style:mod.widgets.ux.FONT_BOLD{font_size:13.5}
+                                get_color: fn() { return mix(#x1C1E23, #xE7EAF0, self.dark) }
+                            }}
                         }
                         tabs := View{
-                            width: Fit height: 48 flow: Right spacing: 3 padding: 0
+                            width: Fit height: 46 flow: Right spacing: 2 padding: 0
                             align: Align{y:0.5}
                         }
                         View{width:Fill height:Fill align:Align{x:1.0 y:0.5}
@@ -100,6 +117,8 @@ struct App {
     task_view: TaskView,
     #[rust]
     modeling_layout: bool,
+    #[rust]
+    scene_dark: bool,
     #[rust]
     bound_robot: Option<Robot>,
     #[rust]
@@ -184,25 +203,45 @@ impl App {
             );
         }
         let composer = self.ui.widget(cx, ids!(aisle_scene.composer));
-        let modeling = !self.replay
+        let scene_dark = !self.replay
             && self.pages.selected() == Some("aisle_scene")
-            && self.ui.scene_editor_pane(cx, ids!(aisle_scene.composer)).expanded()
             && composer.visible();
-        if self.modeling_layout != modeling {
-            self.modeling_layout = modeling;
-            let tint = if modeling { 1.0 } else { 0.0 };
+        let modeling = scene_dark
+            && self.ui.scene_editor_pane(cx, ids!(aisle_scene.composer)).expanded();
+        if self.scene_dark != scene_dark {
+            self.scene_dark = scene_dark;
+            let tint = if scene_dark { 1.0 } else { 0.0 };
             let mut caption = self.ui.widget(cx, ids!(main_window.caption_bar));
             script_apply_eval!(cx,caption,{draw_bg +: {modeling:#(tint)}});
             let mut title = self.ui.widget(cx, ids!(main_window.caption_bar.caption_label.label));
             script_apply_eval!(cx,title,{draw_text +: {modeling:#(tint)}});
+            let mut hdr = self.ui.widget(cx, ids!(header));
+            script_apply_eval!(cx,hdr,{draw_bg +: {dark:#(tint)}});
+            let mut brand = self.ui.widget(cx, ids!(brand));
+            script_apply_eval!(cx,brand,{draw_text +: {dark:#(tint)}});
+            for id in [
+                ids!(tabs.plugin_tab_aisle_robot) as &[LiveId],
+                ids!(tabs.plugin_tab_aisle_scene),
+                ids!(tabs.plugin_tab_aisle_task),
+                ids!(tabs.plugin_tab_aisle_run),
+                ids!(tabs.plugin_tab_aisle_evidence),
+            ] {
+                let mut tab = self.ui.widget(cx, id);
+                script_apply_eval!(cx,tab,{draw_bg +: {dark:#(tint)} draw_text +: {dark:#(tint)}});
+            }
             let mut page = self.ui.widget(cx, ids!(aisle_scene));
-            if modeling {
+            if scene_dark {
                 script_apply_eval!(cx,page,{padding:0 spacing:0});
             } else {
                 script_apply_eval!(cx,page,{padding:mod.turtle.Inset{left:22 right:22 top:8 bottom:12} spacing:10});
             }
+            self.ui.widget(cx,ids!(aisle_scene.status)).set_visible(cx,!scene_dark);
+            self.ui.redraw(cx);
+        }
+        if self.modeling_layout != modeling {
+            self.modeling_layout = modeling;
             // On macOS real traffic lights occupy the upper left of the client
-            // surface. The project header doubles as a native window drag region.
+            // surface when the modeling header is promoted to fullscreen.
             if matches!(cx.os_type(), OsType::Macos) && !cx.in_makepad_studio() {
                 let mut rail = composer.widget(cx,ids!(modeling_header));
                 let leading = if modeling { 71.0 } else { 7.0 };
@@ -211,7 +250,7 @@ impl App {
                     let controls = [ids!(focus_editor), ids!(file_menu), ids!(doc_name), ids!(save),
                         ids!(mode_switch), ids!(mesh_apply), ids!(mesh_cancel), ids!(vertices), ids!(edges),
                         ids!(faces), ids!(view_menu), ids!(select_menu), ids!(add_menu), ids!(object_menu),
-                        ids!(mesh_menu), ids!(component_menu), ids!(find_tool), ids!(local_view), ids!(grid_lock),
+                        ids!(mesh_menu), ids!(component_menu), ids!(find_tool), ids!(ai_drawer_btn), ids!(local_view), ids!(grid_lock),
                         ids!(wire_overlay), ids!(solid_shading), ids!(flat_shading), ids!(undo), ids!(redo)]
                         .into_iter().map(|id| composer.widget(cx,id)).collect();
                     (composer.widget(cx,ids!(header_stack)), controls)
@@ -219,18 +258,20 @@ impl App {
                 self.ui.window(cx,ids!(main_window)).set_drag_region(cx,region);
             }
             self.ui.widget(cx,ids!(header)).set_visible(cx,!modeling);
-            self.ui.widget(cx,ids!(aisle_scene.status)).set_visible(cx,!modeling);
             self.ui.redraw(cx);
         }
         if self.bound_robot != self.backend.aisle().map(|w| w.robot) {
             self.update_bound_status();
         }
         if self.pages.selected() == Some("aisle_task") {
+            let has_prepared = self.backend.aisle().is_some_and(|w| w.prepared.is_some());
             let controller_matches = self.backend.aisle().is_some_and(|w| w.prepared.is_some()
                 && w.plan["bound_task_sha256"].as_str() == self.bound_digest.as_deref());
             let controller = self.task_view == TaskView::Controller;
             let binding = self.task_view == TaskView::Scene;
-            self.ui.widget(cx, ids!(aisle_task.next_run)).set_visible(cx, controller && controller_matches);
+            self.ui.widget(cx, ids!(aisle_task.next_run)).set_visible(cx, controller && has_prepared);
+            frame::set_button_enabled(cx, &self.ui.widget(cx, ids!(aisle_task.next_run)), controller_matches);
+            self.ui.widget(cx, ids!(aisle_task.binding_stale)).set_visible(cx, controller && has_prepared && !controller_matches);
             self.ui.widget(cx, ids!(aisle_task.project_task)).set_visible(cx, binding);
             self.ui.widget(cx, ids!(aisle_task.row)).set_visible(cx, controller);
             for (id, view) in [
@@ -284,6 +325,7 @@ impl App {
                         "aisle_robot.joint_count",
                         "aisle_robot.calibration_detail",
                         "aisle_robot.calibration_path",
+                        "aisle_robot.browse_calibration",
                         "aisle_robot.import_calibration",
                         "aisle_robot.clear_calibration",
                         "aisle_robot.cameras_mode",
@@ -305,6 +347,8 @@ impl App {
                         "tabs.plugin_tab_aisle_evidence",
                         "aisle_scene.create_bound_task",
                         "aisle_task.binding_status",
+                        "aisle_task.binding_stale",
+                        "aisle_task.author_hint",
                         "aisle_task.task_controller",
                         "aisle_task.skill_panel",
                         "aisle_task.row",
@@ -335,7 +379,9 @@ impl App {
                         "aisle_task.project_task.selection",
                         "aisle_task.project_task.viewport",
                         "aisle_task.project_task.result",
+                        "aisle_task.project_task.open_scene_btn",
                         "aisle_task.project_task.activate",
+                        "aisle_task.project_task.continue_controller",
                         "aisle_task.project_task.clear",
                         "aisle_robot.nano",
                         "aisle_robot.g1",
@@ -555,6 +601,7 @@ impl App {
                         "aisle_scene.composer.tool_select",
                         "aisle_scene.composer.box_select",
                         "aisle_scene.composer.find_tool",
+                        "aisle_scene.composer.ai_drawer_btn",
                         "aisle_scene.composer.tool_search",
                         "aisle_scene.composer.tool_move",
                         "aisle_scene.composer.tool_rotate",
@@ -769,7 +816,25 @@ impl App {
                         "aisle_evidence.ev_catalog.ev_name",
                         "aisle_evidence.ev_catalog.ev_notes",
                         "aisle_evidence.ev_catalog.ev_tags",
+                        "aisle_evidence.browse_archive",
+                        "aisle_evidence.browse_baseline",
+                        "aisle_scene.browse_survey",
+                        "aisle_evidence.ev_catalog.ev_meta_summary",
+                        "aisle_evidence.ev_catalog.ev_meta_key",
+                        "aisle_evidence.ev_catalog.ev_meta_val",
+                        "aisle_evidence.ev_catalog.ev_meta_set",
+                        "aisle_evidence.ev_catalog.ev_meta_del",
+                        "aisle_evidence.ev_catalog.ev_json_toggle",
                         "aisle_evidence.ev_catalog.ev_fields",
+                        "aisle_evidence.ev_catalog.ev_param_summary",
+                        "aisle_evidence.ev_catalog.ev_param_key",
+                        "aisle_evidence.ev_catalog.ev_param_val",
+                        "aisle_evidence.ev_catalog.ev_param_set",
+                        "aisle_evidence.ev_catalog.ev_param_del",
+                        "aisle_evidence.ev_catalog.ev_params_json_toggle",
+                        "aisle_evidence.ev_catalog.ev_edit_scene",
+                        "aisle_evidence.trial_selector",
+                        "aisle_run.worker_choice",
                         "aisle_evidence.ev_catalog.ev_save_notes",
                         "aisle_evidence.ev_catalog.ev_revisions",
                         "aisle_evidence.ev_catalog.ev_revision_detail",
@@ -880,8 +945,20 @@ impl MatchEvent for App {
         if self.ui.button(cx, ids!(aisle_task.next_run)).clicked(actions)
             || self.ui.button(cx, ids!(aisle_robot.run_preflight_trial)).clicked(actions) {
             self.navigate("aisle_run");
+        } else if self.ui.button(cx, ids!(aisle_evidence.ev_catalog.ev_edit_scene)).clicked(actions) {
+            if let Some(name) = self
+                .ui
+                .trial_evidence(cx, ids!(aisle_evidence.ev_catalog))
+                .selected_scene_name()
+            {
+                self.ui
+                    .scene_editor_pane(cx, ids!(aisle_scene.composer))
+                    .open_by_name(cx, &name);
+            }
+            self.navigate("aisle_scene");
         } else if self.ui.button(cx, ids!(aisle_robot.next_scene)).clicked(actions)
-            || self.ui.button(cx, ids!(aisle_run.check_scene)).clicked(actions) {
+            || self.ui.button(cx, ids!(aisle_run.check_scene)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_task.project_task.open_scene_btn)).clicked(actions) {
             self.navigate("aisle_scene");
         } else if self.ui.button(cx, ids!(aisle_run.check_robot)).clicked(actions) {
             self.navigate("aisle_robot");
@@ -889,6 +966,8 @@ impl MatchEvent for App {
             || self.ui.button(cx, ids!(aisle_scene.next_task)).clicked(actions) {
             self.select_task_view(cx, TaskView::Controller);
             self.navigate("aisle_task");
+        } else if self.ui.button(cx, ids!(aisle_task.project_task.continue_controller)).clicked(actions) {
+            self.select_task_view(cx, TaskView::Controller);
         } else if self.ui.button(cx, ids!(aisle_evidence.prepare_evidence)).clicked(actions) {
             let ready = self.backend.aisle().is_some_and(|w| w.prepared.is_some());
             self.navigate(if ready { "aisle_run" } else { "aisle_task" });
@@ -979,7 +1058,12 @@ impl AppMain for App {
     }
     fn handle_event(&mut self, cx: &mut Cx, event: &Event) {
         if let Event::KeyDown(key) = event {
-            if key.modifiers.logo && !key.modifiers.shift && !key.modifiers.alt && !key.modifiers.control {
+            let primary = if cfg!(target_os = "macos") {
+                key.modifiers.logo && !key.modifiers.control
+            } else {
+                (key.modifiers.control || key.modifiers.logo) && !(key.modifiers.control && key.modifiers.logo)
+            };
+            if primary && !key.modifiers.shift && !key.modifiers.alt {
                 let page = match key.key_code {
                     KeyCode::Key1 => Some("aisle_robot"),
                     KeyCode::Key2 => Some("aisle_scene"),
