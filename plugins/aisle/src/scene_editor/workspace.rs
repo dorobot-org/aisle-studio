@@ -139,6 +139,14 @@ impl SceneEditorPane {
     pub(super) fn workspace_sync(&mut self, cx: &mut Cx) {
         let editing = self.model.is_some();
         if !editing { self.workspace.editing_row = None; }
+        let show_starter = self.visible_scene().instances.is_empty()
+            && !self.starter_dismissed
+            && !editing
+            && self.room_photo.is_none()
+            && !self.review_active();
+        self.view
+            .widget(cx, ids!(empty_starter))
+            .set_visible(cx, show_starter);
         let boxing = self.model.as_ref().is_some_and(|d| d.box_select.is_some());
         self.view.widget(cx, ids!(box_select)).set_visible(cx, editing);
         self.highlight(cx, ids!(box_select), boxing);
@@ -757,7 +765,7 @@ impl SceneEditorPane {
         // design target. Narrower windows shorten the document name and search label first,
         // then drop the view options, which stay available from the View menu.
         let pending = editing && self.view.widget(cx, ids!(mesh_cancel)).visible();
-        let options = viewport_width > 585. && total_width >= if editing { 1180. } else { 1000. };
+        let options = viewport_width > 585. && total_width >= if editing { 1180. } else { 1120. };
         self.view.widget(cx, ids!(viewport_options)).set_visible(cx, options);
         let width = if narrow && pending {
             (total_width - 760.).round().clamp(80., 150.) as u16

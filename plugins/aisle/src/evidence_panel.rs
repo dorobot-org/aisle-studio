@@ -68,6 +68,12 @@ impl Panel {
         self.root
             .widget(cx, ids!(prepare_evidence))
             .set_visible(cx, trial && w.selected.is_none());
+        self.root
+            .widget(cx, ids!(quick_ref_ev))
+            .set_visible(cx, trial && w.selected.is_none() && w.prepared.is_none());
+        self.root
+            .button(cx, ids!(quick_ref_ev))
+            .set_enabled(cx, !w.busy());
         self.root.button(cx, ids!(prepare_evidence)).set_text(
             cx,
             if w.prepared.is_some() {

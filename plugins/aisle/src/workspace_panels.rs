@@ -263,6 +263,16 @@ impl Panel {
             frame::sync_nav_button(cx, &self.root.widget(cx, id), w.robot == robot, light);
             self.root.button(cx, id).set_enabled(cx, !w.busy());
         }
+        let robot_choice = self.root.drop_down(cx, ids!(robot_choice));
+        let robot_idx = match w.robot {
+            Robot::Nano => 0,
+            Robot::G1 => 1,
+        };
+        if robot_choice.selected_item() != robot_idx {
+            robot_choice.set_selected_item(cx, robot_idx);
+        }
+        robot_choice.set_disabled(cx, w.busy());
+        self.root.button(cx, ids!(skip_to_task)).set_enabled(cx, !w.busy());
         let hardware = self.robot_mode == RobotMode::Hardware;
         let cameras = self.robot_mode == RobotMode::Cameras;
         let joints = self.robot_mode == RobotMode::Joints;

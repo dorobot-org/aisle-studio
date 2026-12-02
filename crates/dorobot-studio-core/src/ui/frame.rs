@@ -117,69 +117,149 @@ script_mod! {
     }
     mod.widgets.ux.WorkspaceTab = mod.widgets.ux.QuietButton{
         width: Fit height: 44 min_height: 44
-        padding: Inset{left: 33 right: 11 top: 0 bottom: 0}
+        padding: Inset{left: 29 right: 22 top: 0 bottom: 0}
         draw_text +: {
-            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 13}
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 12.5}
             get_color: fn() {
-                let idle = mix(#xB8BEC9, #x404753, self.light)
-                let active = mix(#x64B5FF, #x0066CC, self.light)
+                let idle = mix(#xAEB5C2, #x4B525E, self.light)
+                let active = mix(#x0A84FF, #x007AFF, self.light)
                 return mix(idle, active, self.on)
             }
         }
         draw_bg +: {
             symbol: instance(0.0)
+            stage: instance(0.0)
+            status: instance(0.0)
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, 3.0)
+                // Active soft-accent rounded pill matching ADR 0003 Rev 4 mockup.
+                sdf.box(1.0, 2.0, self.rect_size.x - 2.0, self.rect_size.y - 4.0, 6.0)
                 let bg = mix(#x202227, #xF6F7F9, self.light)
-                let hov = mix(#x2C2F37, #xE9EDF2, self.light)
-                let dn = mix(#x353944, #xDDE5EF, self.light)
-                let idle = mix(bg, hov, self.hover)
-                sdf.fill(mix(idle, dn, self.down))
+                let hov = mix(#x2B2E35, #xE9EDF2, self.light)
+                let act = mix(#x19334D, #xDCEBFF, self.light)
+                let dn = mix(#x234263, #xD0E3FA, self.light)
+                let base = mix(mix(bg, hov, self.hover), act, self.on)
+                sdf.fill(mix(base, dn, self.down))
+                // Bottom blue active underline (centered pixel verified by check_navigation.py).
                 let bar = mix(#x0A84FF, #x007AFF, self.light)
-                sdf.rect(8.0, self.rect_size.y-3.0, self.rect_size.x-16.0, 2.5)
+                sdf.rect(8.0, self.rect_size.y - 3.0, self.rect_size.x - 16.0, 2.5)
                 sdf.fill(mix(vec4(bar.xyz, 0.0), bar, self.on))
-                sdf.rect(8.0, self.rect_size.y-7.0, self.rect_size.x-16.0, 1.0)
-                sdf.fill(mix(#x8EA6C100, #x8EA6C1, self.focus*(1.0-self.on)))
-                let ink = mix(mix(#xB8BEC9, #x454C58, self.light), mix(#x64B5FF, #x0066CC, self.light), self.on)
-                if self.symbol < 0.5 {
-                    sdf.box(12.0, 14.0, 15.0, 16.0, 3.0)
-                    sdf.stroke(ink, 1.7)
-                    sdf.move_to(15.0, 22.0) sdf.line_to(18.0, 25.0) sdf.line_to(24.0, 18.0)
-                } else if self.symbol < 1.5 {
-                    sdf.move_to(11.0, 18.0) sdf.line_to(19.0, 13.5) sdf.line_to(27.0, 18.0)
-                    sdf.line_to(27.0, 26.0) sdf.line_to(19.0, 30.5) sdf.line_to(11.0, 26.0) sdf.close_path()
-                    sdf.stroke(ink, 1.6)
-                    sdf.move_to(11.0, 18.0) sdf.line_to(19.0, 22.0) sdf.line_to(27.0, 18.0)
-                    sdf.stroke(ink, 1.5)
-                    sdf.move_to(19.0, 22.0) sdf.line_to(19.0, 30.0)
-                } else if self.symbol < 2.5 {
-                    sdf.move_to(14.0, 14.0) sdf.line_to(27.0, 22.0) sdf.line_to(14.0, 30.0) sdf.close_path()
-                } else if self.symbol < 3.5 {
-                    sdf.move_to(12.0, 29.0) sdf.line_to(12.0, 23.0) sdf.stroke(ink, 2.4)
-                    sdf.move_to(19.0, 29.0) sdf.line_to(19.0, 18.0) sdf.stroke(ink, 2.4)
-                    sdf.move_to(26.0, 29.0) sdf.line_to(26.0, 13.0)
+                sdf.rect(8.0, self.rect_size.y - 6.5, self.rect_size.x - 16.0, 1.0)
+                sdf.fill(mix(#x8EA6C100, #x8EA6C1, self.focus * (1.0 - self.on)))
+
+                // Left circular numbered stage badge (1..5), exact mockup style.
+                let cx = 14.5
+                let cy = self.rect_size.y * 0.5
+                sdf.circle(cx, cy, 8.2)
+                let circ_idle = mix(#x2B2E35, #xEEF1F6, self.light)
+                let circ_edge = mix(#x3B404C, #xCDD3DE, self.light)
+                sdf.fill_keep(mix(circ_idle, bar, self.on))
+                sdf.stroke(mix(circ_edge, bar, self.on), 1.0)
+
+                let num_c = mix(mix(#xAEB5C2, #x4B525E, self.light), #xFFFFFF, self.on)
+                let st = self.stage
+                if st > 0.5 && st < 1.5 {
+                    // Numeral 1
+                    sdf.move_to(cx - 1.5, cy - 2.4) sdf.line_to(cx + 0.3, cy - 3.6) sdf.line_to(cx + 0.3, cy + 3.6)
+                    sdf.move_to(cx - 1.6, cy + 3.6) sdf.line_to(cx + 2.0, cy + 3.6)
+                    sdf.stroke(num_c, 1.45)
+                } else if st >= 1.5 && st < 2.5 {
+                    // Numeral 2
+                    sdf.move_to(cx - 2.3, cy - 2.0) sdf.line_to(cx - 1.2, cy - 3.5) sdf.line_to(cx + 1.3, cy - 3.5)
+                    sdf.line_to(cx + 2.3, cy - 2.0) sdf.line_to(cx + 2.1, cy - 0.5) sdf.line_to(cx - 2.3, cy + 3.5)
+                    sdf.line_to(cx + 2.4, cy + 3.5)
+                    sdf.stroke(num_c, 1.4)
+                } else if st >= 2.5 && st < 3.5 {
+                    // Numeral 3
+                    sdf.move_to(cx - 2.2, cy - 2.5) sdf.line_to(cx - 1.0, cy - 3.5) sdf.line_to(cx + 1.4, cy - 3.5)
+                    sdf.line_to(cx + 2.2, cy - 2.0) sdf.line_to(cx + 1.2, cy - 0.2) sdf.line_to(cx - 0.6, cy - 0.2)
+                    sdf.stroke(num_c, 1.4)
+                    sdf.move_to(cx + 1.2, cy - 0.2) sdf.line_to(cx + 2.3, cy + 1.5) sdf.line_to(cx + 1.3, cy + 3.5)
+                    sdf.line_to(cx - 1.2, cy + 3.5) sdf.line_to(cx - 2.3, cy + 2.3)
+                    sdf.stroke(num_c, 1.4)
+                } else if st >= 3.5 && st < 4.5 {
+                    // Numeral 4
+                    sdf.move_to(cx + 1.4, cy + 3.6) sdf.line_to(cx + 1.4, cy - 3.6) sdf.line_to(cx - 2.5, cy + 1.2)
+                    sdf.line_to(cx + 2.6, cy + 1.2)
+                    sdf.stroke(num_c, 1.4)
+                } else if st >= 4.5 {
+                    // Numeral 5
+                    sdf.move_to(cx + 2.2, cy - 3.5) sdf.line_to(cx - 2.0, cy - 3.5) sdf.line_to(cx - 2.2, cy - 0.3)
+                    sdf.line_to(cx + 1.2, cy - 0.3) sdf.line_to(cx + 2.3, cy + 1.3) sdf.line_to(cx + 1.3, cy + 3.5)
+                    sdf.line_to(cx - 1.3, cy + 3.5) sdf.line_to(cx - 2.3, cy + 2.4)
+                    sdf.stroke(num_c, 1.4)
                 } else {
-                    sdf.box(11.0, 17.0, 16.0, 12.0, 3.0) sdf.stroke(ink, 1.7)
-                    sdf.move_to(19.0, 14.0) sdf.line_to(19.0, 17.0) sdf.stroke(ink, 1.7)
-                    sdf.circle(15.5, 22.5, 1.4) sdf.fill(ink)
-                    sdf.circle(22.5, 22.5, 1.4) sdf.fill(ink)
-                    sdf.move_to(17.0, 26.0) sdf.line_to(21.0, 26.0)
+                    // Fallback subtle dot when stage unset
+                    sdf.circle(cx, cy, 2.2) sdf.fill(num_c)
                 }
-                sdf.stroke(ink, 1.8)
+
+                // Right semantic readiness glyph matching ADR 0003 Rev 4 mockup:
+                // 0 = muted dash (—), 1 = green check (✓), 2 = blue next dot w/ halo (●), 3 = amber warn, 4 = hollow ring (○).
+                let bx = self.rect_size.x - 11.5
+                let by = self.rect_size.y * 0.5
+                if self.status > 3.5 {
+                    sdf.circle(bx, by, 3.3)
+                    sdf.stroke(mix(#x767E8E, #x7E8694, self.light), 1.35)
+                } else if self.status > 2.5 {
+                    sdf.move_to(bx, by - 3.6) sdf.line_to(bx + 3.8, by + 3.2) sdf.line_to(bx - 3.8, by + 3.2) sdf.close_path()
+                    sdf.stroke(mix(#xFF9F0A, #xB25E00, self.light), 1.4)
+                } else if self.status > 1.5 {
+                    sdf.circle(bx, by, 5.4)
+                    sdf.fill(mix(#x0A84FF38, #x007AFF28, self.light))
+                    sdf.circle(bx, by, 3.2)
+                    sdf.fill(bar)
+                } else if self.status > 0.5 {
+                    sdf.move_to(bx - 3.6, by + 0.2) sdf.line_to(bx - 1.0, by + 3.0) sdf.line_to(bx + 3.8, by - 2.8)
+                    sdf.stroke(mix(#x30D158, #x248A3D, self.light), 1.65)
+                } else {
+                    sdf.rect(bx - 3.0, by - 0.75, 6.0, 1.5)
+                    sdf.fill(mix(#x555B68, #xB0B7C4, self.light))
+                }
                 return sdf.result
+            }
+        }
+    }
+    mod.widgets.ux.AgentPillButton = mod.widgets.ux.ToolButton{
+        height: 28 min_height: 28
+        padding: Inset{left: 20 right: 10 top: 0 bottom: 0}
+        draw_bg +: {
+            connected: instance(1.0)
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 5.0)
+                let base = mix(#x2B2E35, #xEEF1F6, self.light)
+                let hov = mix(#x343842, #xE3E7F0, self.light)
+                let act = mix(#x19334D, #xDCEBFF, self.light)
+                let edge_idle = mix(#x30343D, #xD9DDE5, self.light)
+                let acc = mix(#x0A84FF, #x007AFF, self.light)
+                let fill = mix(mix(base, hov, self.hover), act, self.on)
+                sdf.fill_keep(fill)
+                sdf.stroke(mix(edge_idle, acc, max(self.on, self.focus)), 1.0)
+                let ok_c = mix(#x30D158, #x248A3D, self.light)
+                let off_c = mix(#x767E8E, #x9AA1AE, self.light)
+                sdf.circle(10.5, self.rect_size.y * 0.5, 3.0)
+                sdf.fill(mix(off_c, ok_c, self.connected))
+                return sdf.result
+            }
+        }
+        draw_text +: {
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.5}
+            get_color: fn() {
+                let idle = mix(#xEEF0F4, #x1C1E23, self.light)
+                let active = mix(#x64B5FF, #x0066CC, self.light)
+                return mix(idle, active, self.on)
             }
         }
     }
     mod.widgets.ux.PrimaryButton = mod.widgets.ux.ToolButton{
         draw_bg +: {
             danger: instance(0.0)
-            border_radius: 4.0
+            border_radius: 6.0
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, self.border_radius)
                 let accent = mix(#x0A84FF, #x007AFF, self.light)
-                let stop = mix(#xFF453A, #xD72F3D, self.light)
+                let stop = mix(#xFF453A, #xD70015, self.light)
                 let base = mix(accent, stop, self.danger)
                 let press = mix(mix(#x0066CC, #x0055B8, self.light), #xB5202B, self.danger)
                 let fill = mix(base, press, max(self.down, self.hover * 0.35))
@@ -191,6 +271,51 @@ script_mod! {
         draw_text +: {get_color: fn() {return mix(#xFFFFFF, mix(#x7E8490, #x636366, self.light), self.disabled)}}
     }
     mod.widgets.ux.StopButton = mod.widgets.ux.PrimaryButton{draw_bg +: {danger: 1.0}}
+    mod.widgets.ux.MockupChip = View{
+        width: Fit height: 24 align: Align{x: 0.5 y: 0.5}
+        padding: Inset{left: 9 right: 9 top: 0 bottom: 0}
+        show_bg: true
+        draw_bg +: {
+            light: instance(0.0)
+            tone: instance(0.0)
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 11.5)
+                if self.tone > 3.5 {
+                    sdf.fill_keep(mix(#x143336, #xDDF5F2, self.light))
+                    sdf.stroke(mix(#x21595E, #x8CDAD3, self.light), 1.0)
+                } else if self.tone > 2.5 {
+                    sdf.fill_keep(mix(#x362814, #xFEF3E0, self.light))
+                    sdf.stroke(mix(#x734E18, #xE8B268, self.light), 1.0)
+                } else if self.tone > 1.5 {
+                    sdf.fill_keep(mix(#x19334D, #xE2EEFF, self.light))
+                    sdf.stroke(mix(#x295685, #x96C2FA, self.light), 1.0)
+                } else if self.tone > 0.5 {
+                    sdf.fill_keep(mix(#x163322, #xE4F6EA, self.light))
+                    sdf.stroke(mix(#x245C39, #x8FD4A5, self.light), 1.0)
+                } else {
+                    sdf.fill_keep(mix(#x2B2E35, #xEEF1F6, self.light))
+                    sdf.stroke(mix(#x30343D, #xD9DDE5, self.light), 1.0)
+                }
+                return sdf.result
+            }
+        }
+        chip_text := Label{
+            width: Fit height: Fit padding: 0 margin: 0 max_lines: 1 text: ""
+            draw_text +: {
+                light: instance(0.0)
+                tone: instance(0.0)
+                text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 10.5}
+                get_color: fn() {
+                    if self.tone > 3.5 { return mix(#x32D5C8, #x0F9D92, self.light) }
+                    if self.tone > 2.5 { return mix(#xFF9F0A, #xB25E00, self.light) }
+                    if self.tone > 1.5 { return mix(#x64B5FF, #x0066CC, self.light) }
+                    if self.tone > 0.5 { return mix(#x30D158, #x248A3D, self.light) }
+                    return mix(#xAEB5C2, #x4B525E, self.light)
+                }
+            }
+        }
+    }
 
     // -------------------------------------------------------------- surfaces --
     // Panel with a hairline border, the base for every card and rail.
@@ -199,16 +324,16 @@ script_mod! {
     mod.widgets.ux.Card = View{
         width: Fill
         height: Fit
-        padding: 10.0
+        padding: 12.0
         show_bg: true
         draw_bg +: {
             light: instance(0.0)
             border_size: 1.0
-            border_radius: 0.0
+            border_radius: 8.0
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                let fill = mix(#x23252A, #xFFFFFF, self.light)
-                let edge = mix(#x363942, #xE5E5EA, self.light)
+                let fill = mix(#x22242A, #xFFFFFF, self.light)
+                let edge = mix(#x30343D, #xD9DDE5, self.light)
                 sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, self.border_radius)
                 sdf.fill_keep(fill)
                 sdf.stroke(edge, 1.0)

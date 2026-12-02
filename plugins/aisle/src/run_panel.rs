@@ -186,6 +186,7 @@ impl Panel {
         let needs_controller = !w.workers_open && w.prepared.is_none() && !w.busy() && w.progress.is_null();
         self.root.widget(cx, ids!(row)).set_visible(cx, !needs_controller);
         self.root.widget(cx, ids!(empty_run)).set_visible(cx, needs_controller);
+        self.root.button(cx, ids!(quick_ref_run)).set_enabled(cx, !w.busy());
         self.root
             .widget(cx, ids!(readiness))
             .set_visible(cx, !needs_controller && !w.workers_open && !w.running_local_trial());

@@ -396,6 +396,37 @@ script_mod! {
                             padding:Inset{left:9 right:5 top:3} draw_text.color:#(theme_rgb(0xB9C5D4, 0x5B6270))}
                         context_a := ContextItem{} context_b := ContextItem{} context_c := ContextItem{}
                         context_d := ContextItem{} context_e := ContextItem{} context_f := ContextItem{}}
+                    empty_starter := View{visible:false width:Fill height:Fill align:Align{x:0.5 y:0.5} padding:10
+                        show_bg:true
+                        draw_bg +:{
+                            light:uniform(mod.widgets.ux.LIGHT)
+                            pixel:fn(){return mix(#x12141990,#xE8ECF488,self.light)}
+                        }
+                        starter_card := Panel{
+                            width:404 height:Fit flow:Down padding:16 spacing:10
+                            draw_bg +:{
+                                light:uniform(mod.widgets.ux.LIGHT)
+                                pixel:fn(){
+                                    let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                                    sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,10.0)
+                                    sdf.fill_keep(mix(#x22242A,#xFFFFFF,self.light))
+                                    sdf.stroke(mix(#x30343D,#xD9DDE5,self.light),1.0)
+                                    return sdf.result
+                                }
+                            }
+                            Heading{text:"How would you like to start this scene?" draw_text.text_style:mod.widgets.ux.FONT_BOLD{font_size:13.5}}
+                            starter_hint := Caption{max_lines:2 text:"A custom scene is optional for reference tasks, or ask the Studio Agent to build and optimize a room live."}
+                            starter_agent := Primary{width:Fill height:36 text:"✦ Ask Agent to Build & Optimize Room"}
+                            Row{spacing:8
+                                starter_cube := Command{width:Fill height:34 text:"Load Starter Cube"}
+                                starter_photo := Command{width:Fill height:34 text:"Build from Photos"}
+                            }
+                            Row{spacing:8
+                                starter_dismiss := Command{width:Fill height:34 text:"Start Blank 3D Grid"}
+                                starter_skip := Command{width:Fill height:34 text:"Skip → Built-in Room"}
+                            }
+                        }
+                    }
                 }
                 asset_drawer := Panel{visible:false width:Fill height:164 flow:Down spacing:3 padding:4
                     Strip{height:32 Icon{width:18 height:18 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/assets.svg") color:#(theme_rgb(0x64B5FF, 0x007AFF))}}
@@ -726,6 +757,8 @@ pub struct SceneEditorPane {
     library_open: bool,
     #[rust]
     agent_open: bool,
+    #[rust]
+    starter_dismissed: bool,
     #[rust]
     open_requested: bool,
     #[rust]
@@ -1816,6 +1849,17 @@ impl SceneEditorPane {
     }
     fn dispatch_command(&mut self, cx: &mut Cx, a: &Actions, command: Option<LiveId>) -> Result<(), String> {
         self.workspace.command = command;
+        if self.view.button(cx, ids!(starter_dismiss)).clicked(a) {
+            self.starter_dismissed = true;
+            self.sync(cx);
+            return Ok(());
+        }
+        if self.view.button(cx, ids!(starter_cube)).clicked(a) {
+            self.view.drop_down(cx, ids!(primitive)).set_selected_item(cx, 0);
+            self.workspace.command = Some(id!(mesh_create));
+        } else if self.view.button(cx, ids!(starter_photo)).clicked(a) {
+            self.workspace.command = Some(id!(photo_import));
+        }
         if let Some(index) = self.view.drop_down(cx, ids!(doc_name)).selected(a) {
             self.view
                 .drop_down(cx, ids!(doc_name))
@@ -2293,6 +2337,16 @@ impl Widget for SceneEditorPane {
             return;
         }
         let a = cx.capture_actions(|cx| self.view.handle_event(cx, event, scope));
+        if self.view.button(cx, ids!(starter_skip)).clicked(&a)
+            || self.view.button(cx, ids!(starter_agent)).clicked(&a)
+        {
+            if self.view.button(cx, ids!(starter_agent)).clicked(&a) {
+                self.starter_dismissed = true;
+                self.sync(cx);
+            }
+            cx.extend_actions(a);
+            return;
+        }
         if let Err(e) = self.actions(cx, &a) {
             self.note(cx, &e);
         }

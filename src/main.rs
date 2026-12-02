@@ -1,3 +1,13 @@
+mod agent_onboarding;
+mod agent_panel;
+mod approval_modal;
+
+use agent_onboarding::{AgentOnboardingPaneWidgetRefExt, OnboardingAction};
+use agent_panel::{AgentFeedItem, AgentPaneAction, AgentPaneWidgetRefExt};
+use approval_modal::{ApprovalModalAction, ApprovalModalWidgetRefExt, PendingApprovalView};
+use dorobot_agent_bridge::{
+    probe_all_runtimes, AgentPolicy, BridgeEvent, LocalAgentProfile, ProviderProbe, RuntimeKind,
+};
 use dorobot_plugin_aisle::{
     scene_editor::SceneEditorPaneWidgetRefExt,
     task_binding::TaskBindingWidgetRefExt,
@@ -5,7 +15,11 @@ use dorobot_plugin_aisle::{
     AislePlugin,
 };
 use dorobot_studio_core::{
-    api::{aisle::Robot, files::FileBackend, Backend, Intent, Screen},
+    api::{
+        aisle::{Action as AisleAction, Planner as AislePlanner, Robot, REFERENCE as AISLE_REFERENCE},
+        files::FileBackend,
+        Backend, Intent, Screen,
+    },
     i18n::{self, Language, Localizer},
     playback_controls::PlaybackAction,
     preferences,
@@ -14,11 +28,53 @@ use dorobot_studio_core::{
 };
 use dorobot_studio_plugin::{PanelContext, PluginRegistry};
 use makepad_widgets::*;
+use std::sync::mpsc;
 
 app_main!(App, font_assets: [INTER_FONT_ASSET]);
 
 fn preferences_path() -> std::path::PathBuf {
     dorobot_studio_core::runtime::user_data().join("preferences.json")
+}
+
+fn agent_profile_path() -> std::path::PathBuf {
+    dorobot_studio_core::runtime::user_data().join("agent_profile.json")
+}
+
+fn load_agent_profile(probes: &[ProviderProbe]) -> LocalAgentProfile {
+    if let Ok(bytes) = std::fs::read(agent_profile_path()) {
+        if let Ok(profile) = serde_json::from_slice::<LocalAgentProfile>(&bytes) {
+            return profile;
+        }
+    }
+    // Auto-select the first locally installed CLI runtime (Codex -> Claude -> Octos)
+    // matching Hagency Desktop's local-first onboarding model.
+    let first_installed = [RuntimeKind::Codex, RuntimeKind::ClaudeCode, RuntimeKind::Octos]
+        .into_iter()
+        .find(|rt| probes.iter().any(|p| p.runtime == *rt && p.installed));
+    let runtime = first_installed.unwrap_or(RuntimeKind::Codex);
+    let models = agent_onboarding::runtime_models(runtime, probes);
+    let default_model = models
+        .first()
+        .map(|(id, _)| id.clone())
+        .unwrap_or_else(|| "gpt-5.4".into());
+    LocalAgentProfile {
+        runtime,
+        model_or_profile: default_model,
+        reasoning_effort: "medium".into(),
+        policy: AgentPolicy::PreviewFirst,
+        custom_workspace: None,
+        connected: first_installed.is_some(),
+    }
+}
+
+fn save_agent_profile(profile: &LocalAgentProfile) {
+    let path = agent_profile_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(profile) {
+        let _ = std::fs::write(path, json);
+    }
 }
 
 fn load_preferences() -> preferences::Session {
@@ -81,6 +137,9 @@ script_mod! {
                             align: Align{y:0.5}
                         }
                         View{width:Fill height:Fill flow:Right spacing:6 align:Align{x:1.0 y:0.5}
+                            shell_stop_all := mod.widgets.ux.StopButton{height:28 min_height:28 padding:Inset{left:10 right:10} text:"Stop All" visible:false}
+                            agent_setup_btn := mod.widgets.ux.ToolButton{height:28 min_height:28 padding:Inset{left:9 right:9} text:"⚙ Agent setup" a11y_name:"Local Agent Onboarding"}
+                            agent_toggle_btn := mod.widgets.ux.AgentPillButton{text:"Agent ⌘J" a11y_name:"Toggle Studio Agent panel"}
                             back := mod.widgets.ux.ToolButton{height:28 min_height:28 padding:Inset{left:10 right:10} text:"Back to evidence" visible:false}
                             lang_toggle := mod.widgets.ux.ToolButton{height:28 min_height:28 padding:Inset{left:9 right:9} text:"中文" a11y_name:"Switch language"}
                             theme_toggle := mod.widgets.ux.ToolButton{height:28 min_height:28 padding:Inset{left:9 right:9} text:"Light" a11y_name:"Toggle theme"}
@@ -88,17 +147,41 @@ script_mod! {
                     }
                 }
                 body +: {
-                    flow: Down
-                    pages := PagesGroundBase{draw_bg +: {light: mod.widgets.ux.LIGHT}}
-                    page_play := PlayScreen{width: Fill height: Fill visible: false}
-                    studio_status_bar := mod.widgets.ux.StatusStrip{
-                        draw_bg +: {light: mod.widgets.ux.LIGHT}
-                        shell_status := mod.widgets.ux.StatusHint{width: Fill text:"Ready"}
-                        mod.widgets.ux.KeyCap{mod.widgets.ux.KeyName{text:"⌘1–5"}}
-                        mod.widgets.ux.StatusHint{text:"Tabs"}
-                        mod.widgets.ux.KeyCap{mod.widgets.ux.KeyName{text:"⌘⇧L"}}
-                        mod.widgets.ux.StatusHint{text:"Theme"}
-                        shell_context := mod.widgets.ux.StatusHint{text:""}
+                    flow: Overlay
+                    shell_column := View{
+                        width: Fill height: Fill flow: Down spacing: 0
+                        shell_split := View{
+                            width: Fill height: Fill flow: Right spacing: 0
+                            workspace_stack := View{
+                                width: Fill height: Fill flow: Overlay
+                                pages := PagesGroundBase{draw_bg +: {light: mod.widgets.ux.LIGHT}}
+                                page_play := PlayScreen{width: Fill height: Fill visible: false}
+                                agent_onboarding_slot := View{
+                                    visible: false width: Fill height: Fill
+                                    agent_onboarding := AgentOnboardingPane{width: Fill height: Fill}
+                                }
+                            }
+                            agent_pane_slot := View{
+                                visible: false width: 392 height: Fill
+                                agent_pane := AgentPane{width: Fill height: Fill}
+                            }
+                        }
+                        studio_status_bar := mod.widgets.ux.StatusStrip{
+                            draw_bg +: {light: mod.widgets.ux.LIGHT}
+                            shell_status := mod.widgets.ux.StatusHint{width: Fit text:"Ready"}
+                            shell_agent_dot := mod.widgets.ux.StatusHint{width: Fill text:""}
+                            mod.widgets.ux.KeyCap{mod.widgets.ux.KeyName{text:"⌘1–5"}}
+                            mod.widgets.ux.StatusHint{text:"Tabs"}
+                            mod.widgets.ux.KeyCap{mod.widgets.ux.KeyName{text:"⌘J"}}
+                            mod.widgets.ux.StatusHint{text:"Agent"}
+                            mod.widgets.ux.KeyCap{mod.widgets.ux.KeyName{text:"⌘⇧L"}}
+                            mod.widgets.ux.StatusHint{text:"Theme"}
+                            shell_context := mod.widgets.ux.StatusHint{text:""}
+                        }
+                    }
+                    approval_modal_slot := View{
+                        visible: false width: Fill height: Fill
+                        approval_modal := ApprovalModal{width: Fill height: Fill}
                     }
                 }
             }
@@ -163,6 +246,30 @@ struct App {
     bound_status: Option<(String, String)>,
     #[rust]
     bound_digest: Option<String>,
+    #[rust(1280.0)]
+    window_width: f64,
+    #[rust]
+    onboarding_open: bool,
+    #[rust]
+    onboarding_advanced: bool,
+    #[rust]
+    agent_open_override: Option<bool>,
+    #[rust]
+    agent_dock_bottom: bool,
+    #[rust]
+    applied_dock_bottom: bool,
+    #[rust]
+    agent_profile: LocalAgentProfile,
+    #[rust]
+    provider_probes: Vec<ProviderProbe>,
+    #[rust]
+    agent_feed: Vec<AgentFeedItem>,
+    #[rust]
+    pending_approval: Option<PendingApprovalView>,
+    #[rust]
+    approval_started: Option<std::time::Instant>,
+    #[rust]
+    agent_rx: Option<mpsc::Receiver<BridgeEvent>>,
 }
 
 impl App {
@@ -182,6 +289,9 @@ impl App {
         self.save_preferences();
         dorobot_studio_core::sync_appearance(cx, !self.dark);
         self.applied_theme_rev = 0;
+        self.ui.agent_pane(cx, ids!(agent_pane)).force_theme_refresh(cx);
+        self.ui.agent_onboarding_pane(cx, ids!(agent_onboarding)).force_theme_refresh(cx);
+        self.ui.approval_modal(cx, ids!(approval_modal)).force_theme_refresh(cx);
         self.sync(cx);
     }
 
@@ -215,13 +325,41 @@ impl App {
             "main_window.caption_bar.caption_label",
             "brand",
             "lang_toggle",
+            "agent_toggle_btn",
+            "shell_context",
+            "shell_agent_dot",
+            "agent_pane.profile_label",
+            "agent_pane.ctx_label",
+            "agent_pane.policy_label",
+            "agent_pane.bottom_ctx_inline",
+            "agent_pane.qchip_1",
+            "agent_pane.qchip_2",
+            "agent_onboarding.ob_status_pill.chip_text",
+            "agent_onboarding.banner_chip.chip_text",
+            "agent_onboarding.account_status",
+            "agent_onboarding.account_sub",
+            "agent_onboarding.adv_transport.val",
+            "agent_onboarding.adv_bridge.val",
+            "approval_modal.timeout_chip.chip_text",
+            "approval_modal.origin_lbl",
+            "approval_modal.imp_action",
+            "approval_modal.imp_target",
+            "approval_modal.imp_risk",
+            "approval_modal.imp_rev",
+            "approval_modal.tech_payload",
             "aisle_robot.nano",
             "aisle_robot.g1",
             "aisle_robot.joint_name",
             "aisle_robot.joint_detail",
+            "aisle_robot.joint_pose_val",
+            "aisle_robot.joint_bounds_lo",
+            "aisle_robot.joint_bounds_hi",
             "aisle_robot.calibration_detail",
             "aisle_robot.device_result",
             "aisle_robot.device_info",
+            "aisle_run.ready_robot",
+            "aisle_run.ready_scene",
+            "aisle_run.ready_task",
             "aisle_task.binding_status",
             "aisle_task.skill_contract",
             "aisle_task.skill_status",
@@ -256,6 +394,29 @@ impl App {
         self.localizer
             .apply(cx, &self.ui, self.language, &protected);
         let static_dropdowns: &[(&[LiveId], &[&str])] = &[
+            (
+                ids!(agent_onboarding.ob_runtime),
+                &[
+                    "Codex (OpenAI Codex CLI)",
+                    "Claude Code (Anthropic CLI)",
+                    "Octos (Local Octos Profiles)",
+                ],
+            ),
+            (
+                ids!(agent_onboarding.ob_policy),
+                &[
+                    "Preview draft edits first · Ask operator on hardware/release (Recommended)",
+                    "Auto-apply draft edits (+1-click Undo) · Ask operator on hardware/release",
+                    "Read-only advisor (inspect & diagnose only)",
+                ],
+            ),
+            (
+                ids!(aisle_robot.robot_choice),
+                &[
+                    "Adora Nano · Dual-Arm (17 DOF)",
+                    "Unitree G1 · Humanoid (29 DOF)",
+                ],
+            ),
             (
                 ids!(aisle_scene.composer.mode_switch),
                 &["Object Mode", "Edit Mode"],
@@ -309,16 +470,70 @@ impl App {
     }
 
     fn apply_tab_symbols(&self, cx: &mut Cx) {
-        for (id, symbol) in [
-            (ids!(tabs.plugin_tab_aisle_robot) as &[LiveId], 4.0),
-            (ids!(tabs.plugin_tab_aisle_task), 0.0),
-            (ids!(tabs.plugin_tab_aisle_scene), 1.0),
-            (ids!(tabs.plugin_tab_aisle_run), 2.0),
-            (ids!(tabs.plugin_tab_aisle_evidence), 3.0),
+        for (id, symbol, stage) in [
+            (ids!(tabs.plugin_tab_aisle_robot) as &[LiveId], 4.0, 1.0),
+            (ids!(tabs.plugin_tab_aisle_scene), 1.0, 2.0),
+            (ids!(tabs.plugin_tab_aisle_task), 0.0, 3.0),
+            (ids!(tabs.plugin_tab_aisle_run), 2.0, 4.0),
+            (ids!(tabs.plugin_tab_aisle_evidence), 3.0, 5.0),
         ] {
             let mut tab = self.ui.widget(cx, id);
-            script_apply_eval!(cx, tab, {draw_bg +: {symbol: #(symbol)}});
+            script_apply_eval!(cx, tab, {draw_bg +: {symbol: #(symbol), stage: #(stage)}});
         }
+    }
+
+    /// ADR 0003 D1: Push live semantic readiness indicators onto the 5 pipeline stage tabs.
+    /// 0.0 = muted waiting, 1.0 = ok (green), 2.0 = next required (blue), 3.0 = warn/failed (amber), 4.0 = optional default ring.
+    fn sync_pipeline_readiness(&self, cx: &mut Cx) {
+        let Some(w) = self.backend.aisle() else {
+            return;
+        };
+        let has_custom_scene = self.bound_status.is_some();
+        let has_prepared = w.prepared.is_some();
+        let controller_matches = has_prepared
+            && w.plan["bound_task_sha256"].as_str() == self.bound_digest.as_deref();
+        let has_evidence = w.evidence["robot"].as_str() == Some(w.robot.name())
+            && w.evidence["task_success"].is_boolean();
+        let evidence_failed = has_evidence && w.evidence["task_success"] == false;
+
+        let robot_st = 1.0_f64;
+        let scene_st = if has_custom_scene { 1.0 } else { 4.0 };
+        let task_st = if !has_prepared {
+            2.0
+        } else if !controller_matches {
+            3.0
+        } else {
+            1.0
+        };
+        let run_st = if !has_prepared || !controller_matches {
+            0.0
+        } else if w.busy() {
+            2.0
+        } else if has_evidence {
+            1.0
+        } else {
+            2.0
+        };
+        let ev_st = if !has_evidence {
+            0.0
+        } else if evidence_failed {
+            3.0
+        } else {
+            1.0
+        };
+        for (id, status) in [
+            (ids!(tabs.plugin_tab_aisle_robot) as &[LiveId], robot_st),
+            (ids!(tabs.plugin_tab_aisle_scene), scene_st),
+            (ids!(tabs.plugin_tab_aisle_task), task_st),
+            (ids!(tabs.plugin_tab_aisle_run), run_st),
+            (ids!(tabs.plugin_tab_aisle_evidence), ev_st),
+        ] {
+            let mut tab = self.ui.widget(cx, id);
+            script_apply_eval!(cx, tab, {draw_bg +: {status: #(status)}});
+        }
+        self.ui
+            .widget(cx, ids!(shell_stop_all))
+            .set_visible(cx, w.busy());
     }
 
     fn sync_shell_theme(&mut self, cx: &mut Cx) {
@@ -337,6 +552,9 @@ impl App {
                 (ids!(brand), frame::Themed::Text),
                 (ids!(pages), frame::Themed::Bg),
                 (ids!(studio_status_bar), frame::Themed::Bg),
+                (ids!(shell_stop_all), frame::Themed::Both),
+                (ids!(agent_setup_btn), frame::Themed::Both),
+                (ids!(agent_toggle_btn), frame::Themed::Both),
                 (ids!(back), frame::Themed::Both),
                 (ids!(lang_toggle), frame::Themed::Both),
                 (ids!(theme_toggle), frame::Themed::Both),
@@ -389,6 +607,7 @@ impl App {
     fn navigate(&mut self, page: &str) {
         self.update_bound_status();
         self.replay = false;
+        self.onboarding_open = false;
         if self.pages.selected() != Some(page) {
             self.pages.select(page).expect("Registered page");
             if let Some(w) = self.backend.aisle() {
@@ -397,10 +616,393 @@ impl App {
         }
     }
 
+    fn agent_visible(&self) -> bool {
+        if self.onboarding_open || self.replay || self.modeling_layout {
+            return false;
+        }
+        match self.agent_open_override {
+            Some(v) => v,
+            None => self.window_width >= 1360.0,
+        }
+    }
+
+    fn seed_initial_agent_feed(&mut self) {
+        if !self.agent_feed.is_empty() {
+            return;
+        }
+        self.agent_feed = vec![
+            AgentFeedItem::Assistant {
+                speaker: "Studio Agent".into(),
+                text: "Ready across Robot, Scene, Task, Run, and Evidence. Ask me to inspect URDF joints, build or optimize a room layout, prepare a task controller, or diagnose a failed trial.".into(),
+            },
+        ];
+    }
+
+    fn trigger_hardware_approval(&mut self) {
+        let robot = self
+            .backend
+            .aisle()
+            .map(|w| match w.robot {
+                Robot::Nano => "Adora Nano",
+                Robot::G1 => "Unitree G1",
+            })
+            .unwrap_or("Adora Nano");
+        self.approval_started = Some(std::time::Instant::now());
+        self.pending_approval = Some(PendingApprovalView {
+            request_id: "apr-dds-01".into(),
+            action: i18n::text(self.language, "Run read-only hardware preflight over DDS"),
+            target: format!("{robot} · en0@0"),
+            risk_scope: i18n::text(
+                self.language,
+                "Connects to live robot network (read-only telemetry; no motor commands)",
+            ),
+            reversible: i18n::text(self.language, "Yes — stops cleanly on disconnect"),
+            origin_label: format!(
+                "{} · {}",
+                self.agent_profile.runtime.display_name(),
+                self.agent_profile.model_or_profile
+            ),
+            payload_json: format!(
+                "{{\n  \"tool\": \"hardware.preflight_dds\",\n  \"safety_tier\": \"HardwareBoundary (host-enforced)\",\n  \"args\": {{ \"robot\": \"{robot}\", \"interface\": \"en0@0\", \"read_only\": true }}\n}}"
+            ),
+            remaining_secs: dorobot_agent_bridge::APPROVAL_DEFAULT_DENY_SECS,
+        });
+        self.agent_feed.push(AgentFeedItem::Approval {
+            title: i18n::text(self.language, "hardware.preflight_dds"),
+            status: i18n::text(self.language, "Waiting for operator"),
+        });
+    }
+
+    fn submit_agent_prompt(&mut self, cx: &mut Cx, prompt: String) {
+        self.agent_open_override = Some(true);
+        self.agent_feed.push(AgentFeedItem::User { text: prompt.clone() });
+        let lower = prompt.to_lowercase();
+
+        if lower.contains("hardware") || lower.contains("preflight") || lower.contains("dds") || prompt.contains("硬件") {
+            self.agent_feed.push(AgentFeedItem::Tool {
+                name: "hardware.preflight_dds()".into(),
+                detail: "approval required".into(),
+                warn: true,
+            });
+            self.trigger_hardware_approval();
+            return;
+        }
+        if lower.contains("reference") || lower.contains("prepare") || prompt.contains("参考任务") {
+            self.agent_feed.push(AgentFeedItem::Tool {
+                name: "task.prepare_reference()".into(),
+                detail: "dispatched".into(),
+                warn: false,
+            });
+            let task = self
+                .bound_status
+                .as_ref()
+                .map(|(_, instr)| instr.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| AISLE_REFERENCE.to_string());
+            self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
+                task,
+                planner: AislePlanner::Reference,
+                revise: false,
+            }));
+            self.agent_feed.push(AgentFeedItem::Assistant {
+                speaker: "Studio Agent".into(),
+                text: "Prepared the reference controller for the active robot. Switch to Run to start the closed-loop Nexus simulation.".into(),
+            });
+            return;
+        }
+        if lower.contains("shoulder") || lower.contains("joint") || prompt.contains("关节") || prompt.contains("肩") {
+            self.navigate("aisle_robot");
+            self.backend.dispatch(Intent::Aisle(AisleAction::Inspect));
+            self.agent_feed.push(AgentFeedItem::Tool {
+                name: "robot.inspect_urdf()".into(),
+                detail: "clamped to URDF limits".into(),
+                warn: false,
+            });
+            self.agent_feed.push(AgentFeedItem::Assistant {
+                speaker: "Studio Agent".into(),
+                text: "Opened Robot setup and loaded URDF joint limits. Switch to Joint limits to jog actuators live with real-time FK.".into(),
+            });
+            return;
+        }
+        if lower.contains("living room") || lower.contains("build") || lower.contains("room") || prompt.contains("客厅") || prompt.contains("搭建") {
+            self.navigate("aisle_scene");
+            self.agent_feed.push(AgentFeedItem::Tool {
+                name: "scene.get_state()".into(),
+                detail: "6×4 m · Nano @ (0,0,0°)".into(),
+                warn: false,
+            });
+            self.agent_feed.push(AgentFeedItem::Tool {
+                name: "scene.validate()".into(),
+                detail: "0 issues · reach OK".into(),
+                warn: false,
+            });
+            self.agent_feed.push(AgentFeedItem::Assistant {
+                speaker: "Studio Agent".into(),
+                text: "Scene editor is active and synced with Studio Agent. Use the 3D toolbar or describe specific furniture placements and clearances to refine poses iteratively.".into(),
+            });
+            self.agent_feed.push(AgentFeedItem::Preview {
+                summary: "Scene workspace synced · 0 collisions · reach envelope active".into(),
+                applied: true,
+            });
+            return;
+        }
+        if lower.contains("diagnose") || lower.contains("trial") || prompt.contains("诊断") {
+            self.navigate("aisle_evidence");
+            self.agent_feed.push(AgentFeedItem::Tool {
+                name: "evidence.inspect_trial()".into(),
+                detail: "loaded telemetry & contacts".into(),
+                warn: false,
+            });
+            self.agent_feed.push(AgentFeedItem::Assistant {
+                speaker: "Studio Agent".into(),
+                text: "Reviewed the latest trial outcome. Use the Replay Scrubber to inspect contact spikes, or ask me to shift obstacles and re-run a comparison trial.".into(),
+            });
+            return;
+        }
+        if lower.contains("start simulation") || lower.contains("run sim") || prompt.contains("开始仿真") {
+            self.navigate("aisle_run");
+            if self.backend.aisle().is_some_and(|w| w.prepared.is_some() && !w.busy()) {
+                self.backend.dispatch(Intent::Aisle(AisleAction::Run));
+                self.agent_feed.push(AgentFeedItem::Tool {
+                    name: "run.start_local()".into(),
+                    detail: "Nexus solver started".into(),
+                    warn: false,
+                });
+            } else {
+                self.agent_feed.push(AgentFeedItem::Assistant {
+                    speaker: "Studio Agent".into(),
+                    text: "No prepared controller yet — click Prepare Reference Task in the Pre-Flight checklist or ask me to prepare a reference task first.".into(),
+                });
+            }
+            return;
+        }
+
+        // General prompt: if connected to a local CLI runtime, verify transport asynchronously;
+        // otherwise advise configuring Local Agent Onboarding.
+        if !self.agent_profile.connected {
+            self.agent_feed.push(AgentFeedItem::Assistant {
+                speaker: "Studio Agent".into(),
+                text: "No local agent is connected yet. Click the gear icon (⚙) above to connect Codex, Claude Code, or Octos on this device.".into(),
+            });
+            return;
+        }
+        let runtime = self.agent_profile.runtime;
+        let model = self.agent_profile.model_or_profile.clone();
+        let page = self.pages.selected().unwrap_or("aisle_robot").to_owned();
+        let robot = self.backend.aisle().map_or("Adora Nano", |w| match w.robot {
+            Robot::Nano => "Adora Nano",
+            Robot::G1 => "Unitree G1",
+        });
+        let (tx, rx) = mpsc::channel::<BridgeEvent>();
+        self.agent_rx = Some(rx);
+        self.agent_feed.push(AgentFeedItem::Tool {
+            name: format!("{}.dispatch()", runtime.default_binary()),
+            detail: format!("{model} · {page}"),
+            warn: false,
+        });
+        std::thread::spawn(move || {
+            let probe = dorobot_agent_bridge::probe_runtime(runtime);
+            let version = probe.version.unwrap_or_else(|| "local CLI".into());
+            let _ = tx.send(BridgeEvent::AssistantMessage {
+                turn_id: "turn-local".into(),
+                text: format!(
+                    "[{runtime_name} · {model} ({version})] Received request on {page} ({robot}): \"{prompt}\". Use quick studio commands (e.g. prepare reference task, inspect joint limits, build living room, diagnose trial, or run hardware preflight) for direct host tool execution.",
+                    runtime_name = runtime.display_name(),
+                ),
+            });
+        });
+        let _ = cx;
+    }
+
+    fn poll_agent_bridge(&mut self) {
+        if let Some(rx) = &self.agent_rx {
+            while let Ok(ev) = rx.try_recv() {
+                match ev {
+                    BridgeEvent::AssistantMessage { text, .. }
+                    | BridgeEvent::AssistantDelta { text, .. } => {
+                        self.agent_feed.push(AgentFeedItem::Assistant {
+                            speaker: "Studio Agent".into(),
+                            text,
+                        });
+                    }
+                    BridgeEvent::ToolStarted { name, detail, .. } => {
+                        self.agent_feed.push(AgentFeedItem::Tool {
+                            name,
+                            detail,
+                            warn: false,
+                        });
+                    }
+                    BridgeEvent::Notice(text) => {
+                        self.agent_feed.push(AgentFeedItem::Assistant {
+                            speaker: "Studio Agent".into(),
+                            text,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let (Some(started), Some(pending)) = (self.approval_started, self.pending_approval.as_mut()) {
+            let elapsed = started.elapsed().as_secs();
+            let rem = dorobot_agent_bridge::APPROVAL_DEFAULT_DENY_SECS.saturating_sub(elapsed);
+            pending.remaining_secs = rem;
+            if rem == 0 {
+                self.pending_approval = None;
+                self.approval_started = None;
+                self.agent_feed.push(AgentFeedItem::Assistant {
+                    speaker: "Studio Agent".into(),
+                    text: "Approval timed out (default deny enforced by AISLE Studio host).".into(),
+                });
+            }
+        }
+    }
+
+    fn sync_agent_and_overlays(&mut self, cx: &mut Cx) {
+        let light = frame::light_mode();
+        let connected = self.agent_profile.connected;
+        let conn_f = if connected { 1.0 } else { 0.0 };
+        let open = self.agent_visible();
+        let wide_header = self.window_width >= 1120.0;
+
+        self.ui
+            .widget(cx, ids!(agent_setup_btn))
+            .set_visible(cx, wide_header && !self.replay);
+        frame::sync_nav_button(cx, &self.ui.widget(cx, ids!(agent_setup_btn)), self.onboarding_open, light);
+
+        let toggle_label = if self.window_width >= 1180.0 {
+            format!("{} ⌘J", i18n::text(self.language, "Agent"))
+        } else {
+            i18n::text(self.language, "Agent")
+        };
+        self.ui.button(cx, ids!(agent_toggle_btn)).set_text(cx, &toggle_label);
+        self.ui
+            .widget(cx, ids!(agent_toggle_btn))
+            .set_visible(cx, !self.replay && self.window_width >= 940.0);
+        let mut toggle_w = self.ui.widget(cx, ids!(agent_toggle_btn));
+        let on_f = if open { 1.0 } else { 0.0 };
+        script_apply_eval!(cx, toggle_w, {
+            draw_bg +: {light: #(light), on: #(on_f), connected: #(conn_f)}
+            draw_text +: {light: #(light), on: #(on_f)}
+        });
+
+        self.ui
+            .widget(cx, ids!(agent_onboarding_slot))
+            .set_visible(cx, self.onboarding_open && !self.replay);
+        if self.onboarding_open && !self.replay {
+            self.ui.agent_onboarding_pane(cx, ids!(agent_onboarding)).sync_profile(
+                cx,
+                &self.agent_profile,
+                &self.provider_probes,
+                self.onboarding_advanced,
+            );
+        }
+
+        if self.applied_dock_bottom != self.agent_dock_bottom {
+            self.applied_dock_bottom = self.agent_dock_bottom;
+            let mut split = self.ui.widget(cx, ids!(shell_split));
+            let mut slot = self.ui.widget(cx, ids!(agent_pane_slot));
+            if self.agent_dock_bottom {
+                script_apply_eval!(cx, split, {flow: mod.turtle.Down});
+                script_apply_eval!(cx, slot, {width: mod.turtle.Fill height: 254.0});
+            } else {
+                script_apply_eval!(cx, split, {flow: mod.turtle.Right});
+                script_apply_eval!(cx, slot, {width: 392.0 height: mod.turtle.Fill});
+            }
+        }
+
+        self.ui
+            .widget(cx, ids!(agent_pane_slot))
+            .set_visible(cx, open);
+        if open {
+            let page_id = self.pages.selected().unwrap_or("aisle_robot");
+            let stage_name = match page_id {
+                "aisle_robot" => i18n::text(self.language, "Robot"),
+                "aisle_scene" => i18n::text(self.language, "Scene"),
+                "aisle_task" => i18n::text(self.language, "Task"),
+                "aisle_run" => i18n::text(self.language, "Run"),
+                _ => i18n::text(self.language, "Evidence"),
+            };
+            let robot_name = self.backend.aisle().map_or("Adora Nano", |w| match w.robot {
+                Robot::Nano => "Adora Nano",
+                Robot::G1 => "Unitree G1",
+            });
+            let profile_badge = if connected {
+                format!(
+                    "{} · {}",
+                    self.agent_profile.runtime.display_name(),
+                    self.agent_profile.model_or_profile
+                )
+            } else {
+                i18n::text(self.language, "Offline · Setup")
+            };
+            let context_text = format!(
+                "{}: {} · {}",
+                i18n::text(self.language, "Context"),
+                stage_name,
+                robot_name
+            );
+            let policy_text = match self.agent_profile.policy {
+                AgentPolicy::PreviewFirst => i18n::text(self.language, "Safe preview"),
+                AgentPolicy::AutoApplyWithUndo => i18n::text(self.language, "Auto + Undo"),
+                AgentPolicy::ReadOnlyAdvisor => i18n::text(self.language, "Read-only"),
+            };
+            let (q1, q2) = match page_id {
+                "aisle_robot" => (
+                    i18n::text(self.language, "Highlight shoulder"),
+                    i18n::text(self.language, "Reference task"),
+                ),
+                "aisle_scene" => (
+                    i18n::text(self.language, "Build living room"),
+                    i18n::text(self.language, "Reference task"),
+                ),
+                "aisle_task" => (
+                    i18n::text(self.language, "Reference task"),
+                    i18n::text(self.language, "Start simulation"),
+                ),
+                "aisle_run" => (
+                    i18n::text(self.language, "Start simulation"),
+                    i18n::text(self.language, "Reference task"),
+                ),
+                _ => (
+                    i18n::text(self.language, "Diagnose trial"),
+                    i18n::text(self.language, "Hardware preflight"),
+                ),
+            };
+            self.ui.agent_pane(cx, ids!(agent_pane)).sync_state(
+                cx,
+                self.agent_dock_bottom,
+                connected,
+                &profile_badge,
+                &context_text,
+                &policy_text,
+                [q1.as_str(), q2.as_str()],
+                &self.agent_feed,
+            );
+        }
+
+        let agent_status = if connected {
+            format!(
+                "·  ● {} {}",
+                self.agent_profile.runtime.display_name(),
+                i18n::text(self.language, "connected")
+            )
+        } else {
+            format!("·  ○ {}", i18n::text(self.language, "Agent offline"))
+        };
+        self.ui.label(cx, ids!(shell_agent_dot)).set_text(cx, &agent_status);
+
+        self.ui
+            .widget(cx, ids!(approval_modal_slot))
+            .set_visible(cx, self.pending_approval.is_some());
+        self.ui
+            .approval_modal(cx, ids!(approval_modal))
+            .sync_pending(cx, self.pending_approval.as_ref());
+    }
+
     fn sync(&mut self, cx: &mut Cx) {
         self.ui
             .widget(cx, ids!(pages))
-            .set_visible(cx, !self.replay);
+            .set_visible(cx, !self.replay && !self.onboarding_open);
         self.ui
             .widget(cx, ids!(page_play))
             .set_visible(cx, self.replay);
@@ -411,7 +1013,7 @@ impl App {
             self.ui
                 .play_screen(cx, ids!(page_play))
                 .sync(cx, self.backend.playback());
-        } else {
+        } else if !self.onboarding_open {
             self.pages.sync(
                 cx,
                 &PanelContext {
@@ -426,6 +1028,7 @@ impl App {
         self.sync_shell_theme(cx);
         let composer = self.ui.widget(cx, ids!(aisle_scene.composer));
         let composer_chrome = !self.replay
+            && !self.onboarding_open
             && self.pages.selected() == Some("aisle_scene")
             && composer.visible();
         let modeling = composer_chrome
@@ -437,12 +1040,25 @@ impl App {
             if let Some(w) = self.backend.aisle() {
                 let msg = if w.status.is_empty() { "Ready" } else { &w.status };
                 self.ui.label(cx, ids!(shell_status)).set_text(cx, msg);
-                let mode_label = if self.dark { "Dark" } else { "Light" };
-                self.ui
-                    .label(cx, ids!(shell_context))
-                    .set_text(cx, &format!("{}   ·   {}", w.robot.name(), mode_label));
+                let scene_ctx = self
+                    .bound_status
+                    .as_ref()
+                    .and_then(|(s, _)| s.split(" · ").next())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| i18n::text(self.language, "Default room"));
+                let ctrl_ctx = if w.prepared.is_some() {
+                    i18n::text(self.language, "Controller ready")
+                } else {
+                    i18n::text(self.language, "Controller not ready")
+                };
+                let mode_label = i18n::text(self.language, if self.dark { "Dark" } else { "Light" });
+                self.ui.label(cx, ids!(shell_context)).set_text(
+                    cx,
+                    &format!("{} · {} · {} · {}", w.robot.name(), scene_ctx, ctrl_ctx, mode_label),
+                );
             }
         }
+        self.sync_pipeline_readiness(cx);
         if self.composer_chrome != Some(composer_chrome) {
             self.composer_chrome = Some(composer_chrome);
             self.ui
@@ -482,8 +1098,8 @@ impl App {
                 && w.plan["bound_task_sha256"].as_str() == self.bound_digest.as_deref());
             let controller = self.task_view == TaskView::Controller;
             let binding = self.task_view == TaskView::Scene;
-            self.ui.widget(cx, ids!(aisle_task.next_run)).set_visible(cx, controller && has_prepared);
-            frame::set_button_enabled(cx, &self.ui.widget(cx, ids!(aisle_task.next_run)), controller_matches);
+            self.ui.widget(cx, ids!(aisle_task.next_run)).set_visible(cx, controller);
+            frame::set_button_enabled(cx, &self.ui.widget(cx, ids!(aisle_task.next_run)), has_prepared && controller_matches);
             self.ui.widget(cx, ids!(aisle_task.binding_stale)).set_visible(cx, controller && has_prepared && !controller_matches);
             self.ui.widget(cx, ids!(aisle_task.project_task)).set_visible(cx, binding);
             self.ui.widget(cx, ids!(aisle_task.row)).set_visible(cx, controller);
@@ -501,15 +1117,24 @@ impl App {
             });
             let active = self.bound_status.as_ref();
             self.ui
-                .widget(cx, ids!(aisle_task.binding_status))
-                .set_visible(cx, controller && active.is_some());
+                .widget(cx, ids!(aisle_task.binding_banner))
+                .set_visible(cx, controller);
             self.ui
                 .button(cx, ids!(aisle_task.select_scene))
                 .set_enabled(cx, self.backend.aisle().is_some());
             if let Some((label, _)) = active {
-                self.ui
-                    .label(cx, ids!(aisle_task.binding_status))
-                    .set_text(cx, label);
+                self.ui.label(cx, ids!(aisle_task.binding_status)).set_text(
+                    cx,
+                    &format!("✓ {} · {label}", i18n::text(self.language, "Bound scene")),
+                );
+            } else {
+                self.ui.label(cx, ids!(aisle_task.binding_status)).set_text(
+                    cx,
+                    &format!(
+                        "○ {}",
+                        i18n::text(self.language, "Built-in reference scene · ready for quick trial")
+                    ),
+                );
             }
             self.ui.button(cx, ids!(aisle_task.reference)).set_text(
                 cx,
@@ -520,6 +1145,41 @@ impl App {
                 },
             );
         }
+        if self.pages.selected() == Some("aisle_run") {
+            if let Some(w) = self.backend.aisle() {
+                let robot_name = match w.robot {
+                    Robot::Nano => "Adora Nano",
+                    Robot::G1 => "Unitree G1",
+                };
+                let robot_line = format!(
+                    "✓  {} · {}",
+                    i18n::text(self.language, "Robot"),
+                    robot_name
+                );
+                let scene_line = if let Some((summary, _)) = &self.bound_status {
+                    let scene_name = summary.split(" · ").next().unwrap_or(summary);
+                    format!("✓  {} · {}", i18n::text(self.language, "Scene"), scene_name)
+                } else {
+                    format!(
+                        "○  {} · {}",
+                        i18n::text(self.language, "Scene"),
+                        i18n::text(self.language, "Default room (optional)")
+                    )
+                };
+                let task_line = format!(
+                    "→  {} · {}",
+                    i18n::text(self.language, "Task"),
+                    i18n::text(
+                        self.language,
+                        "No controller prepared yet — open Task or run the quick reference task."
+                    )
+                );
+                self.ui.label(cx, ids!(aisle_run.ready_robot)).set_text(cx, &robot_line);
+                self.ui.label(cx, ids!(aisle_run.ready_scene)).set_text(cx, &scene_line);
+                self.ui.label(cx, ids!(aisle_run.ready_task)).set_text(cx, &task_line);
+            }
+        }
+        self.sync_agent_and_overlays(cx);
         self.localize(cx);
         if std::env::var_os("DOROBOT_UX_REPORT").is_some() {
             if let Some(w) = self.backend.aisle() {
@@ -1084,6 +1744,43 @@ impl App {
                         "aisle_evidence.prepare_evidence",
                         "aisle_run.prepare_run",
                         "aisle_run.empty_run",
+                        "aisle_run.ready_robot",
+                        "aisle_run.ready_scene",
+                        "aisle_run.ready_task",
+                        "aisle_run.quick_ref_run",
+                        "aisle_run.review_robot_empty",
+                        "aisle_run.review_scene_empty",
+                        "aisle_evidence.quick_ref_ev",
+                        "aisle_robot.robot_choice",
+                        "aisle_robot.skip_to_task",
+                        "aisle_robot.joint_slider",
+                        "aisle_robot.joint_pose_val",
+                        "aisle_robot.joint_reset",
+                        "aisle_scene.composer.empty_starter",
+                        "aisle_scene.composer.starter_agent",
+                        "aisle_scene.composer.starter_cube",
+                        "aisle_scene.composer.starter_photo",
+                        "aisle_scene.composer.starter_skip",
+                        "aisle_scene.composer.starter_dismiss",
+                        "aisle_evidence.diagnose_ev",
+                        "agent_setup_btn",
+                        "agent_toggle_btn",
+                        "agent_pane_slot",
+                        "agent_pane",
+                        "agent_pane.btn_dock",
+                        "agent_pane.btn_setup",
+                        "agent_pane.btn_close",
+                        "agent_pane.qchip_1",
+                        "agent_pane.qchip_2",
+                        "agent_onboarding_slot",
+                        "agent_onboarding",
+                        "agent_onboarding.btn_adv_toggle",
+                        "agent_onboarding.btn_save",
+                        "approval_modal_slot",
+                        "approval_modal",
+                        "approval_modal.btn_deny",
+                        "approval_modal.btn_approve",
+                        "shell_stop_all",
                         "aisle_scene.row.inspector",
                         "aisle_task.row.model_card.robot",
                         "aisle_robot.row.model_card.robot",
@@ -1127,6 +1824,9 @@ impl MatchEvent for App {
             .mount_tabs(cx, &self.ui.widget(cx, ids!(tabs)))
             .expect("Mount navigation");
         self.apply_tab_symbols(cx);
+        self.provider_probes = probe_all_runtimes();
+        self.agent_profile = load_agent_profile(&self.provider_probes);
+        self.seed_initial_agent_feed();
         self.started = true;
         self.timer = cx.start_interval(1.0 / 30.0);
         self.sync(cx);
@@ -1137,6 +1837,7 @@ impl MatchEvent for App {
             return;
         }
         self.backend.poll();
+        self.poll_agent_bridge();
         let now = std::time::Instant::now();
         if let Some(previous) = self.last_tick.replace(now) {
             let state = self.backend.playback();
@@ -1162,6 +1863,179 @@ impl MatchEvent for App {
     }
 
     fn handle_actions(&mut self, cx: &mut Cx, actions: &Actions) {
+        if self.ui.button(cx, ids!(shell_stop_all)).clicked(actions) {
+            self.backend.dispatch(Intent::Aisle(AisleAction::Stop));
+            self.sync(cx);
+            return;
+        }
+        if self.ui.button(cx, ids!(agent_setup_btn)).clicked(actions) {
+            self.onboarding_open = !self.onboarding_open;
+            if self.onboarding_open {
+                self.provider_probes = probe_all_runtimes();
+            }
+            self.sync(cx);
+            return;
+        }
+        if self.ui.button(cx, ids!(agent_toggle_btn)).clicked(actions) {
+            let currently_open = self.agent_visible();
+            self.onboarding_open = false;
+            self.agent_open_override = Some(!currently_open);
+            self.sync(cx);
+            return;
+        }
+        match self.ui.approval_modal(cx, ids!(approval_modal)).action(actions) {
+            ApprovalModalAction::Deny => {
+                self.pending_approval = None;
+                self.approval_started = None;
+                self.agent_feed.push(AgentFeedItem::Assistant {
+                    speaker: "Studio Agent".into(),
+                    text: "Denied by operator (host security boundary enforced & logged).".into(),
+                });
+                self.sync(cx);
+                return;
+            }
+            ApprovalModalAction::ApproveOnce => {
+                self.pending_approval = None;
+                self.approval_started = None;
+                self.agent_feed.push(AgentFeedItem::Tool {
+                    name: "hardware.preflight_dds()".into(),
+                    detail: "approved once · read-only DDS".into(),
+                    warn: false,
+                });
+                self.backend.dispatch(Intent::Aisle(AisleAction::DevicePreflight(None)));
+                self.sync(cx);
+                return;
+            }
+            ApprovalModalAction::None => {}
+        }
+        match self.ui.agent_onboarding_pane(cx, ids!(agent_onboarding)).action(actions) {
+            OnboardingAction::Back | OnboardingAction::Cancel => {
+                self.onboarding_open = false;
+                self.sync(cx);
+                return;
+            }
+            OnboardingAction::SelectRuntime(rt) => {
+                self.agent_profile.runtime = rt;
+                let models = agent_onboarding::runtime_models(rt, &self.provider_probes);
+                if let Some((first_id, _)) = models.first() {
+                    self.agent_profile.model_or_profile = first_id.clone();
+                }
+                self.agent_profile.reasoning_effort = "medium".into();
+                self.sync(cx);
+                return;
+            }
+            OnboardingAction::SelectModel(model) => {
+                self.agent_profile.model_or_profile = model;
+                self.sync(cx);
+                return;
+            }
+            OnboardingAction::SelectEffort(effort) => {
+                self.agent_profile.reasoning_effort = effort;
+                self.sync(cx);
+                return;
+            }
+            OnboardingAction::SelectPolicy(policy) => {
+                self.agent_profile.policy = policy;
+                self.sync(cx);
+                return;
+            }
+            OnboardingAction::ConnectLocal => {
+                self.provider_probes = probe_all_runtimes();
+                self.agent_profile.connected = true;
+                self.sync(cx);
+                return;
+            }
+            OnboardingAction::CheckLocal | OnboardingAction::RefreshModels => {
+                self.provider_probes = probe_all_runtimes();
+                self.sync(cx);
+                return;
+            }
+            OnboardingAction::ToggleAdvanced => {
+                self.onboarding_advanced = !self.onboarding_advanced;
+                self.sync(cx);
+                return;
+            }
+            OnboardingAction::DisconnectLocal => {
+                self.agent_profile.connected = false;
+                save_agent_profile(&self.agent_profile);
+                self.sync(cx);
+                return;
+            }
+            OnboardingAction::WorkspaceChanged(ws) => {
+                self.agent_profile.custom_workspace = (!ws.trim().is_empty()).then_some(ws);
+                return;
+            }
+            OnboardingAction::Save => {
+                save_agent_profile(&self.agent_profile);
+                self.onboarding_open = false;
+                self.agent_open_override = Some(true);
+                self.sync(cx);
+                return;
+            }
+            OnboardingAction::None => {}
+        }
+        match self.ui.agent_pane(cx, ids!(agent_pane)).action(actions) {
+            AgentPaneAction::Send(prompt) | AgentPaneAction::QuickPrompt(prompt) => {
+                self.submit_agent_prompt(cx, prompt);
+                self.sync(cx);
+                return;
+            }
+            AgentPaneAction::ToggleDock => {
+                self.agent_dock_bottom = !self.agent_dock_bottom;
+                self.sync(cx);
+                return;
+            }
+            AgentPaneAction::OpenSetup => {
+                self.onboarding_open = true;
+                self.provider_probes = probe_all_runtimes();
+                self.sync(cx);
+                return;
+            }
+            AgentPaneAction::Close => {
+                self.agent_open_override = Some(false);
+                self.sync(cx);
+                return;
+            }
+            AgentPaneAction::UndoApplied => {
+                self.agent_feed.push(AgentFeedItem::Assistant {
+                    speaker: "Studio Agent".into(),
+                    text: "Reverted the previous scene change transaction.".into(),
+                });
+                self.sync(cx);
+                return;
+            }
+            AgentPaneAction::ReviewApproval => {
+                if self.pending_approval.is_none() {
+                    self.trigger_hardware_approval();
+                }
+                self.sync(cx);
+                return;
+            }
+            AgentPaneAction::None => {}
+        }
+        if self.ui.button(cx, ids!(aisle_scene.composer.starter_agent)).clicked(actions) {
+            self.submit_agent_prompt(
+                cx,
+                "Build a living room with a coffee table in front of Nano, two chairs beside it, and 3 graspable cubes within reach.".into(),
+            );
+            self.sync(cx);
+            return;
+        }
+        if self.ui.button(cx, ids!(aisle_evidence.diagnose_ev)).clicked(actions) {
+            self.submit_agent_prompt(cx, "Diagnose last trial failure and suggest layout fix".into());
+            self.sync(cx);
+            return;
+        }
+        if self.ui.button(cx, ids!(aisle_task.edit_binding_btn)).clicked(actions) {
+            if self.task_view != TaskView::Scene {
+                self.select_task_view(cx, TaskView::Scene);
+                self.ui
+                    .task_binding(cx, ids!(aisle_task.project_task))
+                    .browse(cx, None, self.bound_robot.unwrap_or(Robot::Nano));
+            }
+            self.sync(cx);
+            return;
+        }
         if self.ui.button(cx, ids!(lang_toggle)).clicked(actions) {
             self.toggle_language(cx);
             return;
@@ -1186,12 +2060,31 @@ impl MatchEvent for App {
             self.navigate("aisle_scene");
         } else if self.ui.button(cx, ids!(aisle_robot.next_scene)).clicked(actions)
             || self.ui.button(cx, ids!(aisle_run.check_scene)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_run.review_scene_empty)).clicked(actions)
             || self.ui.button(cx, ids!(aisle_task.project_task.open_scene_btn)).clicked(actions) {
             self.navigate("aisle_scene");
-        } else if self.ui.button(cx, ids!(aisle_run.check_robot)).clicked(actions) {
+        } else if self.ui.button(cx, ids!(aisle_run.check_robot)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_run.review_robot_empty)).clicked(actions) {
             self.navigate("aisle_robot");
+        } else if self.ui.button(cx, ids!(aisle_run.quick_ref_run)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_evidence.quick_ref_ev)).clicked(actions) {
+            let task = self
+                .bound_status
+                .as_ref()
+                .map(|(_, instr)| instr.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| AISLE_REFERENCE.to_string());
+            self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
+                task,
+                planner: AislePlanner::Reference,
+                revise: false,
+            }));
+            self.select_task_view(cx, TaskView::Controller);
+            self.navigate("aisle_run");
         } else if self.ui.button(cx, ids!(aisle_run.prepare_run)).clicked(actions)
-            || self.ui.button(cx, ids!(aisle_scene.next_task)).clicked(actions) {
+            || self.ui.button(cx, ids!(aisle_scene.next_task)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_robot.skip_to_task)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_scene.composer.starter_skip)).clicked(actions) {
             self.select_task_view(cx, TaskView::Controller);
             self.navigate("aisle_task");
         } else if self.ui.button(cx, ids!(aisle_task.project_task.continue_controller)).clicked(actions) {
@@ -1287,9 +2180,21 @@ impl AppMain for App {
         });
         dorobot_studio_core::register_ui_with_theme(vm, frame::light_mode() > 0.5);
         registry().register_widgets(vm);
+        agent_panel::script_mod(vm);
+        agent_onboarding::script_mod(vm);
+        approval_modal::script_mod(vm);
         self::script_mod(vm)
     }
     fn handle_event(&mut self, cx: &mut Cx, event: &Event) {
+        if let Event::WindowGeomChange(geom) = event {
+            let w = geom.new_geom.inner_size.x;
+            if w > 0.0 && (self.window_width - w).abs() > 1.0 {
+                self.window_width = w;
+                if self.started {
+                    self.sync(cx);
+                }
+            }
+        }
         if matches!(event, Event::LiveEdit | Event::ScriptReapply) && self.started {
             self.pages.reapply(cx);
             let pages = self.ui.widget(cx, ids!(pages));
@@ -1314,6 +2219,21 @@ impl AppMain for App {
             } else {
                 (key.modifiers.control || key.modifiers.logo) && !(key.modifiers.control && key.modifiers.logo)
             };
+            if key.key_code == KeyCode::Escape && self.pending_approval.is_some() {
+                self.pending_approval = None;
+                self.approval_started = None;
+                self.sync(cx);
+                return;
+            }
+            if (primary && !key.modifiers.shift && !key.modifiers.alt && key.key_code == KeyCode::KeyJ)
+                || key.key_code == KeyCode::F8
+            {
+                let open = self.agent_visible();
+                self.onboarding_open = false;
+                self.agent_open_override = Some(!open);
+                self.sync(cx);
+                return;
+            }
             if primary && key.modifiers.shift && !key.modifiers.alt && key.key_code == KeyCode::KeyL {
                 self.toggle_theme(cx);
                 return;

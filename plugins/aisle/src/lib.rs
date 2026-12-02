@@ -228,28 +228,67 @@ script_mod! {
             return mix(idle,active,self.on)
         }}
     }
-    let ModeBar=View{width:Fit height:44 flow:Right spacing:2}
+    let ModeBar=View{width:Fit height:44 flow:Right spacing:4 align:Align{y:0.5}}
     let Mode=FormButton{width:Fit height:44 padding:Inset{left:12 right:12}
         draw_text +:{get_color:fn(){
-            let idle=mix(#xB8BEC9,#x515966,self.light)
-            let active=mix(#x64B5FF,#x0066CC,self.light)
+            let idle=mix(#xAEB5C2,#x4B525E,self.light)
+            let active=mix(#x0A84FF,#x007AFF,self.light)
             return mix(idle,active,self.on)
         }}
         draw_bg +:{pixel:fn(){
             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-            sdf.box(0.5,2.0,self.rect_size.x-1.0,self.rect_size.y-4.0,4.0)
-            let hov=mix(#x2C2F37,#xE9EFF7,self.light)
-            let dn=mix(#x353944,#xDDE7F3,self.light)
+            sdf.box(0.5,6.0,self.rect_size.x-1.0,self.rect_size.y-12.0,6.0)
+            let hov=mix(#x2B2E35,#xE9EFF7,self.light)
+            let act=mix(#x19334D,#xDCEBFF,self.light)
+            let dn=mix(#x234263,#xD0E3FA,self.light)
             let clear=vec4(hov.xyz,0.0)
-            let idle=mix(clear,hov,self.hover)
-            sdf.fill(mix(idle,dn,self.down))
-            let bar=mix(#x0A84FF,#x007AFF,self.light)
-            sdf.rect(9.,self.rect_size.y-3.5,self.rect_size.x-18.,2.0)
-            sdf.fill(mix(vec4(bar.xyz,0.0),bar,self.on))
-            sdf.rect(9.,self.rect_size.y-6.5,self.rect_size.x-18.,1.0)
-            sdf.fill(mix(#x8EA6C100,#x8EA6C1,self.focus*(1.-self.on)))
+            let idle=mix(mix(clear,hov,self.hover),act,self.on)
+            sdf.fill_keep(mix(idle,dn,self.down))
+            let acc=mix(#x0A84FF,#x007AFF,self.light)
+            sdf.stroke(mix(vec4(acc.xyz,0.0),acc,self.focus*(1.0-self.on)),1.0)
             return sdf.result
         }}}
+    let ReadyRow=View{
+        width:Fill height:Fit flow:Right align:Align{y:0.5} spacing:10
+        padding:Inset{left:13 right:13 top:10 bottom:10}
+        show_bg:true
+        draw_bg +:{
+            light:instance(0.0)
+            tone:instance(1.0)
+            pixel:fn(){
+                let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,7.0)
+                if self.tone > 1.5 {
+                    sdf.fill_keep(mix(#x182C42,#xE7F1FF,self.light))
+                    sdf.stroke(mix(#x2A5B8E,#x8DBBF8,self.light),1.0)
+                } else {
+                    sdf.fill_keep(mix(#x2B2E35,#xEEF1F6,self.light))
+                    sdf.stroke(mix(#x286640,#x8CD2A3,self.light),1.0)
+                }
+                return sdf.result
+            }
+        }
+    }
+    let FkBox=View{
+        width:Fill height:Fit flow:Down spacing:5
+        padding:Inset{left:10 right:10 top:8 bottom:8}
+        show_bg:true
+        draw_bg +:{
+            light:instance(0.0)
+            near_limit:instance(0.0)
+            pixel:fn(){
+                let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,6.0)
+                let bg0=mix(#x2B2E35,#xEEF1F6,self.light)
+                let ed0=mix(#x30343D,#xD9DDE5,self.light)
+                let bg_w=mix(#x362814,#xFEF3E0,self.light)
+                let ed_w=mix(#xB87314,#xD98B1E,self.light)
+                sdf.fill_keep(mix(bg0,bg_w,self.near_limit))
+                sdf.stroke(mix(ed0,ed_w,self.near_limit),1.0)
+                return sdf.result
+            }
+        }
+    }
     let SwitchRow=FormButton{
         width:Fill align:Align{x:0.0 y:0.5} padding:Inset{left:12 right:68}
         draw_bg +:{pixel:fn(){
@@ -325,14 +364,17 @@ script_mod! {
     }
     mod.widgets.AisleTask=Page{
         sub_bar := SubHeaderBar{draw_bg +:{light:mod.widgets.ux.LIGHT}
-            ModeBar{task_controller := Mode{text:"Controller"} select_scene := Mode{text:"Scene binding"} skill_mode := Mode{text:"Skill library"}}
+            ModeBar{select_scene := Mode{text:"Scene binding"} task_controller := Mode{text:"Controller"} skill_mode := Mode{text:"Skill library"}}
             task_heading := InlineHeading{text:"Robot task"}
-            next_run := SubPrimary{visible:false text:"Open Run"}
+            next_run := SubPrimary{visible:true text:"Open Run"}
         }
         context_label := Section{visible:false}
         PageBody{
-        binding_status := Body{visible:false max_lines:2}
-        binding_stale := mod.widgets.ux.Card{visible:false width:Fill height:Fit padding:10 spacing:4 flow:Down draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:6.0}
+        binding_banner := Card{visible:false width:Fill height:Fit flow:Right align:Align{y:0.5} padding:Inset{left:14 right:14 top:9 bottom:9} spacing:10
+            binding_status := Body{width:Fill max_lines:2}
+            edit_binding_btn := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Edit binding…"}
+        }
+        binding_stale := mod.widgets.ux.Card{visible:false width:Fill height:Fit padding:10 spacing:4 flow:Down draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:8.0}
             Label{width:Fill max_lines:2 text:"Scene binding changed — prepare a matching controller before opening Run." draw_text +:{color:#(if frame::light_mode() > 0.5 { vec4(0.600, 0.388, 0.0, 1.0) } else { vec4(1.0, 0.702, 0.251, 1.0) }) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12}}}
         }
         skill_panel := View{visible:false width:Fill height:Fit flow:Down spacing:4
@@ -420,36 +462,78 @@ script_mod! {
         context_label := Section{visible:false}
         PageBody{
         row := View{width:Fill height:Fill flow:Right spacing:12
+            model_card := Card{width:Fill height:Fill
+                Bar{FormTitle{width:Fill text:"URDF 3D Preview"} Section{width:Fit text:"Drag to orbit · Scroll to zoom"}}
+                model_loading := Body{visible:false}
+                robot := PreviewRobot{tint_selected_links:true}
+            }
             inspector := Card{width:340 height:Fill padding:0
                 fixture_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:16 spacing:10
-                    FormTitle{text:"Robot profile"}
+                    FormTitle{text:"Robot setup"}
+                    robot_choice := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["Adora Nano · Dual-Arm (17 DOF)" "Unitree G1 · Humanoid (29 DOF)"]}
                     robot_switch := RobotTrackBase{draw_bg +:{light:mod.widgets.ux.LIGHT}
                         nano := Segment{text:"Adora Nano"} g1 := Segment{text:"Unitree G1"}}
                     fixture_controls := View{width:Fill height:Fit flow:Down spacing:8
-                Section{text:"Simulation fixture"} fixture_kind := Body{}
-                fixed_fixtures := Bar{standard := FormButton{text:"Standard"} compliant := FormButton{text:"Compliant"}}
-                camera_profile := View{width:Fill height:Fit flow:Down spacing:6.0
-                    Section{text:"Onboard camera rendering"}
-                    Bar{original_visuals := mod.widgets.ux.ToolButton{text:"Original"} compact_visuals := mod.widgets.ux.ToolButton{text:"Compact"}}
-                }
-                inspect := FormButton{text:"Inspect model"} Section{text:"Model and motion limits"} detail := Body{}                    }
+                        Section{text:"Simulation fixture"} fixture_kind := Body{}
+                        fixed_fixtures := Bar{standard := FormButton{text:"Standard"} compliant := FormButton{text:"Compliant"}}
+                        camera_profile := View{width:Fill height:Fit flow:Down spacing:6.0
+                            Section{text:"Onboard camera rendering"}
+                            Bar{original_visuals := mod.widgets.ux.ToolButton{text:"Original"} compact_visuals := mod.widgets.ux.ToolButton{text:"Compact"}}
+                        }
+                        Section{text:"Kinematics summary"}
+                        detail := Body{}
+                        Bar{
+                            urdf_ok_chip := mod.widgets.ux.MockupChip{draw_bg +:{tone:1.0} chip_text +:{text:"✓ URDF verified" draw_text +:{tone:1.0}}}
+                            inspect := FormButton{height:34 text:"Inspect model"}
+                        }
+                        skip_to_task := FormButton{width:Fill text:"Skip Scene · Quick Reference Task →"}
+                    }
+                    joint_card := View{visible:false width:Fill height:Fit flow:Down spacing:10
+                        Bar{
+                            FormTitle{width:Fill text:"Interactive FK Joint Sliders"}
+                            urdf_fk_chip := mod.widgets.ux.MockupChip{draw_bg +:{tone:4.0} chip_text +:{text:"URDF" draw_text +:{tone:4.0}}}
+                        }
+                        joint_query := TextInput{width:Fill height:36 empty_text:"Filter by joint name"}
+                        joint_count := Body{}
+                        Bar{joint_previous := mod.widgets.ux.ToolButton{text:"Previous"} joint_next := mod.widgets.ux.ToolButton{text:"Next"}}
+                        fk_box := FkBox{
+                            Bar{
+                                joint_name := Section{width:Fill}
+                                joint_pose_val := Label{width:Fit max_lines:1 text:"" draw_text +:{light:instance(0.0) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11.0} get_color:fn(){return mix(#x32D5C8,#x0F9D92,self.light)}}}
+                            }
+                            joint_slider := Slider{
+                                width:Fill height:28 min:0 max:1 default:0.5
+                                draw_bg +:{
+                                    color:#(if frame::light_mode() > 0.5 { vec4(0.847, 0.882, 0.922, 1.0) } else { vec4(0.204, 0.220, 0.259, 1.0) })
+                                    color_hover:#(if frame::light_mode() > 0.5 { vec4(0.800, 0.847, 0.902, 1.0) } else { vec4(0.247, 0.267, 0.314, 1.0) })
+                                    color_focus:#(if frame::light_mode() > 0.5 { vec4(0.800, 0.847, 0.902, 1.0) } else { vec4(0.247, 0.267, 0.314, 1.0) })
+                                    color_drag:#(if frame::light_mode() > 0.5 { vec4(0.761, 0.820, 0.886, 1.0) } else { vec4(0.278, 0.302, 0.357, 1.0) })
+                                    val_color:#(if frame::light_mode() > 0.5 { vec4(0.0, 0.478, 1.0, 1.0) } else { vec4(0.039, 0.518, 1.0, 1.0) })
+                                    val_color_hover:#(if frame::light_mode() > 0.5 { vec4(0.0, 0.400, 0.850, 1.0) } else { vec4(0.250, 0.620, 1.0, 1.0) })
+                                    val_color_focus:#(if frame::light_mode() > 0.5 { vec4(0.0, 0.478, 1.0, 1.0) } else { vec4(0.039, 0.518, 1.0, 1.0) })
+                                    val_color_drag:#(if frame::light_mode() > 0.5 { vec4(0.0, 0.400, 0.850, 1.0) } else { vec4(0.250, 0.620, 1.0, 1.0) })
+                                    handle_color:#(if frame::light_mode() > 0.5 { vec4(0.0, 0.478, 1.0, 1.0) } else { vec4(0.392, 0.710, 1.0, 1.0) })
+                                    handle_color_hover:#(if frame::light_mode() > 0.5 { vec4(0.0, 0.360, 0.800, 1.0) } else { vec4(0.550, 0.800, 1.0, 1.0) })
+                                    handle_color_focus:#(if frame::light_mode() > 0.5 { vec4(0.0, 0.478, 1.0, 1.0) } else { vec4(0.392, 0.710, 1.0, 1.0) })
+                                    handle_color_drag:#(if frame::light_mode() > 0.5 { vec4(0.0, 0.360, 0.800, 1.0) } else { vec4(0.550, 0.800, 1.0, 1.0) })
+                                    border_color:#(if frame::light_mode() > 0.5 { vec4(0.796, 0.835, 0.882, 1.0) } else { vec4(0.243, 0.259, 0.294, 1.0) })
+                                    border_color_2:#(if frame::light_mode() > 0.5 { vec4(0.796, 0.835, 0.882, 1.0) } else { vec4(0.243, 0.259, 0.294, 1.0) })
+                                }
+                            }
+                            Bar{
+                                joint_bounds_lo := Section{width:Fill text:""}
+                                joint_bounds_hi := Section{width:Fit text:""}
+                            }
+                        }
+                        joint_reset := mod.widgets.ux.ToolButton{width:Fill height:34 text:"↺ Reset pose"}
+                        joint_detail := Body{max_lines:0}
+                    }
                     calibration := View{visible:false width:Fill height:Fit flow:Down spacing:10
-                        FormTitle{text:"Camera mounts"} calibration_detail := Body{max_lines:0}
+                        FormTitle{text:"Onboard Camera Mounts"} calibration_detail := Body{max_lines:0}
                         Bar{calibration_path := TextInput{width:Fill height:44 empty_text:"Camera survey JSON"} browse_calibration := mod.widgets.ux.ToolButton{height:44 text:"Browse…"}}
                         import_calibration := FormButton{text:"Import camera survey"}
                         clear_calibration := FormButton{text:"Clear robot override"}
                     }
-                }
-            }
-            model_card := Card{width:Fill height:Fill Section{text:"URDF model"} model_loading := Body{visible:false} robot := PreviewRobot{tint_selected_links:true}}
-            joint_card := Card{width:300 height:Fill
-                Section{text:"Find a joint"}
-                joint_query := TextInput{width:Fill height:38 empty_text:"Filter by joint name"}
-                joint_count := Body{}
-                Bar{joint_previous := mod.widgets.ux.ToolButton{text:"Previous"} joint_next := mod.widgets.ux.ToolButton{text:"Next"}}
-                ScrollYView{width:Fill height:Fill flow:Down spacing:10
-                    joint_name := Section{}
-                    joint_detail := Body{max_lines:0}
                 }
             }
         }
@@ -531,10 +615,23 @@ script_mod! {
         PageBody{
         experiment_pane := ExperimentPane{visible:false}
         normal_run := View{width:Fill height:Fill flow:Down spacing:10
-        empty_run := Card{visible:false width:Fill height:Fit spacing:12
-            FormTitle{text:"Prepare a controller"}
-            Body{text:"Choose a robot and prepare its task to start a Nexus simulation."}
-            prepare_run := mod.widgets.ux.PrimaryButton{height:44 text:"Open Task"}}
+        empty_run := Card{visible:false width:Fill height:Fit spacing:10 padding:18
+            FormTitle{text:"Pre-Flight Readiness Checklist"}
+            ready_row_robot := ReadyRow{
+                ready_robot := Body{width:Fill max_lines:2}
+                review_robot_empty := mod.widgets.ux.ToolButton{height:34 min_height:34 text:"Review"}
+            }
+            ready_row_scene := ReadyRow{
+                ready_scene := Body{width:Fill max_lines:2}
+                review_scene_empty := mod.widgets.ux.ToolButton{height:34 min_height:34 text:"Edit"}
+            }
+            ready_row_task := ReadyRow{
+                draw_bg +:{tone:2.0}
+                ready_task := Body{width:Fill max_lines:2}
+                quick_ref_run := mod.widgets.ux.PrimaryButton{height:44 min_height:44 text:"Prepare Reference Task"}
+                prepare_run := mod.widgets.ux.ToolButton{height:44 min_height:44 text:"Open Task"}
+            }
+        }
         readiness := Bar{check_robot := FormButton{text:"Review robot"} check_scene := FormButton{text:"Review scene"}}
         row := View{width:Fill height:Fill flow:Right spacing:12.0
             viewport := Card{width:Fill height:Fill camera_label := Section{} camera := VideoPlayer{width:Fill height:Fill}}
@@ -624,7 +721,8 @@ script_mod! {
             ScrollYView{width:Fill height:Fill flow:Down failure_detail := Body{max_lines:64}}
         }
         summary := Card{width:Fill height:Fit summary_title := Section{text:"Task outcome"} verdict := Title{} detail := Body{}
-            prepare_evidence := mod.widgets.ux.PrimaryButton{visible:false height:44 text:"Open Task"}}
+            Bar{prepare_evidence := mod.widgets.ux.PrimaryButton{visible:false height:44 text:"Open Task"}
+                quick_ref_ev := mod.widgets.ux.ToolButton{visible:false height:44 text:"Quick reference task"}}}
         plot := Card{width:Fill height:Fill trace_label := Section{} trace := Spark{width:Fill height:Fill} scale := Section{} run_scrubber := ReplayScrubber{visible:false}}
         decision_card := Card{width:Fill height:Fill
             decision_title := Title{}
@@ -638,6 +736,7 @@ script_mod! {
             current_change := mod.widgets.ux.ToolButton{text:"Current revision"}
         }
         trial_bar := Bar{trial_selector := AisleChoice{width:200} previous := mod.widgets.ux.ToolButton{text:"Previous run"} next := mod.widgets.ux.ToolButton{text:"Next run"}
+            diagnose_ev := mod.widgets.ux.PrimaryButton{text:"✦ Diagnose & Fix"}
             folder := mod.widgets.ux.ToolButton{text:"Open run folder"}
             export := mod.widgets.ux.PrimaryButton{text:"Export episode"} replay := mod.widgets.ux.PrimaryButton{text:"Open in Replay"} train_reach := mod.widgets.ux.ToolButton{text:"Train shoulder correction"} train_grasp := mod.widgets.ux.ToolButton{text:"Train grasp detector"}}
         status := Body{visible:false}
@@ -798,9 +897,28 @@ impl PluginPanel for Panel {
                 &self.root,
                 &[
                     (ids!(editor), Themed::Bg),
+                    (ids!(binding_banner), Themed::Bg),
+                    (ids!(edit_binding_btn), Themed::Both),
                     (ids!(binding_stale), Themed::Bg),
                     (ids!(instruction), Themed::Bg),
+                    (ids!(robot_choice), Themed::Bg),
                     (ids!(robot_switch), Themed::Bg),
+                    (ids!(urdf_ok_chip), Themed::Bg),
+                    (ids!(urdf_ok_chip.chip_text), Themed::Text),
+                    (ids!(urdf_fk_chip), Themed::Bg),
+                    (ids!(urdf_fk_chip.chip_text), Themed::Text),
+                    (ids!(fk_box), Themed::Bg),
+                    (ids!(joint_pose_val), Themed::Text),
+                    (ids!(skip_to_task), Themed::Both),
+                    (ids!(joint_reset), Themed::Both),
+                    (ids!(ready_row_robot), Themed::Bg),
+                    (ids!(ready_row_scene), Themed::Bg),
+                    (ids!(ready_row_task), Themed::Bg),
+                    (ids!(quick_ref_run), Themed::Both),
+                    (ids!(review_robot_empty), Themed::Both),
+                    (ids!(review_scene_empty), Themed::Both),
+                    (ids!(quick_ref_ev), Themed::Both),
+                    (ids!(diagnose_ev), Themed::Both),
                     (ids!(sub_bar), Themed::Bg),
                     (ids!(scene_modes), Themed::Bg),
                     (ids!(robot_heading), Themed::Text),
@@ -1055,6 +1173,11 @@ impl PluginPanel for Panel {
             }
         }
         if self.page == "aisle_robot" {
+            if let Some(idx) = self.root.drop_down(cx, ids!(robot_choice)).selected(actions) {
+                let robot = if idx == 1 { Robot::G1 } else { Robot::Nano };
+                b.dispatch(Intent::Aisle(Action::Select(robot)));
+                return true;
+            }
             if self.root.button(cx, ids!(import_calibration)).clicked(actions) {
                 let path = self.root.text_input(cx, ids!(calibration_path)).text();
                 b.dispatch(Intent::Aisle(Action::ImportCalibration(path.into())));
