@@ -58,7 +58,7 @@ script_mod! {
                         light: instance(0.0)
                         pixel: fn(){
                             let base = mix(#x202227, #xF6F7F9, self.light)
-                            let border = mix(#x141519, #xE5E7EC, self.light)
+                            let border = mix(#x2B2E36, #xE2E5EB, self.light)
                             let t = step(self.rect_size.y - 1.0, self.pos.y * self.rect_size.y)
                             return mix(base, border, t)
                         }
@@ -69,7 +69,7 @@ script_mod! {
                         padding: Inset{left: 14 right: 14}
                         spacing: 4
                         View{width:Fill height:Fill flow:Right align:Align{y:0.5}
-                            caption_window_gap := View{visible: false width: 68 height: 1}
+                            caption_window_gap := View{visible: false width: 64 height: 1}
                             brand := Label{width:Fit max_lines:1 text:"AISLE Studio" draw_text +:{
                                 light: instance(0.0)
                                 text_style:mod.widgets.ux.FONT_BOLD{font_size:13.5}

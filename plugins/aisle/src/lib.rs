@@ -155,8 +155,8 @@ script_mod! {
         align:Align{x:1.0 y:0.5} margin:Inset{left:8 right:4}
         draw_text +:{
             light:instance(0.0)
-            text_style:mod.widgets.ux.FONT_REGULAR{font_size:11.0}
-            get_color:fn(){return mix(#x8D93A0,#x6B7280,self.light)}
+            text_style:mod.widgets.ux.FONT_REGULAR{font_size:10.5}
+            get_color:fn(){return mix(#x6E7482,#x868D99,self.light)}
         }
     }
     let SubPrimary=mod.widgets.ux.PrimaryButton{
@@ -311,13 +311,13 @@ script_mod! {
     }
     let SubHeaderBar=View{
         width:Fill height:44 flow:Right spacing:8.0 align:Align{y:0.5}
-        padding:Inset{left:14 right:14 top:0 bottom:0}
+        padding:Inset{left:16 right:16 top:0 bottom:0}
         show_bg:true
         draw_bg +:{
             light:instance(0.0)
             pixel:fn(){
-                let base=mix(#x202227,#xF6F7F9,self.light)
-                let edge=mix(#x141519,#xE5E7EC,self.light)
+                let base=mix(#x18191D,#xF2F2F7,self.light)
+                let edge=mix(#x272A31,#xDFE2E8,self.light)
                 let t=step(self.rect_size.y-1.0,self.pos.y*self.rect_size.y)
                 return mix(base,edge,t)
             }
