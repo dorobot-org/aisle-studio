@@ -34,14 +34,11 @@ gltf = { version = "1.4", default-features = false, features = ["utils", "names"
 earcutr = "0.4"
 urdf-rs = "0.9"
 
-# File dialogs
-rfd = { workspace = true }
-
 # Error handling
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 libc = "0.2"
-zenoh = { version = "=1.10.2", default-features = false, features = ["transport_tcp"] }
+zenoh = { version = "=1.10.2", default-features = false, features = ["transport_tcp"], optional = true }
 
 # Video decoding (optional)
 ffmpeg-next = { workspace = true, optional = true }
@@ -49,6 +46,7 @@ ffmpeg-next = { workspace = true, optional = true }
 [features]
 default = ["video"]
 video = ["ffmpeg-next"]
+telemetry = ["dep:zenoh"]
 
 [dependencies.image]
 version = "0.25.10"

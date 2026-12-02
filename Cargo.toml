@@ -11,10 +11,15 @@ description = "Native AISLE robotics workbench for Nexus simulation"
 
 [dependencies]
 makepad-widgets.workspace = true
-dorobot-studio-core = { path = "crates/dorobot-studio-core" }
+dorobot-studio-core = { path = "crates/dorobot-studio-core", default-features = false }
 dorobot-studio-plugin = { path = "crates/dorobot-studio-plugin" }
 dorobot-plugin-aisle = { path = "plugins/aisle" }
 serde_json.workspace = true
+
+[features]
+default = ["video"]
+video = ["dorobot-studio-core/video"]
+telemetry = ["dorobot-studio-core/telemetry"]
 
 [workspace.package]
 version = "0.1.0-rc.2"
@@ -28,12 +33,12 @@ dorobot-types = { path = "crates/dorobot-types" }
 # The shared visual language: tokens + custom-drawn widgets.
 dorobot-ux = { path = "crates/dorobot-ux" }
 
-# Makepad
-makepad-widgets = { git = "https://github.com/OctoSense-org/makepad.git", rev = "44d8220f12acfa46157019267e119e0866dd6b05", default-features = false, features = ["dock", "glass", "nav_menus", "command_palette"] }
+# Makepad (pinned to upstream main with latest Relax JIT)
+makepad-widgets = { git = "https://github.com/makepad/makepad.git", rev = "15cf31c3a0f67f762acf7c382b8322554b6415d3", default-features = false, features = ["data", "dock", "glass", "nav_menus", "command_palette"] }
 # Pinned by rev: the makepad-dev branch carries the dev-script port.
 # theme-hook: exposes mod.widgets.shell.* tokens and script_mod_with_theme,
 # which is how dorobot-flex supplies the nexus palette to the shell chrome.
-makepad-app-shell = { git = "https://github.com/mofa-org/makepad-flex-layout", rev = "3f971f0" }
+makepad-app-shell = { path = "vendor/makepad-app-shell" }
 
 # Rerun viewer, optional and off by default (see dorobot-studio's `rerun`
 # feature). Taken from crates.io rather than the monorepo: a git rev would make
@@ -71,20 +76,8 @@ kiss3d = "0.35"
 urdf-rs = "0.8"
 mesh-loader = "0.1"
 
-# File dialogs
-rfd = "0.15"
-
-# Keep the layout and URDF renderer on the same JIT-capable Makepad revision.
-[patch."https://github.com/makepad/makepad"]
-makepad-widgets = { git = "https://github.com/OctoSense-org/makepad.git", rev = "44d8220f12acfa46157019267e119e0866dd6b05" }
-makepad-xr = { git = "https://github.com/OctoSense-org/makepad.git", rev = "44d8220f12acfa46157019267e119e0866dd6b05" }
-
 [patch."https://github.com/dorobot-org/makepad-urdf-viewer"]
 makepad-urdf-player = { path = "vendor/makepad-urdf-player" }
-
-# Match the framework macro source when file dialogs also depend on bitflags.
-[patch.crates-io]
-bitflags = { git = "https://github.com/OctoSense-org/makepad.git", rev = "44d8220f12acfa46157019267e119e0866dd6b05" }
 
 # 网格法线计算在未优化的开发构建中会阻塞数秒，模型库单独启用优化。
 [profile.dev.package.makepad-urdf-player]

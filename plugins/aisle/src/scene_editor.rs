@@ -137,7 +137,7 @@ script_mod! {
                 text_style:mod.widgets.ux.FONT_REGULAR{font_size:10.5}}
         }
     }
-    let Choice = DropDownFlat{popup_menu:EditorPopup{} popup_menu_position:PopupMenuPosition.BelowInput
+    let Choice = DropDownFlat{popup_menu:EditorPopup{} popup_menu_position:#(dorobot_studio_plugin::drop_down::PopupMenuPosition::BelowInput)
         width:Fill height:26 draw_text +:{max_lines:1 text_overflow:Ellipsis} min_height:0 margin:0
         draw_bg +: {
             light:uniform(mod.widgets.ux.LIGHT)
