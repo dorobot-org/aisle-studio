@@ -1,6 +1,14 @@
 use super::*;
 
 impl Mesh {
+    /// Join every flat pair of triangles with matching materials into a quad. Leaves other faces alone.
+    pub fn join_flat_triangles(&mut self) {
+        let triangles: Ids = (0..self.faces.len()).filter(|&i| self.faces[i].indices.len() == 3).collect();
+        let mut selection = Selection::new();
+        // No candidate pairs is not an error here: the mesh is simply kept as imported.
+        let _ = self.join_triangles(&triangles, &mut selection);
+    }
+
     pub(super) fn join_triangles(
         &mut self,
         selected: &Ids,

@@ -86,8 +86,6 @@ def main():
             "z",
             "yaw",
             "update",
-            "duplicate",
-            "remove",
             "selected_name",
             "add",
         }:

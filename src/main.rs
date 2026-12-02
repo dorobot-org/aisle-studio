@@ -209,7 +209,10 @@ impl App {
                 script_apply_eval!(cx,rail,{padding:mod.turtle.Inset{left:#(leading) right:14}});
                 let region = modeling.then(|| {
                     let controls = [ids!(focus_editor), ids!(file_menu), ids!(doc_name), ids!(save),
-                        ids!(mode_switch), ids!(mesh_apply), ids!(mesh_cancel), ids!(undo), ids!(redo)]
+                        ids!(mode_switch), ids!(mesh_apply), ids!(mesh_cancel), ids!(vertices), ids!(edges),
+                        ids!(faces), ids!(view_menu), ids!(select_menu), ids!(add_menu), ids!(object_menu),
+                        ids!(mesh_menu), ids!(component_menu), ids!(find_tool), ids!(local_view), ids!(grid_lock),
+                        ids!(wire_overlay), ids!(solid_shading), ids!(flat_shading), ids!(undo), ids!(redo)]
                         .into_iter().map(|id| composer.widget(cx,id)).collect();
                     (composer.widget(cx,ids!(header_stack)), controls)
                 });
@@ -450,6 +453,10 @@ impl App {
                         "aisle_scene.composer.center_fold",
                         "aisle_scene.composer.center_fields",
                         "aisle_scene.composer.center_x",
+                        "aisle_scene.composer.world_x",
+                        "aisle_scene.composer.world_y",
+                        "aisle_scene.composer.world_z",
+                        "aisle_scene.composer.world_row",
                         "aisle_scene.composer.center_y",
                         "aisle_scene.composer.center_z",
                         "aisle_scene.composer.mesh_tools",
@@ -604,6 +611,12 @@ impl App {
                         "aisle_scene.composer.y",
                         "aisle_scene.composer.z",
                         "aisle_scene.composer.yaw",
+                        "aisle_scene.composer.tilt_x",
+                        "aisle_scene.composer.tilt_y",
+                        "aisle_scene.composer.scale_x",
+                        "aisle_scene.composer.scale_y",
+                        "aisle_scene.composer.scale_z",
+                        "aisle_scene.composer.object_actions",
                         "aisle_scene.composer.update",
                         "aisle_scene.composer.duplicate",
                         "aisle_scene.composer.remove",

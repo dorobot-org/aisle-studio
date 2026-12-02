@@ -77,10 +77,14 @@ script_mod! {
             }
             if self.v_world.z>self.section {discard()}
             let bary=self.v_bary
-            let inv=max(abs(dFdx(bary))+abs(dFdy(bary)),vec3(0.000001))
+            let gx=dFdx(bary) let gy=dFdy(bary)
+            let inv=max(sqrt(gx*gx+gy*gy),vec3(0.000001))
             let dist=bary/inv
-            let lines=(vec3(1.0)-smoothstep(vec3(0.0),vec3(1.15),dist))*step(vec3(0.5),self.v_edge)
-            let hot=lines*step(vec3(1.5),self.v_edge)
+            // Each face draws half of a shared edge, so half a point on either side gives a crisp
+            // one-point line on any display; selected edges are twice as wide.
+            let half=0.5*max(self.draw_pass.dpi_factor,1.0)
+            let lines=(vec3(1.0)-smoothstep(vec3(half-0.5),vec3(half+0.5),dist))*step(vec3(0.5),self.v_edge)
+            let hot=(vec3(1.0)-smoothstep(vec3(2.0*half-0.5),vec3(2.0*half+0.5),dist))*step(vec3(1.5),self.v_edge)
             let gold=vec3(1.0,0.56,0.19)
             let edge=self.wire*max(lines.x,max(lines.y,lines.z))
             let active=max(hot.x,max(hot.y,hot.z))
@@ -115,17 +119,43 @@ script_mod! {
             let shaded=pow(max(radiance,vec3(0.0)),vec3(1.0/2.2))*(1.0-(0.07*grid+0.09*major)*floor)
             let x_axis=mix(shaded,vec3(0.63,0.26,0.26),0.55*axes.y*floor)
             let lit=mix(x_axis,vec3(0.28,0.49,0.26),0.55*axes.x*floor)
-            let solid=mix(mix(self.v_color.xyz,lit,self.studio),gold,self.v_color.w*0.58)
+            // Keep the floor a step darker than the objects standing on it.
+            let ground=step(0.97,n.z)*(1.0-smoothstep(0.002,0.02,abs(self.v_world.z)))
+            let rel=self.v_world.xy-self.start_pad.xy
+            let cs=cos(self.start_pad.z) let sn=sin(self.start_pad.z)
+            let local=vec2(cs*rel.x+sn*rel.y,cs*rel.y-sn*rel.x)
+            let px=max(abs(dFdx(local))+abs(dFdy(local)),vec2(0.00001))
+            let margin=min((0.29-abs(local.x))/px.x,(0.31-abs(local.y))/px.y)
+            let inside=step(0.0,margin)
+            let border=inside*(1.0-smoothstep(0.6,1.8,margin))
+            let arrow=step(-0.12,local.x)*step(local.x,0.2)*step(abs(local.y),0.11*(0.2-local.x)/0.32)
+            let pad=ground*self.start_pad.w*clamp(0.16*inside+0.8*border+0.5*arrow,0.0,1.0)
+            let toned=mix(lit*(1.0-0.28*ground),vec3(0.20,0.69,0.63),pad)
+            let solid=mix(mix(self.v_color.xyz,toned,self.studio),gold,self.v_color.w*0.46)
             if self.placement>0.5 {
                 let tint=mix(vec3(0.35,0.9,0.74),vec3(0.95,0.34,0.24),step(1.5,self.placement))
                 return vec4(mix(solid,tint,0.25),1.0)
             }
             if self.wire<0.5 {return vec4(solid,self.mask)}
-            let wire=mix(mix(solid,vec3(0.09,0.10,0.12),edge),gold,active)
-            let corner=vec3(length(dist.yz),length(dist.zx),length(dist.xy))
-            let dots=vec3(1.0)-smoothstep(vec3(2.3),vec3(3.4),corner)
+            let wire=mix(mix(solid,vec3(0.03,0.035,0.045),0.92*edge),vec3(1.0,0.74,0.32),active)
+            // Screen distance to each corner: invert the barycentric gradients of the other two
+            // coordinates, which locally map pixels to barycentric offsets. Round dots on any triangle.
+            let d0=gx.y*gy.z-gy.y*gx.z
+            let d1=gx.z*gy.x-gy.z*gx.x
+            let d2=gx.x*gy.y-gy.x*gx.y
+            let s0=sign(d0)*max(abs(d0),0.0000000001)
+            let s1=sign(d1)*max(abs(d1),0.0000000001)
+            let s2=sign(d2)*max(abs(d2),0.0000000001)
+            let corner=vec3(
+                length(vec2(gy.z*bary.y-gy.y*bary.z,gx.y*bary.z-gx.z*bary.y)/s0),
+                length(vec2(gy.x*bary.z-gy.z*bary.x,gx.z*bary.x-gx.x*bary.z)/s1),
+                length(vec2(gy.y*bary.x-gy.x*bary.y,gx.x*bary.y-gx.y*bary.x)/s2))
+            // Vertex dots mark the editable topology in every mode: about 1.6 pt across when faces or
+            // edges are being picked and 2.5 pt when vertices are.
+            let radius=mix(3.2,5.0,self.vertex_mode)*half
+            let dots=vec3(1.0)-smoothstep(vec3(radius-1.0),vec3(radius),corner)
             let selected=dots*self.v_vertex
-            let points=mix(wire,vec3(0.08),self.vertex_mode*max(dots.x,max(dots.y,dots.z)))
+            let points=mix(wire,vec3(0.02,0.025,0.03),mix(0.85,1.0,self.vertex_mode)*max(dots.x,max(dots.y,dots.z)))
             return vec4(mix(points,gold,self.vertex_mode*max(selected.x,max(selected.y,selected.z))),self.mask)
         }
         fragment:fn(){
@@ -181,8 +211,11 @@ script_mod! {
             let dx=vec2(1.2/max(1.0,self.rect_size.x),0.0)
             let dy=vec2(0.0,1.2/max(1.0,self.rect_size.y))
             let geometry=self.positions.sample(uv)
-            let outline=max(max(self.selection_edge(uv+dx,color.w,geometry),self.selection_edge(uv-dx,color.w,geometry)),
-                            max(self.selection_edge(uv+dy,color.w,geometry),self.selection_edge(uv-dy,color.w,geometry)))
+            let ox=dx*1.75 let oy=dy*1.75 let od=(dx+dy)*1.25 let oe=(dx-dy)*1.25
+            let outline=max(max(max(self.selection_edge(uv+ox,color.w,geometry),self.selection_edge(uv-ox,color.w,geometry)),
+                                max(self.selection_edge(uv+oy,color.w,geometry),self.selection_edge(uv-oy,color.w,geometry))),
+                            max(max(self.selection_edge(uv+od,color.w,geometry),self.selection_edge(uv-od,color.w,geometry)),
+                                max(self.selection_edge(uv+oe,color.w,geometry),self.selection_edge(uv-oe,color.w,geometry))))
             if self.studio<0.5{return vec4(mix(color.xyz,vec3(1.0,0.56,0.17),outline),1.0)}
             if geometry.w<0.5{return vec4(mix(color.xyz,vec3(1.0,0.56,0.17),outline),1.0)}
             let tangent=cross(dFdx(geometry.xyz),dFdy(geometry.xyz))
@@ -196,7 +229,7 @@ script_mod! {
             let shade=1.0-geometry.w*clamp(0.14*nearby+0.09*wide,0.0,0.42)
             var occluded=0.0
             if self.has_shadow>0.5 {occluded=self.cast_shadow(p,n)}
-            return vec4(mix(color.xyz*shade*(1.0-0.28*occluded),vec3(1.0,0.56,0.17),outline),1.0)
+            return vec4(mix(color.xyz*shade*(1.0-0.2*occluded),vec3(1.0,0.56,0.17),outline),1.0)
         }
     }
     mod.widgets.ModelViewportBase=#(ModelViewport::register_widget(vm))
@@ -256,6 +289,9 @@ struct DrawSurface {
     vertex_mode: f32,
     #[live]
     wire: f32,
+    /// Robot start footprint drawn on the floor: x, y, heading in radians, and 1 when shown.
+    #[live]
+    start_pad: Vec4f,
 }
 impl DrawSurface {
     fn submit(&mut self, cx: &mut CxDraw, geometry: &Geometry) {
@@ -417,8 +453,25 @@ pub(super) struct DropOutline {
     pub fits: bool,
 }
 
+/// One axis the transform handle shows on its own: the Edit Mode tool's axis, or an axis typed
+/// during a pointer-following G, R or S.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Constraint {
+    /// 0, 1 and 2 are X, Y and Z (the object's own axes when scaling in Object Mode); 3 is the
+    /// selection normal.
+    pub axis: usize,
+    pub direction: [f64; 3],
+    /// Which handle to draw for the axis: an arrow, a ring or a scale square.
+    pub kind: ActiveTool,
+    /// A pointer-following transform also draws the axis as a guide line through the pivot.
+    pub modal: bool,
+}
+
+const NORMAL_COLOR: [f32; 3] = [0.42, 0.84, 0.93];
+
 #[derive(Default)]
 struct Overlays {
+    constraint: Option<Constraint>,
     drop_outline: Option<DropOutline>,
     drop_model: Option<(Revision, [f64; 3], bool)>,
     pivot: Option<[f64; 3]>,
@@ -478,6 +531,8 @@ pub struct ModelViewport {
     #[rust]
     show_wire: bool,
     #[rust]
+    start_pad: Option<[f64; 3]>,
+    #[rust]
     vertices: bool,
     #[rust]
     camera: Option<Camera>,
@@ -497,7 +552,7 @@ pub struct ModelViewport {
 impl ModelViewport {
     pub(super) fn hover_handle(&mut self, cx: &mut Cx, pixel: Option<[f64; 2]>) -> Option<GizmoPart> {
         let hot = pixel.and_then(|[x, y]| {
-            gizmo_hit(self.camera?, self.overlays.pivot?, x, y, self.tool, self.editing, self.overlays.yaw)
+            gizmo_hit(self.camera?, self.overlays.pivot?, x, y, self.tool, self.editing, self.overlays.yaw, self.overlays.constraint)
         });
         if self.hot_handle != hot {
             self.hot_handle = hot;
@@ -515,6 +570,13 @@ impl ModelViewport {
         if self.overlays.drop_outline != outline || self.overlays.drop_model != model {
             self.overlays.drop_outline = outline;
             self.overlays.drop_model = model;
+            self.area.redraw(cx);
+        }
+    }
+
+    pub(super) fn set_constraint(&mut self, cx: &mut Cx, constraint: Option<Constraint>) {
+        if self.overlays.constraint != constraint {
+            self.overlays.constraint = constraint;
             self.area.redraw(cx);
         }
     }
@@ -604,6 +666,7 @@ impl ModelViewport {
         self.objects.clear();
         self.radius = 1.;
         self.overlays = Overlays::default();
+        self.start_pad = None;
         let used: HashSet<_> = scene.instances.iter().map(|o| &o.asset).collect();
         self.cache.retain(|k, _| used.contains(k));
         for o in &scene.instances {
@@ -656,10 +719,8 @@ impl ModelViewport {
             return;
         }
         let [x, y, yaw] = scene.registration.robot_xy_yaw;
-        let (s, c) = yaw.to_radians().sin_cos();
-        let tri = [[0.32, 0.], [-0.13, 0.16], [-0.13, -0.16], [0.32, 0.]]
-            .map(|[u, v]| [x + c * u - s * v, y + s * u + c * v, 0.01]);
-        self.overlays.paths.push(tri.into());
+        // The surface shader paints the start footprint the simulator keeps clear onto the visible floor.
+        self.start_pad = Some([x, y, yaw.to_radians()]);
         self.overlays.markers.extend(
             scene
                 .registration
@@ -744,15 +805,46 @@ pub(super) fn logical_point(rect: Rect, abs: Vec2d) -> [f64; 2] {
 }
 /// A constant-screen-size ring in the local axis plane, in camera pixel coordinates.
 fn rotation_ring(camera: Camera, pivot: [f64; 3], axis: usize) -> [[f64; 2]; 49] {
+    let mut normal = [0.; 3];
+    normal[axis] = 1.;
+    direction_ring(camera, pivot, normal)
+}
+
+/// The rotation ring about a unit direction through the pivot, in viewport pixels.
+fn direction_ring(camera: Camera, pivot: [f64; 3], n: [f64; 3]) -> [[f64; 2]; 49] {
     let radius = 36. * camera.homogeneous(pivot)[3] / camera.pixels_per_metre();
+    let cross = |a: [f64; 3], b: [f64; 3]| [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]];
+    let helper = if n[0].abs() < 0.9 { [1., 0., 0.] } else { [0., 1., 0.] };
+    let u = cross(n, helper);
+    let length = u.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-12);
+    let u = u.map(|v| v / length);
+    let v = cross(n, u);
     std::array::from_fn(|i| {
         let (s, c) = (i as f64 * std::f64::consts::TAU / 48.).sin_cos();
-        let mut point = pivot;
-        point[(axis + 1) % 3] += radius * c;
-        point[(axis + 2) % 3] += radius * s;
+        let point = std::array::from_fn(|k| pivot[k] + radius * (c * u[k] + s * v[k]));
         let [x, y, _] = camera.project(point);
         [x, y]
     })
+}
+
+fn ring_distance(ring: &[[f64; 2]], x: f64, y: f64) -> f64 {
+    ring.windows(2).map(|segment| {
+        let [a, b] = [segment[0], segment[1]];
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let t = (((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy).max(1e-9)).clamp(0., 1.);
+        (x - a[0] - t * dx).hypot(y - a[1] - t * dy)
+    }).fold(f64::INFINITY, f64::min)
+}
+
+/// Screen origin and tip of the single handle a constraint shows.
+fn constraint_handle(camera: Camera, pivot: [f64; 3], c: Constraint, editing: bool, yaw: f64) -> ([f64; 2], [f64; 2]) {
+    if c.kind == ActiveTool::Scale && !editing && c.axis < 3 {
+        scale_handle(camera, pivot, yaw, c.axis)
+    } else if c.axis < 3 {
+        camera.handle(pivot, c.axis)
+    } else {
+        camera.vector_handle(pivot, c.direction)
+    }
 }
 
 struct CompassTip {
@@ -830,7 +922,7 @@ fn move_pad(camera: Camera, pivot: [f64; 3], normal: usize) -> Option<[[f64; 2];
     if area < 1. || area < 0.34 * u[0].hypot(u[1]) * v[0].hypot(v[1]) {
         return None;
     }
-    Some([[0.22, 0.22], [0.45, 0.22], [0.45, 0.45], [0.22, 0.45]].map(|[x, y]| {
+    Some([[0.24, 0.24], [0.37, 0.24], [0.37, 0.37], [0.24, 0.37]].map(|[x, y]| {
         std::array::from_fn(|k| origin[k] + x*u[k] + y*v[k])
     }))
 }
@@ -851,9 +943,29 @@ pub(super) fn gizmo_hit(
     tool: ActiveTool,
     editing: bool,
     yaw: f64,
+    constraint: Option<Constraint>,
 ) -> Option<GizmoPart> {
-    if matches!(tool, ActiveTool::Pan | ActiveTool::Orbit) || camera.homogeneous(pivot)[3] < NEAR_W {
+    // As in Blender, Select picks and drags geometry; only Move, Rotate and Scale show a handle.
+    if matches!(tool, ActiveTool::Pan | ActiveTool::Orbit | ActiveTool::Select) || camera.homogeneous(pivot)[3] < NEAR_W {
         return None;
+    }
+    // A constrained handle offers only its own axis.
+    if let Some(c) = constraint {
+        if c.kind == ActiveTool::Rotate {
+            let ring = direction_ring(camera, pivot, c.direction);
+            return (ring_distance(&ring, x, y) < 7.).then_some(GizmoPart::Axis(c.axis));
+        }
+        let (origin, tip) = constraint_handle(camera, pivot, c, editing, yaw);
+        let (dx, dy) = (tip[0] - origin[0], tip[1] - origin[1]);
+        let length_sq = dx * dx + dy * dy;
+        if length_sq < 100. {
+            return None;
+        }
+        let t = ((x - origin[0]) * dx + (y - origin[1]) * dy) / length_sq;
+        let u = t.min(1.);
+        let distance = (x - origin[0] - u * dx).hypot(y - origin[1] - u * dy);
+        let radius = if t >= 0.83 { 8. } else { 4.5 };
+        return (t >= 0.27 && distance < radius).then_some(GizmoPart::Axis(c.axis));
     }
     if tool == ActiveTool::Rotate {
         let mut nearest = None;
@@ -1021,17 +1133,70 @@ impl Overlays {
             pen.disc(project(p), 3.5, [0.97, 0.57, 0.17]);
         }
         let scale = (size.x / WIDTH as f64).min(size.y / HEIGHT as f64);
-        if let Some(p) = self.pivot.filter(|p| camera.homogeneous(*p)[3] >= NEAR_W) {
+        let screen = |q: [f64; 2]| {
+            [(q[0] - WIDTH as f64 * 0.5) * scale + size.x * 0.5, (q[1] - HEIGHT as f64 * 0.5) * scale + size.y * 0.5]
+        };
+        let transform_tool = matches!(tool, ActiveTool::Move | ActiveTool::Rotate | ActiveTool::Scale);
+        let constrained = self.pivot.zip(self.constraint).filter(|(p, c)| {
+            camera.homogeneous(*p)[3] >= NEAR_W && (c.modal || transform_tool)
+        });
+        if let Some((p, c)) = constrained {
+            let base = if c.axis < 3 { axis_colors[c.axis] } else { NORMAL_COLOR };
+            let color = if hot == Some(GizmoPart::Axis(c.axis)) { [1., 0.86, 0.41] } else { base };
+            if c.modal {
+                let reach = 60.;
+                let a = std::array::from_fn(|k| p[k] - reach * c.direction[k]);
+                let b = std::array::from_fn(|k| p[k] + reach * c.direction[k]);
+                if let Some([a, b]) = camera.segment(a, b) {
+                    let to_screen = |q: [f64; 2]| {
+                        let c = clip_point(size, [q[0], q[1], 0.]);
+                        [(c[0] + 1.) * 0.5 * size.x, (1. - c[1]) * 0.5 * size.y]
+                    };
+                    pen.line(to_screen(a), to_screen(b), 1.0, base.map(|v| v * 0.85));
+                }
+            }
             let origin = project(p);
-            if matches!(tool, ActiveTool::Move | ActiveTool::Select) {
+            if c.kind == ActiveTool::Rotate {
+                let ring = direction_ring(camera, p, c.direction);
+                for pair in ring.windows(2) {
+                    pen.line(screen(pair[0]), screen(pair[1]), 2.0, color);
+                }
+            } else {
+                let (a, b) = constraint_handle(camera, p, c, editing, self.yaw);
+                let dir = [b[0] - a[0], b[1] - a[1]];
+                let len = dir[0].hypot(dir[1]);
+                if len >= 9. {
+                    let tip = [origin[0] + dir[0] * scale, origin[1] + dir[1] * scale];
+                    pen.line(origin, tip, 2.6, [0.13, 0.14, 0.16]);
+                    pen.line(origin, tip, 1.8, color);
+                    if c.kind == ActiveTool::Scale {
+                        pen.square(tip, 4.2, color);
+                    } else {
+                        let [dx, dy] = dir.map(|v| v / len);
+                        pen.triangle([
+                            tip,
+                            [tip[0] - dx * 10. - dy * 4.2, tip[1] - dy * 10. + dx * 4.2],
+                            [tip[0] - dx * 10. + dy * 4.2, tip[1] - dy * 10. - dx * 4.2],
+                        ], color);
+                    }
+                }
+                pen.disc(origin, 2.6, [0.94, 0.95, 0.97]);
+            }
+        }
+        if let Some(p) = self.pivot.filter(|p| camera.homogeneous(*p)[3] >= NEAR_W && constrained.is_none() && transform_tool) {
+            let origin = project(p);
+            if tool == ActiveTool::Move {
                 for (normal, color) in axis_colors.iter().enumerate().rev() {
                     if let Some(pad) = move_pad(camera, p, normal) {
                         let points = pad.map(|q| [(q[0] - WIDTH as f64 / 2.) * scale + size.x / 2.,
                                                   (q[1] - HEIGHT as f64 / 2.) * scale + size.y / 2.]);
-                        let face = if hot == Some(GizmoPart::Plane(normal)) { [1., 0.86, 0.41] } else { color.map(|c| c * 0.75 + 0.10) };
-                        pen.triangle([points[0], points[1], points[2]], face);
-                        pen.triangle([points[0], points[2], points[3]], face);
-                        for i in 0..4 { pen.line(points[i], points[(i+1)%4], 0.8, [0.14, 0.16, 0.18]); }
+                        if hot == Some(GizmoPart::Plane(normal)) {
+                            let face = [1., 0.86, 0.41];
+                            pen.triangle([points[0], points[1], points[2]], face);
+                            pen.triangle([points[0], points[2], points[3]], face);
+                        }
+                        for i in 0..4 { pen.line(points[i], points[(i+1)%4], 2.4, [0.13, 0.14, 0.16]); }
+                        for i in 0..4 { pen.line(points[i], points[(i+1)%4], 1.3, *color); }
                     }
                 }
             }
@@ -1040,12 +1205,6 @@ impl Overlays {
                 if tool == ActiveTool::Rotate {
                     if editing || k == 2 {
                         let ring = rotation_ring(camera, p, k);
-                        let screen = |q: [f64; 2]| {
-                            [
-                                (q[0] - WIDTH as f64 * 0.5) * scale + size.x * 0.5,
-                                (q[1] - HEIGHT as f64 * 0.5) * scale + size.y * 0.5,
-                            ]
-                        };
                         for pair in ring.windows(2) {
                             pen.line(screen(pair[0]), screen(pair[1]), 1.7, *color);
                         }
@@ -1071,8 +1230,8 @@ impl Overlays {
                     continue;
                 }
                 let tip = [origin[0] + dir[0] * scale, origin[1] + dir[1] * scale];
-                pen.line(origin, tip, 2.35, [0.13, 0.14, 0.16]);
-                pen.line(origin, tip, 1.55, *color);
+                pen.line(origin, tip, 3.0, [0.13, 0.14, 0.16]);
+                pen.line(origin, tip, 2.0, *color);
                 if tool == ActiveTool::Scale {
                     pen.square(tip, 3.7, *color);
                     continue;
@@ -1081,8 +1240,8 @@ impl Overlays {
                 pen.triangle(
                     [
                         tip,
-                        [tip[0] - dx * 9. - dy * 3.8, tip[1] - dy * 9. + dx * 3.8],
-                        [tip[0] - dx * 9. + dy * 3.8, tip[1] - dy * 9. - dx * 3.8],
+                        [tip[0] - dx * 10. - dy * 4.4, tip[1] - dy * 10. + dx * 4.4],
+                        [tip[0] - dx * 10. + dy * 4.4, tip[1] - dy * 10. - dx * 4.4],
                     ],
                     *color,
                 );
@@ -1248,6 +1407,10 @@ impl Widget for ModelViewport {
             1.
         } else {
             0.
+        };
+        surface.start_pad = match self.start_pad.filter(|_| !self.editing && !self.thumbnail) {
+            Some([x, y, heading]) => vec4(x as f32, y as f32, heading as f32, 1.),
+            None => vec4(0., 0., 0., 0.),
         };
         if !self.thumbnail {
             let colors = [

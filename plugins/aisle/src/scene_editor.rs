@@ -29,15 +29,15 @@ script_mod! {
     mod.widgets.SceneEditorPaneBase = #(SceneEditorPane::register_widget(vm))
     let Panel = SolidView{draw_bg.color:#28292c}
     let Row = View{width:Fill height:Fit flow:Right spacing:4 align:Align{y:0.5}}
-    let Txt = Label{padding:0 margin:0 draw_text.color:#e0e2e6 draw_text.text_style.font_size:11}
-    let Heading=Txt{draw_text +: {color:#f2f4f6 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}}
-    let KeyCap=SolidView{width:Fit height:14 align:Align{x:0.5 y:0.5} padding:Inset{left:4 right:4} draw_bg.color:#3a3d43}
-    let KeyName=Heading{max_lines:1 draw_text.color:#edf0f5 draw_text.text_style.font_size:9}
-    let Hint=Txt{max_lines:1 margin:Inset{right:6} draw_text.color:#c4c8ce draw_text.text_style.font_size:10}
+    let Txt = Label{padding:0 margin:0 draw_text.color:#e0e2e6 draw_text.text_style.font_size:9.5}
+    let Heading=Txt{draw_text +: {color:#f2f4f6 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9.5}}}
+    let KeyCap=SolidView{width:Fit height:13 align:Align{x:0.5 y:0.5} padding:Inset{left:4 right:4} draw_bg.color:#3a3d43}
+    let KeyName=Heading{max_lines:1 draw_text.color:#edf0f5 draw_text.text_style.font_size:8}
+    let Hint=Txt{max_lines:1 margin:Inset{right:6} draw_text.color:#c4c8ce draw_text.text_style.font_size:8.5}
     let Caption = Txt{width:Fill max_lines:3}
-    let Tool = ButtonFlat{height:26 min_height:0 margin:0 padding:Inset{left:8 right:8 top:2 bottom:2}
+    let Tool = ButtonFlat{height:23 min_height:0 margin:0 padding:Inset{left:7 right:7 top:2 bottom:2}
         draw_bg +: {color:#414348 active:instance(0.0) pixel:fn(){return mix(mix(self.color,#426b96,self.active),#59616d,self.hover*0.6)}}
-        draw_text +: {color:#e1e3e8 get_color:fn(){return mix(self.color,#888b90,self.disabled)} text_style.font_size:11}}
+        draw_text +: {color:#e1e3e8 get_color:fn(){return mix(self.color,#888b90,self.disabled)} text_style.font_size:9.5}}
     let Command = Tool{draw_bg +: {pixel:fn(){
         let sdf=Sdf2d.viewport(self.pos*self.rect_size)
         sdf.box(0.6,0.6,self.rect_size.x-1.2,self.rect_size.y-1.2,3.0)
@@ -45,11 +45,11 @@ script_mod! {
         sdf.fill_keep(face) sdf.stroke(mix(#54565c,#8ba8ca,self.focus),0.8)
         return sdf.result
     }}}
-    let ContextItem = Tool{width:Fill height:28 align:Align{x:0 y:0.5} padding:Inset{left:10 right:10}
+    let ContextItem = Tool{width:Fill height:25 align:Align{x:0 y:0.5} padding:Inset{left:10 right:10}
         draw_bg +:{color:#292a2d pixel:fn(){return mix(self.color,#3d5877,max(self.hover,self.active))}}
-        draw_text +:{color:#f1f1f4 text_style.font_size:11.5}}
+        draw_text +:{color:#f1f1f4 text_style.font_size:10}}
     let Primary = Command{draw_bg.color:#405d79}
-    let Field = TextInput{width:Fill height:27 min_height:0 margin:0 padding:Inset{left:6 right:5 top:2 bottom:2}
+    let Field = TextInput{width:Fill height:23 min_height:0 margin:0 padding:Inset{left:6 right:5 top:2 bottom:2}
         draw_bg +: {pixel:fn(){
             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
             sdf.box(0.55,0.55,self.rect_size.x-1.1,self.rect_size.y-1.1,3.2)
@@ -57,7 +57,7 @@ script_mod! {
             sdf.stroke(mix(#4b4d52,#82ace0,self.focus),1.0)
             return sdf.result
         }}
-        draw_text +: {color:#dddfe4 get_color:fn(){return self.color} text_style.font_size:11}}
+        draw_text +: {color:#dddfe4 get_color:fn(){return self.color} text_style.font_size:9.5}}
     let EditorPopup = PopupMenuFlat{
         width:Fit{max:FitBound.Rel{base:Base.Full factor:0.94}} padding:4
         draw_bg +:{pixel:fn(){
@@ -66,17 +66,17 @@ script_mod! {
             sdf.fill_keep(#303237) sdf.stroke(#626870,1.) return sdf.result
         }}
         menu_item:PopupMenuItem{
-            height:28 padding:Inset{left:12 right:14} margin:0
+            height:24 padding:Inset{left:10 right:12} margin:0
             draw_bg +:{pixel:fn(){
                 return mix(mix(#303237,#3b5068,self.active),#445f7b,self.hover)
             }}
             draw_icon.color:#e4e8ee
             draw_text +:{color:#eaedf2 color_active:#fff color_hover:#fff color_disabled:#929aa5
-                text_style:mod.widgets.ux.FONT_REGULAR{font_size:11.5}}
+                text_style:mod.widgets.ux.FONT_REGULAR{font_size:10}}
         }
     }
     let Choice = DropDownFlat{popup_menu:EditorPopup{} popup_menu_position:PopupMenuPosition.BelowInput
-        width:Fill height:27 draw_text +:{max_lines:1 text_overflow:Ellipsis} min_height:0 margin:0
+        width:Fill height:23 draw_text +:{max_lines:1 text_overflow:Ellipsis} min_height:0 margin:0
         draw_bg +: {pixel:fn(){
             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
             let x=self.rect_size.x-11.0
@@ -84,16 +84,16 @@ script_mod! {
             sdf.move_to(x-3.0,y-1.4) sdf.line_to(x,y+1.4) sdf.line_to(x+3.0,y-1.4)
             return mix(mix(#414348,#51545b,self.hover),#d2d6dd,sdf.stroke(#fff,1.1).a)
         }}
-        draw_text +: {color:#e2e4e8 get_color:fn(){return self.color} text_style.font_size:11}}
-    let Menu=Choice{width:63 height:26 padding:Inset{left:7 right:2 top:2 bottom:2}
-        draw_bg +: {pixel:fn(){return mix(#303135,#4d5057,self.hover)}}
-        draw_text +: {color:#f2f3f6 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}}
+        draw_text +: {color:#e2e4e8 get_color:fn(){return self.color} text_style.font_size:9.5}}
+    let Menu=Choice{width:54 height:23 padding:Inset{left:6 right:2 top:2 bottom:2}
+        draw_bg +: {pixel:fn(){return mix(#292a2d,#4d5057,self.hover)}}
+        draw_text +: {color:#f2f3f6 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9.5}}}
     let Group = View{width:Fill height:Fit flow:Down spacing:5}
-    let Strip = Panel{width:Fill height:32 flow:Right align:Align{y:0.5} padding:Inset{left:6 right:6} spacing:5 draw_bg.color:#35363a}
-    let Glyph = Command{text:"" width:32 height:30 min_height:0 margin:0 padding:0 spacing:0
-        align:Align{x:0.5 y:0.5} icon_walk:Walk{width:18 height:18} draw_bg.color:#303236 draw_icon.color:#e3e7eb}
-    let ShelfTool = Glyph{width:Fill height:34 flow:Right spacing:0 padding:0 align:Align{x:0.5 y:0.5}
-        icon_walk:Walk{width:23 height:23} draw_icon.color:#e3e6eb
+    let Strip = Panel{width:Fill height:25 flow:Right align:Align{y:0.5} padding:Inset{left:6 right:6} spacing:5 draw_bg.color:#35363a}
+    let Glyph = Command{text:"" width:28 height:26 min_height:0 margin:0 padding:0 spacing:0
+        align:Align{x:0.5 y:0.5} icon_walk:Walk{width:16 height:16} draw_bg.color:#303236 draw_icon.color:#e3e7eb}
+    let ShelfTool = Glyph{width:Fill height:30 flow:Right spacing:0 padding:0 align:Align{x:0.5 y:0.5}
+        icon_walk:Walk{width:20 height:20} draw_icon.color:#e3e6eb
         draw_bg +:{pixel:fn(){
             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
             sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,3.0)
@@ -101,26 +101,26 @@ script_mod! {
             sdf.stroke(mix(#27292d,#94badf,max(self.active,self.focus)),1.0)
             return sdf.result
         }}
-        draw_text +:{color:#f3f5f8 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9}}}
+        draw_text +:{color:#f3f5f8 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:8}}}
     let Rail = Tool{draw_bg.color:#343538 width:48 height:43 padding:Inset{top:1 bottom:1}
         flow:Down spacing:1 align:Align{x:0.5 y:0.5} icon_walk:Walk{width:22 height:22}
-        draw_text +: {text_style:mod.widgets.ux.FONT_MEDIUM{font_size:8.5} color:#f0f1f4}
+        draw_text +: {text_style:mod.widgets.ux.FONT_MEDIUM{font_size:7.5} color:#f0f1f4}
         draw_icon.color:#e2e6eb}
-    let ContextTab = Rail{width:34 height:35 draw_bg.color:#242529 icon_walk:Walk{width:20 height:20}
-        draw_text.text_style.font_size:8.0}
-    let Measure = ValueInput{width:Fill height:23 min_height:0 min:0 max:0 step:0.01 snap:0.1 precision:3 suffix:" m"
+    let ContextTab = Rail{width:42 height:38 spacing:2 padding:Inset{left:1 right:1 top:3 bottom:2} draw_bg.color:#242529 icon_walk:Walk{width:16 height:16}
+        draw_text +:{color:#c9ced6 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:7}}}
+    let Measure = ValueInput{width:Fill height:19 min_height:0 min:0 max:0 step:0.01 snap:0.1 precision:3 suffix:" m"
         arrow_zone:10 pad:4 draw_bg +:{color:#37383c color_hover:#44474c color_drag:#426386 radius:3.}
-        draw_label +:{color:#d6d8dc text_style.font_size:10}
-        draw_text +:{color:#f2f3f5 text_style.font_size:10.5}}
+        draw_label +:{color:#d6d8dc text_style.font_size:8.5}
+        draw_text +:{color:#f2f3f5 text_style.font_size:8.5}}
     let VectorRow = Row{spacing:4 align:Align{y:0.5}
-        caption := Txt{width:Fit min_width:65 margin:0 max_lines:1 draw_text.color:#d4d6da draw_text.text_style.font_size:10.5}}
+        caption := Txt{width:Fit min_width:54 margin:0 max_lines:1 draw_text.color:#d4d6da draw_text.text_style.font_size:8.5}}
     let AxisTriplet = View{width:Fill height:Fit flow:Right spacing:2}
     let AxisValue = Measure{arrow_zone:5 pad:2 join:ValueInputJoin.Both}
-    let MetricAxis = AxisValue{suffix:"" join:ValueInputJoin.None draw_bg.color:#34373c}
-    let VectorUnit = Txt{width:12 max_lines:1 draw_text.color:#d8dce1 draw_text.text_style.font_size:10}
-    let VectorLabel = Txt{max_lines:1 draw_text.color:#d4d6da draw_text.text_style.font_size:10.5}
+    let MetricAxis = AxisValue{suffix:"" join:ValueInputJoin.None draw_bg +:{color:#3f4248 color_hover:#4a4e55}}
+    let VectorUnit = Txt{width:12 max_lines:1 draw_text.color:#d8dce1 draw_text.text_style.font_size:8.5}
+    let VectorLabel = Txt{max_lines:1 draw_text.color:#d4d6da draw_text.text_style.font_size:9}
     let InspectorSection = Panel{width:Fill height:Fit flow:Down spacing:1 draw_bg.color:#303135}
-    let SectionTitle = Tool{width:Fill height:30 padding:Inset{left:26 right:7} align:Align{x:0 y:0.5}
+    let SectionTitle = Tool{width:Fill height:23 padding:Inset{left:24 right:7} align:Align{x:0 y:0.5}
         draw_bg +:{color:#373a40 expanded:instance(1.0) pixel:fn(){
             let p=self.pos*self.rect_size
             let sdf=Sdf2d.viewport(p)
@@ -134,56 +134,57 @@ script_mod! {
             let face=mix(self.color,#4b5059,self.hover*0.55)
             return mix(mix(face,#222428,step(self.rect_size.y-1.,p.y)),#dce0e6,chevron)
         }}
-        draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11.5} color:#f2f4f6}}
-    let SectionBody = Group{padding:7 spacing:7}
-    let Entry = Tool{width:Fill height:22 label_walk:Walk{width:Fill height:Fit} draw_text +:{max_lines:1 text_overflow:Ellipsis} align:Align{x:0. y:0.5} padding:Inset{left:3 right:3} draw_bg.color:#343539}
-    let Disclosure = Entry{width:18 height:26 text:"" padding:0 align:Align{x:0.5 y:0.5}
+        draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9.5} color:#f2f4f6}}
+    let SectionBody = Group{padding:6 spacing:5}
+    let Entry = Tool{width:Fill height:20 label_walk:Walk{width:Fill height:Fit} draw_text +:{max_lines:1 text_overflow:Ellipsis} align:Align{x:0. y:0.5} padding:Inset{left:3 right:3} draw_bg.color:#343539}
+    let Disclosure = Entry{width:17 height:20 text:"" padding:0 align:Align{x:0.5 y:0.5}
         icon_walk:Walk{width:12 height:12} draw_icon.color:#c4cbd2 draw_bg.color:#303135}
-    let Component = Command{height:25 width:27 align:Align{x:0.5 y:0.5} padding:0
-        icon_walk:Walk{width:15 height:15} draw_icon.color:#dbe3eb}
+    let Component = Command{height:22 width:24 align:Align{x:0.5 y:0.5} padding:0
+        icon_walk:Walk{width:14 height:14} draw_icon.color:#dbe3eb}
     let AssetSlot = View{width:Fill height:100 flow:Overlay
         card := Panel{width:Fill height:Fill flow:Down padding:2 spacing:1 draw_bg.color:#393b40
             preview := ModelViewport{width:Fill height:Fill thumbnail:true}
             title := Entry{height:24 draw_bg.color:#393b40}
         }}
-    let Eye = Tool{text:"" width:30 height:26 padding:0 align:Align{x:0.5 y:0.5} draw_bg.color:#303135 icon_walk:Walk{width:22 height:22} draw_icon.color:#e4e8ed}
-    let PickToggle = Eye{width:23 icon_walk:Walk{width:16 height:16} draw_icon.color:#9ca5ae}
-    let TreeIndent = View{width:2 height:26}
-    let TreeGuide = SolidView{width:17 height:26 draw_bg +:{pixel:fn(){
+    let Eye = Tool{text:"" width:24 height:20 padding:0 align:Align{x:0.5 y:0.5} draw_bg.color:#303135 icon_walk:Walk{width:16 height:16} draw_icon.color:#e4e8ed}
+    let PickToggle = Eye{width:19 icon_walk:Walk{width:13 height:13} draw_icon.color:#9ca5ae}
+    let TreeIndent = View{width:2 height:20}
+    let TreeGuide = SolidView{width:16 height:20 draw_bg +:{pixel:fn(){
         let p=self.pos*self.rect_size
         let vertical=1.0-smoothstep(0.45,1.0,abs(p.x-7.0))
         let branch=step(7.0,p.x)*(1.0-smoothstep(0.45,1.0,abs(p.y-self.rect_size.y*0.5)))
         let alpha=0.62*max(vertical,branch)
         return vec4(#76808a.xyz*alpha,alpha)
     }}}
-    let TreeRow = SolidView{width:Fill height:26 flow:Right spacing:2 align:Align{y:0.5} padding:Inset{left:0 right:13} draw_bg.color:#303135
+    let TreeRow = SolidView{width:Fill height:20 flow:Right spacing:2 align:Align{y:0.5} padding:Inset{left:0 right:13} draw_bg.color:#303135
         row_marker := SolidView{width:3 height:Fill draw_bg.color:#303135} indent := TreeIndent{}
         branch := Disclosure{a11y_name:"Expand geometry" draw_icon.svg:crate_resource("self:resources/modeling/disclosure-closed.svg")}
         branch_open := Disclosure{visible:false a11y_name:"Collapse geometry" draw_icon.svg:crate_resource("self:resources/modeling/disclosure-open.svg")}
-        branch_space := View{visible:false width:18 height:26}
-        type_icon := Icon{width:21 height:21 icon_walk:Walk{width:20 height:20} draw_icon +: {svg:crate_resource("self:resources/modeling/mesh.svg") color:#f1ad68}}
-        solid_icon := Icon{visible:false width:21 height:21 icon_walk:Walk{width:20 height:20} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#deb078}}
-        object := Entry{draw_bg.color:#303135}
+        branch_space := View{visible:false width:17 height:20}
+        type_icon := Icon{width:17 height:17 icon_walk:Walk{width:15 height:15} draw_icon +: {svg:crate_resource("self:resources/modeling/mesh.svg") color:#f1ad68}}
+        solid_icon := Icon{visible:false width:17 height:17 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#deb078}}
+        object := Entry{draw_bg.color:#303135 draw_text.text_style.font_size:9}
         allow_pick := PickToggle{a11y_name:"Let viewport clicks pass through this object" draw_icon.svg:crate_resource("self:resources/modeling/select.svg")}
         skip_pick := PickToggle{visible:false a11y_name:"Enable viewport selection" draw_icon +:{svg:crate_resource("self:resources/modeling/click-through.svg") color:#ffbc71}}
         eye := Eye{a11y_name:"Hide object" draw_icon.svg:crate_resource("self:resources/modeling/eye.svg")}
         eye_closed := Eye{visible:false a11y_name:"Show object" draw_icon.svg:crate_resource("self:resources/modeling/hidden.svg")}}
     let MutedRow = TreeRow{object +:{draw_text.color:#aeb4bd} type_icon +:{draw_icon.color:#ad967e}}
-    let ActiveRow = TreeRow{draw_bg.color:#2c4e78 branch +:{draw_bg.color:#2c4e78} branch_open +:{draw_bg.color:#2c4e78} row_marker +: {width:4 draw_bg.color:#ffc17c} type_icon +:{draw_icon.color:#ffe0a1} solid_icon +:{draw_icon.color:#ffe0a1} object +: {draw_bg.color:#2c4e78 draw_text +: {color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11.5}}} allow_pick +:{draw_bg.color:#2c4e78 draw_icon.color:#dae2ed} skip_pick +:{draw_bg.color:#2c4e78} eye +: {draw_bg.color:#2c4e78} eye_closed +: {draw_bg.color:#2c4e78}}
+    let ActiveRow = TreeRow{draw_bg.color:#2c4e78 branch +:{draw_bg.color:#2c4e78} branch_open +:{draw_bg.color:#2c4e78} row_marker +: {width:4 draw_bg.color:#ffc17c} type_icon +:{draw_icon.color:#ffe0a1} solid_icon +:{draw_icon.color:#ffe0a1} object +: {draw_bg.color:#2c4e78 draw_text +: {color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9}}} allow_pick +:{draw_bg.color:#2c4e78 draw_icon.color:#dae2ed} skip_pick +:{draw_bg.color:#2c4e78} eye +: {draw_bg.color:#2c4e78} eye_closed +: {draw_bg.color:#2c4e78}}
     mod.widgets.SceneEditorPane = set_type_default() do mod.widgets.SceneEditorPaneBase{
         width:Fill height:Fill flow:Down spacing:1 show_bg:true draw_bg +: { pixel:fn(){return #202124} }
         header_stack := Panel{width:Fill height:Fit flow:Down spacing:1 draw_bg.color:#141518
-        modeling_header := Strip{height:35 padding:Inset{left:7 right:14} spacing:5 draw_bg.color:#292a2d
-            focus_editor := Tool{text:"‹   Studio" a11y_name:"Return to Studio" draw_bg.color:#292a2d draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12}}}
+        modeling_header := Strip{height:30 padding:Inset{left:7 right:12} spacing:4 draw_bg.color:#292a2d
+            project_group := SolidView{width:Fit height:Fit flow:Right spacing:4 align:Align{y:0.5} draw_bg.color:#292a2d
+            focus_editor := Tool{text:"‹   Studio" a11y_name:"Return to Studio" draw_bg.color:#292a2d draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}
             SolidView{width:1 height:17 draw_bg.color:#494b50}
             file_menu := Menu{width:39 labels:["File" "Scene library…" "Save scene" "Import 3D model…" "Room from photo…"]}
             Icon{width:16 height:16 icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#d4c19e}}
-            doc_name := Choice{width:286 height:28 padding:Inset{left:9 right:20} draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12} color:#f5f5f5}}
-            save := Glyph{width:30 height:28 a11y_name:"Save scene" draw_bg.color:#292a2d draw_icon.svg:crate_resource("self:resources/modeling/save.svg")}
-            mode_switch := Choice{width:158 height:28 padding:Inset{left:9 right:21}
+            doc_name := Choice{width:220 height:24 padding:Inset{left:8 right:19} draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5} color:#f5f5f5}}
+            save := Glyph{width:26 height:24 a11y_name:"Save scene" draw_bg.color:#292a2d draw_icon.svg:crate_resource("self:resources/modeling/save.svg")}
+            mode_switch := Choice{width:142 height:24 padding:Inset{left:8 right:20}
                 labels:["Object Mode" "Edit Mode"]
                 icons:[crate_resource("self:resources/modeling/object.svg") crate_resource("self:resources/modeling/edit-mode.svg")]
-                icon_walk:Walk{width:16 height:16 margin:Inset{right:6}} draw_icon.color:#e9ecef
+                icon_walk:Walk{width:14 height:14 margin:Inset{right:5}} draw_icon.color:#e9ecef
                 draw_bg +:{pixel:fn(){
                     let sdf=Sdf2d.viewport(self.pos*self.rect_size)
                     sdf.box(0.55,0.55,self.rect_size.x-1.1,self.rect_size.y-1.1,3.)
@@ -192,15 +193,40 @@ script_mod! {
                     sdf.move_to(x-3.5,y-1.7) sdf.line_to(x,y+1.8) sdf.line_to(x+3.5,y-1.7)
                     sdf.stroke(#f0f1f3,1.35) return sdf.result
                 }}
-                draw_text +:{color:#f8f9fa text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12}}}
+                draw_text +:{color:#f8f9fa text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}
             mesh_commit_bar := Row{visible:false width:Fit spacing:6
-                mesh_apply := Primary{height:28 text:"Done" padding:Inset{left:12 right:12}
-                    draw_bg.color:#456a91 draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}}
-                mesh_cancel := Command{height:28 text:"Discard" draw_bg.color:#34363a}}
-            View{width:Fill height:1}
-            SolidView{width:1 height:16 draw_bg.color:#484b50}
-            undo := Glyph{width:30 height:26 a11y_name:"Undo" draw_icon.svg:crate_resource("self:resources/modeling/undo.svg")}
-            redo := Glyph{width:30 height:26 a11y_name:"Redo" draw_icon.svg:crate_resource("self:resources/modeling/redo.svg")}}
+                mesh_apply := Primary{height:24 text:"Done" padding:Inset{left:10 right:10}
+                    draw_bg.color:#456a91 draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9.5}}}
+                mesh_cancel := Command{height:24 text:"Discard" draw_bg.color:#34363a}}
+            SolidView{width:1 height:15 margin:Inset{left:2 right:2} draw_bg.color:#4b4e54}}
+            command_strip := SolidView{width:Fit height:Fit flow:Right spacing:2 align:Align{y:0.5} draw_bg.color:#292a2d
+                component_bar := Row{visible:false width:Fit spacing:1
+                vertices := Component{text:"" a11y_name:"Vertex select (1)" draw_icon.svg:crate_resource("self:resources/modeling/component-vertex.svg")}
+                edges := Component{text:"" a11y_name:"Edge select (2)" draw_icon.svg:crate_resource("self:resources/modeling/component-edge.svg")}
+                faces := Component{text:"" a11y_name:"Face select (3)" draw_icon.svg:crate_resource("self:resources/modeling/component-face.svg")}}
+            view_menu := Menu{width:42 labels:["View" "Frame selected    F" "Frame all" "Top view" "Toggle toolbar    T" "Toggle sidebar    N" "Cutaway room from view"]}
+            select_menu := Menu{width:49 labels:["Select" "Next object" "Previous object" "Hide selected" "Show all"]}
+            add_menu := Menu{width:38 labels:["Add" "Cube" "Plane" "Cylinder" "UV sphere" "Import mesh…" "Room from photo…" "Browse assets…" "Find and place…    Shift A"]}
+            object_menu := Menu{width:51 labels:["Object" "Edit mesh    Tab" "Duplicate" "Delete" "Move to collection…    M"]}
+            mesh_menu := Menu{width:46 visible:false labels:["Mesh" "Subdivide" "Mirror" "Delete selection"]}
+            component_menu := Menu{width:50 visible:false}
+            SolidView{width:1 height:15 margin:Inset{left:2 right:2} draw_bg.color:#515359}
+            find_tool := Tool{height:23 padding:Inset{left:4 right:5} spacing:4 text:"Find tool  ·  F3"
+                a11y_name:"Search modeling tools (F3)" icon_walk:Walk{width:13 height:13}
+                draw_bg.color:#292a2d draw_icon +:{svg:crate_resource("self:resources/modeling/search.svg") color:#cdd4dd}}
+            }
+            header_fill := View{width:Fill height:1}
+            view_group := SolidView{width:Fit height:Fit flow:Right spacing:4 align:Align{y:0.5} draw_bg.color:#292a2d
+            viewport_options := Row{width:Fit spacing:4
+            local_view := Command{height:22 text:"Local view" a11y_name:"Isolate selection or return to the room view"}
+            grid_lock := Glyph{width:25 height:23 a11y_name:"Snap moves to a 10 cm grid" draw_icon.svg:crate_resource("self:resources/modeling/snap.svg")}
+            wire_overlay := Glyph{width:25 height:23 a11y_name:"Show wireframe overlay" draw_icon.svg:crate_resource("self:resources/modeling/wire.svg")}
+            shading_bar := Row{width:Fit spacing:1
+                solid_shading := Glyph{width:24 height:22 a11y_name:"Studio lighting" draw_icon.svg:crate_resource("self:resources/modeling/solid.svg")}
+                flat_shading := Glyph{width:24 height:22 a11y_name:"Flat material color" draw_icon.svg:crate_resource("self:resources/modeling/flat.svg")}}}
+            SolidView{width:1 height:15 draw_bg.color:#484b50}
+            undo := Glyph{width:26 height:24 a11y_name:"Undo" draw_icon.svg:crate_resource("self:resources/modeling/undo.svg")}
+            redo := Glyph{width:26 height:24 a11y_name:"Redo" draw_icon.svg:crate_resource("self:resources/modeling/redo.svg")}}}
         }
         SolidView{width:Fill height:2 draw_bg +:{pixel:fn(){return mix(#5a5d63,#15171a,step(0.5,self.pos.y))}}}
         tool_search := CommandPalette{max_rows:9
@@ -229,39 +255,15 @@ script_mod! {
                     photo_place := Primary{width:Fill height:34 text:"Place room shell"}}}}
         modeling_body := View{width:Fill height:Fill flow:Right spacing:2
             viewport_column := Panel{width:Fill height:Fill flow:Down spacing:0 draw_bg.color:#242528
-                command_strip := Strip{height:31 spacing:3 padding:Inset{left:7 right:8} draw_bg.color:#303236
-                        component_bar := Row{visible:false width:Fit spacing:1
-                        vertices := Component{text:"" a11y_name:"Vertex select (1)" draw_icon.svg:crate_resource("self:resources/modeling/component-vertex.svg")}
-                        edges := Component{text:"" a11y_name:"Edge select (2)" draw_icon.svg:crate_resource("self:resources/modeling/component-edge.svg")}
-                        faces := Component{text:"" a11y_name:"Face select (3)" draw_icon.svg:crate_resource("self:resources/modeling/component-face.svg")}}
-                    view_menu := Menu{width:48 labels:["View" "Frame selected    F" "Frame all" "Top view" "Toggle toolbar    T" "Toggle sidebar    N" "Cutaway room from view"]}
-                    select_menu := Menu{width:56 labels:["Select" "Next object" "Previous object" "Hide selected" "Show all"]}
-                    add_menu := Menu{width:44 labels:["Add" "Cube" "Plane" "Cylinder" "UV sphere" "Import mesh…" "Room from photo…" "Browse assets…" "Find and place…    Shift A"]}
-                    object_menu := Menu{width:58 labels:["Object" "Edit mesh    Tab" "Duplicate" "Delete" "Move to collection…    M"]}
-                    mesh_menu := Menu{width:53 visible:false labels:["Mesh" "Subdivide" "Mirror" "Delete selection"]}
-                    component_menu := Menu{width:57 visible:false}
-                    SolidView{width:1 height:15 margin:Inset{left:2 right:2} draw_bg.color:#515359}
-                    find_tool := Tool{height:25 padding:Inset{left:4 right:5} spacing:4 text:"Find tool  ·  F3"
-                        a11y_name:"Search modeling tools (F3)" icon_walk:Walk{width:15 height:15}
-                        draw_bg.color:#303135 draw_icon +:{svg:crate_resource("self:resources/modeling/search.svg") color:#cdd4dd}}
-                    View{width:Fill height:1}
-                    viewport_options := Row{width:Fit spacing:4
-                    local_view := Command{height:24 text:"Local view" a11y_name:"Isolate selection or return to the room view"}
-                    grid_lock := Glyph{width:28 height:25 a11y_name:"Snap object moves to a 10 cm grid" draw_icon.svg:crate_resource("self:resources/modeling/snap.svg")}
-                    wire_overlay := Glyph{width:28 height:25 a11y_name:"Show wireframe overlay" draw_icon.svg:crate_resource("self:resources/modeling/wire.svg")}
-                    shading_bar := Row{width:Fit spacing:1
-                        solid_shading := Glyph{width:27 height:24 a11y_name:"Studio lighting" draw_icon.svg:crate_resource("self:resources/modeling/solid.svg")}
-                        flat_shading := Glyph{width:27 height:24 a11y_name:"Flat material color" draw_icon.svg:crate_resource("self:resources/modeling/flat.svg")}}}
-                }
                 viewport_body := Panel{width:Fill height:Fill flow:Overlay draw_bg.color:#27292c
                     canvas := ModelViewport{width:Fill height:Fill}
-                    view_readout := View{width:Fill height:Fill flow:Down padding:Inset{left:54 top:10 right:97 bottom:8}
-                        viewport_context := Txt{width:Fill max_lines:2 text_overflow:Ellipsis draw_text +:{color:#edf0f3 text_style.font_size:10.5}}
+                    view_readout := View{width:Fill height:Fill flow:Down padding:Inset{left:48 top:8 right:97 bottom:8}
+                        viewport_context := Txt{width:Fill max_lines:2 text_overflow:Ellipsis draw_text +:{color:#edf0f3 text_style.font_size:9}}
                         transform_readout := SolidView{visible:false width:Fit height:Fit margin:Inset{top:5}
                             padding:Inset{left:9 right:9 top:5 bottom:5} draw_bg.color:#283849
                             transform_value := Heading{max_lines:1 draw_text.color:#e9f2ff}}
                     }
-                    tool_shelf := Panel{width:46 height:Fit flow:Down padding:Inset{left:3 right:3 top:4 bottom:3} spacing:1
+                    tool_shelf := Panel{width:40 height:Fit flow:Down padding:Inset{left:3 right:3 top:4 bottom:3} spacing:1
                         draw_bg +:{pixel:fn(){
                             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
                             sdf.box(-2.,-2.,self.rect_size.x+1.5,self.rect_size.y+1.5,3.)
@@ -281,8 +283,8 @@ script_mod! {
                     sketch := ShelfTool{text:"" a11y_name:"Draw face" draw_icon +:{svg:crate_resource("self:resources/modeling/draw-face.svg") color:#a7d0be}}
                     tool_loop := ShelfTool{text:"" a11y_name:"Loop cut" draw_icon +:{svg:crate_resource("self:resources/modeling/loop.svg") color:#e3cba6}}
                     }
-                    shelf_labels := Tool{width:Fill height:22 padding:0 text:"»" a11y_name:"Toggle wide toolbar" draw_bg.color:#303338}}
-                    View{width:Fill height:Fill flow:Down align:Align{x:1} padding:Inset{top:86 right:12} spacing:3
+                    shelf_labels := Tool{width:Fill height:20 padding:0 text:"»" a11y_name:"Toggle wide toolbar" draw_bg.color:#303338}}
+                    View{width:Fill height:Fill flow:Down align:Align{x:1} padding:Inset{top:100 right:12} spacing:3
                     nav_zoom := Glyph{a11y_name:"Zoom" draw_icon.svg:crate_resource("self:resources/modeling/zoom.svg")}
                     tool_pan := Glyph{a11y_name:"Pan" draw_icon.svg:crate_resource("self:resources/modeling/pan.svg")}
                     tool_orbit := Glyph{a11y_name:"Orbit" draw_icon.svg:crate_resource("self:resources/modeling/orbit.svg")}
@@ -314,8 +316,8 @@ script_mod! {
             side_grip := SolidView{width:4 height:Fill draw_bg.color:#17191c}
             side := Panel{width:350 height:Fill flow:Down spacing:1
                 Strip{Heading{text:"Outliner"} tree_filter := Field{empty_text:"Search objects"}
-                    outliner_options := Glyph{width:27 height:25 a11y_name:"Filter Outliner and set restriction columns" draw_icon.svg:crate_resource("self:resources/modeling/filter.svg")}
-                    move_collection := Glyph{width:28 height:25 a11y_name:"Move selected object to collection" draw_icon.svg:crate_resource("self:resources/modeling/move-collection.svg")}}
+                    outliner_options := Glyph{width:25 height:23 a11y_name:"Filter Outliner and set restriction columns" draw_icon.svg:crate_resource("self:resources/modeling/filter.svg")}
+                    move_collection := Glyph{width:25 height:23 a11y_name:"Move selected object to collection" draw_icon.svg:crate_resource("self:resources/modeling/move-collection.svg")}}
                 collection_bar := Panel{visible:false width:Fill height:Fit flow:Down padding:7 spacing:5 draw_bg.color:#34373c
                     collection_target := Heading{width:Fill max_lines:1}
                     collection_choices := Choice{width:Fill}
@@ -326,24 +328,24 @@ script_mod! {
                     Row{pick_column := Command{width:Fit text:"Picking column"}
                         View{width:Fill height:1}
                         reveal_objects := Command{height:24 padding:Inset{left:5 right:6} spacing:4 a11y_name:"Reveal all hidden scene objects"
-                            draw_text +:{color:#e2e6eb text_style.font_size:10} icon_walk:Walk{width:16 height:16}
+                            draw_text +:{color:#e2e6eb text_style.font_size:8.5} icon_walk:Walk{width:16 height:16}
                             draw_icon +:{svg:crate_resource("self:resources/modeling/hidden.svg") color:#cbd2dc}}}}
-                Strip{height:27 spacing:4 padding:Inset{left:2 right:15} draw_bg.color:#292b30
-                    tree_fold := SectionTitle{height:26 text:"Scene Collection" a11y_name:"Toggle scene collection"
-                        padding:Inset{left:24 right:2} spacing:5 draw_bg.color:#292b30
-                        icon_walk:Walk{width:16 height:16} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#e2cea6}
-                        draw_text +:{color:#f1f3f6 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12}}}
+                Strip{height:23 spacing:4 padding:Inset{left:2 right:15} draw_bg.color:#292b30
+                    tree_fold := SectionTitle{height:22 text:"Scene Collection" a11y_name:"Toggle scene collection"
+                        padding:Inset{left:22 right:2} spacing:5 draw_bg.color:#292b30
+                        icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#e2cea6}
+                        draw_text +:{color:#f1f3f6 text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}
                     tree_count := Heading{max_lines:1 draw_text.color:#cbd1d7}}
                 outliner := PortalList{width:Fill height:235
                     scroll_bar +:{bar_size:9.0 bar_side_margin:2.0 draw_bg +:{size:4.0 color:#767d87 color_hover:#a8afb9 color_drag:#b9c2cb}}
-                    Assembly := SolidView{width:Fill height:26 flow:Right padding:Inset{left:4 right:13} spacing:2 align:Align{y:0.5} draw_bg.color:#292a2e
+                    Assembly := SolidView{width:Fill height:20 flow:Right padding:Inset{left:4 right:13} spacing:2 align:Align{y:0.5} draw_bg.color:#292a2e
                         group_toggle := Disclosure{a11y_name:"Expand collection" draw_bg.color:#292a2e draw_icon.svg:crate_resource("self:resources/modeling/disclosure-closed.svg")}
                         group_collapse := Disclosure{visible:false a11y_name:"Collapse collection" draw_bg.color:#292a2e draw_icon.svg:crate_resource("self:resources/modeling/disclosure-open.svg")}
-                        Icon{width:16 height:16 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#d9c38e}}
-                        collection := Entry{draw_bg.color:#292a2e draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11.5}}}
+                        Icon{width:15 height:15 icon_walk:Walk{width:13 height:13} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#d9c38e}}
+                        collection := Entry{draw_bg.color:#292a2e draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9}}}
                         group_eye := Eye{a11y_name:"Hide collection" draw_icon.svg:crate_resource("self:resources/modeling/eye.svg")}
                         group_hidden := Eye{visible:false a11y_name:"Show collection" draw_icon.svg:crate_resource("self:resources/modeling/hidden.svg")}}
-                    DataRow := Row{height:26 padding:Inset{left:29 right:5} spacing:3
+                    DataRow := Row{height:20 padding:Inset{left:27 right:5} spacing:3
                         SolidView{width:1 height:Fill draw_bg.color:#51545a} SolidView{width:6 height:1 draw_bg.color:#51545a}
                         Icon{width:16 height:16 icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#9fcca4}}
                         data_name := Entry{draw_bg.color:#28292c draw_text.color:#bfd5c3}}
@@ -351,17 +353,23 @@ script_mod! {
                     Muted := MutedRow{} GroupedMuted := MutedRow{indent := TreeGuide{}}
                     Selected := ActiveRow{} GroupedSelected := ActiveRow{indent := TreeGuide{}}}
                 tree_grip := SolidView{height:4 width:Fill draw_bg.color:#181a1e}
-                Strip{height:32 spacing:7 Icon{width:16 height:16 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#bdc7d8}}
-                    properties_title := Heading{text:"Object Properties"}}
+                Strip{height:27 spacing:6 padding:Inset{left:9 right:6} Icon{width:15 height:15 icon_walk:Walk{width:13 height:13} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#bdc7d8}}
+                    properties_title := Heading{text:"Object Properties"}
+                    View{width:Fill height:1}
+                    object_actions := Row{width:Fit height:Fit spacing:3
+                        focus_object := Command{height:21 text:"Frame" a11y_name:"Frame selected object"}
+                        hide_object := Command{height:21 text:"Hide" a11y_name:"Toggle visibility of selected object"}
+                        duplicate := Glyph{width:23 height:21 a11y_name:"Duplicate object" draw_icon.svg:crate_resource("self:resources/modeling/duplicate.svg")}
+                        remove := Glyph{width:23 height:21 a11y_name:"Delete object" draw_icon.svg:crate_resource("self:resources/modeling/delete.svg")}}}
                 View{width:Fill height:Fill flow:Right spacing:1
-                    Panel{width:36 height:Fill flow:Down spacing:3 padding:Inset{top:4} align:Align{x:0.5} draw_bg.color:#242529
-                        props_object := ContextTab{text:"" a11y_name:"Object properties" draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#e6a568}}
-                        props_asset := ContextTab{text:"" a11y_name:"Asset library" draw_icon +:{svg:crate_resource("self:resources/modeling/assets.svg") color:#99b6df}}
-                        props_room := ContextTab{text:"" a11y_name:"Scene properties" draw_icon +:{svg:crate_resource("self:resources/modeling/world.svg") color:#a8c69f}}
-                        mesh_tool_tab := ContextTab{visible:false text:"" a11y_name:"Active tool settings" draw_icon +:{svg:crate_resource("self:resources/modeling/active-tool.svg") color:#c1d6e9}}
-                        mesh_model_tab := ContextTab{visible:false text:"" a11y_name:"Mesh data and selection centre" draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#9fc7a8}}
-                        mesh_color_tab := ContextTab{visible:false text:"" draw_icon +:{svg:crate_resource("self:resources/modeling/color.svg") color:#cf9699}}}
-                inspector := ScrollYView{width:Fill height:Fill flow:Down spacing:6 padding:7
+                    Panel{width:46 height:Fill flow:Down spacing:2 padding:Inset{top:3} align:Align{x:0.5} draw_bg.color:#242529
+                        props_object := ContextTab{text:"Object" a11y_name:"Object properties" draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#e6a568}}
+                        props_asset := ContextTab{text:"Assets" a11y_name:"Asset library" draw_icon +:{svg:crate_resource("self:resources/modeling/assets.svg") color:#99b6df}}
+                        props_room := ContextTab{text:"Room" a11y_name:"Scene properties" draw_icon +:{svg:crate_resource("self:resources/modeling/room.svg") color:#a8c69f}}
+                        mesh_tool_tab := ContextTab{visible:false text:"Tool" a11y_name:"Active tool settings" draw_icon +:{svg:crate_resource("self:resources/modeling/active-tool.svg") color:#c1d6e9}}
+                        mesh_model_tab := ContextTab{visible:false text:"Mesh" a11y_name:"Mesh data and selection centre" draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#9fc7a8}}
+                        mesh_color_tab := ContextTab{visible:false text:"Color" a11y_name:"Face materials" draw_icon +:{svg:crate_resource("self:resources/modeling/color.svg") color:#cf9699}}}
+                inspector := ScrollYView{width:Fill height:Fill flow:Down spacing:5 padding:6
                     transform_panel := Group{
                         Row{spacing:6
                             Icon{width:16 height:16 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#e6a568}}
@@ -374,15 +382,18 @@ script_mod! {
                                 y := MetricAxis{label:"Y" draw_label.color:#b3d99f}
                                 z := MetricAxis{label:"Z" draw_label.color:#a1c0f2}
                             } VectorUnit{text:"m"}}
-                            VectorRow{caption +:{text:"Rotation"} yaw := Measure{label:"Z" suffix:"°" step:1 snap:5 precision:2 draw_label.color:#a1c0f2}}
-                            update := Command{height:23 text:"Apply pose"}
+                            VectorRow{caption +:{text:"Rotation"} rotation_axes := AxisTriplet{
+                                tilt_x := MetricAxis{label:"X" step:1 snap:5 precision:2 draw_label.color:#f2a4a4}
+                                tilt_y := MetricAxis{label:"Y" step:1 snap:5 precision:2 draw_label.color:#b3d99f}
+                                yaw := MetricAxis{label:"Z" step:1 snap:5 precision:2 draw_label.color:#a1c0f2}
+                            } VectorUnit{width:14 text:"°"}}
+                            VectorRow{caption +:{text:"Scale"} scale_axes := AxisTriplet{
+                                scale_x := MetricAxis{label:"X" step:0.01 snap:0.1 precision:3 draw_label.color:#f2a4a4}
+                                scale_y := MetricAxis{label:"Y" step:0.01 snap:0.1 precision:3 draw_label.color:#b3d99f}
+                                scale_z := MetricAxis{label:"Z" step:0.01 snap:0.1 precision:3 draw_label.color:#a1c0f2}
+                            } VectorUnit{width:14 text:"×"}}
+                            update := Command{height:21 text:"Apply pose"}
                         }}
-                InspectorSection{local_fold := SectionTitle{draw_bg.expanded:0. text:"Local transform"}
-                    local_fields := SectionBody{visible:false
-                Row{object_transform := Choice{width:Fill labels:["Rotate °" "Scale ×"]} object_axis := Choice{width:60 labels:["X" "Y" "Z"]}}
-                Row{object_unit := Txt{width:62 text:"Angle °"} object_amount := Field{text:"15"}}
-                apply_object := Tool{width:Fill text:"Apply transform"}
-                    }}
                         InspectorSection{size_fold := SectionTitle{text:"Geometry"}
                             size_fields := SectionBody{
                             VectorRow{caption +:{text:"Size"} dimensions_axes := AxisTriplet{
@@ -390,15 +401,15 @@ script_mod! {
                                 size_y := MetricAxis{label:"Y" draw_label.color:#b3d99f}
                                 size_z := MetricAxis{label:"Z" draw_label.color:#a1c0f2}
                             } VectorUnit{text:"m"}}
-                            apply_size := Command{height:23 text:"Resize mesh"}
-                            View{width:Fill height:32 flow:Overlay
+                            apply_size := Command{height:21 text:"Resize mesh"}
+                            View{width:Fill height:27 flow:Overlay
                                 mesh_edit := Tool{width:Fill height:Fill text:"Edit mesh" a11y_name:"Edit the selected instance geometry"
                                     align:Align{x:0 y:0.5} spacing:6 padding:Inset{left:7 right:4}
-                                    icon_walk:Walk{width:15 height:15}
+                                    icon_walk:Walk{width:14 height:14}
                                     draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#a9ceb0}
-                                    draw_bg.color:#383b40 draw_text.text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}
-                                View{width:Fill height:Fill padding:Inset{left:95 right:7} align:Align{x:1 y:0.5}
-                                    pin := Txt{width:Fit max_lines:1 text_overflow:Ellipsis draw_text.color:#c5cad0 draw_text.text_style.font_size:10}}
+                                    draw_bg.color:#383b40 draw_text.text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9.5}}
+                                View{width:Fill height:Fill padding:Inset{left:84 right:7} align:Align{x:1 y:0.5}
+                                    pin := Txt{width:Fit max_lines:1 text_overflow:Ellipsis draw_text.color:#c5cad0 draw_text.text_style.font_size:8.5}}
                             }
                         }}
                 InspectorSection{placement_fold := SectionTitle{draw_bg.expanded:0. text:"Placement"}
@@ -406,12 +417,6 @@ script_mod! {
                 Row{support := Choice{width:Fill} snap := Tool{text:"Snap"}}
                 Row{validation := Caption{} next_issue := Tool{text:"Inspect issue"}}
                     }}
-                        Row{height:27 spacing:4
-                            focus_object := Command{height:24 text:"Frame" a11y_name:"Frame selected object"}
-                            hide_object := Command{height:24 text:"Hide" a11y_name:"Toggle visibility of selected object"}
-                            View{width:Fill height:1}
-                            duplicate := Glyph{width:28 height:24 a11y_name:"Duplicate object" draw_icon.svg:crate_resource("self:resources/modeling/duplicate.svg")}
-                            remove := Glyph{width:28 height:24 a11y_name:"Delete object" draw_icon.svg:crate_resource("self:resources/modeling/delete.svg")}}
                     }
                     assets_panel := Group{visible:false
                         mesh_creation := Group{spacing:4
@@ -467,28 +472,28 @@ script_mod! {
 
                     }
                 }
-                mesh_panel := ScrollYView{visible:false width:Fill height:Fill flow:Down spacing:8 padding:7
+                mesh_panel := ScrollYView{visible:false width:Fill height:Fill flow:Down spacing:6 padding:6
                 Group{spacing:1 padding:Inset{left:3 right:3 top:1 bottom:3}
-                mesh_identity := Row{height:23
-                    Icon{width:18 height:18 icon_walk:Walk{width:15 height:15} draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#9fc7a8}}
+                mesh_identity := Row{height:21
+                    Icon{width:16 height:16 icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#9fc7a8}}
                     mesh_identity_name := Heading{width:Fill max_lines:1 text_overflow:Ellipsis}}
-                mesh_target := Caption{max_lines:1 text_overflow:Ellipsis margin:Inset{left:23} draw_text.color:#adb4be draw_text.text_style.font_size:10}}
+                mesh_target := Caption{max_lines:1 text_overflow:Ellipsis margin:Inset{left:21} draw_text.color:#adb4be draw_text.text_style.font_size:8.5}}
                 mesh_parts_row := Row{Txt{text:"Part"} mesh_parts := Choice{width:Fill} place_parts := Command{visible:false text:"Place all parts"}}
                 mesh_data_section := InspectorSection{visible:false
-                    Strip{height:30 Heading{text:"Geometry"}}
+                    Strip{height:25 Heading{text:"Geometry"}}
                     SectionBody{spacing:6
                         Row{Txt{width:50 text:"Name"} mesh_name := Field{empty_text:"Asset name"}}
                         Row{Txt{width:50 text:"Size"} mesh_extent := Caption{max_lines:2}}
                     }}
                 mesh_op_section := InspectorSection{
-                Strip{height:34 padding:0 spacing:0 draw_bg.color:#373a40
+                Strip{height:29 padding:0 spacing:0 draw_bg.color:#373a40
                     material_heading := Heading{visible:false width:Fill max_lines:1 text:"Material"}
                     operation_picker := Row{width:Fill
-                    mesh_tools := Choice{width:Fill height:34 padding:Inset{left:10 right:21}
+                    mesh_tools := Choice{width:Fill height:29 padding:Inset{left:9 right:21}
                         icons:[crate_resource("self:resources/modeling/move.svg") crate_resource("self:resources/modeling/rotate.svg")
                               crate_resource("self:resources/modeling/scale.svg") crate_resource("self:resources/modeling/extrude.svg")
                               crate_resource("self:resources/modeling/inset.svg")]
-                        icon_walk:Walk{width:17 height:17 margin:Inset{right:7}} draw_icon.color:#e5edf7
+                        icon_walk:Walk{width:15 height:15 margin:Inset{right:6}} draw_icon.color:#e5edf7
                         draw_bg +:{pixel:fn(){
                             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
                             let x=self.rect_size.x-13.0 let y=self.rect_size.y*0.5
@@ -497,14 +502,14 @@ script_mod! {
                             let face=mix(#373a40,#455362,self.hover)
                             return mix(mix(face,#202225,step(self.rect_size.y-1.,self.pos.y*self.rect_size.y)),#e2ecf5,arrow)
                         }}
-                        draw_text +:{color:#fafbfd text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12}}}}}
-                SectionBody{spacing:9 padding:Inset{left:9 right:9 top:10 bottom:10}
-                mesh_axis_row := Row{spacing:4 Txt{width:78 max_lines:1 text:"Axis"} mesh_axis := PropSegmented{width:Fill height:28 min_height:0 segment_height:28 segment_padding:2 options:["X" "Y" "Z" "Normal"] selected:2
+                        draw_text +:{color:#fafbfd text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}}}
+                SectionBody{spacing:7 padding:Inset{left:8 right:8 top:8 bottom:8}
+                mesh_axis_row := Row{spacing:4 Txt{width:66 max_lines:1 text:"Axis"} mesh_axis := PropSegmented{width:Fill height:24 min_height:0 segment_height:24 segment_padding:2 options:["X" "Y" "Z" "Normal"] selected:2
                     draw_bg.color:#242529 draw_pill +:{color:#496685 color_hover:#444950}
-                    draw_text +:{color:#c9cdd3 text_style.font_size:11} draw_text_selected +:{color:#fff text_style.font_size:11}}}
-                mesh_value_row := Row{height:31 spacing:4
-                    mesh_grip := Command{width:78 height:30 text:"Distance" a11y_name:"Drag to adjust the tool amount or click to type"
-                        align:Align{x:0. y:0.5} padding:Inset{left:11 right:0} draw_text +:{color:#e1e6ed text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}
+                    draw_text +:{color:#c9cdd3 text_style.font_size:9.5} draw_text_selected +:{color:#fff text_style.font_size:9.5}}}
+                mesh_value_row := Row{height:27 spacing:4
+                    mesh_grip := Command{width:66 height:26 text:"Distance" a11y_name:"Drag to adjust the tool amount or click to type"
+                        align:Align{x:0. y:0.5} padding:Inset{left:11 right:0} draw_text +:{color:#e1e6ed text_style:mod.widgets.ux.FONT_MEDIUM{font_size:9.5}}
                         draw_bg +:{pixel:fn(){
                             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
                             let y=self.rect_size.y*0.5
@@ -512,8 +517,8 @@ script_mod! {
                             sdf.move_to(6.,y-4.) sdf.line_to(6.,y+4.)
                             return mix(mix(#303135,#425065,self.hover),#9faab8,sdf.stroke(#fff,1.).a)
                         }}}
-                    Panel{width:Fill height:30 flow:Right padding:Inset{left:1 right:7} align:Align{y:0.5} draw_bg.color:#232529
-                        mesh_value := Field{height:30 text:"0.1" draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:13}}}
+                    Panel{width:Fill height:26 flow:Right padding:Inset{left:1 right:7} align:Align{y:0.5} draw_bg.color:#232529
+                        mesh_value := Field{height:26 text:"0.1" draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}}
                         mesh_unit := Heading{width:Fit margin:Inset{left:5} max_lines:1 text:"m" draw_text.color:#c5cbd2}}}
                 mesh_color_row := Row{visible:false Txt{width:64 text:"Face color"} mesh_color := Field{text:"#6297AC" empty_text:"#RRGGBB"}}
                 color_palette := Row{visible:false
@@ -528,33 +533,38 @@ script_mod! {
 
 
                 sketch_row := Row{visible:false Txt{text:"Plane Z"} sketch_z := Field{text:"0"} sketch_end := Tool{text:"Finish face"}}
-                mesh_help := Caption{draw_text.color:#bfc6cf draw_text.text_style.font_size:10}
-                mesh_action_bar := Row{height:33 spacing:5
-                    mesh_preview := Command{width:35 height:30 padding:0 text:"" spacing:4 icon_walk:Walk{width:15 height:15} a11y_name:"Preview operation" draw_icon.svg:crate_resource("self:resources/modeling/eye.svg")}
-                    mesh_run := Primary{width:Fill height:30 text:"Apply tool" draw_bg.color:#385676 draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12}}}}
+                mesh_help := Caption{draw_text.color:#bfc6cf draw_text.text_style.font_size:8.5}
+                mesh_action_bar := Row{height:28 spacing:5
+                    mesh_preview := Command{width:30 height:26 padding:0 text:"" spacing:4 icon_walk:Walk{width:14 height:14} a11y_name:"Preview operation" draw_icon.svg:crate_resource("self:resources/modeling/eye.svg")}
+                    mesh_run := Primary{width:Fill height:26 text:"Apply tool" draw_bg.color:#385676 draw_text +:{color:#fff text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}}
                 }}
                 InspectorSection{
-                    selection_fold := SectionTitle{height:31 text:"Selection"}
-                    selection_details := SectionBody{spacing:6 padding:Inset{left:11 right:11 top:10 bottom:10}
-                        mesh_selection := Heading{width:Fill max_lines:1 draw_text +:{color:#f1f3f6 text_style.font_size:12}}
+                    selection_fold := SectionTitle{text:"Selection"}
+                    selection_details := SectionBody{spacing:5 padding:Inset{left:9 right:9 top:7 bottom:7}
+                        mesh_selection := Heading{width:Fill max_lines:1 draw_text +:{color:#f1f3f6 text_style.font_size:10.5}}
                         mesh_stats := Caption{max_lines:1 draw_text.color:#bbc2cb}
-                        component_measure := Row{visible:false height:26 spacing:6
-                            measure_title := Txt{width:Fill max_lines:1 text_overflow:Ellipsis draw_text.color:#c1c8d1 draw_text.text_style.font_size:11}
-                            measure_value := Heading{max_lines:1 draw_text.text_style.font_size:12}}}
+                        component_measure := Row{visible:false height:22 spacing:6
+                            measure_title := Txt{width:Fill max_lines:1 text_overflow:Ellipsis draw_text.color:#c1c8d1 draw_text.text_style.font_size:9.5}
+                            measure_value := Heading{max_lines:1 draw_text.text_style.font_size:10.5}}}
                 }
-                mesh_centre_section := InspectorSection{center_fold := SectionTitle{draw_bg.expanded:0. text:"Selection centre"}
+                mesh_centre_section := InspectorSection{center_fold := SectionTitle{text:"Median"}
                     center_fields := SectionBody{visible:false
-                        Group{spacing:3 VectorLabel{text:"Local"} centre_axes := AxisTriplet{
-                            center_x := AxisValue{label:"X" draw_label.color:#f2a4a4}
-                            center_y := AxisValue{label:"Y" draw_label.color:#b3d99f}
-                            center_z := AxisValue{label:"Z" draw_label.color:#a1c0f2}
-                        }}
+                        VectorRow{caption +:{text:"Local"} centre_axes := AxisTriplet{
+                            center_x := MetricAxis{label:"X" draw_label.color:#f2a4a4}
+                            center_y := MetricAxis{label:"Y" draw_label.color:#b3d99f}
+                            center_z := MetricAxis{label:"Z" draw_label.color:#a1c0f2}
+                        } VectorUnit{text:"m"}}
+                        world_row := VectorRow{caption +:{text:"Global"} centre_world_axes := AxisTriplet{
+                            world_x := MetricAxis{label:"X" draw_label.color:#f2a4a4}
+                            world_y := MetricAxis{label:"Y" draw_label.color:#b3d99f}
+                            world_z := MetricAxis{label:"Z" draw_label.color:#a1c0f2}
+                        } VectorUnit{text:"m"}}
                     }
                 }}
                 }
             }
         }
-        Strip{height:21 padding:Inset{left:8 right:8} spacing:7 draw_bg.color:#252629
+        Strip{height:20 padding:Inset{left:8 right:8} spacing:7 draw_bg.color:#252629
             status_text := Row{width:Fill
             shortcuts := Row{width:Fill spacing:4
                 KeyCap{KeyName{text:"LMB"}} pointer_hint := Hint{text:"Select / drag"}
@@ -562,9 +572,9 @@ script_mod! {
                 KeyCap{KeyName{text:"MMB"}} Hint{text:"Orbit"}
                 KeyCap{KeyName{text:"Tab"}} mode_hint := Hint{text:"Edit mode"}
                 component_hint := Row{width:Fit visible:false KeyCap{KeyName{text:"1 / 2 / 3"}} Hint{text:"Components"}}}
-            feedback := Caption{visible:false max_lines:1 text_overflow:Ellipsis draw_text.text_style.font_size:10}}
+            feedback := Caption{visible:false max_lines:1 text_overflow:Ellipsis draw_text.text_style.font_size:8.5}}
             tool_hint := Hint{visible:false width:Fill max_lines:1 text_overflow:Ellipsis}
-            header := Txt{max_lines:1 draw_text.text_style.font_size:10}
+            header := Txt{max_lines:1 draw_text.text_style.font_size:8.5}
         }
     }
 }
@@ -624,6 +634,9 @@ pub struct SceneEditorPane {
     review: agents::Review,
     #[rust]
     drag: Option<Drag>,
+    /// The viewport pixel under the pointer, so shortcuts follow it as in Blender.
+    #[rust]
+    pointer: Option<[f64; 2]>,
     #[rust]
     asset_placement: Option<AssetPlacement>,
 }
@@ -642,6 +655,8 @@ struct Drag {
     stretch: [f64; 3],
     tool: ActiveTool,
     handle: gpu::GizmoPart,
+    /// Started by G, R or S: follows the pointer until a click or Enter confirms it.
+    modal: bool,
 }
 fn project() -> Survey {
     Survey::new(runtime::user_data().join("aisle").join("survey"))
@@ -846,11 +861,37 @@ impl SceneEditorPane {
         self.scene_camera
             .unwrap_or_else(|| Camera::new(self.visible_scene().room_m, self.top))
     }
+    /// The one axis the transform handle shows: the Edit Mode tool's axis, or an axis typed during
+    /// a pointer-following G, R or S. `None` shows every handle.
+    pub(super) fn gizmo_constraint(&self, cx: &mut Cx) -> Option<gpu::Constraint> {
+        if let Some(d) = &self.model {
+            let panel = self
+                .view
+                .segmented_control(cx, ids!(mesh_axis))
+                .borrow()
+                .map_or(2, |control| control.selected);
+            return d.constraint(self.workspace.tool, panel);
+        }
+        let drag = self.drag.as_ref().filter(|drag| drag.modal)?;
+        let gpu::GizmoPart::Axis(axis) = drag.handle else { return None };
+        let obj = self.editor.scene.instances.iter().find(|o| o.id == drag.id)?;
+        let direction = if drag.tool == ActiveTool::Scale {
+            let (s, c) = obj.yaw_deg.to_radians().sin_cos();
+            [[c, s, 0.], [-s, c, 0.], [0., 0., 1.]][axis]
+        } else {
+            std::array::from_fn(|k| if k == axis { 1. } else { 0. })
+        };
+        let kind = if drag.tool == ActiveTool::Scale { ActiveTool::Scale } else { ActiveTool::Move };
+        Some(gpu::Constraint { axis, direction, kind, modal: true })
+    }
+
     fn draw_frame(&mut self, cx: &mut Cx) {
+        let constraint = self.gizmo_constraint(cx);
         let viewport = self.view.model_viewport(cx, ids!(canvas));
         if let Some(mut v) = viewport.borrow_mut() {
             if let Some(d) = &self.model {
                 v.mesh(cx, d);
+                v.set_constraint(cx, constraint);
                 v.camera(cx, d.camera);
             } else {
                 v.scene(
@@ -863,6 +904,7 @@ impl SceneEditorPane {
                     1.,
                     self.section,
                 );
+                v.set_constraint(cx, constraint);
                 v.camera(cx, self.camera());
             }
         };
@@ -882,6 +924,10 @@ impl SceneEditorPane {
         if self.model.is_some() {
             self.model_sync(cx);
             return;
+        }
+        // Leaving Edit Mode, by any path, restores the tool that was active in Object Mode.
+        if let Some(tool) = self.workspace.object_tool.take() {
+            self.workspace.tool = tool;
         }
         if let Some((id, _)) = &self.workspace.local_view {
             if Some(id) != self.selected.as_ref() || self.review_active() || !self.visible_scene().instances.iter().any(|o| o.id == *id) {
@@ -1027,6 +1073,12 @@ impl SceneEditorPane {
             (ids!(y), p[1]),
             (ids!(z), p[2]),
             (ids!(yaw), item.map_or(0., |o| o.yaw_deg)),
+            // Applied to the mesh when entered, so they always read as no further tilt or scale.
+            (ids!(tilt_x), 0.),
+            (ids!(tilt_y), 0.),
+            (ids!(scale_x), 1.),
+            (ids!(scale_y), 1.),
+            (ids!(scale_z), 1.),
         ] {
             let input = self.view.value_input(cx, id);
             input.set_read_only(cx, !edit_pose);
@@ -1321,6 +1373,216 @@ impl SceneEditorPane {
         }
         true
     }
+    /// Blender sends shortcuts to the editor under the pointer. Keys stay with a text field being edited,
+    /// and with a focused button, list or menu for the keys those use. Undo and redo work anywhere in the editor.
+    fn shortcut_reaches_viewport(&self, cx: &Cx, k: &KeyEvent) -> bool {
+        if cx.text_input_has_focus() || self.review_active() || self.context_menu.is_some() {
+            return false;
+        }
+        // Leave keys to a visible widget outside the editor. A focus area that is no longer drawn,
+        // such as a filtered Outliner row, counts as no focus.
+        let focus = cx.key_focus().rect(cx);
+        if focus.size.x > 0. && !self.view.area().rect(cx).contains(focus.center()) {
+            return false;
+        }
+        let primary = k.modifiers.logo || k.modifiers.control;
+        if primary {
+            return k.key_code == KeyCode::KeyZ && !k.modifiers.alt;
+        }
+        self.pointer.is_some()
+            && !matches!(
+                k.key_code,
+                KeyCode::Space
+                    | KeyCode::ReturnKey
+                    | KeyCode::NumpadEnter
+                    | KeyCode::Escape
+                    | KeyCode::ArrowUp
+                    | KeyCode::ArrowDown
+                    | KeyCode::ArrowLeft
+                    | KeyCode::ArrowRight
+                    | KeyCode::Home
+                    | KeyCode::End
+                    | KeyCode::PageUp
+                    | KeyCode::PageDown
+            )
+    }
+
+    /// G, R or S with the pointer over the viewport starts a transform that follows the pointer.
+    pub(super) fn begin_modal_transform(&mut self) {
+        let Some(start) = self.pointer else { return };
+        let tool = self.workspace.tool;
+        let Some(obj) = self.editor.scene.instances.iter().find(|o| {
+            Some(&o.id) == self.selected.as_ref() && !self.hidden.contains(&o.id)
+        }) else {
+            return;
+        };
+        let handle = if tool == ActiveTool::Scale {
+            gpu::GizmoPart::Uniform
+        } else {
+            gpu::GizmoPart::Plane(self.camera().grid_normal())
+        };
+        self.drag = Some(Drag {
+            before: self.editor.scene.clone(),
+            id: obj.id.clone(),
+            origin: obj.position_m,
+            start,
+            moved: false,
+            stretch: [1.; 3],
+            tool,
+            handle,
+            modal: true,
+        });
+    }
+
+    pub(super) fn modal_transform_active(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.modal) || self.modal_slide_active()
+    }
+
+    pub(super) fn modal_transform_moved(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.modal && drag.moved) || self.modal_slide_moved()
+    }
+
+    fn follow_pointer(&mut self, cx: &mut Cx) {
+        let Some(p) = self.pointer else { return };
+        if self.modal_slide_active() {
+            if let Err(e) = self.slide_to(cx, p) {
+                self.note(cx, &e);
+            }
+        } else {
+            self.drag_to(cx, p);
+        }
+    }
+
+    /// X, Y or Z constrains a pointer-following move or scale. The pointer turns objects about Z only,
+    /// so another rotation axis leaves the typed value to decide.
+    pub(super) fn constrain_modal_transform(&mut self, cx: &mut Cx, axis: usize) {
+        if self.modal_slide_active() {
+            // `numeric_key` already set the slide's axis; recompute from where it started.
+            self.follow_pointer(cx);
+            return;
+        }
+        let Some(drag) = self.drag.as_mut().filter(|drag| drag.modal) else { return };
+        if drag.tool == ActiveTool::Rotate {
+            if axis != 2 {
+                self.end_modal_transform(cx, false);
+            }
+            return;
+        }
+        drag.handle = gpu::GizmoPart::Axis(axis);
+        drag.stretch = [1.; 3];
+        let before = drag.before.clone();
+        self.editor.scene = before;
+        match self.pointer {
+            Some(p) => self.drag_to(cx, p),
+            None => self.draw_frame(cx),
+        }
+    }
+
+    /// Confirm or cancel a pointer-following transform. Returns whether one was active.
+    pub(super) fn end_modal_transform(&mut self, cx: &mut Cx, confirm: bool) -> bool {
+        if self.end_modal_slide(cx, confirm) {
+            return true;
+        }
+        let Some(drag) = self.drag.take_if(|drag| drag.modal) else {
+            return false;
+        };
+        if !(confirm && drag.moved) {
+            self.editor.scene = drag.before;
+            self.sync(cx);
+        } else if drag.tool == ActiveTool::Scale {
+            self.editor.scene = drag.before;
+            if let Err(e) = self.resize_selected(cx, drag.stretch) {
+                self.note(cx, &e);
+            }
+            self.draw_frame(cx);
+        } else {
+            let next = std::mem::replace(&mut self.editor.scene, drag.before);
+            self.commit(cx, next);
+        }
+        true
+    }
+
+    /// Pointer input while G, R or S follows the pointer: moving previews, a click confirms and a
+    /// right click or losing focus cancels. Keys reach `numeric_key`.
+    fn modal_transform_input(&mut self, cx: &mut Cx, hit: &Hit) -> bool {
+        if !self.modal_transform_active() {
+            return false;
+        }
+        let confirm = match hit {
+            Hit::FingerHoverIn(_) | Hit::FingerHoverOver(_) | Hit::FingerMove(_) => {
+                self.follow_pointer(cx);
+                return true;
+            }
+            Hit::FingerDown(e) if matches!(e.device, DigitDevice::Mouse { button: MouseButton::SECONDARY }) => false,
+            Hit::FingerDown(e) if e.is_primary_hit() => true,
+            // A middle press orbits or pans as usual while the transform keeps following the pointer.
+            Hit::FingerDown(_) | Hit::FingerUp(_) => return true,
+            Hit::KeyFocusLost(_) => false,
+            _ => return false,
+        };
+        self.numeric_transform = None;
+        self.view.widget(cx, ids!(transform_readout)).set_visible(cx, false);
+        let moved = self.modal_transform_moved();
+        self.end_modal_transform(cx, confirm);
+        self.note(cx, if confirm && moved { "Transform applied · Undo to restore" } else { "Transform cancelled" });
+        true
+    }
+
+    /// Update the object being dragged by a handle, a click-drag or a pointer-following G, R or S.
+    fn drag_to(&mut self, cx: &mut Cx, [x, y]: [f64; 2]) {
+        let camera = self.camera();
+        let Some(drag) = &mut self.drag else { return };
+        let dx = x - drag.start[0];
+        let dy = y - drag.start[1];
+        if !drag.moved && dx.hypot(dy) < 3. {
+            return;
+        }
+        drag.moved = true;
+        if let Some(obj) = self
+            .editor
+            .scene
+            .instances
+            .iter_mut()
+            .find(|v| v.id == drag.id)
+        {
+            let snap = |n: f64| {
+                if self.grid {
+                    (n * 10.).round() / 10.
+                } else {
+                    n
+                }
+            };
+            if drag.tool == ActiveTool::Scale {
+                if let gpu::GizmoPart::Axis(k) = drag.handle {
+                    let (p, q) = gpu::scale_handle(camera, obj.position_m, obj.yaw_deg, k);
+                    let (u, v) = (q[0] - p[0], q[1] - p[1]);
+                    let projection = (dx*u + dy*v) / u.hypot(v).max(1.);
+                    drag.stretch[k] = (1. + projection / 38.).clamp(0.05, 20.);
+                } else {
+                    drag.stretch = [(dx / 120.).exp().clamp(0.05, 20.); 3];
+                }
+            } else if drag.tool == ActiveTool::Rotate {
+                if let Some(original) = drag.before.instances.iter().find(|o| o.id == obj.id) {
+                    obj.yaw_deg = original.yaw_deg + dx * 0.6;
+                }
+            } else {
+                match drag.handle {
+                    gpu::GizmoPart::Axis(axis) => {
+                        obj.position_m[axis] = snap(drag.origin[axis] + camera.axis_distance_at(drag.origin, axis, drag.start, [x, y]));
+                    }
+                    gpu::GizmoPart::Plane(normal) => {
+                        let Some(delta) = camera.plane_delta(drag.origin, normal, drag.start, [x, y]) else { return };
+                        for k in 0..3 {
+                            if k != normal { obj.position_m[k] = snap(drag.origin[k] + delta[k]); }
+                        }
+                    }
+                    gpu::GizmoPart::Uniform => return,
+                }
+            }
+            let (position, yaw, stretch) = (obj.position_m, obj.yaw_deg, drag.stretch);
+            self.preview_transform(cx, position, yaw, stretch);
+        }
+    }
     fn pixel(&self, cx: &Cx, abs: Vec2d) -> Option<[f64; 2]> {
         let area = self.view.widget(cx, ids!(canvas)).area().rect(cx);
         if area.size.x <= 0. || area.size.y <= 0. || !area.contains(abs) {
@@ -1329,6 +1591,12 @@ impl SceneEditorPane {
         Some(gpu::logical_point(area, abs))
     }
     fn actions(&mut self, cx: &mut Cx, a: &Actions) -> Result<(), String> {
+        // Enter already ends editing a text field. Esc does too in Blender, so the viewport gets the keys back.
+        if a.iter().filter_map(|action| action.as_widget_action())
+            .any(|action| matches!(action.cast::<TextInputAction>(), TextInputAction::Escaped))
+        {
+            cx.set_key_focus(self.view.widget(cx, ids!(canvas)).area());
+        }
         let command = self.menu_command(cx, a);
         self.dispatch_command(cx, a, command)
     }
@@ -1636,7 +1904,12 @@ impl SceneEditorPane {
             return Ok(());
         }
         if click(ids!(add)) {
-            return self.place(cx, [0., 0., 0.], None);
+            let index = self.view.drop_down(cx, ids!(palette)).selected_item();
+            let position = self
+                .catalog
+                .get(index)
+                .map_or([0.; 3], |asset| self.new_object_position(cx, asset));
+            return self.place(cx, position, None);
         }
         let mut s = self.editor.scene.clone();
         if click(ids!(registration_mode)) {
@@ -1780,6 +2053,13 @@ impl Widget for SceneEditorPane {
             return;
         }
         self.poll_edit(cx);
+        // A click outside the text field being edited ends the edit, as in Blender. A widget the
+        // click lands on can still take focus itself while this event is dispatched.
+        if let Event::MouseDown(e) = event {
+            if cx.text_input_has_focus() && !cx.key_focus().rect(cx).contains(e.abs) {
+                cx.set_key_focus(Area::Empty);
+            }
+        }
         if let Err(e) = self.model_files(cx, event) {
             self.note(cx, &e);
         }
@@ -1799,7 +2079,22 @@ impl Widget for SceneEditorPane {
             return;
         }
         let frame = self.view.widget(cx, ids!(canvas)).area();
-        let hit = event.hits(cx, frame);
+        let mut hit = event.hits(cx, frame);
+        match &hit {
+            Hit::FingerHoverIn(e) | Hit::FingerHoverOver(e) => self.pointer = self.pixel(cx, e.abs),
+            Hit::FingerMove(e) => self.pointer = self.pixel(cx, e.abs),
+            Hit::FingerHoverOut(_) => self.pointer = None,
+            _ => {}
+        }
+        if let (Hit::Nothing, Event::KeyDown(k)) = (&hit, event) {
+            if self.shortcut_reaches_viewport(cx, k) {
+                cx.set_key_focus(frame);
+                hit = Hit::KeyDown(k.clone());
+            }
+        }
+        if self.modal_transform_input(cx, &hit) {
+            return;
+        }
         if let Hit::FingerDown(e) = &hit {
             if matches!(e.device, DigitDevice::Mouse {button: MouseButton::SECONDARY})
                 && self.numeric_transform.is_none()
@@ -1833,6 +2128,7 @@ impl Widget for SceneEditorPane {
                         self.workspace.tool,
                         false,
                         obj.yaw_deg,
+                        None,
                     )
                     .filter(|_| {
                         matches!(
@@ -1852,6 +2148,7 @@ impl Widget for SceneEditorPane {
                             stretch: [1.; 3],
                             tool: self.workspace.tool,
                             handle,
+                            modal: false,
                         });
                         return;
                     }
@@ -1875,64 +2172,13 @@ impl Widget for SceneEditorPane {
                     id: obj.id.clone(),
                     origin: obj.position_m,
                     handle,
+                    modal: false,
                 });
                 self.sync(cx);
             }
             Hit::FingerMove(e) => {
-                let Some([x, y]) = self.pixel(cx, e.abs) else {
-                    return;
-                };
-                let camera = self.camera();
-                let Some(drag) = &mut self.drag else { return };
-                let dx = x - drag.start[0];
-                let dy = y - drag.start[1];
-                if !drag.moved && dx.hypot(dy) < 3. {
-                    return;
-                }
-                drag.moved = true;
-                if let Some(obj) = self
-                    .editor
-                    .scene
-                    .instances
-                    .iter_mut()
-                    .find(|v| v.id == drag.id)
-                {
-                    let snap = |n: f64| {
-                        if self.grid {
-                            (n * 10.).round() / 10.
-                        } else {
-                            n
-                        }
-                    };
-                    if drag.tool == ActiveTool::Scale {
-                        if let gpu::GizmoPart::Axis(k) = drag.handle {
-                            let (p, q) = gpu::scale_handle(camera, obj.position_m, obj.yaw_deg, k);
-                            let (u, v) = (q[0] - p[0], q[1] - p[1]);
-                            let projection = (dx*u + dy*v) / u.hypot(v).max(1.);
-                            drag.stretch[k] = (1. + projection / 38.).clamp(0.05, 20.);
-                        } else {
-                            drag.stretch = [(dx / 120.).exp().clamp(0.05, 20.); 3];
-                        }
-                    } else if drag.tool == ActiveTool::Rotate {
-                        if let Some(original) = drag.before.instances.iter().find(|o| o.id == obj.id) {
-                            obj.yaw_deg = original.yaw_deg + dx * 0.6;
-                        }
-                    } else {
-                        match drag.handle {
-                            gpu::GizmoPart::Axis(axis) => {
-                                obj.position_m[axis] = snap(drag.origin[axis] + camera.axis_distance_at(drag.origin, axis, drag.start, [x, y]));
-                            }
-                            gpu::GizmoPart::Plane(normal) => {
-                                let Some(delta) = camera.plane_delta(drag.origin, normal, drag.start, [x, y]) else { return };
-                                for k in 0..3 {
-                                    if k != normal { obj.position_m[k] = snap(drag.origin[k] + delta[k]); }
-                                }
-                            }
-                            gpu::GizmoPart::Uniform => return,
-                        }
-                    }
-                    let (position, yaw, stretch) = (obj.position_m, obj.yaw_deg, drag.stretch);
-                    self.preview_transform(cx, position, yaw, stretch);
+                if let Some(p) = self.pixel(cx, e.abs) {
+                    self.drag_to(cx, p);
                 }
             }
             Hit::FingerUp(e) => {

@@ -296,7 +296,6 @@ def main():
             and renamed != digest
         )
         editor()
-        app.scroll_to(edit + "remove", edit + "inspector")
         app.click(edit + "remove")
         app.click(edit + "save")
         show(edit + "header", "Revision 3")

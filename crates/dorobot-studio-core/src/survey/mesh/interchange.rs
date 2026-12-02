@@ -4,7 +4,21 @@ use glam::{Mat4, Vec3};
 use std::{fs, io::Write, path::Path};
 
 /// Preserve named GLB nodes, world transforms and material base colour. OBJ coordinates are Z up.
+/// Import an OBJ or glTF file. OBJ keeps its faces as written. glTF stores only triangles, so each flat
+/// pair of matching triangles is joined back into a quad, like Blender's Tris to Quads, and Edit Mode
+/// shows the modelled faces.
 pub fn import_mesh(path: &Path) -> Result<Vec<(String, Mesh)>> {
+    let mut parts = import_triangles(path)?;
+    let extension = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    if matches!(extension.as_str(), "glb" | "gltf") {
+        for (_, mesh) in &mut parts {
+            mesh.join_flat_triangles();
+        }
+    }
+    Ok(parts)
+}
+
+fn import_triangles(path: &Path) -> Result<Vec<(String, Mesh)>> {
     ensure!(
         fs::metadata(path)?.len() <= 96 * 1024 * 1024,
         "Mesh file exceeds 96 MiB"

@@ -56,6 +56,9 @@ pub(super) struct Workspace {
     hide_shadows: bool,
     hide_floor_grid: bool,
     document_layout: Option<(u16, bool)>,
+    header_wrapped: bool,
+    /// The Object Mode tool to return to when Edit Mode closes.
+    pub(super) object_tool: Option<ActiveTool>,
     preferred_side_width: Option<f64>,
     actual_side_width: Option<f64>,
     stacked_coordinates: bool,
@@ -66,7 +69,6 @@ pub(super) struct Workspace {
     tree_visibility: usize,
     pick_column: bool,
     pose_closed: bool,
-    local_open: bool,
     placement_open: bool,
     size_closed: bool,
     pub shelf_hidden: bool,
@@ -207,12 +209,6 @@ impl SceneEditorPane {
                 "Geometry",
             ),
             (
-                ids!(local_fold),
-                ids!(local_fields),
-                self.workspace.local_open,
-                "Local transform",
-            ),
-            (
                 ids!(placement_fold),
                 ids!(placement_fields),
                 self.workspace.placement_open,
@@ -303,6 +299,10 @@ impl SceneEditorPane {
                 .widget(cx, pane)
                 .set_visible(cx, !editing && self.workspace.properties == tab);
         }
+        self.view.widget(cx, ids!(object_actions)).set_visible(
+            cx,
+            !editing && self.workspace.properties == Properties::Object && self.selected.is_some(),
+        );
         let browsing = !editing && self.workspace.properties == Properties::Assets && self.expanded;
         self.view.widget(cx, ids!(mesh_creation)).set_visible(cx, !self.expanded);
         self.view
@@ -451,8 +451,10 @@ impl SceneEditorPane {
             position[1] += s * offset[0] + c * offset[1];
             position[2] += offset[2];
         }
+        let constraint = self.gizmo_constraint(cx);
         if let Some(mut viewport) = self.view.model_viewport(cx, ids!(canvas)).borrow_mut() {
             viewport.preview_selected(cx, position, yaw, scale);
+            viewport.set_constraint(cx, constraint);
         }
     }
     fn refresh_tree(&mut self, cx: &mut Cx) {
@@ -688,15 +690,18 @@ impl SceneEditorPane {
         self.workspace.actual_side_width = Some(width);
         let mut sidebar = self.view.widget(cx, ids!(side));
         script_apply_eval!(cx,sidebar,{width:#(width)});
-        let stacked = width < 338.;
+        let stacked = width < 306.;
         if self.workspace.stacked_coordinates == stacked {
             return;
         }
         self.workspace.stacked_coordinates = stacked;
         for id in [
             ids!(position_axes) as &[LiveId],
+            ids!(rotation_axes),
+            ids!(scale_axes),
             ids!(dimensions_axes),
             ids!(centre_axes),
+            ids!(centre_world_axes),
         ] {
             if let Some(mut axes) = self.view.view(cx, id).borrow_mut() {
                 axes.layout.flow = if stacked { Flow::Down } else { Flow::right() };
@@ -714,14 +719,22 @@ impl SceneEditorPane {
         let area = cx.peek_walk_turtle(walk).size;
         let total_width = area.x;
         let editing = self.model.is_some();
-        let default_fraction = if editing { 0.25 } else { 0.35 };
+        // Properties keeps the height its sections need; the Outliner takes the rest, so the
+        // panel below it has no unused space and more of the scene tree stays in view.
+        let properties_reserve = if editing { 480. } else { 340. };
         // A small project needs room for its properties. Filtering a large project
         // should leave the split in place while the user types.
-        let content_height = ((self.visible_scene().instances.len() + 1) as f64 * 26.).max(54.);
-        let default_height = ((area.y - 90.) * default_fraction).min(content_height);
+        let content_height = ((self.visible_scene().instances.len() + 1) as f64 * 20.).max(54.);
+        let default_height = (area.y - 90. - properties_reserve).max((area.y - 90.) * 0.25).min(content_height);
         let preferred = self.workspace.outliner_heights[usize::from(editing)].unwrap_or(default_height);
         let limit = if self.expanded { (area.y * 0.70).max(54.) } else { 108. };
-        let tree_height = preferred.round().clamp(54., limit);
+        // The default split shows whole rows, so the last visible object is never cut in half.
+        // A height the user dragged is kept exactly.
+        let tree_height = if self.workspace.outliner_heights[usize::from(editing)].is_some() {
+            preferred.round().clamp(54., limit)
+        } else {
+            ((preferred.clamp(54., limit) / 20.).floor() * 20.).max(40.)
+        };
         if self.workspace.actual_tree_height != Some(tree_height) {
             let mut outliner = self.view.widget(cx, ids!(outliner));
             script_apply_eval!(cx, outliner, {height:#(tree_height)});
@@ -731,9 +744,9 @@ impl SceneEditorPane {
         let narrow = total_width < 950.;
         let desired = self.workspace.preferred_side_width.unwrap_or_else(|| {
             if editing {
-                (total_width * 0.30).round().clamp(265., 396.)
+                (total_width * 0.27).round().clamp(255., 360.)
             } else {
-                (total_width * 0.275).round().clamp(265., 365.)
+                (total_width * 0.25).round().clamp(255., 340.)
             }
         });
         let fitted = desired.clamp(255., (total_width * 0.55).max(255.));
@@ -742,18 +755,25 @@ impl SceneEditorPane {
         }
         let side_width = if self.workspace.side_hidden { 0. } else { fitted };
         let viewport_width = total_width - side_width;
-        self.view.widget(cx, ids!(viewport_options)).set_visible(cx, viewport_width > 585.);
+        // One header row carries the project, mode, viewport menus and view options, as in the
+        // design target. Narrower windows shorten the document name and search label first,
+        // then drop the view options, which stay available from the View menu.
         let pending = editing && self.view.widget(cx, ids!(mesh_cancel)).visible();
+        let options = viewport_width > 585. && total_width >= if editing { 1180. } else { 1000. };
+        self.view.widget(cx, ids!(viewport_options)).set_visible(cx, options);
         let width = if narrow && pending {
-            (total_width - 680.).round().clamp(90., 175.) as u16
+            (total_width - 760.).round().clamp(80., 150.) as u16
         } else if narrow {
-            160
+            (total_width - 640.).round().clamp(90., 150.) as u16
         } else if compact {
-            220
+            if pending { 140 } else { 170 }
+        } else if editing {
+            if pending { 180 } else { 240 }
         } else {
-            300
+            240
         };
-        let abbreviated_search = viewport_width < 660.;
+        let abbreviated_search = total_width < if pending { 1320. } else { 1180. };
+        let _ = viewport_width;
         if self.workspace.document_layout != Some((width, abbreviated_search)) {
             self.workspace.document_layout = Some((width, abbreviated_search));
             let mut document = self.view.widget(cx, ids!(doc_name));
@@ -849,6 +869,34 @@ impl SceneEditorPane {
                     row.draw_all(cx, &mut Scope::empty());
                 }
             }
+        }
+        // When the project, menu and view groups no longer fit on one line, the header wraps
+        // the later groups onto a second line instead of clipping them. The groups' widths are
+        // only known once drawn, so a change takes effect on the next frame.
+        let group_width = |id: &[LiveId]| {
+            let w = self.view.widget(cx, id);
+            if w.visible() { w.area().rect(cx).size.x } else { 0. }
+        };
+        let leading = self
+            .view
+            .view(cx, ids!(modeling_header))
+            .borrow()
+            .map_or(7., |header| header.layout.padding.left);
+        let needed = leading + 12. + 3. * 4. + group_width(ids!(project_group))
+            + group_width(ids!(command_strip)) + group_width(ids!(view_group));
+        let wrap = needed > total_width + 0.5;
+        if self.workspace.header_wrapped != wrap {
+            self.workspace.header_wrapped = wrap;
+            if let Some(mut header) = self.view.view(cx, ids!(modeling_header)).borrow_mut() {
+                if let Flow::Right { wrap: flow_wrap, .. } = &mut header.layout.flow {
+                    *flow_wrap = wrap;
+                }
+                header.walk.height = if wrap { Size::fit() } else { Size::Fixed(30.) };
+                header.layout.padding.top = if wrap { 3. } else { 0. };
+                header.layout.padding.bottom = if wrap { 3. } else { 0. };
+            }
+            self.view.widget(cx, ids!(header_fill)).set_visible(cx, !wrap);
+            self.view.redraw(cx);
         }
         DrawStep::done()
     }
@@ -1173,9 +1221,11 @@ impl SceneEditorPane {
                 ),
                 (ids!(nav_zoom), "Zoom · drag up or down"),
                 (ids!(save), "Save scene · Ctrl/Cmd S"),
-                (ids!(grid_lock), "Snap object movement to 10 cm increments"),
+                (ids!(grid_lock), "Snap object and component moves to 10 cm increments"),
                 (ids!(wire_overlay), "Show or hide mesh edges over solid geometry"),
                 (ids!(undo), "Undo the last edit · Ctrl/Cmd Z"),
+                (ids!(tilt_x), "Placed objects stay upright. A tilt is part of the mesh: R X, Local transform or Edit mesh"),
+                (ids!(tilt_y), "Placed objects stay upright. A tilt is part of the mesh: R Y, Local transform or Edit mesh"),
                 (ids!(redo), "Redo the last edit · Ctrl/Cmd Shift Z"),
                 (ids!(duplicate), "Duplicate the selected object"),
                 (ids!(remove), "Delete the selected object"),
@@ -1421,11 +1471,11 @@ impl SceneEditorPane {
         if self.view.button(cx, ids!(shelf_labels)).clicked(a) {
             let show = !self.workspace.shelf_labels_visible;
             self.workspace.shelf_labels_visible = show;
-            let width = if show { 135.0 } else { 46.0 };
+            let width = if show { 120.0 } else { 40.0 };
             let mut shelf = self.view.widget(cx, ids!(tool_shelf));
             script_apply_eval!(cx,shelf,{width:#(width)});
             if let Some(mut readout) = self.view.view(cx, ids!(view_readout)).borrow_mut() {
-                readout.layout.padding.left = width + 6.;
+                readout.layout.padding.left = width + 8.;
             }
             for (id, name) in [
                 (ids!(tool_select) as &[LiveId], "Select"),
@@ -1441,9 +1491,9 @@ impl SceneEditorPane {
             ] {
                 let mut tool = self.view.widget(cx, id);
                 if show {
-                    script_apply_eval!(cx,tool,{use mod.prelude.widgets.* flow:Right spacing:7 padding:Inset{left:7 right:3} align:Align{x:0. y:0.5} draw_text +:{text_style.font_size:11}});
+                    script_apply_eval!(cx,tool,{use mod.prelude.widgets.* flow:Right spacing:7 padding:Inset{left:7 right:3} align:Align{x:0. y:0.5} draw_text +:{text_style.font_size:9.5}});
                 } else {
-                    script_apply_eval!(cx,tool,{use mod.prelude.widgets.* flow:Right spacing:0 padding:0 align:Align{x:0.5 y:0.5} draw_text +:{text_style.font_size:9}});
+                    script_apply_eval!(cx,tool,{use mod.prelude.widgets.* flow:Right spacing:0 padding:0 align:Align{x:0.5 y:0.5} draw_text +:{text_style.font_size:8}});
                 }
                 self.view.button(cx, id).set_text(cx, if show { name } else { "" });
             }
@@ -1519,7 +1569,6 @@ impl SceneEditorPane {
             return Ok(true);
         }
         if click(ids!(pose_fold))
-            || click(ids!(local_fold))
             || click(ids!(placement_fold))
             || click(ids!(size_fold))
         {
@@ -1528,9 +1577,6 @@ impl SceneEditorPane {
             }
             if click(ids!(size_fold)) {
                 self.workspace.size_closed = !self.workspace.size_closed;
-            }
-            if click(ids!(local_fold)) {
-                self.workspace.local_open = !self.workspace.local_open;
             }
             if click(ids!(placement_fold)) {
                 self.workspace.placement_open = !self.workspace.placement_open;

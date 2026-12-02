@@ -320,11 +320,16 @@ impl Camera {
     pub fn handle(&self, pivot: [f64; 3], axis: usize) -> ([f64; 2], [f64; 2]) {
         let mut direction = [0.; 3];
         direction[axis] = 1.;
-        self.project_handle(pivot, direction, 50.)
+        self.project_handle(pivot, direction, 60.)
     }
 
     pub fn direction_handle(&self, pivot: [f64; 3], direction: [f64; 3]) -> ([f64; 2], [f64; 2]) {
         self.project_handle(pivot, direction, 38.)
+    }
+
+    /// A transform arrow along any unit direction, the same length as the X, Y and Z arrows.
+    pub fn vector_handle(&self, pivot: [f64; 3], direction: [f64; 3]) -> ([f64; 2], [f64; 2]) {
+        self.project_handle(pivot, direction, 60.)
     }
 
     fn project_handle(&self, pivot: [f64; 3], direction: [f64; 3], pixels: f64) -> ([f64; 2], [f64; 2]) {
@@ -421,10 +426,21 @@ impl Camera {
         start: [f64; 2],
         end: [f64; 2],
     ) -> f64 {
+        let mut direction = [0.; 3];
+        direction[axis] = 1.;
+        self.direction_distance_at(pivot, direction, start, end)
+    }
+
+    /// Metres moved along a unit direction through `pivot` between two pointer positions.
+    pub fn direction_distance_at(
+        &self,
+        pivot: [f64; 3],
+        direction: [f64; 3],
+        start: [f64; 2],
+        end: [f64; 2],
+    ) -> f64 {
         let origin = self.homogeneous(pivot);
-        let mut tip = pivot;
-        tip[axis] += 1.;
-        let tip = self.homogeneous(tip);
+        let tip = self.homogeneous(std::array::from_fn(|k| pivot[k] + direction[k]));
         let along = |[x, y]: [f64; 2]| {
             let a = [origin[0] - x * origin[3], origin[1] - y * origin[3]];
             let dx = tip[0] - x * tip[3] - a[0];

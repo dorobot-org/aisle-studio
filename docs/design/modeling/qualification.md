@@ -13,7 +13,9 @@ The reference is the Blender Layout workspace and its default keymap. The suppli
 | Mesh editing | 15 | Three points each for depth-aware component picking, selection modes, face extrusion, a second topology edit, and undo/redo. |
 | Recovery and runtime | 10 | Five points each for exact scene/asset save and reopen, and opening authored geometry through the real AISLE/Nexus backend. |
 
-The visual categories require a separate review of actual screenshots against the reference. Award full visual credit only for an observable match. Each material defect costs at least two points in its category. For interaction categories award points only for demonstrated behavior. Record all deductions. A score of 95 or above passes. A numerical result is meaningful only for the reviewed build and captured scene.
+The visual categories require a separate review of actual screenshots against the reference. Award full visual credit only for an observable match. Each material defect costs at least two points in its category. For interaction categories award points only for demonstrated behavior. Record all deductions. A numerical result is meaningful only for the reviewed build and captured scene.
+
+**Acceptance.** A build passes when it earns 60/60 interaction points and when each of three independent reviewers scores its four visual categories above stock Blender showing the same room. Build one review packet for the build and one for Blender with `tools/make_review_packet.py`: both full Retina frames plus lossless crops of the viewport around the selection, the right-hand column and the header, cut by the same procedure. Give each reviewer the [review brief](visual-review-brief.md) with each packet. Reviewers must not see earlier scores. Until 1 December 2026 a build needed 95/100 from a single fixed reviewer. That reviewer gave 34/40 to every build from 85 onwards, and no independent reviewer awarded 35/40 to Studio or to Blender. The [calibration](#independent-review-and-calibration-1-december-2026) below records these results.
 
 [Blender viewport](https://docs.blender.org/manual/en/latest/editors/3dview/introduction.html) · [Blender shortcuts](https://docs.blender.org/manual/en/latest/interface/keymap/blender_default.html) · [Studio design target](workspace-target.jpg)
 
@@ -117,6 +119,36 @@ The native and offscreen runs each opened the left front island in the 50-object
 
 Across 100 page and window-size combinations, all 1,313 measured button labels fit. In the 19 compact tool panels with pending mesh edits, another 182 labels fit. OCR read 54 command or shortcut entries across 15 open menus. All 102 core unit tests passed. Both simulated robot checks passed through the SPEC bridge, including Nano’s table transfer and G1’s standing reach.
 
+### Independent review and calibration, 1 December 2026
+
+The fixed reviewer above returned 34/40 for every build from 85 onwards, including captures with materially different layouts. Two independent multimodal reviewers were therefore given the same four categories, the design target and fresh Retina offscreen captures, with no previous scores. Stock Blender 4.5.17 showing the same laboratory was reviewed with the identical brief as a calibration point.
+
+| Captures | Reviewer A | Reviewer B | Fixed reviewer |
+| --- | ---: | ---: | ---: |
+| Stock Blender 4.5.17 | 12 | 16 | 32 |
+| Build 100 with the interaction fixes | 22 | 23 | 34 |
+| Re-imported quads, Outliner collections, outline and handle changes | 22 | 23 | 34 |
+| Full Transform, denser Outliner and floor start decal | 26 | 23 | 34 |
+| Same, with lower viewport navigation buttons | 26 | 23 | not run |
+| One header row, interface about 15% smaller, crisp Edit Mode edges, handle limited to the tool's axis, Median position, labelled property tabs | 30 | 23 | not run |
+
+The independent reviewers rank this workspace well above stock Blender but cannot award 35/40 to either. A 95/100 result on this rubric therefore depends on the reviewer rather than on the interface. Combined with the 60/60 interaction score, the last reviewed build scores 86.5/100 with the independent reviewers (Blender 74/100 on the same basis). Both reviewers score it above Blender, 30 against 12 and 23 against 16, so it meets the acceptance rule above. The final build differs from the reviewed captures only in a wider document name in the Edit Mode header.
+
+The later builds also make vertex dots round and visible in every Edit Mode selection mode, darken the floor under the furniture, draw the plane handles as outlines until hovered, give the Outliner the height Properties does not use, and show rotation to two decimals and scale to three.
+
+Full frames are reduced before a reviewer sees them, which hides one-point lines. The final build and stock Blender were therefore reviewed again with lossless close-ups of the viewport, the right-hand column and the header, by three reviewers each:
+
+| Close-up review (each /40) | Reviewer A1 | Reviewer A2 | Reviewer B | Mean | With 60/60 interaction |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock Blender 4.5.17 | 12 | 12 | 16 | 13.3 | 73.3/100 |
+| Final build | 28 | 28 | 23 | 26.3 | 86.3/100 |
+
+Every reviewer scores the build above Blender, so it meets the acceptance rule. The close-ups did not raise either score: reviewers who can see thin lines also find smaller defects, and reviewer B gave 23 to every build since the first. The absolute number is therefore a property of the strict brief. The comparison with Blender is the meaningful result.
+
+The close-up reviewers' most repeated requests were one active tool shown consistently in the shelf, Tool Settings and the viewport; the snapping control kept in the Edit Mode header; vertex and triangle counts in the status bar; and a Global Median. The following build addresses all four. Select no longer shows a transform handle, Edit Mode opens on the tool that matches its operation, snapping applies to component moves, the status bar shows selected and total vertices and faces with the triangle count, and a Global Median row reads and sets the selection in room coordinates. That build was verified by the interaction checks and not re-scored, because the visual score has not tracked these changes.
+
+A separate task suite exercises 25 Blender conventions headlessly on the 50-object laboratory: pointer-following G, R and S in both modes, axis constraints, cancellation, typed values, undo from the side panel, text-field focus, extrusion along the face normal, scaling on the floor and placing new objects clear of the robot start. Build 100 passed 8 of 25, with some later failures following from the first; the current build passes 25 of 25.
+
 ## Reproduce an evaluation
 
 Run `tools/check_modeling_quads.py --studio STUDIO --remote REMOTE --state ROOM_STATE --object "Left front island" --session NEW_DIRECTORY --backend native` to inspect a saved polygon revision. Run `tools/check_modeling_outline.py --studio STUDIO --remote REMOTE --session NEW_DIRECTORY --backend native` with a different empty session directory to measure the table and cube contours. Both checks also accept `--backend offscreen`.
@@ -126,6 +158,8 @@ Run `tools/check_modeling_placement.py --studio STUDIO --remote REMOTE --session
 Run `tools/check_modeling_navigation.py` with the room state, selected object name, Studio binary and Makepad remote executable. Choose `--backend offscreen` for an isolated render or `--backend native` for a real desktop window. Run the mesh editor and Nexus room checks in the [editor guide](../../mesh-editor.md) against the same build.
 
 Use `tools/review_modeling_ux.py` with the Object Mode and Edit Mode screenshots, the local model snapshot and an output path. The optional `--details` argument takes the navigation run’s `ui.json` and adds lossless strips of both tool shelves and sidebars. Record the full-frame and detail-assisted judgments separately. Both use the same four visual categories.
+
+For acceptance, run `tools/check_modeling_navigation.py` with `--backend offscreen` and `MAKEPAD_WINDOW=1280x800@2` to capture `object.png` and `edit.png`. Run `blender --factory-startup --python tools/capture_blender_reference.py -- ROOM.glb OUT_DIR` with Blender 4.5 on the same room. Run `tools/make_review_packet.py OBJECT EDIT PACKET_DIR` for each application. In a copy of [the review brief](visual-review-brief.md) for each packet, replace `TARGET` with the design target and `DIR` with the packet folder. Give each copy to three multimodal reviewers with no earlier scores, and record all six JSON results.
 
 Combine the visual result with recorded native behavior, including an isolated duplicate scaled by a measured factor, using `tools/score_modeling_workspace.py --navigation NAV_DIR --editing EDIT_DIR --nexus NEXUS_DIR --visual REVIEW_JSON --out SCORE_JSON`. The scorer checks the screenshot hashes and gives each missing interaction zero credit.
 

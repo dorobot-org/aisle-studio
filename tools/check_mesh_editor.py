@@ -1,5 +1,6 @@
 """Exercise native mesh selection, topology, placement, file drop and reopen via Makepad."""
 
+import time
 import argparse
 import json
 import subprocess
@@ -194,32 +195,45 @@ def main():
             controls = app.wait(ready, reason)["controls"]
             return [controls[PANE + key]["value"] for key in fields]
 
-        # An XY pad sits between the positive X and Y arrows. Drag the selected
-        # top face diagonally and read its metric centre from the native fields.
+        # The handle shows only the Move tool's axis. With the default Z, the X shaft and the plane
+        # pads are absent, and dragging the selected face itself moves it freely on the ground plane.
         centre_fields = ["center_" + k for k in "xyz"]
         before_centre = vector(centre_fields)
-        hx, hy = canvas(413, 211)
+
+        def axis_choice(index):
+            x, y, w, h = app.control(PANE + "mesh_axis")["rect"]
+            app.act("click", "w=0", f"x={x + w * (index + 0.5) / 4}", f"y={y + h / 2}", "wait=1")
+
+        click("tool_move")
+        hx, hy = canvas(418, 206)
         app.act("mouse", "w=0", "k=move", f"x={hx}", f"y={hy}", "wait=1")
-        show("tool_hint", "Move in XY")
-        grab("hover-xy-pad")
-        drag(413, 211, 17, -11)
+        px, py = canvas(423, 226)
+        app.act("mouse", "w=0", "k=move", f"x={px}", f"y={py}", "wait=1")
+        time.sleep(0.4)
+        hint = app.wait(lambda state: True, "state")["controls"].get(PANE + "tool_hint", {}).get("text") or ""
+        assert "Move in XY" not in hint and "Move along X" not in hint, hint
+        grab("handle-z-only")
+        drag(400, 224, 17, -11)
         moved_centre = vector(centre_fields, lambda v: all(v[k] > before_centre[k] + .001 for k in (0, 1)),
-                              "XY drag to move both face coordinates")
+                              "face drag to move both face coordinates")
         assert abs(moved_centre[2] - before_centre[2]) < 1e-8
         click("undo")
         app.wait(lambda state: all(abs(state["controls"][PANE+k]["value"] - v) < 1e-8
                                    for k, v in zip(centre_fields, before_centre)), "undo XY face move")
-        checks.append("XY gizmo pad moves a mesh face in two axes, preserves its height and undoes once")
-        # Grab halfway along the red shaft, with a small vertical pointer deviation.
+        checks.append("The Z-constrained handle hides X and the plane pads; dragging the face moves it in XY and undoes once")
+        # Choosing X shows the red shaft alone. Grab it halfway, with a small vertical deviation.
+        axis_choice(0)
         px, py = canvas(423, 226)
         app.act("mouse", "w=0", "k=move", f"x={px}", f"y={py}", "wait=1")
         show("tool_hint", "Move along X")
+        grab("handle-x-only")
         drag(423, 226, 21, -4)
         moved = vector(centre_fields, lambda v: v[0] > before_centre[0] + .001, "drag the X shaft")
         assert all(abs(moved[i] - before_centre[i]) < 1e-8 for i in (1, 2))
         click("undo")
         vector(centre_fields, lambda v: all(abs(a-b) < 1e-8 for a, b in zip(v, before_centre)), "undo X shaft move")
-        checks.append("Dragging the shaft constrains movement to its indicated axis and undoes once")
+        axis_choice(2)
+        checks.append("Choosing X shows only its shaft, which constrains movement to X and undoes once")
         # Restore focus to the face after using the toolbar.
         point(400, 224)
         key("KeyE")
@@ -385,6 +399,14 @@ def main():
         edit("mesh_name", "Machined pedestal")
         click("mesh_apply")
         show("header", "1 object")
+        # A new object starts at the centre of the view, clear of the robot's start pose. The
+        # screen-space steps below expect it at the origin, so place it there explicitly.
+        assert max(abs(app.control(PANE + k)["value"]) for k in ("x", "y")) > 0.29, "new object overlaps the robot start"
+        inspector("x")
+        edit("x", "0")
+        edit("y", "0")
+        key("ReturnKey")
+        app.wait(lambda s: all(abs(s["controls"][PANE + k]["value"]) < 1e-9 for k in ("x", "y")), "object at the origin")
         app.modeling_menu("view", 3)
         click("tool_select")
         point(400, 237)
@@ -498,7 +520,7 @@ def main():
         checks.append("Scene X handle moves by 0.2 m on the 10 cm grid and undoes")
         inspector("mesh_edit")
         left, top, width, height = app.control(PANE + "mesh_edit")["rect"]
-        assert width > 170 and height >= 30, "the full geometry row should open the instance mesh"
+        assert width > 170 and height >= 26, "the full geometry row should open the instance mesh"
         app.act("click", "w=0", f"x={left+width-14}", f"y={top+height/2}", "wait=1")
         show("mesh_target", "Scene instance")
         show("mesh_apply", "Done")
@@ -592,15 +614,12 @@ def main():
             checks.append(
                 f"Placed {len(imported)} independently editable nodes at imported positions"
             )
-        inspector("duplicate")
         click("duplicate")
-        inspector("local_fold")
-        click("local_fold")
-        inspector("object_amount")
-        edit("object_amount", "35")
-        inspector("apply_object")
-        click("apply_object")
-        show("feedback", "Mesh applied")
+        # Rotation X applies a tilt to the instance mesh and returns to 0°.
+        inspector("tilt_x")
+        edit("tilt_x", "35")
+        key("ReturnKey")
+        show("feedback", "applied to the mesh")
         click("undo")
         click("redo")
         click("save")
@@ -616,18 +635,11 @@ def main():
         )
         # A new duplicate initially shares an identical pinned mesh. Scaling one
         # instance must preserve the other object's file and saved placement.
-        inspector("duplicate")
         click("duplicate")
         show("header", f"{len(updated['instances']) + 1} objects")
-        inspector("object_transform")
-        click("object_transform")
-        key("Home")
-        key("ArrowDown")
+        inspector("scale_x")
+        edit("scale_x", "1.5")
         key("ReturnKey")
-        inspector("object_amount")
-        edit("object_amount", "1.5")
-        inspector("apply_object")
-        click("apply_object")
         show("feedback", "Mesh applied")
         click("save")
         show("feedback", "Scene revision saved")

@@ -40,6 +40,8 @@ pub(super) struct Draft {
     last_model_tool: usize,
     operation: usize,
     amounts: [String; MESH_TOOLS.len()],
+    /// The constraint axis each tool last used: X, Y, Z, or 3 for Normal/All.
+    axes: [usize; MESH_TOOLS.len()],
     amount_drag: Option<AmountDrag>,
     pub(super) box_select: Option<BoxSelect>,
     center_open: bool,
@@ -110,7 +112,7 @@ impl NumericTransform {
         };
         if self.value.is_empty() {
             format!(
-                "{} · {} · drag or type a value · Esc cancels",
+                "{} · {} · move the pointer or type a value · Click or Enter applies · Esc cancels",
                 self.name(),
                 axis
             )
@@ -132,6 +134,8 @@ struct Slide {
     tool: usize,
     axis: usize,
     plane: Option<usize>,
+    /// Started by G, R or S: follows the pointer until a click or Enter confirms it.
+    modal: bool,
 }
 impl State {
     fn pivot(&self) -> Option<[f64; 3]> {
@@ -175,11 +179,15 @@ impl Draft {
         self.instance.as_deref() == Some(id)
     }
 
-    fn set_operation(&mut self, cx: &mut Cx, amount: TextInputRef, index: usize) {
+    fn set_operation(&mut self, cx: &mut Cx, amount: TextInputRef, axis: SegmentedControlRef, index: usize) {
         if self.operation != index {
             self.amounts[self.operation] = amount.text();
+            if let Some(control) = axis.borrow() {
+                self.axes[self.operation] = control.selected;
+            }
             self.operation = index;
             amount.set_text(cx, &self.amounts[index]);
+            axis.set_selected(cx, self.axes[index]);
         }
         if index == 11 {
             self.inspector = MeshInspector::Material;
@@ -191,6 +199,41 @@ impl Draft {
 
     pub(super) fn pivot(&self) -> Option<[f64; 3]> {
         self.state.pivot()
+    }
+
+    /// The axis the handle shows on its own: X, Y or Z, or the selection normal. A typed axis
+    /// during G, R or S wins over the tool's Axis setting. Scale's All keeps every handle.
+    pub(super) fn constraint(&self, tool: ActiveTool, panel_axis: usize) -> Option<gpu::Constraint> {
+        let (op, axis, modal) = match &self.slide {
+            Some(slide) if slide.modal => {
+                if slide.plane.is_some() {
+                    return None;
+                }
+                (slide.tool, slide.axis, true)
+            }
+            _ => {
+                let op = match tool {
+                    ActiveTool::Select | ActiveTool::Move => 0,
+                    ActiveTool::Rotate => 1,
+                    ActiveTool::Scale => 2,
+                    _ => return None,
+                };
+                if self.operation != op {
+                    return None;
+                }
+                (op, panel_axis, false)
+            }
+        };
+        let kind = [ActiveTool::Move, ActiveTool::Rotate, ActiveTool::Scale][op.min(2)];
+        if axis < 3 {
+            let direction = std::array::from_fn(|k| if k == axis { 1. } else { 0. });
+            return Some(gpu::Constraint { axis, direction, kind, modal });
+        }
+        if op == 2 {
+            return None;
+        }
+        let normal = self.state.mesh.selection_normal(&self.state.selection)?;
+        Some(gpu::Constraint { axis: 3, direction: normal.to_array(), kind, modal })
     }
 
     pub(super) fn unplaced_name(&self) -> Option<&str> {
@@ -229,6 +272,8 @@ impl Draft {
                 }
                 .to_owned()
             }),
+            // Like Blender, extrusion follows the face normal unless an axis is chosen.
+            axes: std::array::from_fn(|index| if index == 3 { 3 } else { 2 }),
             center_open: true,
             selection_open: true,
             amount_drag: None,
@@ -273,6 +318,23 @@ impl Draft {
             self.tess = tess;
             self.selection_mode();
         }
+        Ok(())
+    }
+    /// Move the selected components by a local offset as one undoable edit.
+    fn translate(&mut self, delta: [f64; 3]) -> Result<(), String> {
+        if delta.iter().all(|v| v.abs() < 1e-12) {
+            return Ok(());
+        }
+        let mut next = self.state.clone();
+        for vertex in next.mesh.selected_vertices(&next.selection) {
+            for k in 0..3 {
+                next.mesh.vertices[vertex][k] += delta[k];
+            }
+        }
+        let tess = next.mesh.tessellate().map_err(|e| e.to_string())?;
+        let prev = std::mem::replace(&mut self.state, next);
+        self.remember(prev);
+        self.tess = tess;
         Ok(())
     }
     fn selection_mode(&mut self) {
@@ -334,7 +396,20 @@ pub(super) fn prepare_asset(asset: &mut Asset, mut mesh: Mesh) -> [f64; 3] {
     asset.mesh = Some(mesh);
     origin
 }
+/// A point in a placed object's mesh coordinates, in room coordinates.
+fn local_to_room(p: [f64; 3], (position, yaw): ([f64; 3], f64)) -> [f64; 3] {
+    let (s, c) = yaw.to_radians().sin_cos();
+    [position[0] + c * p[0] - s * p[1], position[1] + s * p[0] + c * p[1], position[2] + p[2]]
+}
+
 impl SceneEditorPane {
+    /// The room position and heading of the placed object whose mesh is open.
+    fn edited_pose(&self) -> Option<([f64; 3], f64)> {
+        let id = self.model.as_ref()?.instance.as_deref()?;
+        let o = self.editor.scene.instances.iter().find(|o| o.id == id)?;
+        Some((o.position_m, o.yaw_deg))
+    }
+
     pub(super) fn model_panels(&self, cx: &mut Cx, on: bool) {
         self.view.widget(cx, ids!(mesh_panel)).set_visible(cx, on);
         self.view
@@ -358,7 +433,8 @@ impl SceneEditorPane {
                 self.view.widget(cx, id).set_visible(cx, false);
             }
         }
-        self.view.widget(cx, ids!(grid_lock)).set_visible(cx, !on);
+        // Snapping applies to object and component moves alike, so it stays in both headers.
+        self.view.widget(cx, ids!(grid_lock)).set_visible(cx, true);
     }
     pub(super) fn show_mesh_data(&mut self, cx: &mut Cx) {
         if let Some(draft) = &mut self.model {
@@ -379,7 +455,7 @@ impl SceneEditorPane {
             .set_selected_item(cx, 0);
         self.view
             .segmented_control(cx, ids!(mesh_axis))
-            .set_selected(cx, 2);
+            .set_selected(cx, d.axes[d.operation]);
         self.view.drop_down(cx, ids!(mesh_tools)).set_labels(
             cx,
             MESH_TOOLS.iter().map(|label| (*label).to_owned()).collect(),
@@ -391,6 +467,15 @@ impl SceneEditorPane {
             .text_input(cx, ids!(mesh_value))
             .set_text(cx, &d.amounts[d.operation]);
         let instance = d.instance.clone();
+        if self.model.is_none() {
+            self.workspace.object_tool = Some(self.workspace.tool);
+        }
+        self.workspace.tool = match d.operation {
+            0 => ActiveTool::Move,
+            1 => ActiveTool::Rotate,
+            2 => ActiveTool::Scale,
+            _ => ActiveTool::Select,
+        };
         self.model = Some(d);
         self.drag = None;
         self.model_sync(cx);
@@ -413,17 +498,25 @@ impl SceneEditorPane {
         self.view
             .widget(cx, ids!(mesh_parts_row))
             .set_visible(cx, d.parts.len() > 1);
-        self.view.label(cx, ids!(header)).set_text(
-            cx,
-            if d.dirty { "Unsaved mesh edits" } else { "" },
+        // Blender-style statistics: selected of total vertices and faces, and the triangle count.
+        let selected_vertices = d.state.mesh.selected_vertices(&d.state.selection).len();
+        let selected_faces = d.state.selection.iter().filter(|e| matches!(e, Element::Face(_))).count();
+        let stats = format!(
+            "Vertices {selected_vertices}/{}   ·   Faces {selected_faces}/{}   ·   Triangles {}{}",
+            d.state.mesh.vertices.len(),
+            d.state.mesh.faces.len(),
+            d.tess.triangles.len(),
+            if d.dirty { "   ·   Unsaved mesh edits" } else { "" },
         );
+        self.view.label(cx, ids!(header)).set_text(cx, &stats);
         let data = d.inspector == MeshInspector::Data;
         self.view
             .widget(cx, ids!(mesh_data_section))
             .set_visible(cx, data);
+        // Like Blender's Median, the selection's position stays beside the tool that moves it.
         self.view
             .widget(cx, ids!(mesh_centre_section))
-            .set_visible(cx, data);
+            .set_visible(cx, d.inspector != MeshInspector::Material);
         self.view
             .widget(cx, ids!(mesh_op_section))
             .set_visible(cx, !data);
@@ -463,7 +556,7 @@ impl SceneEditorPane {
         self.view
             .widget(cx, ids!(center_fields))
             .set_visible(cx, d.center_open);
-        self.set_section_header(cx, ids!(center_fold), "Selection centre", d.center_open);
+        self.set_section_header(cx, ids!(center_fold), "Median", d.center_open);
         for (axis, id) in [ids!(center_x), ids!(center_y), ids!(center_z)]
             .into_iter()
             .enumerate()
@@ -471,6 +564,17 @@ impl SceneEditorPane {
             let field = self.view.value_input(cx, id);
             field.set_value(cx, pivot.map_or(0., |p| p[axis]));
             field.set_read_only(cx, pivot.is_none());
+        }
+        // For a placed object the median also reads in room coordinates, where robots and cameras live.
+        let pose = self.edited_pose();
+        self.view.widget(cx, ids!(world_row)).set_visible(cx, pose.is_some());
+        if let Some(pose) = pose {
+            let world = pivot.map(|p| local_to_room(p, pose));
+            for (axis, id) in [ids!(world_x), ids!(world_y), ids!(world_z)].into_iter().enumerate() {
+                let field = self.view.value_input(cx, id);
+                field.set_value(cx, world.map_or(0., |w| w[axis]));
+                field.set_read_only(cx, world.is_none());
+            }
         }
         self.sync_document_menu(cx);
         self.view
@@ -654,7 +758,8 @@ impl SceneEditorPane {
             return;
         };
         let amount = self.view.text_input(cx, ids!(mesh_value));
-        draft.set_operation(cx, amount, index);
+        let axis = self.view.segmented_control(cx, ids!(mesh_axis));
+        draft.set_operation(cx, amount, axis, index);
         self.view
             .drop_down(cx, ids!(mesh_tools))
             .set_selected_item(cx, index);
@@ -793,16 +898,43 @@ impl SceneEditorPane {
             return Ok(());
         }
         let mut draft = self.selected_draft()?;
-        let (lo, hi) = draft.state.mesh.bounds();
-        let anchor = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]];
-        for vertex in &mut draft.state.mesh.vertices {
-            for k in 0..3 {
-                vertex[k] = anchor[k] + (vertex[k] - anchor[k]) * scale[k];
-            }
-        }
+        scale_from_base(&mut draft.state.mesh, scale);
         draft.tess = draft.state.mesh.tessellate().map_err(|e| e.to_string())?;
         self.enter(cx, draft);
         self.apply_mesh(cx)
+    }
+
+    /// Where a new object goes: on the floor at the centre of the view, inside the room and clear of
+    /// the robot's registered start pose, which the simulator keeps free (`ROBOT_START_FOOTPRINT_M`).
+    pub(super) fn new_object_position(&self, cx: &Cx, asset: &Asset) -> [f64; 3] {
+        let area = self.view.widget(cx, ids!(canvas)).area().rect(cx);
+        let mut p = if area.size.x > 0. && area.size.y > 0. {
+            let [x, y] = gpu::logical_point(area, area.center());
+            self.camera().floor(x, y, 0.)
+        } else {
+            [0.; 2]
+        };
+        let (lo, hi) = asset.mesh.clone().unwrap_or_else(|| collider_mesh(asset)).bounds();
+        let half: [f64; 2] = std::array::from_fn(|k| lo[k].abs().max(hi[k].abs()));
+        let room = self.editor.scene.room_m;
+        for k in 0..2 {
+            let limit = (room[k] * 0.5 - half[k]).max(0.);
+            p[k] = if p[k].is_finite() { p[k].clamp(-limit, limit) } else { 0. };
+        }
+        // Treat the object as a disc so the clearance holds at any yaw.
+        let reach = half[0].hypot(half[1]) + 0.05;
+        let [rx, ry, heading] = self.editor.scene.registration.robot_xy_yaw;
+        let (s, c) = heading.to_radians().sin_cos();
+        let d = [p[0] - rx, p[1] - ry];
+        let mut local = [c * d[0] + s * d[1], c * d[1] - s * d[0]];
+        let keep = [ROBOT_START_FOOTPRINT_M[0] * 0.5 + reach, ROBOT_START_FOOTPRINT_M[1] * 0.5 + reach];
+        if local[0].abs() < keep[0] && local[1].abs() < keep[1] {
+            // Step out across the nearer side; in front of the robot when the view is centred on it.
+            let k = if keep[0] - local[0].abs() <= keep[1] - local[1].abs() { 0 } else { 1 };
+            local[k] = if local[k] < 0. { -keep[k] } else { keep[k] };
+            p = [rx + c * local[0] - s * local[1], ry + s * local[0] + c * local[1]];
+        }
+        [p[0], p[1], 0.]
     }
 
     fn apply_mesh(&mut self, cx: &mut Cx) -> Result<(), String> {
@@ -858,9 +990,10 @@ impl SceneEditorPane {
             item.position_m[2] += origin[2];
             item.asset = pin.clone();
         } else {
+            let position = self.new_object_position(cx, &saved);
             self.selected = Some(
                 scene
-                    .place(&saved, [0., 0., 0.])
+                    .place(&saved, position)
                     .map_err(|e| e.to_string())?,
             );
         }
@@ -909,10 +1042,16 @@ impl SceneEditorPane {
         let mut assembly = None;
         let mut selected = None;
         let mut pins = Vec::with_capacity(count);
+        let room_m = scene.room_m;
         for (asset, origin) in assets {
             let saved = store.import_mesh_asset(&asset).map_err(|e| e.to_string())?;
             let id = scene.place(&saved, origin).map_err(|e| e.to_string())?;
-            scene.instances.last_mut().unwrap().assembly = Some(assembly.get_or_insert_with(|| id.clone()).clone());
+            let placed = scene.instances.last_mut().unwrap();
+            placed.assembly = Some(assembly.get_or_insert_with(|| id.clone()).clone());
+            if count > 2 {
+                let size = saved.geometry.colliders.first().map_or([0.; 3], |body| body.size_m);
+                placed.collection = Some(import_collection(size, origin, room_m).to_owned());
+            }
             selected = Some(id);
             pins.push((Revision { id: saved.id.clone(), revision: saved.revision }, saved));
         }
@@ -1208,16 +1347,39 @@ impl SceneEditorPane {
                 );
                 return Ok(true);
             }
-            if let Some(index) = self.view.drop_down(cx, ids!(object_transform)).selected(a) {
-                let (label, initial) = if index == 0 {
-                    ("Angle °", "15")
-                } else {
-                    ("Factor ×", "1.0")
-                };
-                self.view.label(cx, ids!(object_unit)).set_text(cx, label);
-                self.view
-                    .text_input(cx, ids!(object_amount))
-                    .set_text(cx, initial);
+            // Placed objects store only a yaw. Tilt and scale are applied to the instance mesh, so their
+            // fields return to 0° and 1× once applied, like Blender's Apply Rotation and Scale.
+            let tilts = [ids!(tilt_x), ids!(tilt_y)].map(|id| self.view.value_input(cx, id));
+            if let Some(axis) = tilts.iter().position(|input| input.ended(a).is_some()) {
+                let angle = tilts[axis].value();
+                tilts[axis].set_value(cx, 0.);
+                if angle.abs() > 1e-9 {
+                    let mut draft = self.selected_draft()?;
+                    draft.state.selection = draft.state.mesh.all(Mode::Face);
+                    draft.change(Tool::Rotate, axis, angle)?;
+                    self.enter(cx, draft);
+                    self.apply_mesh(cx)?;
+                    self.note(cx, &format!("Tilted {angle}° about {} and applied to the mesh · Undo to restore", ["X", "Y"][axis]));
+                }
+                return Ok(true);
+            }
+            let scales = [ids!(scale_x), ids!(scale_y), ids!(scale_z)].map(|id| self.view.value_input(cx, id));
+            let factors = scales.each_ref().map(|input| input.value());
+            if scales.iter().any(|input| input.ended(a).is_some()) {
+                for input in &scales {
+                    input.set_value(cx, 1.);
+                }
+                if factors.iter().any(|f| !(*f > 1e-6)) {
+                    self.draw_frame(cx);
+                    return Err("Enter a positive scale factor".into());
+                }
+                self.resize_selected(cx, factors)?;
+                return Ok(true);
+            }
+            if scales.iter().any(|input| input.changed(a).is_some()) {
+                if let Some(o) = self.visible_scene().instances.iter().find(|o| Some(&o.id) == self.selected.as_ref()) {
+                    self.preview_transform(cx, o.position_m, o.yaw_deg, factors.map(|f| f.max(0.01)));
+                }
                 return Ok(true);
             }
             let dimensions =
@@ -1250,32 +1412,6 @@ impl SceneEditorPane {
                 }
                 return Ok(true);
             }
-            if click(ids!(apply_object))
-                || self
-                    .view
-                    .text_input(cx, ids!(object_amount))
-                    .returned(a)
-                    .is_some()
-            {
-                let amount = self.number(cx, ids!(object_amount), "object transform")?;
-                let axis = self.view.drop_down(cx, ids!(object_axis)).selected_item();
-                let tool = if self
-                    .view
-                    .drop_down(cx, ids!(object_transform))
-                    .selected_item()
-                    == 0
-                {
-                    Tool::Rotate
-                } else {
-                    Tool::Scale
-                };
-                let mut draft = self.selected_draft()?;
-                draft.state.selection = draft.state.mesh.all(Mode::Face);
-                draft.change(tool, axis, amount)?;
-                self.enter(cx, draft);
-                self.apply_mesh(cx)?;
-                return Ok(true);
-            }
             if click(ids!(edit_library_asset)) {
                 let i = self.view.drop_down(cx, ids!(palette)).selected_item();
                 let asset = self.catalog.get(i).ok_or("Choose a library asset")?.clone();
@@ -1300,6 +1436,13 @@ impl SceneEditorPane {
             return Ok(true);
         }
         if preview.clicked(a) || preview.released(a) {
+            self.draw_frame(cx);
+            return Ok(true);
+        }
+        // The transform handle follows the tool's axis, so redraw it when the axis changes.
+        if let Some(axis) = self.view.segmented_control(cx, ids!(mesh_axis)).selected(a) {
+            let d = self.model.as_mut().unwrap();
+            d.axes[d.operation] = axis;
             self.draw_frame(cx);
             return Ok(true);
         }
@@ -1342,6 +1485,38 @@ impl SceneEditorPane {
                 next.mesh
                     .edit(&mut next.selection, Tool::Move, axis, delta)
                     .map_err(|e| e.to_string())?;
+                let tess = next.mesh.tessellate().map_err(|e| e.to_string())?;
+                if let Some(mut view) = self.view.model_viewport(cx, ids!(canvas)).borrow_mut() {
+                    view.mesh_geometry(cx, &next.mesh, &tess, &next.selection, draft.mode);
+                    view.preview_pivot(cx, next.pivot());
+                }
+            }
+            return Ok(true);
+        }
+        for (axis, id) in [ids!(world_x), ids!(world_y), ids!(world_z)].into_iter().enumerate() {
+            let field = self.view.value_input(cx, id);
+            let ended = field.ended(a);
+            if ended.is_none() && field.changed(a).is_none() {
+                continue;
+            }
+            let Some(pose) = self.edited_pose() else { return Ok(true) };
+            let draft = self.model.as_mut().unwrap();
+            let Some(pivot) = draft.pivot() else { return Ok(true) };
+            let mut room = [0.; 3];
+            room[axis] = field.value() - local_to_room(pivot, pose)[axis];
+            let (s, c) = pose.1.to_radians().sin_cos();
+            let delta = [c * room[0] + s * room[1], c * room[1] - s * room[0], room[2]];
+            if ended.is_some() {
+                let result = draft.translate(delta);
+                self.model_sync(cx);
+                result?;
+            } else {
+                let mut next = draft.state.clone();
+                for vertex in next.mesh.selected_vertices(&next.selection) {
+                    for k in 0..3 {
+                        next.mesh.vertices[vertex][k] += delta[k];
+                    }
+                }
                 let tess = next.mesh.tessellate().map_err(|e| e.to_string())?;
                 if let Some(mut view) = self.view.model_viewport(cx, ids!(canvas)).borrow_mut() {
                     view.mesh_geometry(cx, &next.mesh, &tess, &next.selection, draft.mode);
@@ -1533,6 +1708,10 @@ impl SceneEditorPane {
                 return Err("The transformed pose must be finite".into());
             }
             self.commit(cx, scene);
+        } else if input.tool == ActiveTool::Scale {
+            // Scale about the base centre like the handle and Dimensions, so a resting object stays on its support.
+            ensure_scale(amount)?;
+            self.resize_selected(cx, axis_scale(axis, amount))?;
         } else {
             let mut d = self.selected_draft()?;
             d.state.selection = d.state.mesh.all(Mode::Face);
@@ -1567,8 +1746,13 @@ impl SceneEditorPane {
             } else {
                 let asset = self.pinned.get(&obj.asset).ok_or("The pinned asset is missing")?;
                 let mut mesh = asset.mesh.clone().unwrap_or_else(|| collider_mesh(asset));
-                let mut selection = mesh.all(Mode::Face);
-                mesh.edit(&mut selection, tool, axis, amount).map_err(|e| e.to_string())?;
+                if input.tool == ActiveTool::Scale {
+                    ensure_scale(amount)?;
+                    scale_from_base(&mut mesh, axis_scale(axis, amount));
+                } else {
+                    let mut selection = mesh.all(Mode::Face);
+                    mesh.edit(&mut selection, tool, axis, amount).map_err(|e| e.to_string())?;
+                }
                 let tess = mesh.tessellate().map_err(|e| e.to_string())?;
                 if let Some(mut view) = canvas.borrow_mut() {
                     view.preview_selected(cx, position, yaw, [1.; 3]);
@@ -1597,6 +1781,7 @@ impl SceneEditorPane {
         let Some(mut input) = self.numeric_transform.take() else {
             return false;
         };
+        let mut constrain = None;
         match key {
             KeyCode::KeyX | KeyCode::KeyY | KeyCode::KeyZ => {
                 let axis = match key {
@@ -1605,6 +1790,7 @@ impl SceneEditorPane {
                     _ => 2,
                 };
                 input.axis = Some(axis);
+                constrain = Some(axis);
                 if let Some(d) = &mut self.model {
                     if let Some(slide) = &mut d.slide {
                         slide.axis = axis;
@@ -1617,6 +1803,15 @@ impl SceneEditorPane {
             }
             KeyCode::Backspace => {
                 input.value.pop();
+            }
+            KeyCode::ReturnKey | KeyCode::NumpadEnter
+                if input.value.is_empty() && self.modal_transform_active() =>
+            {
+                self.view.widget(cx, ids!(transform_readout)).set_visible(cx, false);
+                let moved = self.modal_transform_moved();
+                self.end_modal_transform(cx, true);
+                self.note(cx, if moved { "Transform applied · Undo to restore" } else { "Transform cancelled" });
+                return true;
             }
             KeyCode::ReturnKey | KeyCode::NumpadEnter => {
                 match self.apply_numeric_transform(cx, &input) {
@@ -1632,6 +1827,7 @@ impl SceneEditorPane {
                 }
             }
             KeyCode::Escape => {
+                self.end_modal_transform(cx, false);
                 if let Some(d) = &mut self.model {
                     d.slide = None;
                 }
@@ -1672,10 +1868,15 @@ impl SceneEditorPane {
                     && !(c == '-' && !input.value.is_empty())
                 {
                     input.value.push(c);
+                    // A typed value overrides the pointer, as in Blender.
+                    self.end_modal_transform(cx, false);
                 }
             }
         }
         self.show_numeric_transform(cx, input);
+        if let Some(axis) = constrain {
+            self.constrain_modal_transform(cx, axis);
+        }
         true
     }
 
@@ -1800,6 +2001,7 @@ impl SceneEditorPane {
                         value: String::new(),
                     };
                     self.show_numeric_transform(cx, input);
+                    self.begin_modal_transform();
                     return true;
                 }
                 KeyCode::Numpad5 if !k.modifiers.logo && !k.modifiers.control => {
@@ -1951,6 +2153,93 @@ impl SceneEditorPane {
         self.note(cx, "Face created");
         Ok(())
     }
+    /// Update the mesh for a slide started by a handle, a click-drag or a pointer-following G, R or S.
+    pub(super) fn slide_to(&mut self, cx: &mut Cx, p: [f64; 2]) -> Result<(), String> {
+        let d = self.model.as_mut().unwrap();
+        if let Some(slide) = &d.slide {
+            if !slide.start[0].is_finite() {
+                return Ok(());
+            }
+            let mut next = slide.before.clone();
+            let snap = |v: f64| if self.grid && slide.tool == 0 { (v / 0.1).round() * 0.1 } else { v };
+            if let Some(normal) = slide.plane {
+                let Some(pivot) = slide.before.pivot() else { return Ok(()) };
+                let Some(delta) = d.camera.plane_delta(pivot, normal, slide.start, p) else { return Ok(()) };
+                let delta = delta.map(snap);
+                for vertex in next.mesh.selected_vertices(&next.selection) {
+                    for k in 0..3 { next.mesh.vertices[vertex][k] += delta[k]; }
+                }
+            } else {
+                let screen = p[0] - slide.start[0] - (p[1] - slide.start[1]);
+                let amount = match slide.tool {
+                    0 => {
+                        let Some(pivot) = slide.before.pivot() else {
+                            return Ok(());
+                        };
+                        // The Normal arrow measures the pointer along the same normal the move follows.
+                        let direction = if slide.axis == 3 {
+                            slide.before.mesh.selection_normal(&slide.before.selection).map(|n| n.to_array())
+                        } else {
+                            None
+                        }
+                        .unwrap_or_else(|| std::array::from_fn(|k| if k == slide.axis.min(2) { 1. } else { 0. }));
+                        let (a, b) = d.camera.vector_handle(pivot, direction);
+                        if (a[0] - b[0]).hypot(a[1] - b[1]) < 1. {
+                            screen * 0.003
+                        } else {
+                            d.camera.direction_distance_at(pivot, direction, slide.start, p)
+                        }
+                    }
+                    1 => screen * 0.6,
+                    _ => (screen / 120.).exp(),
+                };
+                let amount = snap(amount);
+                let tool = match slide.tool {
+                    0 => Tool::Move,
+                    1 => Tool::Rotate,
+                    _ => Tool::Scale,
+                };
+                next.mesh
+                    .edit(&mut next.selection, tool, slide.axis, amount)
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Ok(tess) = next.mesh.tessellate() {
+                d.state = next;
+                d.tess = tess;
+                self.draw_frame(cx);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether G, R or S in Edit Mode is following the pointer.
+    pub(super) fn modal_slide_active(&self) -> bool {
+        self.model.as_ref().is_some_and(|d| d.slide.as_ref().is_some_and(|slide| slide.modal))
+    }
+
+    /// Whether a pointer-following Edit Mode slide has changed the mesh yet.
+    pub(super) fn modal_slide_moved(&self) -> bool {
+        self.model.as_ref().is_some_and(|d| {
+            d.slide.as_ref().is_some_and(|slide| slide.modal && d.state.mesh != slide.before.mesh)
+        })
+    }
+
+    /// Confirm or cancel a pointer-following Edit Mode slide. Returns whether one was active.
+    pub(super) fn end_modal_slide(&mut self, cx: &mut Cx, confirm: bool) -> bool {
+        let Some(d) = self.model.as_mut() else { return false };
+        let Some(slide) = d.slide.take_if(|slide| slide.modal) else { return false };
+        if !confirm {
+            d.state = slide.before;
+            if let Ok(tess) = d.state.mesh.tessellate() {
+                d.tess = tess;
+            }
+        } else if d.state.mesh != slide.before.mesh {
+            d.remember(slide.before);
+        }
+        self.model_sync(cx);
+        true
+    }
+
     fn mesh_input(&mut self, cx: &mut Cx, hit: &Hit, area: Area) -> Result<(), String> {
         match hit {
             Hit::FingerDown(e) => {
@@ -1984,6 +2273,7 @@ impl SceneEditorPane {
                     self.draw_frame(cx);
                     return Ok(());
                 }
+                let constraint = self.gizmo_constraint(cx);
                 let d = self.model.as_mut().unwrap();
                 if let Some(drag) = &mut d.slide {
                     drag.start = [x, y];
@@ -1998,7 +2288,7 @@ impl SceneEditorPane {
                 if !e.modifiers.shift {
                     if let Some(part) = d
                         .pivot()
-                        .and_then(|p| gpu::gizmo_hit(d.camera, p, x, y, self.workspace.tool, true, 0.))
+                        .and_then(|p| gpu::gizmo_hit(d.camera, p, x, y, self.workspace.tool, true, 0., constraint))
                     {
                         let (axis, plane) = match part {
                             gpu::GizmoPart::Axis(k) => (k, None),
@@ -2011,6 +2301,7 @@ impl SceneEditorPane {
                             tool: transform.unwrap_or(0),
                             axis,
                             plane,
+                            modal: false,
                         });
                         return Ok(());
                     }
@@ -2030,59 +2321,15 @@ impl SceneEditorPane {
                             tool,
                             axis: if tool == 2 { 3 } else { 2 },
                             plane: (tool == 0).then(|| d.camera.grid_normal()),
+                            modal: false,
                         });
                     }
                 }
                 self.model_sync(cx);
             }
             Hit::FingerMove(e) => {
-                let Some(p) = self.pixel(cx, e.abs) else {
-                    return Ok(());
-                };
-                let d = self.model.as_mut().unwrap();
-                if let Some(slide) = &d.slide {
-                    if !slide.start[0].is_finite() {
-                        return Ok(());
-                    }
-                    let mut next = slide.before.clone();
-                    if let Some(normal) = slide.plane {
-                        let Some(pivot) = slide.before.pivot() else { return Ok(()) };
-                        let Some(delta) = d.camera.plane_delta(pivot, normal, slide.start, p) else { return Ok(()) };
-                        for vertex in next.mesh.selected_vertices(&next.selection) {
-                            for k in 0..3 { next.mesh.vertices[vertex][k] += delta[k]; }
-                        }
-                    } else {
-                        let screen = p[0] - slide.start[0] - (p[1] - slide.start[1]);
-                        let amount = match slide.tool {
-                            0 => {
-                                let Some(pivot) = slide.before.pivot() else {
-                                    return Ok(());
-                                };
-                                let axis = slide.axis.min(2);
-                                let (a, b) = d.camera.handle(pivot, axis);
-                                if (a[0] - b[0]).hypot(a[1] - b[1]) < 1. {
-                                    screen * 0.003
-                                } else {
-                                    d.camera.axis_distance_at(pivot, axis, slide.start, p)
-                                }
-                            }
-                            1 => screen * 0.6,
-                            _ => (screen / 120.).exp(),
-                        };
-                        let tool = match slide.tool {
-                            0 => Tool::Move,
-                            1 => Tool::Rotate,
-                            _ => Tool::Scale,
-                        };
-                        next.mesh
-                            .edit(&mut next.selection, tool, slide.axis, amount)
-                            .map_err(|e| e.to_string())?;
-                    }
-                    if let Ok(tess) = next.mesh.tessellate() {
-                        d.state = next;
-                        d.tess = tess;
-                        self.draw_frame(cx);
-                    }
+                if let Some(p) = self.pixel(cx, e.abs) {
+                    self.slide_to(cx, p)?;
                 }
             }
             Hit::FingerUp(e) => {
@@ -2158,7 +2405,8 @@ impl SceneEditorPane {
                             _ => 2,
                         };
                         let amount = self.view.text_input(cx, ids!(mesh_value));
-                        d.set_operation(cx, amount, tool);
+                        let axis = self.view.segmented_control(cx, ids!(mesh_axis));
+                        d.set_operation(cx, amount, axis, tool);
                         self.view
                             .drop_down(cx, ids!(mesh_tools))
                             .set_selected_item(cx, tool);
@@ -2167,12 +2415,16 @@ impl SceneEditorPane {
                             .segmented_control(cx, ids!(mesh_axis))
                             .borrow()
                             .map_or(2, |control| control.selected);
+                        // Over the viewport the slide follows the pointer, as in Blender: a move starts
+                        // free in the grid plane, a scale uniform and a rotation about the chosen axis.
+                        let pointer = self.pointer;
                         d.slide = Some(Slide {
                             before: d.state.clone(),
-                            start: [f64::NAN; 2],
+                            start: pointer.unwrap_or([f64::NAN; 2]),
                             tool,
-                            axis,
-                            plane: None,
+                            axis: if tool == 2 && pointer.is_some() { 3 } else { axis },
+                            plane: (tool == 0 && pointer.is_some()).then(|| d.camera.grid_normal()),
+                            modal: pointer.is_some(),
                         });
                         let active = match tool {
                             1 => ActiveTool::Rotate,
@@ -2212,5 +2464,47 @@ impl SceneEditorPane {
             _ => {}
         }
         Ok(())
+    }
+}
+
+/// Scale a placed object's mesh about the centre of its base, the point that rests on a support.
+fn scale_from_base(mesh: &mut Mesh, scale: [f64; 3]) {
+    let (lo, hi) = mesh.bounds();
+    let anchor = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]];
+    for vertex in &mut mesh.vertices {
+        for k in 0..3 {
+            vertex[k] = anchor[k] + (vertex[k] - anchor[k]) * scale[k];
+        }
+    }
+}
+
+fn axis_scale(axis: usize, amount: f64) -> [f64; 3] {
+    let mut scale = [1.; 3];
+    match scale.get_mut(axis) {
+        Some(k) => *k = amount,
+        None => scale = [amount; 3],
+    }
+    scale
+}
+
+fn ensure_scale(amount: f64) -> Result<(), String> {
+    // A negative factor would turn the mesh inside out. Mirror flips it explicitly.
+    if amount > 1e-9 { Ok(()) } else { Err("Enter a positive scale factor".into()) }
+}
+
+/// The plan footprint the simulator keeps clear at the robot's start pose (`tools/aisle_workbench/authored_scene.py`).
+const ROBOT_START_FOOTPRINT_M: [f64; 2] = [0.58, 0.62];
+
+/// The Outliner collection for one part of a multi-part room import: the room shell, furniture standing on
+/// the floor, or objects resting on something else. Uses only geometry, so any room model groups the same way.
+pub(super) fn import_collection(size: [f64; 3], position: [f64; 3], room: [f64; 2]) -> &'static str {
+    let span = [size[0] / room[0].max(1e-6), size[1] / room[1].max(1e-6)];
+    let thin = size[0].min(size[1]) <= 0.3;
+    if (span[0] >= 0.8 && span[1] >= 0.8) || ((span[0] >= 0.8 || span[1] >= 0.8) && thin) {
+        "Room"
+    } else if position[2] < 0.05 {
+        "Furniture"
+    } else {
+        "Objects"
     }
 }

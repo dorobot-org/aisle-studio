@@ -386,6 +386,27 @@ impl Mesh {
         self.faces.push(Face::new(face));
         Ok(self.faces.len() - 1)
     }
+    /// The mean normal of the selected faces, or of the faces touching the selected vertices
+    /// and edges. `None` when the normals cancel, as for opposite faces of a box.
+    pub fn selection_normal(&self, s: &Selection) -> Option<DVec3> {
+        let verts = self.selected_vertices(s);
+        let faces: Ids = s
+            .iter()
+            .filter_map(|e| if let Element::Face(i) = e { Some(*i) } else { None })
+            .collect();
+        let dir = self
+            .faces
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| {
+                faces.contains(i) || (faces.is_empty() && f.indices.iter().any(|v| verts.contains(v)))
+            })
+            .map(|(_, f)| self.normal(f))
+            .sum::<DVec3>()
+            .normalize_or_zero();
+        (dir.length_squared() > 0.5).then_some(dir)
+    }
+
     /// The caller edits a draft and validates before adding one undo checkpoint.
     pub fn edit(&mut self, s: &mut Selection, tool: Tool, axis: usize, amount: f64) -> Result<()> {
         ensure!(axis <= 3 && amount.is_finite(), "Enter a finite amount");
@@ -485,6 +506,17 @@ impl Mesh {
                         borders.values().any(|e| e.0 == 1),
                         "Select a region with an open perimeter"
                     );
+                    if axis < 3 {
+                        // A perimeter edge parallel to the extrusion would sweep a zero-area side.
+                        for &(count, a, b, ..) in borders.values() {
+                            let along = (self.point(b) - self.point(a)).normalize_or_zero();
+                            ensure!(
+                                count != 1 || along.cross(dir).length_squared() > 1e-6,
+                                "Extruding along {} would flatten a side of this selection. Choose Normal or another axis",
+                                ["X", "Y", "Z"][axis]
+                            );
+                        }
+                    }
                     for (_, (count, a, b, color, finish)) in borders {
                         if count == 1 {
                             self.faces.push(Face {

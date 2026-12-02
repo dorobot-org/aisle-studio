@@ -285,6 +285,23 @@ def main():
             if "1 selected" in app.control(PANE + "mesh_selection")["text"]:
                 break
         wait_text("mesh_selection", "1 selected")
+        # The status bar counts the selection against the mesh, and the Median also reads in room
+        # coordinates for a placed object. Typing a room X moves the face by the same amount here,
+        # because this island is not rotated, and one Undo restores it.
+        wait_text("header", "Faces 1/")
+        app.scroll_to(PANE + "world_x", PANE + "mesh_panel", whole=True)
+        local = [app.control(PANE + "center_" + k)["value"] for k in "xyz"]
+        room = [app.control(PANE + "world_" + k)["value"] for k in "xyz"]
+        assert abs(room[2] - local[2]) < 1e-6, (local, room)
+        click("world_x")
+        app.act("key", "w=0", "c=KeyA", "logo=1", "wait=1")
+        app.act("text", "w=0", f"t={room[0] + 0.1:.4f}", "wait=1")
+        app.act("key", "w=0", "c=ReturnKey", "wait=1")
+        app.wait(lambda s: abs(s["controls"][PANE + "center_x"]["value"] - (local[0] + 0.1)) < 1e-4,
+                 "room-coordinate median moves the face")
+        click("undo")
+        app.wait(lambda s: abs(s["controls"][PANE + "center_x"]["value"] - local[0]) < 1e-9, "undo room median")
+        checks["Status bar statistics and a room-coordinate Median that moves the selection and undoes"] = True
         click("mesh_run")
         wait_text("mesh_apply", "Apply mesh")
         capture("edit-pending")
@@ -293,21 +310,32 @@ def main():
                 app.act("window", "k=resize", "w=0", f"width={width}", f"height={height}", "wait=1")
                 state = app.wait(lambda s: abs(sum(s["controls"][PANE+"side"]["rect"][::2])-width) < 2,
                                  f"resize to {width}")
-                def row(names):
-                    rects = [state["controls"][PANE + k]["rect"] for k in names]
-                    assert all(w > 0 and x >= 0 and x + w <= width for x, _, w, _ in rects), (width, rects)
-                    assert all(a[0] + a[2] <= b[0] + 1 for a, b in zip(rects, rects[1:])), (width, rects)
-                    return rects
-                document = row(("focus_editor", "file_menu", "doc_name", "mode_switch", "mesh_apply", "mesh_cancel", "undo", "redo"))
-                mode, apply = document[3:5]
+                # One header row carries the document, mode, viewport menus and view options. A
+                # narrow window wraps the later groups onto a second line rather than clipping them.
+                # The wrap is measured from the drawn header, so it settles one frame after a resize.
+                header_ids = ("focus_editor", "redo", "find_tool", "component_menu")
+                state = app.wait(lambda s: all(
+                    s["controls"][PANE + k]["rect"][0] + s["controls"][PANE + k]["rect"][2] <= width
+                    for k in header_ids), f"header to settle at {width}")
+                controls = state["controls"]
+                buttons = tuple(k for k in ("solid_shading", "flat_shading") if controls[PANE + k]["rect"][2] > 0)
+                names = ("focus_editor", "file_menu", "doc_name", "mode_switch", "mesh_apply", "mesh_cancel",
+                         "vertices", "edges", "faces", "view_menu", "select_menu", "mesh_menu", "component_menu",
+                         "find_tool", *buttons, "undo", "redo")
+                rects = [controls[PANE + k]["rect"] for k in names]
+                assert all(w > 0 and x >= 0 and x + w <= width for x, _, w, _ in rects), (width, rects)
+                for i, a in enumerate(rects):
+                    for b in rects[i + 1:]:
+                        overlap = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+                        assert overlap <= 1 or min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]) <= 1, (width, a, b)
+                mode, apply = rects[3:5]
                 assert apply[0] - (mode[0] + mode[2]) <= 10, (width, "mesh action separated from mode")
-                viewport_width = state["controls"][PANE + "canvas"]["rect"][2]
-                buttons = ("solid_shading", "flat_shading") if viewport_width > 585 else ()
-                commands = row(("vertices", "edges", "faces", "view_menu", "select_menu", "mesh_menu", "component_menu", "find_tool", *buttons))
-                assert document[-1][1] + document[-1][3] <= commands[0][1]
-                assert commands[-1][0] + commands[-1][2] <= viewport_width + 1
-                assert abs(commands[0][1] + commands[0][3]/2 - (commands[-1][1] + commands[-1][3]/2)) < 2
-            checks["Document actions and viewport menus fit their own bars from 800 to 1440 pixels"] = True
+                canvas_top = controls[PANE + "canvas"]["rect"][1]
+                assert max(y + h for _, y, _, h in rects) <= canvas_top, (width, "header overlaps the viewport")
+                centres = [y + h / 2 for _, y, _, h in rects]
+                if width >= 1200:
+                    assert max(centres) - min(centres) < 2, (width, "header should be a single row", rects)
+            checks["Document actions and viewport menus share one header row, wrapping only below 1200 pixels"] = True
         click("undo")
         wait_text("mesh_apply", "Done")
         app.wait(lambda s: not s["controls"][PANE + "mesh_cancel"]["visible"], "clean mesh has no discard action")

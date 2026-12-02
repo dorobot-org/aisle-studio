@@ -134,6 +134,22 @@ fn connected_extrusion_inset_subdivision_and_loop_cut() -> Result<()> {
     watertight(&cube)
 }
 #[test]
+fn side_face_extrusion_explains_a_parallel_axis_and_follows_its_normal() -> Result<()> {
+    let cube = Mesh::primitive(0);
+    let side = (0..cube.faces.len())
+        .find(|&i| cube.normal(&cube.faces[i]).x > 0.9)
+        .expect("a +X face");
+    let mut m = cube.clone();
+    let mut s = Selection::from([Element::Face(side)]);
+    let error = m.edit(&mut s, Tool::Extrude, 2, 0.2).unwrap_err().to_string();
+    assert!(error.contains("Extruding along Z would flatten"), "{error}");
+    let mut m = cube.clone();
+    let mut s = Selection::from([Element::Face(side)]);
+    m.edit(&mut s, Tool::Extrude, 3, 0.2)?;
+    assert!((m.bounds().1[0] - cube.bounds().1[0] - 0.2).abs() < 1e-10);
+    watertight(&m)
+}
+#[test]
 fn bevel_split_dissolve_merge_delete_and_cap() -> Result<()> {
     let mut m = Mesh::primitive(0);
     let mut s = Selection::from([Element::Vertex(7)]);
@@ -179,7 +195,11 @@ fn transforms_material_and_interchange_survive_round_trip() -> Result<()> {
     m.edit(&mut one, Tool::SetFinish(finish), 0, 0.)?;
     export_mesh(&glb, &m)?;
     let decoded = import_mesh(&glb)?.remove(0).1;
-    assert_eq!(decoded.faces.len(), m.tessellate()?.triangles.len());
+    // glTF stores triangles. Import joins each flat pair back into a quad over the same surface.
+    let triangles = m.tessellate()?.triangles.len();
+    assert_eq!(decoded.tessellate()?.triangles.len(), triangles);
+    assert!(decoded.faces.len() < triangles);
+    assert!(decoded.faces.iter().any(|f| f.indices.len() == 4));
     assert!(decoded.faces.iter().any(|f| f.color == [33, 110, 208] && f.finish == finish));
     assert!(decoded.faces.iter().any(|f| f.finish == SurfaceFinish::default()));
     watertight(&decoded)?;
@@ -250,4 +270,24 @@ fn draw_and_bridge_open_faces_and_retry_room_import() -> Result<()> {
     assert_eq!(survey.import_mesh_asset(&asset)?, first);
     assert_eq!(survey.assets()?.len(), 1);
     Ok(())
+}
+
+#[test]
+fn selection_normal_follows_selected_faces_and_reports_cancelling_normals() {
+    let cube = Mesh::primitive(0);
+    for (i, face) in cube.faces.iter().enumerate() {
+        let n = cube.normal(face);
+        let normal = cube.selection_normal(&Selection::from([Element::Face(i)])).unwrap();
+        assert!((normal - n.normalize()).length() < 1e-9, "face {i}");
+    }
+    let top = (0..cube.faces.len()).max_by(|&a, &b| {
+        cube.normal(&cube.faces[a]).z.total_cmp(&cube.normal(&cube.faces[b]).z)
+    }).unwrap();
+    let bottom = (0..cube.faces.len()).min_by(|&a, &b| {
+        cube.normal(&cube.faces[a]).z.total_cmp(&cube.normal(&cube.faces[b]).z)
+    }).unwrap();
+    assert!(cube.selection_normal(&Selection::from([Element::Face(top), Element::Face(bottom)])).is_none());
+    // A vertex selection uses the faces around it, so a cube corner points out diagonally.
+    let corner = cube.selection_normal(&Selection::from([Element::Vertex(0)])).unwrap();
+    assert!(corner.x.abs() > 0.5 && corner.y.abs() > 0.5 && corner.z.abs() > 0.5, "{corner:?}");
 }
