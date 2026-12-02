@@ -272,6 +272,21 @@ impl ApprovalGate {
             }
         }
     }
+
+    pub fn get(&self, id: &str) -> Option<PendingApproval> {
+        self.pending.get(id).cloned()
+    }
+
+    pub fn waiting(&self) -> Vec<PendingApproval> {
+        let mut out: Vec<_> = self
+            .pending
+            .values()
+            .filter(|e| e.decision.is_none() && e.created_at.elapsed() < e.deadline)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out
+    }
 }
 
 /// Managed subprocess spawned in its own process group for clean tree cancellation on Stop All.

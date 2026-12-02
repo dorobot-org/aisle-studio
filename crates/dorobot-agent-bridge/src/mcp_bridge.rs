@@ -2,10 +2,12 @@
 //! local Unix control socket server (ADR 0003 D3.2, D4.2, D5).
 
 use crate::security::{
-    constant_time_eq, set_owner_only_dir, set_owner_only_file, ApprovalGate, BridgeCredentials,
-    ComputeGuard, ToolRegistry, APPROVAL_DEFAULT_DENY_SECS,
+    append_audit_record, constant_time_eq, now_unix_ms, set_owner_only_dir, set_owner_only_file,
+    ApprovalGate, AuditRecord, BridgeCredentials, ComputeGuard, PendingApproval, ToolRegistry,
+    APPROVAL_DEFAULT_DENY_SECS, ENV_AGENT_CAPABILITY, ENV_CONTROL_SOCK, ENV_FENCE_GEN,
+    ENV_SESSION_ID,
 };
-use crate::types::{AgentError, AgentPolicy, SafetyTier, ToolSpec};
+use crate::types::{AgentError, AgentOrigin, AgentPolicy, RuntimeKind, SafetyTier, ToolSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -60,6 +62,8 @@ pub trait ToolHandler: Send + Sync {
     fn current_state_rev(&self, target_page: &str) -> u64;
 }
 
+pub type ApprovalHook = Arc<dyn Fn(&PendingApproval, &ToolSpec) + Send + Sync>;
+
 /// Single enforcement point for all Studio MCP tool calls (ADR 0003 D3.2 & D5).
 pub struct HostSecurityDispatcher {
     pub registry: ToolRegistry,
@@ -67,6 +71,10 @@ pub struct HostSecurityDispatcher {
     pub compute_guard: Mutex<ComputeGuard>,
     pub approval_gate: Mutex<ApprovalGate>,
     pub handler: Arc<dyn ToolHandler>,
+    audit_path: Mutex<Option<PathBuf>>,
+    origin: Mutex<AgentOrigin>,
+    approval_hook: Mutex<Option<ApprovalHook>>,
+    next_tx: std::sync::atomic::AtomicU64,
 }
 
 impl HostSecurityDispatcher {
@@ -77,7 +85,81 @@ impl HostSecurityDispatcher {
             compute_guard: Mutex::new(ComputeGuard::default()),
             approval_gate: Mutex::new(ApprovalGate::default()),
             handler,
+            audit_path: Mutex::new(None),
+            origin: Mutex::new(AgentOrigin {
+                runtime: RuntimeKind::Codex,
+                model: "local".into(),
+                session_id: "default".into(),
+                turn_id: "t0".into(),
+                prompt_sha256: String::new(),
+            }),
+            approval_hook: Mutex::new(None),
+            next_tx: std::sync::atomic::AtomicU64::new(1),
         }
+    }
+
+    pub fn set_audit_path(&self, path: Option<PathBuf>) {
+        *self.audit_path.lock().unwrap_or_else(|e| e.into_inner()) = path;
+    }
+
+    pub fn set_origin(&self, origin: AgentOrigin) {
+        *self.origin.lock().unwrap_or_else(|e| e.into_inner()) = origin;
+    }
+
+    pub fn set_approval_hook(&self, hook: ApprovalHook) {
+        *self.approval_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
+    pub fn waiting_approvals(&self) -> Vec<(PendingApproval, Option<ToolSpec>)> {
+        let gate = self.approval_gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.waiting()
+            .into_iter()
+            .map(|p| {
+                let spec = self.registry.get(&p.tool).cloned();
+                (p, spec)
+            })
+            .collect()
+    }
+
+    fn record_audit(
+        &self,
+        page: &str,
+        op: &str,
+        tier: SafetyTier,
+        approval_id: Option<&str>,
+        rev_before: u64,
+        rev_after: u64,
+        outcome: &str,
+    ) {
+        let Some(path) = self
+            .audit_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return;
+        };
+        let tx_num = self
+            .next_tx
+            .fetch_add(1, Ordering::Relaxed);
+        let origin = self
+            .origin
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let rec = AuditRecord {
+            tx_id: format!("tx-{tx_num:06}"),
+            timestamp_ms: now_unix_ms(),
+            origin,
+            page: page.to_owned(),
+            op: op.to_owned(),
+            safety_tier: tier,
+            approval_id: approval_id.map(str::to_owned),
+            state_rev_before: rev_before,
+            state_rev_after: rev_after,
+            outcome: outcome.to_owned(),
+        };
+        let _ = append_audit_record(&path, &rec);
     }
 
     pub fn list_tools_json(&self) -> Value {
@@ -109,7 +191,13 @@ impl HostSecurityDispatcher {
         approval_id: Option<&str>,
     ) -> Result<(Value, u64), AgentError> {
         let policy = *self.policy.lock().unwrap_or_else(|e| e.into_inner());
-        let spec = self.registry.authorize_call(tool, arguments, policy)?;
+        let spec = match self.registry.authorize_call(tool, arguments, policy) {
+            Ok(s) => s,
+            Err(err) => {
+                self.record_audit("host", tool, SafetyTier::RequiresHumanApproval, approval_id, 0, 0, &format!("rejected:{err}"));
+                return Err(err);
+            }
+        };
         let current_rev = self.handler.current_state_rev(&spec.target_page);
 
         // Enforce mandatory CAS expected_state_rev for all mutating commands (ADR 0003 Rev 4).
@@ -120,10 +208,12 @@ impl HostSecurityDispatcher {
                     .and_then(Value::as_u64)
             });
             if supplied != Some(current_rev) {
-                return Err(AgentError::ConflictStaleRevision {
+                let err = AgentError::ConflictStaleRevision {
                     expected: supplied,
                     current: current_rev,
-                });
+                };
+                self.record_audit(&spec.target_page, tool, spec.safety_tier, approval_id, current_rev, current_rev, "conflict_stale_revision");
+                return Err(err);
             }
         }
 
@@ -146,6 +236,7 @@ impl HostSecurityDispatcher {
             {
                 // Escalate over-budget compute calls to human approval if not already approved.
                 if !self.is_approved(approval_id) {
+                    self.record_audit(&spec.target_page, tool, spec.safety_tier, approval_id, current_rev, current_rev, "compute_budget_exceeded");
                     return Err(err);
                 }
             }
@@ -153,19 +244,56 @@ impl HostSecurityDispatcher {
 
         // Hard safety boundary: `RequiresHumanApproval` ALWAYS blocks until explicitly approved.
         if spec.safety_tier == SafetyTier::RequiresHumanApproval && !self.is_approved(approval_id) {
-            let mut gate = self.approval_gate.lock().unwrap_or_else(|e| e.into_inner());
-            let id = gate.request(
-                spec.name.clone(),
-                arguments.clone(),
-                Duration::from_secs(APPROVAL_DEFAULT_DENY_SECS),
-            );
+            let (id, pending) = {
+                let mut gate = self.approval_gate.lock().unwrap_or_else(|e| e.into_inner());
+                let id = gate.request(
+                    spec.name.clone(),
+                    arguments.clone(),
+                    Duration::from_secs(APPROVAL_DEFAULT_DENY_SECS),
+                );
+                let pending = gate.get(&id);
+                (id, pending)
+            };
+            if let (Some(p), Some(hook)) = (
+                pending.as_ref(),
+                self.approval_hook
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ) {
+                hook(p, spec);
+            }
+            self.record_audit(&spec.target_page, tool, spec.safety_tier, Some(&id), current_rev, current_rev, "approval_required");
             return Err(AgentError::ApprovalRequired {
                 tool: spec.name.clone(),
                 approval_id: id,
             });
         }
 
-        self.handler.execute(spec, arguments, expected_state_rev)
+        let res = self.handler.execute(spec, arguments, expected_state_rev);
+        if spec.safety_tier != SafetyTier::ReadOnly {
+            match &res {
+                Ok((_, new_rev)) => self.record_audit(
+                    &spec.target_page,
+                    tool,
+                    spec.safety_tier,
+                    approval_id,
+                    current_rev,
+                    *new_rev,
+                    "committed",
+                ),
+                Err(err) => self.record_audit(
+                    &spec.target_page,
+                    tool,
+                    spec.safety_tier,
+                    approval_id,
+                    current_rev,
+                    current_rev,
+                    &format!("error:{err}"),
+                ),
+            }
+        }
+        res
     }
 
     fn is_approved(&self, approval_id: Option<&str>) -> bool {
@@ -645,4 +773,54 @@ where
         writer.flush()?;
     }
     Ok(())
+}
+
+/// Runs the stdio MCP bridge connecting back to the AISLE Studio host socket via environment vars.
+/// Used identically by both `aisle-mcp-bridge` and `aisle-studio --mcp-bridge`.
+pub fn serve_env_mcp_stdio() -> std::io::Result<()> {
+    let stdin = BufReader::new(std::io::stdin());
+    let stdout = std::io::stdout();
+    #[cfg(unix)]
+    {
+        let sock = std::env::var(ENV_CONTROL_SOCK).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("missing {ENV_CONTROL_SOCK}"),
+            )
+        })?;
+        let token = std::env::var(ENV_AGENT_CAPABILITY).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("missing {ENV_AGENT_CAPABILITY}"),
+            )
+        })?;
+        let session_id = std::env::var(ENV_SESSION_ID).unwrap_or_else(|_| "default".into());
+        let fence_generation = std::env::var(ENV_FENCE_GEN)
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(1);
+        let creds = BridgeCredentials {
+            socket_path: PathBuf::from(sock),
+            capability_token: token,
+            session_id,
+            fence_generation,
+        };
+        serve_mcp_stdio(stdin, stdout.lock(), |kind| match call_host_socket(&creds, kind) {
+            Ok(resp) => resp,
+            Err(err) => SocketResponse {
+                ok: false,
+                result: None,
+                error: Some(err),
+                state_rev: None,
+            },
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (stdin, stdout);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "local socket MCP bridge requires Unix domain sockets",
+        ))
+    }
 }

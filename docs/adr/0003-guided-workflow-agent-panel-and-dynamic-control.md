@@ -1,6 +1,6 @@
 # ADR 0003: Guided workflow shell, dockable agent chat panel, built-in Codex/Claude/Octos bridge, and per-page dynamic control API
 
-- **Status:** Proposed (Rev 4 — adds spacious 2-column Robot + FK joint sliders, 3D viewport debug overlays, full 3D/physics Scene inspector, active Run/Experiments views, and multi-channel Evidence replay + parent-vs-variant comparison)
+- **Status:** Implemented (Rev 4 — Phases 0–4 complete & all automated Rust + native desktop suites verified; human operator study scheduled separately)
 - **Date:** 2026-12-02
 - **Baseline:** `feat/native-mesh-editor` (`0a4f2f8` + unified single-row header polish)
 - **Related:** [ADR 0001 — Unified Studio shell & workflow consolidation](0001-unified-studio-shell-and-workflow-consolidation.md) · [ADR 0002 — Unified design system & bilingual i18n](0002-unified-design-system-and-bilingual-i18n.md) · [PRD](../product/aisle-studio/PRD.md) · [OctoSense](https://github.com/OctoSense-org/OctoSense) (`d20dbcfd71`) · [Hagency](https://github.com/hagency-org/hagency) (`4a8a8ac25e`) · [Hagency Desktop](https://github.com/hagency-org/hagency-desktop) (`61e83090a3`) · [Interactive Mockup](../design/adr-0003-mockup.html)
@@ -295,3 +295,20 @@ Execution proceeds strictly phase-by-phase. Every phase must keep `cargo test --
   - Supporting three external CLIs (`codex`, `claude`, `octos`) means tracking upstream CLI protocol flags (`codex app-server`, `claude stream-json`, `octos acp --profile coding-full`); pinning capability probes and running contract tests in Phase 0 catches protocol skew early.
   - Keeping the side Agent Panel open reduces workspace width by `300–440 px`; providing a 1-click **Side ↔ Bottom** dock toggle and auto-preferring Bottom dock below `1100 px` keeps 3D viewports comfortable at `1024 × 768` and `800 × 640`.
 - **Migration:** Existing saved projects, scenes, assets, bound tasks, experiments, and trial archives on disk remain 100% backward-compatible. Legacy one-shot `scene_composition.py` and `Prepare` buttons continue functioning until superseded by the unified `dorobot-agent-bridge` pipeline.
+
+---
+
+## Verification Record (2026-12-02)
+
+All automated ADR 0003 exit gates across Phases 0–4 were executed and passed on `feat/native-mesh-editor` with **zero `[E]` runtime errors** across all 6 native test sessions:
+
+- **`cargo check --workspace --no-default-features`:** PASS
+- **`cargo test --locked --workspace --lib`:** PASS (`113` unit tests)
+- **`cargo test -p dorobot-agent-bridge`:** PASS (`7/7` Phase 0 mock-stdio, `0600` Unix socket MCP round-trip, security CAS/ComputeGuard/ApprovalGate, and live installed CLI protocol handshake tests)
+- **`cargo test -p dorobot-studio-core --test adr0003_control_bus`:** PASS (`2/2` Phase 2 closed-loop Scene build/collision self-correction/PNG render/Undo/CAS + Phase 3 cross-page Robot/Task/Run/Evidence orchestration, security boundaries, `agent-audit.jsonl`, session persistence, and `0600` socket round-trip)
+- **`tools/check_agent_control.py` (offscreen):** PASS (`59` canonical tools via `aisle-studio --mcp-bridge` & `aisle-mcp-bridge`, live `SignalToUI` 3D Scene viewport sync, CAS rejection, Phase 3 orchestration, live Makepad `ApprovalModal` Approve + Esc Deny, `0600` `agent-audit.jsonl`, Side/Bottom dock at `1440×900` & `1024×768` + Dark/Light + EN/`zh-CN` with `0` overruns, `shell.stop_all`)
+- **`tools/check_navigation.py` (offscreen):** PASS
+- **`tools/check_i18n_and_theme.py` (offscreen):** PASS (`0` untranslated strings, `0` overruns across `800×640`, `1024×768`, `1280×800`, `1440×900` × Dark/Light × EN/`zh-CN`, restart persistence verified)
+- **`tools/check_workspace_layout.py`:** PASS (`95` views, `1,344` rendered button labels, `0` overruns)
+- **`tools/check_mesh_editor.py`:** PASS (all `27` mesh editing, viewport, and disk persistence checks)
+- **`tools/check_headless.py`:** PASS (G1 reference, all 5 pages, scored simulation, episode export, replay & restart)

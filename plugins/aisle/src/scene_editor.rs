@@ -538,8 +538,8 @@ script_mod! {
                                     icon_walk:Walk{width:14 height:14}
                                     draw_icon +:{svg:crate_resource("self:resources/modeling/mesh.svg") color:#(theme_rgb(0x74C98A, 0x248A3D))}
                                     draw_bg.color:#(theme_rgb(0x2B2E35, 0xEEF1F6)) draw_text.text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}
-                                View{width:Fill height:Fill padding:Inset{left:88 right:8} align:Align{x:1 y:0.5}
-                                    pin := Txt{width:Fit max_lines:1 text_overflow:Ellipsis draw_text.color:#(theme_rgb(0xB8BEC9, 0x5B6270)) draw_text.text_style.font_size:9.5}}
+                                View{width:Fill height:Fill clip_x:true padding:Inset{left:96 right:8} align:Align{x:1 y:0.5}
+                                    pin := Txt{width:Fill max_lines:1 text_overflow:Ellipsis align:Align{x:1 y:0.5} draw_text.color:#(theme_rgb(0xB8BEC9, 0x5B6270)) draw_text.text_style.font_size:9.5}}
                             }
                         }}
                 InspectorSection{placement_fold := SectionTitle{draw_bg.expanded:0. text:"Placement"}
@@ -2652,6 +2652,52 @@ impl SceneEditorPaneRef {
             return None;
         }
         w.editor.scene.reference()
+    }
+
+    /// Apply a canonical snapshot emitted by `dorobot_studio_core::studio_state::SceneStore`
+    /// directly into the live 3D Makepad viewport, Outliner, and Object Properties (ADR 0003 D4).
+    pub fn apply_store_export(
+        &self,
+        cx: &mut Cx,
+        export: &dorobot_studio_core::studio_state::SceneUiExport,
+    ) {
+        let Some(mut w) = self.borrow_mut() else {
+            return;
+        };
+        if w.model.is_some() {
+            return;
+        }
+        w.pinned.extend(export.pinned.clone());
+        w.catalog = export.catalog.clone();
+        w.editor.open(export.scene.clone());
+        if export.scene.revision > 0 {
+            w.baseline = export.scene.clone();
+        }
+        w.selected = export.selected_id.clone();
+        w.candidate = export.candidate.clone();
+        if !export.scene.instances.is_empty() {
+            w.starter_dismissed = true;
+        }
+        let _ = w.refresh(cx);
+        w.sync(cx);
+        w.view.redraw(cx);
+    }
+
+    /// Snapshot the current live Makepad editor state so manual edits sync back into
+    /// `SceneStore` and increment `state_rev` for optimistic CAS.
+    pub fn snapshot_for_store(
+        &self,
+    ) -> Option<(Scene, HashMap<Revision, Asset>, Vec<Asset>, Option<String>)> {
+        let w = self.borrow()?;
+        if !w.loaded {
+            return None;
+        }
+        Some((
+            w.editor.scene.clone(),
+            w.pinned.clone(),
+            w.catalog.clone(),
+            w.selected.clone(),
+        ))
     }
 }
 

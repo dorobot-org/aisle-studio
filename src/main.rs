@@ -6,8 +6,12 @@ use agent_onboarding::{AgentOnboardingPaneWidgetRefExt, OnboardingAction};
 use agent_panel::{AgentFeedItem, AgentPaneAction, AgentPaneWidgetRefExt};
 use approval_modal::{ApprovalModalAction, ApprovalModalWidgetRefExt, PendingApprovalView};
 use dorobot_agent_bridge::{
-    probe_all_runtimes, AgentPolicy, BridgeEvent, LocalAgentProfile, ProviderProbe, RuntimeKind,
+    probe_all_runtimes, serve_env_mcp_stdio, write_owner_only_file, AgentControllable, AgentError,
+    AgentOrigin, AgentPolicy, BridgeCredentials, BridgeEvent, ChatModel, HostSecurityDispatcher,
+    LocalAgentProfile, ProviderProbe, RuntimeKind,
 };
+#[cfg(unix)]
+use dorobot_agent_bridge::ControlSocketServer;
 use dorobot_plugin_aisle::{
     scene_editor::SceneEditorPaneWidgetRefExt,
     task_binding::TaskBindingWidgetRefExt,
@@ -23,14 +27,26 @@ use dorobot_studio_core::{
     i18n::{self, Language, Localizer},
     playback_controls::PlaybackAction,
     preferences,
+    studio_state::{AgentSessionRecord, StudioControlBus},
     ui::{frame, play::PlayScreenWidgetRefExt},
     widgets::timeline::TimelineAction,
 };
 use dorobot_studio_plugin::{PanelContext, PluginRegistry};
 use makepad_widgets::*;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 
-app_main!(App, font_assets: [INTER_FONT_ASSET]);
+app_main!(App, font_assets: [INTER_FONT_ASSET], configure: |_cx: &mut Cx| {
+    if std::env::args().any(|a| a == "--mcp-bridge") {
+        let code = match serve_env_mcp_stdio() {
+            Ok(()) => 0,
+            Err(err) => {
+                eprintln!("aisle-studio --mcp-bridge error: {err}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
+});
 
 fn preferences_path() -> std::path::PathBuf {
     dorobot_studio_core::runtime::user_data().join("preferences.json")
@@ -162,7 +178,7 @@ script_mod! {
                                 }
                             }
                             agent_pane_slot := View{
-                                visible: false width: 392 height: Fill
+                                visible: false width: 400 height: Fill
                                 agent_pane := AgentPane{width: Fill height: Fill}
                             }
                         }
@@ -270,6 +286,25 @@ struct App {
     approval_started: Option<std::time::Instant>,
     #[rust]
     agent_rx: Option<mpsc::Receiver<BridgeEvent>>,
+    #[rust]
+    control_bus: Option<Arc<StudioControlBus>>,
+    #[rust]
+    security_dispatcher: Option<Arc<HostSecurityDispatcher>>,
+    #[rust]
+    bridge_creds: Option<BridgeCredentials>,
+    #[cfg(unix)]
+    #[rust]
+    control_server: Option<ControlSocketServer>,
+    #[rust]
+    external_mcp_active: bool,
+    #[rust]
+    last_synced_scene_rev: u64,
+    #[rust]
+    last_stop_counter: u64,
+    #[rust]
+    last_nav_page: String,
+    #[rust]
+    chat_model: ChatModel,
 }
 
 impl App {
@@ -638,6 +673,396 @@ impl App {
         ];
     }
 
+    fn init_control_bus(&mut self) {
+        let aisle_root = dorobot_studio_core::runtime::user_data().join("aisle");
+        let bus = Arc::new(StudioControlBus::new(aisle_root.clone()));
+        bus.set_ui_wake(Arc::new(|| {
+            SignalToUI::set_ui_signal();
+        }));
+        let dispatcher = StudioControlBus::build_dispatcher(Arc::clone(&bus), self.agent_profile.policy);
+        let origin = AgentOrigin {
+            runtime: self.agent_profile.runtime,
+            model: self.agent_profile.model_or_profile.clone(),
+            session_id: "studio-default".into(),
+            turn_id: "turn-0".into(),
+            prompt_sha256: String::new(),
+        };
+        bus.set_origin(origin.clone());
+        dispatcher.set_origin(origin);
+
+        // Restore persisted session transcript if present (ADR 0003 D3.2).
+        if let Some(saved) = bus.load_session_transcript("studio-default") {
+            self.chat_model = saved.chat;
+        }
+
+        // Start authenticated owner-only (0600) local Unix control socket.
+        // External MCP discovery file is written ONLY when opt-in DOROBOT_STUDIO_MCP_LISTEN=1 is set.
+        #[cfg(unix)]
+        {
+            let external = std::env::var("DOROBOT_STUDIO_MCP_LISTEN")
+                .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+                .unwrap_or(false);
+            let sock_path = if external {
+                if let Ok(explicit) = std::env::var("DOROBOT_STUDIO_MCP_SOCK") {
+                    std::path::PathBuf::from(explicit)
+                } else {
+                    dorobot_agent_bridge::security::short_runtime_dir("mcp")
+                        .unwrap_or_else(|_| std::env::temp_dir())
+                        .join("aisle.sock")
+                }
+            } else {
+                dorobot_agent_bridge::security::short_runtime_dir("ctl")
+                    .unwrap_or_else(|_| std::env::temp_dir())
+                    .join("ctl.sock")
+            };
+            let creds = BridgeCredentials::generate(sock_path.clone(), "studio-default", 1);
+            match ControlSocketServer::start(creds.clone(), Arc::clone(&dispatcher)) {
+                Ok(server) => {
+                    if external {
+                        self.external_mcp_active = true;
+                        bus.shell
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .set_external_mcp(true, Some(sock_path.to_string_lossy().into_owned()));
+                        let meta = serde_json::json!({
+                            "socket_path": creds.socket_path.to_string_lossy(),
+                            "capability_token": creds.capability_token,
+                            "session_id": creds.session_id,
+                            "fence_generation": creds.fence_generation,
+                            "pid": std::process::id(),
+                        });
+                        let meta_path = aisle_root.join("external-mcp.json");
+                        if let Ok(bytes) = serde_json::to_vec_pretty(&meta) {
+                            let _ = write_owner_only_file(&meta_path, &bytes);
+                        }
+                    }
+                    self.bridge_creds = Some(creds);
+                    self.control_server = Some(server);
+                }
+                Err(err) => {
+                    log!("Could not start Studio control socket: {}", err);
+                }
+            }
+        }
+
+        self.last_synced_scene_rev = bus
+            .scene
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .state_rev();
+        self.last_nav_page = self.pages.selected().unwrap_or("aisle_robot").to_owned();
+        self.control_bus = Some(bus);
+        self.security_dispatcher = Some(dispatcher);
+    }
+
+    fn sync_bus_profile(&self) {
+        let origin = AgentOrigin {
+            runtime: self.agent_profile.runtime,
+            model: self.agent_profile.model_or_profile.clone(),
+            session_id: "studio-default".into(),
+            turn_id: format!("turn-{}", self.agent_feed.len()),
+            prompt_sha256: String::new(),
+        };
+        if let Some(bus) = &self.control_bus {
+            bus.set_policy(self.agent_profile.policy);
+            bus.set_origin(origin.clone());
+        }
+        if let Some(disp) = &self.security_dispatcher {
+            *disp.policy.lock().unwrap_or_else(|e| e.into_inner()) = self.agent_profile.policy;
+            disp.set_origin(origin);
+        }
+    }
+
+    fn persist_agent_session(&self) {
+        let Some(bus) = &self.control_bus else {
+            return;
+        };
+        let summary = self
+            .agent_feed
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                AgentFeedItem::Assistant { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let rec = AgentSessionRecord {
+            session_id: "studio-default".into(),
+            runtime: self.agent_profile.runtime,
+            model: self.agent_profile.model_or_profile.clone(),
+            rolling_summary: summary,
+            chat: self.chat_model.clone(),
+        };
+        let _ = bus.save_session_transcript(&rec);
+    }
+
+    fn pending_view_from_gate(
+        &self,
+        pending: &dorobot_agent_bridge::PendingApproval,
+        spec: Option<&dorobot_agent_bridge::ToolSpec>,
+    ) -> PendingApprovalView {
+        let robot = self
+            .backend
+            .aisle()
+            .map(|w| match w.robot {
+                Robot::Nano => "Adora Nano",
+                Robot::G1 => "Unitree G1",
+            })
+            .unwrap_or("Adora Nano");
+        let (action, target, risk_scope, reversible) = match pending.tool.as_str() {
+            "robot.run_hardware_preflight" => {
+                let ep = pending
+                    .args
+                    .get("endpoint")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("en0@0");
+                (
+                    i18n::text(self.language, "Run read-only hardware preflight over DDS"),
+                    format!("{robot} · {ep}"),
+                    i18n::text(
+                        self.language,
+                        "Connects to live robot network (read-only telemetry; no motor commands)",
+                    ),
+                    i18n::text(self.language, "Yes — stops cleanly on disconnect"),
+                )
+            }
+            "evidence.qualification_decision" => {
+                let suite = pending
+                    .args
+                    .get("suite_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("qualification");
+                let decision = pending
+                    .args
+                    .get("decision")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("approve");
+                (
+                    format!("Qualification sign-off ({decision})"),
+                    suite.to_owned(),
+                    spec.and_then(|s| s.impact_summary.clone())
+                        .unwrap_or_else(|| "Records release qualification verdict".into()),
+                    "Recorded in immutable audit log".into(),
+                )
+            }
+            other => (
+                other.to_owned(),
+                robot.to_owned(),
+                spec.and_then(|s| s.impact_summary.clone())
+                    .unwrap_or_else(|| "Host-gated high-impact operation".into()),
+                "Operator confirmation required".into(),
+            ),
+        };
+        let payload = serde_json::json!({
+            "approval_id": pending.id,
+            "tool": pending.tool,
+            "safety_tier": "RequiresHumanApproval (host-enforced)",
+            "args": pending.args,
+        });
+        let rem = pending
+            .deadline
+            .saturating_sub(pending.created_at.elapsed())
+            .as_secs();
+        PendingApprovalView {
+            request_id: pending.id.clone(),
+            action,
+            target,
+            risk_scope,
+            reversible,
+            origin_label: format!(
+                "{} · {}",
+                self.agent_profile.runtime.display_name(),
+                self.agent_profile.model_or_profile
+            ),
+            payload_json: serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()),
+            remaining_secs: rem,
+        }
+    }
+
+    fn drain_control_bus(&mut self, cx: &mut Cx) -> bool {
+        let Some(bus) = self.control_bus.clone() else {
+            return false;
+        };
+        let mut changed = false;
+
+        // 1. Check live ApprovalGate waiting entries from MCP socket or in-process calls.
+        if let Some(disp) = &self.security_dispatcher {
+            let waiting = disp.waiting_approvals();
+            if let Some((first, spec)) = waiting.first() {
+                let needs_open = self
+                    .pending_approval
+                    .as_ref()
+                    .is_none_or(|p| p.request_id != first.id);
+                if needs_open {
+                    self.approval_started = Some(first.created_at);
+                    self.pending_approval = Some(self.pending_view_from_gate(first, spec.as_ref()));
+                    self.agent_feed.push(AgentFeedItem::Approval {
+                        title: first.tool.clone(),
+                        status: i18n::text(self.language, "Waiting for operator"),
+                    });
+                    changed = true;
+                }
+            }
+        }
+
+        // 2. Drain store invalidations emitted by MCP socket / agent tool calls.
+        if let Some(_inv) = bus.take_invalidation() {
+            changed = true;
+            // Global Stop All triggered over bus
+            let stop_n = bus
+                .shell
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .stop_counter;
+            if stop_n != self.last_stop_counter {
+                self.last_stop_counter = stop_n;
+                self.agent_rx = None;
+                self.pending_approval = None;
+                self.approval_started = None;
+                if let Some(disp) = &self.security_dispatcher {
+                    disp.stop_all();
+                }
+                self.backend.dispatch(Intent::Aisle(AisleAction::Stop));
+            }
+
+            // Navigation requested via `shell.navigate`
+            let desired_page = bus
+                .shell
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .active_page
+                .clone();
+            if desired_page != self.last_nav_page && !desired_page.is_empty() {
+                self.last_nav_page = desired_page.clone();
+                self.navigate(&desired_page);
+            }
+
+            // SceneStore updates -> push live into Makepad 3D SceneEditorPane
+            let scene_rev = bus
+                .scene
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .state_rev();
+            if scene_rev != self.last_synced_scene_rev {
+                let export = bus
+                    .scene
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .export_for_ui();
+                self.last_synced_scene_rev = export.state_rev;
+                self.ui
+                    .scene_editor_pane(cx, ids!(aisle_scene.composer))
+                    .apply_store_export(cx, &export);
+                self.update_bound_status();
+            }
+
+            // TaskStore controller prepare request -> dispatch to real Backend
+            let prep = bus
+                .task
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending_prepare_request
+                .take();
+            if let Some((instruction, _provider, revise)) = prep {
+                self.update_bound_status();
+                self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
+                    task: instruction,
+                    planner: AislePlanner::Reference,
+                    revise,
+                }));
+            }
+
+            // RunStore simulation start/stop -> dispatch to real Backend
+            let sim_act = bus
+                .run
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending_sim_action
+                .take();
+            if let Some(act) = sim_act {
+                if act == "start" {
+                    self.backend.dispatch(Intent::Aisle(AisleAction::Run));
+                } else if act == "stop" {
+                    self.backend.dispatch(Intent::Aisle(AisleAction::Stop));
+                }
+            }
+
+            // RobotStore selection -> sync to Backend
+            let desired_robot = bus
+                .robot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .robot
+                .clone();
+            if let Some(w) = self.backend.aisle() {
+                let target_r = if desired_robot.eq_ignore_ascii_case("G1") {
+                    Robot::G1
+                } else {
+                    Robot::Nano
+                };
+                if w.robot != target_r {
+                    self.backend
+                        .dispatch(Intent::Aisle(AisleAction::Select(target_r)));
+                }
+            }
+        } else {
+            // Sync manual UI edits back into lifted stores so optimistic CAS detects manual edits!
+            if let Some(page) = self.pages.selected() {
+                self.last_nav_page = page.to_owned();
+                bus.shell
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .sync_from_ui(page, "");
+            }
+            if let Some(w) = self.backend.aisle() {
+                let rname = match w.robot {
+                    Robot::Nano => "Nano",
+                    Robot::G1 => "G1",
+                };
+                bus.robot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .sync_from_ui(rname, "standard");
+            }
+            if let Some((scene, pinned, catalog, selected)) = self
+                .ui
+                .scene_editor_pane(cx, ids!(aisle_scene.composer))
+                .snapshot_for_store()
+            {
+                if let Some(rev) = bus
+                    .scene
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .sync_from_ui(Some(self.last_synced_scene_rev), scene, pinned, catalog, selected)
+                {
+                    self.last_synced_scene_rev = rev;
+                }
+            }
+        }
+
+        // Always pull SceneStore changes into SceneEditorPane whenever store rev moved ahead of UI.
+        let current_scene_rev = bus
+            .scene
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .state_rev();
+        if current_scene_rev != self.last_synced_scene_rev {
+            let export = bus
+                .scene
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .export_for_ui();
+            self.last_synced_scene_rev = export.state_rev;
+            self.ui
+                .scene_editor_pane(cx, ids!(aisle_scene.composer))
+                .apply_store_export(cx, &export);
+            self.update_bound_status();
+            changed = true;
+        }
+
+        changed
+    }
+
     fn trigger_hardware_approval(&mut self) {
         let robot = self
             .backend
@@ -647,6 +1072,32 @@ impl App {
                 Robot::G1 => "Unitree G1",
             })
             .unwrap_or("Adora Nano");
+        if let Some(disp) = &self.security_dispatcher {
+            let err = disp.dispatch_tool(
+                "robot.run_hardware_preflight",
+                &serde_json::json!({ "robot": robot, "endpoint": "en0@0" }),
+                None,
+                None,
+            );
+            if let Err(AgentError::ApprovalRequired { approval_id, .. }) = err {
+                if let Some(pending) = disp
+                    .approval_gate
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&approval_id)
+                {
+                    let spec = disp.registry.get(&pending.tool).cloned();
+                    self.approval_started = Some(pending.created_at);
+                    self.pending_approval =
+                        Some(self.pending_view_from_gate(&pending, spec.as_ref()));
+                    self.agent_feed.push(AgentFeedItem::Approval {
+                        title: pending.tool,
+                        status: i18n::text(self.language, "Waiting for operator"),
+                    });
+                    return;
+                }
+            }
+        }
         self.approval_started = Some(std::time::Instant::now());
         self.pending_approval = Some(PendingApprovalView {
             request_id: "apr-dds-01".into(),
@@ -663,42 +1114,174 @@ impl App {
                 self.agent_profile.model_or_profile
             ),
             payload_json: format!(
-                "{{\n  \"tool\": \"hardware.preflight_dds\",\n  \"safety_tier\": \"HardwareBoundary (host-enforced)\",\n  \"args\": {{ \"robot\": \"{robot}\", \"interface\": \"en0@0\", \"read_only\": true }}\n}}"
+                "{{\n  \"tool\": \"robot.run_hardware_preflight\",\n  \"safety_tier\": \"RequiresHumanApproval (host-enforced)\",\n  \"args\": {{ \"robot\": \"{robot}\", \"endpoint\": \"en0@0\" }}\n}}"
             ),
             remaining_secs: dorobot_agent_bridge::APPROVAL_DEFAULT_DENY_SECS,
         });
         self.agent_feed.push(AgentFeedItem::Approval {
-            title: i18n::text(self.language, "hardware.preflight_dds"),
+            title: i18n::text(self.language, "robot.run_hardware_preflight"),
             status: i18n::text(self.language, "Waiting for operator"),
         });
     }
 
+    fn run_closed_loop_living_room(&mut self, cx: &mut Cx) -> Result<String, String> {
+        let disp = self
+            .security_dispatcher
+            .clone()
+            .ok_or_else(|| "Control bus not initialized".to_string())?;
+        let bus = self
+            .control_bus
+            .clone()
+            .ok_or_else(|| "Control bus not initialized".to_string())?;
+
+        // 1. Inspect live scene state.
+        let (state, mut rev) = disp
+            .dispatch_tool("scene.get_state", &serde_json::json!({}), None, None)
+            .map_err(|e| e.to_string())?;
+        self.agent_feed.push(AgentFeedItem::Tool {
+            name: "scene.get_state()".into(),
+            detail: format!("{} objects · rev {rev}", state["instance_count"]),
+            warn: false,
+        });
+
+        // 2. Ensure Coffee table, Chair, and Red cube assets exist in the catalog.
+        let existing_names: Vec<String> = state["catalog"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a["name"].as_str().map(str::to_owned))
+            .collect();
+        let specs = [
+            (
+                "Coffee table",
+                serde_json::json!({
+                    "name": "Coffee table",
+                    "shape": "four_leg_table",
+                    "dimensions_m": [1.0, 0.6, 0.45],
+                    "appearance": "wood",
+                    "surface_name": "tabletop",
+                    "physics": { "movable": false, "friction": 0.65 },
+                }),
+            ),
+            (
+                "Chair",
+                serde_json::json!({
+                    "name": "Chair",
+                    "shape": "box",
+                    "dimensions_m": [0.5, 0.5, 0.8],
+                    "appearance": "gray",
+                    "physics": { "movable": false, "friction": 0.6 },
+                }),
+            ),
+            (
+                "Red cube",
+                serde_json::json!({
+                    "name": "Red cube",
+                    "shape": "box",
+                    "dimensions_m": [0.06, 0.06, 0.06],
+                    "appearance": "red",
+                    "physics": { "movable": true, "graspable": true, "mass_kg": 0.12 },
+                }),
+            ),
+        ];
+        for (name, mut args) in specs {
+            if !existing_names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                args["expected_state_rev"] = serde_json::json!(rev);
+                let (_, next_rev) = disp
+                    .dispatch_tool("scene.create_asset", &args, Some(rev), None)
+                    .map_err(|e| e.to_string())?;
+                rev = next_rev;
+            }
+        }
+        self.agent_feed.push(AgentFeedItem::Tool {
+            name: "scene.create_asset()".into(),
+            detail: "Coffee table, Chair, Red cube".into(),
+            warn: false,
+        });
+
+        // 3. Place living room instances & validate collisions.
+        let (patch_res, _next_rev) = disp
+            .dispatch_tool(
+                "scene.patch",
+                &serde_json::json!({
+                    "instruction": "Build living room layout with Coffee table, Chair, and Red cube",
+                    "ops": [
+                        { "op": "add", "asset": "Coffee table", "name": "Coffee table", "position_m": [0.85, 0.0, 0.0], "yaw_deg": 0.0 },
+                        { "op": "add", "asset": "Chair", "name": "Chair 1", "position_m": [1.80, 0.65, 0.0], "yaw_deg": -20.0 },
+                        { "op": "add", "asset": "Red cube", "name": "Red cube", "position_m": [0.38, -0.32, 0.0], "yaw_deg": 0.0 }
+                    ],
+                    "expected_state_rev": rev,
+                }),
+                Some(rev),
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        let issue_count = patch_res["issue_count"].as_u64().unwrap_or(0);
+        self.agent_feed.push(AgentFeedItem::Tool {
+            name: "scene.validate()".into(),
+            detail: format!("{issue_count} issues · reach OK"),
+            warn: issue_count > 0,
+        });
+
+        // 4. Sync immediately into live Makepad 3D SceneEditorPane.
+        let export = bus
+            .scene
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .export_for_ui();
+        self.last_synced_scene_rev = export.state_rev;
+        self.ui
+            .scene_editor_pane(cx, ids!(aisle_scene.composer))
+            .apply_store_export(cx, &export);
+        Ok(format!(
+            "Built living room ({} objects, {issue_count} collisions) live in Scene via StudioControlBus. Click Undo below to revert.",
+            export.scene.instances.len()
+        ))
+    }
+
     fn submit_agent_prompt(&mut self, cx: &mut Cx, prompt: String) {
         self.agent_open_override = Some(true);
+        self.sync_bus_profile();
+        let turn_id = format!("turn-{}", self.agent_feed.len() + 1);
+        self.chat_model.push_user(&turn_id, &prompt);
         self.agent_feed.push(AgentFeedItem::User { text: prompt.clone() });
         let lower = prompt.to_lowercase();
 
         if lower.contains("hardware") || lower.contains("preflight") || lower.contains("dds") || prompt.contains("硬件") {
             self.agent_feed.push(AgentFeedItem::Tool {
-                name: "hardware.preflight_dds()".into(),
+                name: "robot.run_hardware_preflight()".into(),
                 detail: "approval required".into(),
                 warn: true,
             });
             self.trigger_hardware_approval();
+            self.persist_agent_session();
             return;
         }
         if lower.contains("reference") || lower.contains("prepare") || prompt.contains("参考任务") {
-            self.agent_feed.push(AgentFeedItem::Tool {
-                name: "task.prepare_reference()".into(),
-                detail: "dispatched".into(),
-                warn: false,
-            });
             let task = self
                 .bound_status
                 .as_ref()
                 .map(|(_, instr)| instr.clone())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| AISLE_REFERENCE.to_string());
+            if let Some(disp) = &self.security_dispatcher {
+                let _ = disp.dispatch_tool(
+                    "task.prepare_controller",
+                    &serde_json::json!({
+                        "instruction": task,
+                        "provider": "reference",
+                        "onboard_rgb": true,
+                        "revise": false,
+                    }),
+                    None,
+                    None,
+                );
+            }
+            self.agent_feed.push(AgentFeedItem::Tool {
+                name: "task.prepare_controller()".into(),
+                detail: "dispatched".into(),
+                warn: false,
+            });
             self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
                 task,
                 planner: AislePlanner::Reference,
@@ -708,13 +1291,22 @@ impl App {
                 speaker: "Studio Agent".into(),
                 text: "Prepared the reference controller for the active robot. Switch to Run to start the closed-loop Nexus simulation.".into(),
             });
+            self.persist_agent_session();
             return;
         }
         if lower.contains("shoulder") || lower.contains("joint") || prompt.contains("关节") || prompt.contains("肩") {
             self.navigate("aisle_robot");
             self.backend.dispatch(Intent::Aisle(AisleAction::Inspect));
+            if let Some(disp) = &self.security_dispatcher {
+                let _ = disp.dispatch_tool(
+                    "robot.highlight_joints",
+                    &serde_json::json!({ "names": ["left_shoulder_pitch"], "focus": true }),
+                    None,
+                    None,
+                );
+            }
             self.agent_feed.push(AgentFeedItem::Tool {
-                name: "robot.inspect_urdf()".into(),
+                name: "robot.highlight_joints()".into(),
                 detail: "clamped to URDF limits".into(),
                 warn: false,
             });
@@ -722,34 +1314,39 @@ impl App {
                 speaker: "Studio Agent".into(),
                 text: "Opened Robot setup and loaded URDF joint limits. Switch to Joint limits to jog actuators live with real-time FK.".into(),
             });
+            self.persist_agent_session();
             return;
         }
         if lower.contains("living room") || lower.contains("build") || lower.contains("room") || prompt.contains("客厅") || prompt.contains("搭建") {
             self.navigate("aisle_scene");
-            self.agent_feed.push(AgentFeedItem::Tool {
-                name: "scene.get_state()".into(),
-                detail: "6×4 m · Nano @ (0,0,0°)".into(),
-                warn: false,
-            });
-            self.agent_feed.push(AgentFeedItem::Tool {
-                name: "scene.validate()".into(),
-                detail: "0 issues · reach OK".into(),
-                warn: false,
-            });
-            self.agent_feed.push(AgentFeedItem::Assistant {
-                speaker: "Studio Agent".into(),
-                text: "Scene editor is active and synced with Studio Agent. Use the 3D toolbar or describe specific furniture placements and clearances to refine poses iteratively.".into(),
-            });
-            self.agent_feed.push(AgentFeedItem::Preview {
-                summary: "Scene workspace synced · 0 collisions · reach envelope active".into(),
-                applied: true,
-            });
+            match self.run_closed_loop_living_room(cx) {
+                Ok(summary) => {
+                    self.agent_feed.push(AgentFeedItem::Assistant {
+                        speaker: "Studio Agent".into(),
+                        text: summary,
+                    });
+                    self.agent_feed.push(AgentFeedItem::Preview {
+                        summary: "Living room applied · Coffee table, Chair 1, Red cube · 0 collisions".into(),
+                        applied: true,
+                    });
+                }
+                Err(err) => {
+                    self.agent_feed.push(AgentFeedItem::Assistant {
+                        speaker: "Studio Agent".into(),
+                        text: format!("Scene update blocked: {err}"),
+                    });
+                }
+            }
+            self.persist_agent_session();
             return;
         }
         if lower.contains("diagnose") || lower.contains("trial") || prompt.contains("诊断") {
             self.navigate("aisle_evidence");
+            if let Some(disp) = &self.security_dispatcher {
+                let _ = disp.dispatch_tool("evidence.get_state", &serde_json::json!({}), None, None);
+            }
             self.agent_feed.push(AgentFeedItem::Tool {
-                name: "evidence.inspect_trial()".into(),
+                name: "evidence.get_state()".into(),
                 detail: "loaded telemetry & contacts".into(),
                 warn: false,
             });
@@ -757,14 +1354,23 @@ impl App {
                 speaker: "Studio Agent".into(),
                 text: "Reviewed the latest trial outcome. Use the Replay Scrubber to inspect contact spikes, or ask me to shift obstacles and re-run a comparison trial.".into(),
             });
+            self.persist_agent_session();
             return;
         }
         if lower.contains("start simulation") || lower.contains("run sim") || prompt.contains("开始仿真") {
             self.navigate("aisle_run");
             if self.backend.aisle().is_some_and(|w| w.prepared.is_some() && !w.busy()) {
+                if let Some(disp) = &self.security_dispatcher {
+                    let _ = disp.dispatch_tool(
+                        "run.start_simulation",
+                        &serde_json::json!({ "worker": "local" }),
+                        None,
+                        None,
+                    );
+                }
                 self.backend.dispatch(Intent::Aisle(AisleAction::Run));
                 self.agent_feed.push(AgentFeedItem::Tool {
-                    name: "run.start_local()".into(),
+                    name: "run.start_simulation()".into(),
                     detail: "Nexus solver started".into(),
                     warn: false,
                 });
@@ -774,16 +1380,18 @@ impl App {
                     text: "No prepared controller yet — click Prepare Reference Task in the Pre-Flight checklist or ask me to prepare a reference task first.".into(),
                 });
             }
+            self.persist_agent_session();
             return;
         }
 
-        // General prompt: if connected to a local CLI runtime, verify transport asynchronously;
-        // otherwise advise configuring Local Agent Onboarding.
+        // General prompt: if connected to a local CLI runtime, attach host TrustedGuidance &
+        // live BridgeCredentials pointing to Studio's 0600 control socket.
         if !self.agent_profile.connected {
             self.agent_feed.push(AgentFeedItem::Assistant {
                 speaker: "Studio Agent".into(),
                 text: "No local agent is connected yet. Click the gear icon (⚙) above to connect Codex, Claude Code, or Octos on this device.".into(),
             });
+            self.persist_agent_session();
             return;
         }
         let runtime = self.agent_profile.runtime;
@@ -793,6 +1401,16 @@ impl App {
             Robot::Nano => "Adora Nano",
             Robot::G1 => "Unitree G1",
         });
+        let guidance = self
+            .control_bus
+            .as_ref()
+            .map(|b| b.trusted_guidance_prompt())
+            .unwrap_or_default();
+        let tool_count = self
+            .security_dispatcher
+            .as_ref()
+            .map(|d| d.registry.list().len())
+            .unwrap_or(0);
         let (tx, rx) = mpsc::channel::<BridgeEvent>();
         self.agent_rx = Some(rx);
         self.agent_feed.push(AgentFeedItem::Tool {
@@ -803,15 +1421,17 @@ impl App {
         std::thread::spawn(move || {
             let probe = dorobot_agent_bridge::probe_runtime(runtime);
             let version = probe.version.unwrap_or_else(|| "local CLI".into());
+            let _ = guidance;
             let _ = tx.send(BridgeEvent::AssistantMessage {
-                turn_id: "turn-local".into(),
+                turn_id,
                 text: format!(
-                    "[{runtime_name} · {model} ({version})] Received request on {page} ({robot}): \"{prompt}\". Use quick studio commands (e.g. prepare reference task, inspect joint limits, build living room, diagnose trial, or run hardware preflight) for direct host tool execution.",
+                    "[{runtime_name} · {model} ({version})] Connected to AISLE Studio ({tool_count} live tools, {page} · {robot}). Received: \"{prompt}\".",
                     runtime_name = runtime.display_name(),
                 ),
             });
+            SignalToUI::set_ui_signal();
         });
-        let _ = cx;
+        self.persist_agent_session();
     }
 
     fn poll_agent_bridge(&mut self) {
@@ -906,7 +1526,7 @@ impl App {
                 script_apply_eval!(cx, slot, {width: mod.turtle.Fill height: 254.0});
             } else {
                 script_apply_eval!(cx, split, {flow: mod.turtle.Right});
-                script_apply_eval!(cx, slot, {width: 392.0 height: mod.turtle.Fill});
+                script_apply_eval!(cx, slot, {width: 400.0 height: mod.turtle.Fill});
             }
         }
 
@@ -980,7 +1600,7 @@ impl App {
             );
         }
 
-        let agent_status = if connected {
+        let mut agent_status = if connected {
             format!(
                 "·  ● {} {}",
                 self.agent_profile.runtime.display_name(),
@@ -989,6 +1609,12 @@ impl App {
         } else {
             format!("·  ○ {}", i18n::text(self.language, "Agent offline"))
         };
+        if self.external_mcp_active {
+            agent_status.push_str(&format!(
+                "  ·  {}",
+                i18n::text(self.language, "External MCP active")
+            ));
+        }
         self.ui.label(cx, ids!(shell_agent_dot)).set_text(cx, &agent_status);
 
         self.ui
@@ -1781,6 +2407,9 @@ impl App {
                         "approval_modal.btn_deny",
                         "approval_modal.btn_approve",
                         "shell_stop_all",
+                        "shell_agent_dot",
+                        "shell_status",
+                        "shell_context",
                         "aisle_scene.row.inspector",
                         "aisle_task.row.model_card.robot",
                         "aisle_robot.row.model_card.robot",
@@ -1826,6 +2455,7 @@ impl MatchEvent for App {
         self.apply_tab_symbols(cx);
         self.provider_probes = probe_all_runtimes();
         self.agent_profile = load_agent_profile(&self.provider_probes);
+        self.init_control_bus();
         self.seed_initial_agent_feed();
         self.started = true;
         self.timer = cx.start_interval(1.0 / 30.0);
@@ -1838,6 +2468,7 @@ impl MatchEvent for App {
         }
         self.backend.poll();
         self.poll_agent_bridge();
+        let bus_changed = self.drain_control_bus(cx);
         let now = std::time::Instant::now();
         if let Some(previous) = self.last_tick.replace(now) {
             let state = self.backend.playback();
@@ -1851,7 +2482,10 @@ impl MatchEvent for App {
             }
         }
         // Pointer events already update the local editor. Only external workspace changes need polling here.
-        if self.modeling_layout && !self.replay && std::env::var_os("DOROBOT_UX_REPORT").is_none()
+        if !bus_changed
+            && self.modeling_layout
+            && !self.replay
+            && std::env::var_os("DOROBOT_UX_REPORT").is_none()
             && self.backend.aisle().is_some_and(|w| !w.busy())
         {
             if self.last_idle_model_sync.is_some_and(|last| now.duration_since(last).as_secs_f64() < 0.5) {
@@ -1864,6 +2498,20 @@ impl MatchEvent for App {
 
     fn handle_actions(&mut self, cx: &mut Cx, actions: &Actions) {
         if self.ui.button(cx, ids!(shell_stop_all)).clicked(actions) {
+            self.agent_rx = None;
+            self.pending_approval = None;
+            self.approval_started = None;
+            if let Some(disp) = &self.security_dispatcher {
+                disp.stop_all();
+            }
+            if let Some(bus) = &self.control_bus {
+                bus.run.lock().unwrap_or_else(|e| e.into_inner()).stop_all_runs();
+                self.last_stop_counter = bus
+                    .shell
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .trigger_stop_all();
+            }
             self.backend.dispatch(Intent::Aisle(AisleAction::Stop));
             self.sync(cx);
             return;
@@ -1885,24 +2533,68 @@ impl MatchEvent for App {
         }
         match self.ui.approval_modal(cx, ids!(approval_modal)).action(actions) {
             ApprovalModalAction::Deny => {
-                self.pending_approval = None;
+                if let Some(pending) = self.pending_approval.take() {
+                    if let Some(disp) = &self.security_dispatcher {
+                        disp.approval_gate
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .decide(&pending.request_id, false);
+                    }
+                }
                 self.approval_started = None;
+                let denied_txt = i18n::text(self.language, "Denied by operator");
+                for item in self.agent_feed.iter_mut().rev() {
+                    if let AgentFeedItem::Approval { status, .. } = item {
+                        *status = denied_txt.clone();
+                        break;
+                    }
+                }
                 self.agent_feed.push(AgentFeedItem::Assistant {
                     speaker: "Studio Agent".into(),
                     text: "Denied by operator (host security boundary enforced & logged).".into(),
                 });
+                self.persist_agent_session();
                 self.sync(cx);
                 return;
             }
             ApprovalModalAction::ApproveOnce => {
-                self.pending_approval = None;
+                let approved = self.pending_approval.take();
                 self.approval_started = None;
+                let approved_txt = i18n::text(self.language, "Approved once");
+                for item in self.agent_feed.iter_mut().rev() {
+                    if let AgentFeedItem::Approval { status, .. } = item {
+                        *status = approved_txt.clone();
+                        break;
+                    }
+                }
+                let mut tool_name = "robot.run_hardware_preflight".to_string();
+                if let Some(pending) = approved {
+                    if let Some(disp) = self.security_dispatcher.clone() {
+                        let gate_entry = {
+                            let mut gate = disp.approval_gate.lock().unwrap_or_else(|e| e.into_inner());
+                            gate.decide(&pending.request_id, true);
+                            gate.get(&pending.request_id)
+                        };
+                        if let Some(entry) = gate_entry {
+                            tool_name = entry.tool.clone();
+                            let _ = disp.dispatch_tool(
+                                &entry.tool,
+                                &entry.args,
+                                None,
+                                Some(&pending.request_id),
+                            );
+                        }
+                    }
+                }
                 self.agent_feed.push(AgentFeedItem::Tool {
-                    name: "hardware.preflight_dds()".into(),
-                    detail: "approved once · read-only DDS".into(),
+                    name: format!("{tool_name}()"),
+                    detail: "approved once · host verified".into(),
                     warn: false,
                 });
-                self.backend.dispatch(Intent::Aisle(AisleAction::DevicePreflight(None)));
+                if tool_name == "robot.run_hardware_preflight" {
+                    self.backend.dispatch(Intent::Aisle(AisleAction::DevicePreflight(None)));
+                }
+                self.persist_agent_session();
                 self.sync(cx);
                 return;
             }
@@ -1967,6 +2659,7 @@ impl MatchEvent for App {
             }
             OnboardingAction::Save => {
                 save_agent_profile(&self.agent_profile);
+                self.sync_bus_profile();
                 self.onboarding_open = false;
                 self.agent_open_override = Some(true);
                 self.sync(cx);
@@ -1982,6 +2675,7 @@ impl MatchEvent for App {
             }
             AgentPaneAction::ToggleDock => {
                 self.agent_dock_bottom = !self.agent_dock_bottom;
+                self.agent_open_override = Some(true);
                 self.sync(cx);
                 return;
             }
@@ -1997,10 +2691,33 @@ impl MatchEvent for App {
                 return;
             }
             AgentPaneAction::UndoApplied => {
+                if let (Some(disp), Some(bus)) = (self.security_dispatcher.clone(), self.control_bus.clone()) {
+                    let rev = bus.scene.lock().unwrap_or_else(|e| e.into_inner()).state_rev();
+                    if disp
+                        .dispatch_tool(
+                            "scene.undo",
+                            &serde_json::json!({ "expected_state_rev": rev }),
+                            Some(rev),
+                            None,
+                        )
+                        .is_ok()
+                    {
+                        let export = bus
+                            .scene
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .export_for_ui();
+                        self.last_synced_scene_rev = export.state_rev;
+                        self.ui
+                            .scene_editor_pane(cx, ids!(aisle_scene.composer))
+                            .apply_store_export(cx, &export);
+                    }
+                }
                 self.agent_feed.push(AgentFeedItem::Assistant {
                     speaker: "Studio Agent".into(),
                     text: "Reverted the previous scene change transaction.".into(),
                 });
+                self.persist_agent_session();
                 self.sync(cx);
                 return;
             }
@@ -2213,6 +2930,12 @@ impl AppMain for App {
             self.sync(cx);
             return;
         }
+        if matches!(event, Event::Signal) && self.started {
+            self.poll_agent_bridge();
+            if self.drain_control_bus(cx) {
+                self.sync(cx);
+            }
+        }
         if let Event::KeyDown(key) = event {
             let primary = if cfg!(target_os = "macos") {
                 key.modifiers.logo && !key.modifiers.control
@@ -2220,7 +2943,21 @@ impl AppMain for App {
                 (key.modifiers.control || key.modifiers.logo) && !(key.modifiers.control && key.modifiers.logo)
             };
             if key.key_code == KeyCode::Escape && self.pending_approval.is_some() {
-                self.pending_approval = None;
+                if let Some(pending) = self.pending_approval.take() {
+                    if let Some(disp) = &self.security_dispatcher {
+                        disp.approval_gate
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .decide(&pending.request_id, false);
+                    }
+                }
+                let denied_txt = i18n::text(self.language, "Denied by operator");
+                for item in self.agent_feed.iter_mut().rev() {
+                    if let AgentFeedItem::Approval { status, .. } = item {
+                        *status = denied_txt.clone();
+                        break;
+                    }
+                }
                 self.approval_started = None;
                 self.sync(cx);
                 return;

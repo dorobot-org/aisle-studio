@@ -1,4 +1,8 @@
 //! 编译时链接的 Rust 原生插件契约；不将 Rust trait 当作稳定动态库 ABI。
+pub use dorobot_agent_bridge::{
+    AgentCommand, AgentControllable, AgentError, AgentOrigin, ApplyMode, CommandResult, SafetyTier,
+    ToolSpec, UiInvalidation,
+};
 use dorobot_studio_core::api::{Backend, Screen};
 pub use makepad_widgets::*;
 

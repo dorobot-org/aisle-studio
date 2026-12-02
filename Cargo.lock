@@ -688,6 +688,7 @@ dependencies = [
  "anyhow",
  "arrow-array",
  "arrow-schema",
+ "dorobot-agent-bridge",
  "dorobot-types",
  "dorobot-ux",
  "earcutr",
@@ -716,6 +717,7 @@ dependencies = [
 name = "dorobot-studio-plugin"
 version = "0.1.0-rc.2"
 dependencies = [
+ "dorobot-agent-bridge",
  "dorobot-studio-core",
  "makepad-widgets",
 ]

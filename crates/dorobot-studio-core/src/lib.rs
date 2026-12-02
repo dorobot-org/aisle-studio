@@ -56,3 +56,4 @@ pub fn register_ui(vm: &mut makepad_widgets::ScriptVm) -> makepad_widgets::Scrip
 }
 
 pub mod survey;
+pub mod studio_state;

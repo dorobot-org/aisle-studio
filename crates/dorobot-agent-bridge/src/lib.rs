@@ -8,14 +8,14 @@ pub mod transports;
 pub mod types;
 
 pub use mcp_bridge::{
-    serve_mcp_stdio, EchoTestHandler, HostSecurityDispatcher, SocketRequest, SocketRequestKind,
-    SocketResponse, ToolHandler, MCP_PROTOCOL_VERSION,
+    serve_env_mcp_stdio, serve_mcp_stdio, ApprovalHook, EchoTestHandler, HostSecurityDispatcher,
+    SocketRequest, SocketRequestKind, SocketResponse, ToolHandler, MCP_PROTOCOL_VERSION,
 };
 #[cfg(unix)]
 pub use mcp_bridge::{call_host_socket, ControlSocketServer};
 pub use security::{
     append_audit_record, apply_sanitized_env, sanitized_env, write_owner_only_file, ApprovalGate,
-    AuditRecord, BridgeCredentials, ComputeGuard, ProcessGroupChild, ToolRegistry,
+    AuditRecord, BridgeCredentials, ComputeGuard, PendingApproval, ProcessGroupChild, ToolRegistry,
     APPROVAL_DEFAULT_DENY_SECS, DEFAULT_MAX_AUTO_BATCH_TRIALS, DEFAULT_MAX_AUTO_TRIALS_PER_TURN,
     ENV_AGENT_CAPABILITY, ENV_CONTROL_SOCK, ENV_FENCE_GEN, ENV_SESSION_ID,
     INHERITED_RUNNER_ENV_KEYS,

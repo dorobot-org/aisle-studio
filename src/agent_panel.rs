@@ -51,7 +51,7 @@ script_mod! {
 
     let AgentTinyBtn = mod.widgets.ux.ToolButton{
         height: 24 min_height: 24
-        padding: Inset{left: 6 right: 6 top: 0 bottom: 0}
+        padding: Inset{left: 5 right: 5 top: 0 bottom: 0}
         draw_text +: {
             text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 10.5}
         }
@@ -153,7 +153,7 @@ script_mod! {
             }
             profile_pill := View{
                 width: Fit height: 22 align: Align{x: 0.5 y: 0.5}
-                padding: Inset{left: 15 right: 7 top: 0 bottom: 0}
+                padding: Inset{left: 14 right: 6 top: 0 bottom: 0}
                 show_bg: true
                 draw_bg +: {
                     light: instance(0.0)
