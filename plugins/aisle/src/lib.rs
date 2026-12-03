@@ -1,7 +1,7 @@
 use dorobot_studio_core::{
     api::{
         aisle::{
-            Action, Planner, RevisionSide, RgbTiming, Robot, TargetMotion, Workbench, WorkerAction,
+            Action, Planner, RevisionSide, Robot, Workbench, WorkerAction,
             REFERENCE,
         },
         Backend, Intent,
@@ -299,7 +299,7 @@ script_mod! {
         grid_color:#(if frame::light_mode() > 0.5 { vec4(0.624, 0.667, 0.741, 1.0) } else { vec4(0.243, 0.271, 0.325, 1.0) })
     }
     let InstructionInputBase=TextInput{
-        width:Fill height:85 is_multiline:true
+        width:Fill height:108 is_multiline:true
         padding:12 draw_text.text_style.font_size:14
         draw_bg +:{
             light:instance(0.0)
@@ -356,9 +356,8 @@ script_mod! {
                         draw_bg +:{light:mod.widgets.ux.LIGHT}
                         empty_text:"Describe the robot task"}
                     onboard := SwitchRow{text:"Onboard RGB off"}
-                    turned_stance := FormButton{width:Fill visible:false text:"30° left stance"}
                     author_hint := Section{visible:false text:""}
-                    octos := FormButton{width:Fill height:44 text:"Prepare with DeepSeek"
+                    codex := FormButton{width:Fill height:44 text:"Ask Codex"
                         draw_bg +:{promote:instance(1.0) pixel:fn(){
                             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
                             sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
@@ -380,7 +379,7 @@ script_mod! {
                             return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
                         }}
                     }
-                    Bar{reference := FormButton{width:Fill text:"Use reference task"
+                    reference := FormButton{width:Fill height:44 text:"Generate baseline"
                         draw_bg +:{promote:instance(0.0) pixel:fn(){
                             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
                             sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
@@ -401,33 +400,12 @@ script_mod! {
                             let idle=mix(mix(#xE5E7EC,#x232933,self.light),#xFFFFFF,self.promote)
                             return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
                         }}
-                    } codex := FormButton{width:Fill text:"Ask Codex"
-                        draw_bg +:{promote:instance(0.0) pixel:fn(){
-                            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-                            sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
-                            let base=mix(#x2B2E35,#xFFFFFF,self.light)
-                            let hov=mix(#x19334D,#xE5F0FF,self.light)
-                            let dn=mix(#x234263,#xD5E5F9,self.light)
-                            let normal=mix(mix(base,hov,self.hover*0.5),dn,self.down)
-                            let accent_base=mix(#x0A84FF,#x007AFF,self.light)
-                            let accent_press=mix(#x0066CC,#x0055B8,self.light)
-                            let accent=mix(mix(accent_base,accent_press,self.hover*0.35),accent_press,self.down)
-                            let fill=mix(normal,accent,self.promote)
-                            sdf.fill_keep(mix(fill,mix(#x25272D,#xE5E5EA,self.light),self.disabled))
-                            let edge0=mix(#x3E424B,#xD1D1D6,self.light)
-                            sdf.stroke(mix(mix(edge0,accent_base,self.promote),mix(#x64B5FF,#x0060CC,self.light),self.focus),1.0)
-                            return sdf.result
-                        }}
-                        draw_text +:{promote:instance(0.0) get_color:fn(){
-                            let idle=mix(mix(#xE5E7EC,#x232933,self.light),#xFFFFFF,self.promote)
-                            return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
-                        }}
-                    }}
+                    }
                     controller_section := View{width:Fill height:Fit flow:Down spacing:8
                         FormTitle{text:"Prepared controller"}
                         detail := Body{max_lines:0}
                         revision_history := Bar{older := FormButton{width:Fill text:"Earlier revision"} newer := FormButton{width:Fill text:"Later revision"}}
-                        revision_actions := Bar{revise := mod.widgets.ux.ToolButton{text:"Revise with DeepSeek"} revise_codex := mod.widgets.ux.ToolButton{text:"Revise with Codex"}}
+                        revision_actions := Bar{revise_codex := mod.widgets.ux.ToolButton{width:Fill text:"Revise · Codex"}}
                     }
                 }
             }
@@ -462,19 +440,12 @@ script_mod! {
                     FormTitle{text:"Robot setup"}
                     robot_choice := AisleChoice{width:Fill height:44 draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["Adora Nano · Dual-Arm (17 DOF)" "Unitree G1 · Humanoid (29 DOF)"]}
                     fixture_controls := View{width:Fill height:Fit flow:Down spacing:8
-                        Section{text:"Simulation fixture"} fixture_kind := Body{}
-                        fixed_fixtures := Bar{standard := SubTool{text:"Standard"} compliant := SubTool{text:"Compliant"}}
-                        camera_profile := View{width:Fill height:Fit flow:Down spacing:6.0
-                            Section{text:"Onboard camera rendering"}
-                            Bar{original_visuals := mod.widgets.ux.ToolButton{text:"Original"} compact_visuals := mod.widgets.ux.ToolButton{text:"Compact"}}
-                        }
                         Section{text:"Kinematics summary"}
                         detail := Body{}
                         Bar{
                             urdf_ok_chip := mod.widgets.ux.MockupChip{draw_bg +:{tone:1.0} chip_text +:{text:"✓ URDF verified" draw_text +:{tone:1.0}}}
                             inspect := FormButton{height:34 text:"Inspect model"}
                         }
-                        skip_to_task := FormButton{width:Fill text:"Skip Scene · Quick Reference Task →"}
                     }
                     joint_card := View{visible:false width:Fill height:Fit flow:Down spacing:10
                         Bar{
@@ -540,7 +511,7 @@ script_mod! {
     }
     mod.widgets.AisleScene=Page{
         scene_modes := SubHeaderBar{draw_bg +:{light:mod.widgets.ux.LIGHT}
-            ModeBar{composer_mode := Mode{text:"Layout"} asset_mode := Mode{text:"Photos & assets"} room_mode := Mode{visible:false text:"Room survey"} conditions_mode := Mode{text:"Physics"}}
+            ModeBar{composer_mode := Mode{text:"Layout"} asset_mode := Mode{text:"Photos & assets"} conditions_mode := Mode{text:"Physics"}}
             scene_heading := InlineHeading{text:"Scene editor"}
             next_task := SubTool{text:"Open Task"}
             create_bound_task := SubPrimary{visible:false text:"Create task"}
@@ -549,51 +520,21 @@ script_mod! {
         project_survey := SurveyPane{visible:false padding:Inset{left:16 right:16 top:10 bottom:10}}
         composer := SceneEditorPane{visible:false}
         row := View{width:Fill height:Fill flow:Right spacing:12.0 padding:Inset{left:16 right:16 top:12 bottom:12}
-            photo_card := Card{width:Fill height:Fill photo_label := Section{text:"Floor footprint"} photo := VideoPlayer{width:Fill height:Fill}}
-            survey_card := ScrollYView{width:295 height:Fill flow:Down spacing:8 padding:10
-                Section{text:"Room input file"}
-                Bar{survey_path := TextInput{width:Fill height:38 empty_text:"Path to a survey or photo input"} browse_survey := mod.widgets.ux.ToolButton{height:38 text:"Browse…"}}
-                import_survey := mod.widgets.ux.PrimaryButton{text:"Import survey"}
-                Section{text:"Draft from reference photo"}
-                Bar{photo_octos := mod.widgets.ux.ToolButton{text:"DeepSeek"} photo_codex := mod.widgets.ux.ToolButton{text:"Codex"}}
-                room_detail := Body{}
-                draft_actions := Bar{apply_draft := mod.widgets.ux.PrimaryButton{text:"Use this room"} discard_draft := mod.widgets.ux.ToolButton{text:"Discard draft"}}
-                room_edits := View{width:Fill height:Fit flow:Down spacing:6
-                Section{text:"Edit obstacle · metres"} geometry := TextInput{width:Fill height:38 empty_text:"name x y height"}
-                save_geometry := mod.widgets.ux.ToolButton{text:"Save revision"}
-                default_room := mod.widgets.ux.ToolButton{text:"Use default room"}}
-            }
             inspector := Card{width:Fill height:Fill padding:0.0
                 fixture_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:16.0 spacing:12.0
                 FormTitle{text:"Simulation conditions"}
                 fixture_kind := Body{}
                 physics_fixture_bar := Bar{
-                    standard := SubTool{text:"Standard (Kp 28)"}
-                    compliant := SubTool{text:"Compliant (Kp 18)"}
-                }
-                standing_fixtures := Bar{
-                    level := mod.widgets.ux.ToolButton{text:"Level floor"}
-                    impact := mod.widgets.ux.ToolButton{text:"Impact test"}
+                    standard := SubTool{text:"Standard"}
+                    compliant := SubTool{text:"Compliant"}
                 }
                 fixture := Body{max_lines:16}
-                layouts := View{width:Fill height:Fit flow:Down spacing:6.0
-                    Bar{spacing:4.0 seed_title := Section{} layout0 := mod.widgets.ux.ToolButton{text:"0"} layout1 := mod.widgets.ux.ToolButton{text:"1"} layout2 := mod.widgets.ux.ToolButton{text:"2"}}
-                    Bar{seed_input := TextInput{width:Fill height:32 empty_text:"Enter a layout seed"} apply_seed := mod.widgets.ux.ToolButton{text:"Set seed"}}
-                }
                 room_env_section := View{visible:false width:Fill height:Fit flow:Down spacing:6.0
                     Section{text:"Room environment"}
                     Bar{Section{width:140 text:"Ambient R G B (0–1)"} room_ambient := TextInput{width:Fill height:34 empty_text:"Use scene default"}}
                     Bar{Section{width:140 text:"Floor friction (0–2)"} room_friction := TextInput{width:Fill height:34 empty_text:"Use scene default"}}
                     save_environment := mod.widgets.ux.ToolButton{text:"Save environment"}
                 }
-                rgb_delivery := View{width:Fill height:Fit flow:Down spacing:6.0
-                    Section{text:"Cube motion · world Y"}
-                    Bar{still := mod.widgets.ux.ToolButton{text:"Still"} slide_pos := mod.widgets.ux.ToolButton{text:"+Y"} slide_neg := mod.widgets.ux.ToolButton{text:"−Y"}}
-                    timing_controls := View{width:Fill height:Fit flow:Down spacing:6.0
-                    timing_title := Section{text:"Onboard camera timing"}
-                    Bar{on_time := mod.widgets.ux.ToolButton{text:"On time"} late_rgb := mod.widgets.ux.ToolButton{text:"Delay"} frozen_rgb := mod.widgets.ux.ToolButton{text:"Freeze"}}}
-                }
-
                 }
             }
         }
@@ -622,8 +563,7 @@ script_mod! {
             ready_row_task := ReadyRow{
                 draw_bg +:{tone:2.0}
                 ready_task := Body{width:Fill max_lines:2}
-                quick_ref_run := mod.widgets.ux.PrimaryButton{height:44 min_height:44 text:"Prepare Reference Task"}
-                prepare_run := mod.widgets.ux.ToolButton{height:44 min_height:44 text:"Open Task"}
+                prepare_run := mod.widgets.ux.PrimaryButton{height:44 min_height:44 text:"Open Task"}
             }
         }
         readiness := Bar{check_robot := FormButton{text:"Review robot"} check_scene := FormButton{text:"Review scene"}}
@@ -737,8 +677,7 @@ script_mod! {
             ScrollYView{width:Fill height:Fill flow:Down failure_detail := Body{max_lines:64}}
         }
         summary := Card{width:Fill height:Fit summary_title := Section{text:"Task outcome"} verdict := Title{} detail := Body{}
-            Bar{prepare_evidence := mod.widgets.ux.PrimaryButton{visible:false height:44 text:"Open Task"}
-                quick_ref_ev := mod.widgets.ux.ToolButton{visible:false height:44 text:"Quick reference task"}}}
+            Bar{prepare_evidence := mod.widgets.ux.PrimaryButton{visible:false height:44 text:"Open Task"}}}
         plot := Card{width:Fill height:Fill trace_label := Section{} trace := Spark{width:Fill height:Fill}
             Bar{scale_start := Section{width:Fill text:""} scale_end := Section{width:Fit text:""}}
             run_scrubber := ReplayScrubber{visible:false}}
@@ -777,7 +716,7 @@ script_mod! {
                 }}
             }
             folder := mod.widgets.ux.ToolButton{text:"Open run folder"}
-            export := mod.widgets.ux.PrimaryButton{text:"Export episode"} replay := mod.widgets.ux.PrimaryButton{text:"Open in Replay"} train_reach := mod.widgets.ux.ToolButton{text:"Train shoulder correction"} train_grasp := mod.widgets.ux.ToolButton{text:"Train grasp detector"}}
+            export := mod.widgets.ux.PrimaryButton{text:"Export episode"} replay := mod.widgets.ux.PrimaryButton{text:"Open in Replay"}}
         status := Body{visible:false}
         }
         }
@@ -821,7 +760,6 @@ fn has_cli(name: &str) -> bool {
 }
 
 const DIALOG_CALIBRATION: LiveId = live_id!(aisle_pick_calibration);
-const DIALOG_SURVEY: LiveId = live_id!(aisle_pick_survey);
 const DIALOG_ARCHIVE: LiveId = live_id!(aisle_pick_archive);
 const DIALOG_BASELINE: LiveId = live_id!(aisle_pick_baseline);
 
@@ -949,15 +887,12 @@ impl PluginPanel for Panel {
                     (ids!(urdf_fk_chip.chip_text), Themed::Text),
                     (ids!(fk_box), Themed::Bg),
                     (ids!(joint_pose_val), Themed::Text),
-                    (ids!(skip_to_task), Themed::Both),
                     (ids!(joint_reset), Themed::Both),
                     (ids!(ready_row_robot), Themed::Bg),
                     (ids!(ready_row_scene), Themed::Bg),
                     (ids!(ready_row_task), Themed::Bg),
-                    (ids!(quick_ref_run), Themed::Both),
                     (ids!(review_robot_empty), Themed::Both),
                     (ids!(review_scene_empty), Themed::Both),
-                    (ids!(quick_ref_ev), Themed::Both),
                     (ids!(diagnose_ev), Themed::Both),
                     (ids!(open_evidence), Themed::Both),
                     (ids!(standard), Themed::Both),
@@ -975,7 +910,6 @@ impl PluginPanel for Panel {
                     (ids!(create_bound_task), Themed::Both),
                     (ids!(workers), Themed::Both),
                     (ids!(device_mode), Themed::Both),
-                    (ids!(octos), Themed::Both),
                     (ids!(reference), Themed::Both),
                     (ids!(codex), Themed::Both),
                     (ids!(onboard), Themed::Both),
@@ -984,7 +918,6 @@ impl PluginPanel for Panel {
                     (ids!(viewport), Themed::Bg),
                     (ids!(empty_run), Themed::Bg),
                     (ids!(fleet_controls), Themed::Bg),
-                    (ids!(photo_card), Themed::Bg),
                     (ids!(cohort), Themed::Bg),
                     (ids!(device), Themed::Bg),
                     (ids!(qa_cohort_card), Themed::Bg),
@@ -1000,7 +933,6 @@ impl PluginPanel for Panel {
                     (ids!(qa_mode), Themed::Both),
                     (ids!(ev_mode), Themed::Both),
                     (ids!(decision_card), Themed::Bg),
-                    (ids!(survey_card), Themed::Bg),
                     (ids!(joint_card), Themed::Bg),
                     (ids!(standard_evidence.summary), Themed::Bg),
                     (ids!(plot), Themed::Bg),
@@ -1053,15 +985,7 @@ impl PluginPanel for Panel {
                 } else {
                     w.robot.name()
                 },
-                if transfer && self.page == "aisle_evidence" && w.evidence["visual_profile"] == "compact-v1" {
-                    "Living room · compact onboard cameras"
-                } else if mobile {
-                    "Living room · grounded Nano"
-                } else if standing {
-                    "G1 · floating-base standing test"
-                } else {
-                    "Fixed-base simulation"
-                }
+                "Nexus simulation"
             ),
         );
         let hide_stale_status = w.status == "Ready"
@@ -1087,9 +1011,6 @@ impl PluginPanel for Panel {
                     self.root.text_input(cx, ids!(calibration_path)).set_text(cx, &text);
                     b.dispatch(Intent::Aisle(Action::ImportCalibration(path.clone())));
                     return true;
-                } else if *id == DIALOG_SURVEY && self.page == "aisle_scene" {
-                    self.root.text_input(cx, ids!(survey_path)).set_text(cx, &text);
-                    return true;
                 } else if *id == DIALOG_ARCHIVE && self.page == "aisle_evidence" {
                     self.root.text_input(cx, ids!(archive_path)).set_text(cx, &text);
                     return true;
@@ -1105,15 +1026,6 @@ impl PluginPanel for Panel {
                     .set_id(DIALOG_CALIBRATION)
                     .set_title("Choose camera survey JSON".into())
                     .add_filter("Camera survey".into(), vec!["json".into(), "zip".into()]),
-            );
-            return true;
-        }
-        if self.page == "aisle_scene" && self.root.button(cx, ids!(browse_survey)).clicked(actions) {
-            cx.open_select_file_dialog(
-                FileDialog::new()
-                    .set_id(DIALOG_SURVEY)
-                    .set_title("Choose room survey or photo".into())
-                    .add_filter("Survey or photo".into(), vec!["json".into(), "zip".into(), "jpg".into(), "jpeg".into(), "png".into()]),
             );
             return true;
         }
@@ -1210,7 +1122,7 @@ impl PluginPanel for Panel {
                 self.composer_open = false;
                 return true;
             }
-            if [ids!(room_mode) as &[LiveId], ids!(conditions_mode)].iter().any(|id| self.root.button(cx, id).clicked(actions)) {
+            if self.root.button(cx, ids!(conditions_mode)).clicked(actions) {
                 self.survey_open = false;
                 self.composer_open = false;
             }
@@ -1278,28 +1190,9 @@ impl PluginPanel for Panel {
         }
         for (id, act) in [
             (ids!(inspect) as &[LiveId], Action::Inspect),
-            (ids!(layout0), Action::Layout(0)),
-            (ids!(layout1), Action::Layout(1)),
-            (ids!(layout2), Action::Layout(2)),
             (ids!(standard), Action::Fixture(false)),
             (ids!(compliant), Action::Fixture(true)),
-            (ids!(level), Action::Impact(false)),
-            (ids!(impact), Action::Impact(true)),
             (ids!(onboard), Action::ToggleOnboardContext),
-            (ids!(still), Action::TargetMotion(TargetMotion::Stationary)),
-            (
-                ids!(slide_pos),
-                Action::TargetMotion(TargetMotion::PositiveY),
-            ),
-            (
-                ids!(slide_neg),
-                Action::TargetMotion(TargetMotion::NegativeY),
-            ),
-            (ids!(original_visuals), Action::CompactVisuals(false)),
-            (ids!(compact_visuals), Action::CompactVisuals(true)),
-            (ids!(on_time), Action::RgbTiming(RgbTiming::Normal)),
-            (ids!(late_rgb), Action::RgbTiming(RgbTiming::Intermittent)),
-            (ids!(frozen_rgb), Action::RgbTiming(RgbTiming::Disconnected)),
             (ids!(device_mode), Action::ShowDevice),
             (ids!(room_baseline), Action::ToggleRoomBaseline),
             (ids!(device_replay), Action::DevicePreflight(None)),
@@ -1310,10 +1203,8 @@ impl PluginPanel for Panel {
             (ids!(evaluation_mode), Action::ShowEvaluation(true)),
             (ids!(earlier_failure), Action::SelectFailure(false)),
             (ids!(later_failure), Action::SelectFailure(true)),
-            (ids!(room_mode), Action::EditRoom(true)),
             (ids!(conditions_mode), Action::EditRoom(false)),
             (ids!(clear_calibration), Action::ClearCalibration),
-            (ids!(default_room), Action::DefaultRoom),
             (ids!(review_controller), Action::ReviewController),
             (ids!(older), Action::OlderPlan),
             (ids!(newer), Action::NewerPlan),
@@ -1336,21 +1227,12 @@ impl PluginPanel for Panel {
             (ids!(previous), Action::Previous),
             (ids!(next), Action::Next),
             (ids!(folder), Action::Open),
-            (ids!(apply_draft), Action::ApplyRoomDraft),
-            (ids!(discard_draft), Action::DiscardRoomDraft),
             (ids!(export), Action::Export),
-            (ids!(train_reach), Action::TrainReach),
-            (ids!(train_grasp), Action::TrainGrasp),
         ] {
             if self.root.button(cx, id).clicked(actions) {
                 b.dispatch(Intent::Aisle(act));
                 return true;
             }
-        }
-        if self.root.button(cx, ids!(apply_seed)).clicked(actions) {
-            let seed = self.root.text_input(cx, ids!(seed_input)).text();
-            b.dispatch(Intent::Aisle(Action::CustomLayout(seed)));
-            return true;
         }
         if self.root.button(cx, ids!(device_listen)).clicked(actions) {
             let endpoint = self.root.text_input(cx, ids!(device_endpoint)).text();
@@ -1378,73 +1260,28 @@ impl PluginPanel for Panel {
             b.dispatch(Intent::Aisle(Action::Evaluate { archive, baseline }));
             return true;
         }
-        for (id, planner) in [
-            (ids!(photo_octos) as &[LiveId], Planner::OctosDeepSeek),
-            (ids!(photo_codex), Planner::Codex),
-        ] {
-            if self.root.button(cx, id).clicked(actions) {
-                let source = self
-                    .root
-                    .text_input(cx, ids!(survey_path))
-                    .text()
-                    .trim()
-                    .to_owned();
-                b.dispatch(Intent::Aisle(Action::DraftRoom { source, planner }));
-                return true;
-            }
-        }
         if self.root.button(cx, ids!(save_environment)).clicked(actions) {
             let ambient = self.root.text_input(cx, ids!(room_ambient)).text();
             let friction = self.root.text_input(cx, ids!(room_friction)).text();
             b.dispatch(Intent::Aisle(Action::SetRoomEnvironment { ambient, friction }));
             return true;
         }
-        let importing = self.root.button(cx, ids!(import_survey)).clicked(actions);
-        if importing || self.root.button(cx, ids!(save_geometry)).clicked(actions) {
-            let source = if importing {
-                self.root.text_input(cx, ids!(survey_path)).text()
-            } else {
-                String::new()
-            };
-            let edit = if importing {
-                String::new()
-            } else {
-                self.root.text_input(cx, ids!(geometry)).text()
-            };
-            b.dispatch(Intent::Aisle(Action::ImportRoom { source, edit }));
-            return true;
-        }
-        if self.root.button(cx, ids!(turned_stance)).clicked(actions) {
-            let input = self.root.text_input(cx, ids!(instruction));
-            let base = active_scene_instruction(b).unwrap_or_else(|| {
-                let existing = input.text();
-                if existing.is_empty() || existing == REFERENCE {
-                    "Stand and track a positive left shoulder displacement of 0.10 radians.".into()
-                } else {
-                    existing
-                }
-            });
-            let posture = "Use a 30-degree left waist turn with neutral trunk pitch.";
-            let text = if base.ends_with(posture) { base } else { format!("{base} {posture}") };
-            input.set_text(cx, &text);
-            return true;
-        }
         let reference = self.root.button(cx, ids!(reference)).clicked(actions);
-        let revise_deepseek = self.root.button(cx, ids!(revise)).clicked(actions);
-        let revise = revise_deepseek || self.root.button(cx, ids!(revise_codex)).clicked(actions);
-        let octos = self.root.button(cx, ids!(octos)).clicked(actions);
-        if reference || revise || octos || self.root.button(cx, ids!(codex)).clicked(actions) {
+        let revise = self.root.button(cx, ids!(revise_codex)).clicked(actions);
+        if reference || revise || self.root.button(cx, ids!(codex)).clicked(actions) {
             let input = self.root.text_input(cx, ids!(instruction));
-            if reference {
-                let text=active_scene_instruction(b).unwrap_or_else(||REFERENCE.to_string());
-                input.set_text(cx, &text);
-            }
+            let existing = input.text().trim().to_owned();
+            let task = if !existing.is_empty() {
+                existing
+            } else {
+                let fallback = active_scene_instruction(b).unwrap_or_else(|| REFERENCE.to_string());
+                input.set_text(cx, &fallback);
+                fallback
+            };
             b.dispatch(Intent::Aisle(Action::Prepare {
-                task: input.text(),
+                task,
                 planner: if reference {
                     Planner::Reference
-                } else if octos || revise_deepseek {
-                    Planner::OctosDeepSeek
                 } else {
                     Planner::Codex
                 },

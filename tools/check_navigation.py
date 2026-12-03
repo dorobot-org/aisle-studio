@@ -138,7 +138,6 @@ def main():
                     for name in (
                         "reference",
                         "codex",
-                        "octos",
                         "onboard",
                         "skill_mode",
                         "select_scene",

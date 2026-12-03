@@ -91,7 +91,7 @@ script_mod! {
                 Line{exp_cameras := Tool{text:"Record cameras · on"} exp_inherit := Tool{text:"Use batch defaults"}}
                 Text{text:"Custom feature and runtime binding"}
                 exp_features := AisleChoice{width:Fill}
-                Line{Label{text:"Name"} exp_feature := Field{empty_text:"Chair spacing"}}
+                Line{Label{text:"Name"} exp_feature := Field{empty_text:"Parameter name"}}
                 Line{exp_type := AisleChoice{width:Fill} exp_units := Field{empty_text:"Units"}}
                 exp_binding := AisleChoice{width:Fill}
                 Line{exp_a := AisleChoice{width:Fill} exp_b := AisleChoice{width:Fill}}
@@ -191,14 +191,12 @@ fn atomic_write_batch(path: &Path, doc: &Value) -> Result<(), String> {
 
 const MODES: [&str; 3] = ["sequence", "explicit", "identical"];
 const TYPES: [&str; 4] = ["number", "integer", "boolean", "enum"];
-const BINDINGS: [&str; 7] = [
+const BINDINGS: [&str; 5] = [
     "spacing",
     "position",
     "yaw",
     "friction",
     "ambient",
-    "wrist_clearance",
-    "visual_profile",
 ];
 
 impl ExperimentPane {
@@ -232,7 +230,7 @@ impl ExperimentPane {
         if let Err(error) = self.load_workers(cx) {
             self.note(cx, &error);
         }
-        self.config = json!({"name":"Nano experiment","repeat_count":4,"base_seed":42,"seed_mode":"sequence","parameters":[],"recording":{"robot_trace":false,"agent_history":false},"overrides":{},"record_cameras":true});
+        self.config = json!({"name":"Experiment batch","repeat_count":4,"base_seed":42,"seed_mode":"sequence","parameters":[],"recording":{"robot_trace":false,"agent_history":false},"overrides":{},"record_cameras":true});
         for (id, labels) in [
             (
                 ids!(exp_seed_mode) as &[LiveId],
@@ -247,8 +245,6 @@ impl ExperimentPane {
                     "Object yaw",
                     "Object friction",
                     "Ambient light",
-                    "Wrist clearance",
-                    "Camera profile",
                 ]),
             ),
             (ids!(exp_axis), names(&["X", "Y", "Z"])),
@@ -327,10 +323,6 @@ impl ExperimentPane {
                 self.view.drop_down(cx, id).set_labels(cx, rows.clone());
             }
         }
-        if opening && self.task.as_ref().is_some_and(|t| t.robot == "G1") {
-            self.config["name"] = json!("G1 standing experiment");
-            self.form(cx);
-        }
         if opening && !self.controller_sha.is_empty() {
             if let Some((i, cfg)) = self
                 .configs
@@ -366,7 +358,7 @@ impl ExperimentPane {
             let joint = ctrl["joint"].as_str().unwrap_or("left_j2_pitch");
             let delta = ctrl["delta_rad"].as_f64().unwrap_or(0.1);
             format!(
-                "Built-in room   /   {robot}   /   {joint} ({delta:+.2} rad)   /   controller {}   /   {}",
+                "Active workspace   /   {robot}   /   {joint} ({delta:+.2} rad)   /   controller {}   /   {}",
                 self.controller_sha.get(..10).unwrap_or(""),
                 self.worker_alias()
             )
@@ -898,7 +890,10 @@ impl ExperimentPane {
                 _ => Ok(text.into()),
             }
         };
-        let binding = BINDINGS[self.sel(cx, ids!(exp_binding))];
+        let binding = BINDINGS
+            .get(self.sel(cx, ids!(exp_binding)))
+            .copied()
+            .unwrap_or("spacing");
         let target = |id: &[LiveId]| {
             self.task
                 .as_ref()

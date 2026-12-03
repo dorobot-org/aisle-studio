@@ -51,7 +51,7 @@ pub fn python_command(studio: &Path) -> io::Result<Command> {
     Ok(cmd)
 }
 
-pub const REFERENCE: &str = "Inspect the left shoulder with a small positive joint movement.";
+pub const REFERENCE: &str = "Move the robot arm smoothly to the target workspace pose within joint limits.";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Robot {
     Nano,
@@ -1350,14 +1350,14 @@ impl Workbench {
                             })
                             .unwrap_or_else(|| "none (first synthesis)".into());
                         let repair_guidance = if feedback.is_some() {
-                            "CRITICAL REPAIR MODE: The prior trial FAILED. IGNORE any intentionally weak/low gain or stress-test constraint in the original Task text that caused the failure. Keep the same joint and requested delta_rad, and output REPAIRED gains — specifically, for compliant fixtures (which scale effective Kp by 0.72 with lower motor damping), use high stiffness kp between 34.0 and 40.0 and low kd between 0.15 and 0.35 (for standard fixtures use kp 22.0-30.0, kd 0.3-0.5) so the joint settles within 0.015 rad tolerance in 121 steps!"
+                            "REPAIR MODE: The prior trial failed. Keep the requested joint and target displacement, and tune kp/kd using the recorded tracking error and fixture stiffness so the joint settles accurately within tolerance."
                         } else {
                             "Honor any explicit kp, kd, joint, or delta_rad requested in the Task verbatim when valid."
                         };
                         let joint_guidance = if robot.eq_ignore_ascii_case("G1") {
-                            "Joint selection rule: for arm reaching, grasping, pickup, or manipulation tasks, choose an articulated arm joint (default: left_shoulder_pitch_joint); only pick head/waist/leg joints if explicitly requested."
+                            "Joint selection rule: for arm manipulation tasks, prefer an articulated arm joint (e.g. left_shoulder_pitch_joint) unless another joint is explicitly requested."
                         } else {
-                            "Joint selection rule: for arm reaching, grasping, pickup, or manipulation tasks (such as picking up cubes or placing objects on a table), choose an articulated arm joint (default: left_j2_pitch); NEVER pick head_pan_joint, head_tilt_joint, or wheel joints unless explicitly requested."
+                            "Joint selection rule: for arm manipulation tasks, prefer an articulated arm joint (e.g. left_j2_pitch) rather than camera or wheel joints unless explicitly requested."
                         };
                         let prompt = format!(
                             "You are the AISLE robotics controller synthesizer for {robot}.\n\
@@ -1730,7 +1730,7 @@ impl Workbench {
             }
             cmd.arg("--bound-task").arg(path).arg("--bound-task-sha256").arg(sha);
         }else if (op=="run"||submitting) && self.plan["bound_task_sha256"].is_string(){
-            return Err(io::Error::other("Select this controller’s scene task or prepare a controller for the built-in scene"));
+            return Err(io::Error::other("Select this controller’s bound task or prepare a new controller for the active scene"));
         }
         if active_bound.is_none() && (op == "room" || ((op == "run" || submitting) && mobile) || capture_onboard) {
             if let Some(path) = &self.room_path {

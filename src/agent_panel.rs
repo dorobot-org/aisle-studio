@@ -416,8 +416,8 @@ script_mod! {
                     return mix(base, edge, top)
                 }
             }
-            qchip_1 := QuickChipBtn{text: "✦ Highlight left shoulder"}
-            qchip_2 := QuickChipBtn{text: "✦ Inspect joint limits"}
+            qchip_1 := QuickChipBtn{text: "✦ Inspect URDF joints"}
+            qchip_2 := QuickChipBtn{text: "✦ Check robot setup"}
         }
 
         composer_row := View{

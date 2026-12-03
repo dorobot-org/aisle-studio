@@ -379,6 +379,26 @@ impl Survey {
         let key = format!("import-{:x}", Sha256::digest(serde_json::to_vec(draft)?));
         self.persist_asset(draft, Some(&key))
     }
+    pub fn unique_asset_name(&self, desired: &str) -> String {
+        let base = desired.trim();
+        let base = if base.is_empty() { "Object" } else { base };
+        let existing: Vec<String> = self
+            .assets()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| a.name.trim().to_lowercase())
+            .collect();
+        if !existing.iter().any(|n| n == &base.to_lowercase()) {
+            return base.to_owned();
+        }
+        for idx in 2..=999 {
+            let cand = format!("{base} ({idx})");
+            if !existing.iter().any(|n| n == &cand.to_lowercase()) {
+                return cand;
+            }
+        }
+        format!("{base} ({})", std::process::id())
+    }
     fn persist_asset(&self, draft: &Asset, import_key: Option<&str>) -> Result<Asset> {
         ensure!(
             !draft.name.trim().is_empty(),
@@ -434,6 +454,19 @@ impl Survey {
         }
         let mut saved = draft.clone();
         saved.name = saved.name.trim().into();
+        if saved.revision == 0 && import_key.is_none() {
+            if let Ok(existing) = self.assets() {
+                if existing
+                    .iter()
+                    .any(|a| a.id != saved.id && a.name.trim().eq_ignore_ascii_case(&saved.name))
+                {
+                    bail!(
+                        "An asset named '{}' already exists. Choose a unique name or update the existing asset.",
+                        saved.name
+                    );
+                }
+            }
+        }
         for (axis, dim) in saved.dimensions.iter_mut().enumerate() {
             if let Some(Dimension {
                 provenance: Origin::Measured { photo, endpoints },

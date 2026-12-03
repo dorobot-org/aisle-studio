@@ -186,7 +186,6 @@ impl Panel {
         let needs_controller = !w.workers_open && w.prepared.is_none() && !w.busy() && w.progress.is_null();
         self.root.widget(cx, ids!(row)).set_visible(cx, !needs_controller);
         self.root.widget(cx, ids!(empty_run)).set_visible(cx, needs_controller);
-        self.root.button(cx, ids!(quick_ref_run)).set_enabled(cx, !w.busy());
         self.root
             .widget(cx, ids!(readiness))
             .set_visible(cx, !needs_controller && !w.workers_open && !w.running_local_trial());
@@ -210,20 +209,18 @@ impl Panel {
         self.label(
             cx,
             ids!(measure_label),
-            if transfer {
-                "Table transfer"
+            if transfer || mobile {
+                "Task telemetry"
             } else if standing {
-                "Standing shoulder tracking"
-            } else if mobile {
-                "Cube approach"
+                "Balance & joint telemetry"
             } else {
                 "Measured joint response"
             },
         );
         let text = if transfer {
             format!(
-                "{} cube · {}\n{:.1} s simulated",
-                w.progress["color"].as_str().unwrap_or(""),
+                "{} · {}\n{:.1} s simulated",
+                w.progress["color"].as_str().unwrap_or("Target"),
                 w.progress["state"].as_str().unwrap_or("Starting"),
                 w.progress["step"].as_u64().unwrap_or(1).saturating_sub(1) as f64 * 0.01
             )
@@ -232,14 +229,9 @@ impl Panel {
                 .as_f64()
                 .map(|v| format!("{v:.3} m"))
                 .unwrap_or_else(|| "Target out of view".into());
-            let motion = match w.progress["target_motion"].as_str() {
-                Some("slide-positive") => "\nCube slides along +Y",
-                Some("slide-negative") => "\nCube slides along −Y",
-                _ => "",
-            };
             format!(
-                "{} cube · {}\nRGB distance {}\nRequested {:.2} m{motion}",
-                w.progress["color"].as_str().unwrap_or(""),
+                "{} · {}\nRGB distance {}\nRequested {:.2} m",
+                w.progress["color"].as_str().unwrap_or("Target"),
                 w.progress["state"].as_str().unwrap_or(""),
                 distance,
                 w.progress["standoff_m"].as_f64().unwrap_or_default()

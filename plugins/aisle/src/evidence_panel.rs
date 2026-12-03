@@ -6,7 +6,7 @@ impl Panel {
         &mut self,
         cx: &mut Cx,
         w: &Workbench,
-        robot_caps: RobotCapabilities,
+        _robot_caps: RobotCapabilities,
         light: f64,
         standing: bool,
         transfer: bool,
@@ -68,12 +68,6 @@ impl Panel {
         self.root
             .widget(cx, ids!(prepare_evidence))
             .set_visible(cx, trial && w.selected.is_none());
-        self.root
-            .widget(cx, ids!(quick_ref_ev))
-            .set_visible(cx, trial && w.selected.is_none() && w.prepared.is_none());
-        self.root
-            .button(cx, ids!(quick_ref_ev))
-            .set_enabled(cx, !w.busy());
         self.root.button(cx, ids!(prepare_evidence)).set_text(
             cx,
             if w.prepared.is_some() {
@@ -133,7 +127,7 @@ impl Panel {
         let text = if transfer {
             let mut lines = vec![];
             if w.evidence["wrist_clearance"] == true {
-                lines.push("Experimental wrist clearance".to_string());
+                lines.push("Wrist clearance".to_string());
             }
             let wrist = &w.evidence["wrist_timing"];
             if let Some(fixture) = wrist["fixture"].as_str() {
@@ -418,8 +412,10 @@ impl Panel {
         } else {
             w.evidence["reason"]
                 .as_str()
-                .unwrap_or("Run a prepared controller to record its outcome.")
-                .to_owned()
+                .map(dorobot_studio_core::i18n::tr)
+                .unwrap_or_else(|| {
+                    dorobot_studio_core::i18n::tr("Run a prepared controller to record its outcome.")
+                })
         };
         let status = if let Some(comparison) = &w.transfer_comparison {
             for (id, side, label) in [
@@ -489,29 +485,6 @@ impl Panel {
         self.root
             .button(cx, ids!(replay))
             .set_enabled(cx, !w.busy());
-        let train_grasp = robot_caps.supports_grasp_training
-            && w.evidence["kind"] == "table-transfer"
-            && w.evidence["task_success"] == true
-            && w.evidence["carry_annotations"] == true
-            && w.evidence["grasp_checkpoint"].is_null()
-            && w.dataset.is_some();
-        self.root
-            .widget(cx, ids!(train_grasp))
-            .set_visible(cx, train_grasp);
-        self.root
-            .button(cx, ids!(train_grasp))
-            .set_enabled(cx, !w.busy());
-        let can_train = robot_caps.supports_reach_training
-            && w.evidence["kind"] == "standing-inspection"
-            && w.evidence["task_success"] == true
-            && w.evidence["reach_checkpoint"].is_null()
-            && w.dataset.is_some();
-        self.root
-            .widget(cx, ids!(train_reach))
-            .set_visible(cx, can_train);
-        self.root
-            .button(cx, ids!(train_reach))
-            .set_enabled(cx, !w.busy());
         self.label(cx, ids!(detail), room.map_or(text.as_str(), |r| r.detail.as_str()));
         let trace: Vec<_> = w.trace.iter().map(|&x| x as f64).collect();
         self.root
@@ -521,7 +494,7 @@ impl Panel {
             cx,
             ids!(trace_label),
             if transfer {
-                "Cubes in contact with the tabletop"
+                "Target surface contacts"
             } else if mobile {
                 "RGB-estimated range · metres"
             } else {
@@ -682,7 +655,7 @@ impl Panel {
         self.label(
             cx,
             ids!(context_label),
-            "Nano   /   Onboard policy observations",
+            "Onboard policy observations",
         );
         self.label(
             cx,
@@ -734,13 +707,12 @@ impl Panel {
         let result = &w.evaluation;
         let comparing = result["comparison"] == true;
         let g1 = result["profile"] == "g1-standing-reach-v1" || result["robot"] == "G1";
+        let robot_lbl = result["robot"].as_str().unwrap_or("");
         self.label(
             cx,
             ids!(context_label),
-            if g1 {
-                "Unitree G1   /   Nexus simulation   /   Standing reach"
-            } else if result["cases"].is_number() {
-                "Adora Nano   /   Nexus simulation   /   Batch evaluation"
+            if !robot_lbl.is_empty() {
+                "Nexus simulation   /   Batch evaluation"
             } else {
                 "Nexus simulation   /   Batch evaluation"
             },
@@ -876,15 +848,19 @@ impl Panel {
                 title,
                 if g1 {
                     format!(
-                        "{} of {} standing reaches · {} verified traces\n{} measured guard bypasses · all 20 required",
+                        "{} of {} passed · {} verified traces\n{} measured guard bypasses{}",
                         result["successes"],
                         result["cases"],
                         result["verified"],
-                        result["verified_guard_bypasses"]
+                        result["verified_guard_bypasses"],
+                        result["requirement"]
+                            .as_u64()
+                            .map(|n| format!(" · {n} required"))
+                            .unwrap_or_default()
                     )
                 } else {
                     format!(
-                        "{} of {} complete transfers · 95% Wilson interval {:.1}–{:.1}%\n{} verified trials · {} measured guard bypasses{}",
+                        "{} of {} passed · 95% Wilson interval {:.1}–{:.1}%\n{} verified trials · {} measured guard bypasses{}",
                         result["successes"],
                         result["cases"],
                         result["interval_95"][0].as_f64().unwrap_or(0.) * 100.,
@@ -919,20 +895,15 @@ impl Panel {
                     .filter_map(|v| v.as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
-                if g1 {
-                    format!(
-                        "Failure {} of {count} · impact case {}\n{reasons}",
-                        w.failure_index + 1,
-                        row["index"]
-                    )
-                } else {
-                    format!(
-                        "Failure {} of {count} · layout {} · seed {}\n{reasons}",
-                        w.failure_index + 1,
-                        row["index"],
-                        row["seed"]
-                    )
-                }
+                format!(
+                    "Failure {} of {count} · case {}{}\n{reasons}",
+                    w.failure_index + 1,
+                    row["index"],
+                    row["seed"]
+                        .as_u64()
+                        .map(|s| format!(" · seed {s}"))
+                        .unwrap_or_default()
+                )
             })
             .unwrap_or_default();
         self.label(cx, ids!(failure_detail), &failure);

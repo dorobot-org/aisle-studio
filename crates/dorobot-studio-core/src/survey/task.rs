@@ -32,6 +32,70 @@ pub struct BoundTask {
 pub enum SceneGoal {
     Pickup { pickup: String, placement: Support },
     Standing { standing: StandingReach },
+    General {
+        #[serde(default)]
+        target_objects: Vec<String>,
+        #[serde(default)]
+        target_surfaces: Vec<String>,
+        #[serde(default)]
+        parameters: serde_json::Value,
+    },
+}
+
+/// Editable, versioned Task document stored in `<survey>/saved_tasks/<id>/<rev>.json`
+/// with full Create / Edit / Rename / Save / Save-As / Delete parity with `Scene`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedTask {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Revision>,
+    pub name: String,
+    #[serde(default = "default_robot_name")]
+    pub robot: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<Revision>,
+    pub instruction: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_objects: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_surfaces: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub success_criteria: Vec<String>,
+}
+
+fn default_robot_name() -> String {
+    "Nano".into()
+}
+
+impl Default for SavedTask {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            revision: 0,
+            parent: None,
+            name: "Untitled task".into(),
+            robot: "Nano".into(),
+            scene: None,
+            instruction: "Move the left arm smoothly to the commanded target while avoiding obstacles.".into(),
+            target_objects: Vec::new(),
+            target_surfaces: Vec::new(),
+            success_criteria: vec![
+                "Track the target trajectory within tolerance with zero obstacle contacts.".into(),
+            ],
+        }
+    }
+}
+
+impl SavedTask {
+    pub fn reference(&self) -> Option<Revision> {
+        (!self.id.is_empty() && self.revision > 0).then(|| Revision {
+            id: self.id.clone(),
+            revision: self.revision,
+        })
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StandingReach {
@@ -58,11 +122,25 @@ impl Default for StandingReach {
         }
     }
 }
-fn active_marker(robot: &str) -> Result<&'static str> {
-    match robot {
-        "Nano" => Ok("active-task"),
-        "G1" => Ok("active-task-g1"),
-        _ => anyhow::bail!("Choose Nano or G1"),
+fn active_marker(robot: &str) -> Result<String> {
+    let trimmed = robot.trim();
+    ensure!(!trimmed.is_empty(), "Choose a robot");
+    match trimmed {
+        "Nano" => Ok("active-task".into()),
+        "G1" => Ok("active-task-g1".into()),
+        other => {
+            let slug: String = other
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '-'
+                    }
+                })
+                .collect();
+            Ok(format!("active-task-{slug}"))
+        }
     }
 }
 
@@ -172,6 +250,235 @@ impl Survey {
             success_criteria:vec!["Both feet loaded throughout the scored reach and no contact with furniture".into(),"Wrist within 10 mm during the final 100 steps, impact on torso and stable recovery within two seconds".into(),"Pelvis drift below 0.10 m, peak tilt below 12 degrees and joint excursion at most 0.005 rad".into()]})
     }
 
+    /// General-purpose scene task binding that works for ANY robot and ANY saved scene
+    /// without forcing hardcoded single-demo object/surface or impact fields.
+    pub fn bind_general_task(
+        &self,
+        scene_pin: &Revision,
+        robot: &str,
+        instruction: &str,
+        target_objects: Vec<String>,
+        target_surfaces: Vec<String>,
+        success_criteria: Vec<String>,
+    ) -> Result<BoundTask> {
+        ensure!(!instruction.trim().is_empty(), "Enter a task instruction");
+        let scene = self.scene_revision(scene_pin)?;
+        let assets_map = self.pinned_assets(&scene)?;
+        let mut assets: Vec<_> = assets_map.into_values().collect();
+        assets.sort_by(|a, b| (&a.id, a.revision).cmp(&(&b.id, b.revision)));
+        let criteria = if success_criteria.is_empty() {
+            vec![
+                "Respect joint position and velocity limits throughout the trial".into(),
+                "Complete the commanded goal with zero unintended obstacle collisions".into(),
+            ]
+        } else {
+            success_criteria
+        };
+        Ok(BoundTask {
+            schema: "aisle-studio-task-v2".into(),
+            robot: robot.trim().to_owned(),
+            instruction: instruction.trim().to_owned(),
+            scene,
+            assets,
+            goal: SceneGoal::General {
+                target_objects,
+                target_surfaces,
+                parameters: serde_json::json!({}),
+            },
+            observations: vec!["joint encoders".into(), "scene rigid bodies".into()],
+            success_criteria: criteria,
+        })
+    }
+
+    pub fn saved_task_revision(&self, pin: &Revision) -> Result<SavedTask> {
+        ensure!(
+            !pin.id.is_empty()
+                && !pin.id.contains('/')
+                && !pin.id.contains('\\')
+                && !pin.id.contains("..")
+                && pin.revision > 0,
+            "Invalid task reference"
+        );
+        let path = self
+            .root
+            .join("saved_tasks")
+            .join(&pin.id)
+            .join(format!("{}.json", pin.revision));
+        Ok(serde_json::from_slice(&fs::read(path)?)?)
+    }
+
+    pub fn saved_tasks(&self) -> Result<Vec<SavedTask>> {
+        let root = self.root.join("saved_tasks");
+        if !root.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&root)? {
+            let path = entry?.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let latest = fs::read_dir(&path)?
+                .filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    e.file_name()
+                        .to_str()?
+                        .strip_suffix(".json")?
+                        .parse::<u64>()
+                        .ok()
+                })
+                .max();
+            if let Some(rev) = latest {
+                let id = path.file_name().unwrap().to_string_lossy().into_owned();
+                if let Ok(task) = self.saved_task_revision(&Revision { id, revision: rev }) {
+                    out.push(task);
+                }
+            }
+        }
+        out.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        Ok(out)
+    }
+
+    pub fn unique_task_name(&self, desired: &str) -> String {
+        let base = desired.trim();
+        let base = if base.is_empty() { "Untitled task" } else { base };
+        let existing: Vec<String> = self
+            .saved_tasks()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.name.trim().to_lowercase())
+            .collect();
+        if !existing.iter().any(|n| n == &base.to_lowercase()) {
+            return base.to_owned();
+        }
+        for idx in 2..=999 {
+            let cand = format!("{base} ({idx})");
+            if !existing.iter().any(|n| n == &cand.to_lowercase()) {
+                return cand;
+            }
+        }
+        format!("{base} ({})", std::process::id())
+    }
+
+    pub fn save_task_doc(&self, draft: &SavedTask, save_as: bool) -> Result<SavedTask> {
+        let mut saved = draft.clone();
+        saved.name = saved.name.trim().to_owned();
+        saved.instruction = saved.instruction.trim().to_owned();
+        ensure!(!saved.name.is_empty(), "Name the task before saving");
+        ensure!(!saved.instruction.is_empty(), "Enter a task instruction before saving");
+        let existing_id = if save_as { "" } else { draft.id.as_str() };
+        if let Ok(existing) = self.saved_tasks() {
+            if existing.iter().any(|t| {
+                t.id != existing_id && t.name.trim().eq_ignore_ascii_case(&saved.name)
+            }) {
+                anyhow::bail!(
+                    "A task named '{}' already exists. Choose a unique name or reopen it to save a new revision.",
+                    saved.name
+                );
+            }
+        }
+        let root = self.root.join("saved_tasks");
+        fs::create_dir_all(&root)?;
+        let dir = if let Some(pin) = draft.reference() {
+            self.saved_task_revision(&pin)?;
+            if save_as {
+                saved.parent = Some(pin);
+                saved.revision = 0;
+                saved.id.clear();
+            }
+            root.join(&saved.id)
+        } else {
+            ensure!(draft.id.is_empty(), "New tasks receive a new identity");
+            root.clone()
+        };
+        let dir = if saved.revision == 0 {
+            let d = tempfile::Builder::new()
+                .prefix("task-")
+                .tempdir_in(&root)?
+                .keep();
+            saved.id = d.file_name().unwrap().to_string_lossy().into_owned();
+            d
+        } else {
+            dir
+        };
+        saved.revision = saved
+            .revision
+            .checked_add(1)
+            .context("Invalid task revision")?;
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        file.write_all(&serde_json::to_vec_pretty(&saved)?)?;
+        file.as_file().sync_all()?;
+        match file.persist_noclobber(dir.join(format!("{}.json", saved.revision))) {
+            Ok(_) => Ok(saved),
+            Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
+                anyhow::bail!("Another session saved a new task revision. Reopen the task before saving")
+            }
+            Err(e) => Err(e.error.into()),
+        }
+    }
+
+    pub fn delete_task_doc(&self, task_id: &str) -> Result<()> {
+        let id = task_id.trim();
+        ensure!(
+            !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains(".."),
+            "Invalid task ID"
+        );
+        let dir = self.root.join("saved_tasks").join(id);
+        ensure!(dir.is_dir(), "Task not found");
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    /// Seeds editable starter tasks linked to the default scenes when the Task Library is empty.
+    pub fn ensure_default_tasks(&self) -> Result<Vec<SavedTask>> {
+        let existing = self.saved_tasks()?;
+        if !existing.is_empty() {
+            return Ok(existing);
+        }
+        let scenes = self.ensure_default_scenes()?;
+        let tabletop_ref = scenes
+            .iter()
+            .find(|s| s.name.contains("Tabletop"))
+            .and_then(Scene::reference);
+        let open_ref = scenes
+            .iter()
+            .find(|s| s.name.contains("Calibration"))
+            .and_then(Scene::reference);
+
+        let t1 = self.save_task_doc(
+            &SavedTask {
+                name: "Tabletop object transfer".into(),
+                robot: "Any".into(),
+                scene: tabletop_ref,
+                instruction: "Pick up the red cube on the floor and place it on the workbench table.".into(),
+                target_objects: vec!["Red cube".into()],
+                target_surfaces: vec!["Workbench table / tabletop".into()],
+                success_criteria: vec![
+                    "Respect joint limits and avoid unintended collisions with the table.".into(),
+                    "Reach and transfer the target object cleanly onto the tabletop.".into(),
+                ],
+                ..Default::default()
+            },
+            false,
+        )?;
+        let t2 = self.save_task_doc(
+            &SavedTask {
+                name: "Workspace reach check".into(),
+                robot: "Any".into(),
+                scene: open_ref,
+                instruction: "Move the active arm smoothly to the target workspace pose while staying collision-free.".into(),
+                target_objects: Vec::new(),
+                target_surfaces: Vec::new(),
+                success_criteria: vec![
+                    "Settle accurately at the target pose within joint limits and zero contacts.".into(),
+                ],
+                ..Default::default()
+            },
+            false,
+        )?;
+        Ok(vec![t1, t2])
+    }
+
     pub fn activate_task(&self, task: &BoundTask) -> Result<String> {
         let raw = serde_json::to_vec_pretty(task)?;
         let sha = format!("{:x}", Sha256::digest(&raw));
@@ -226,5 +533,64 @@ impl Survey {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_task_full_crud_unique_names_and_general_binding() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let survey = Survey::new(tmp.path().into());
+        let scenes = survey.ensure_default_scenes()?;
+        assert_eq!(scenes.len(), 2);
+        let open_pin = scenes[0].reference().unwrap();
+
+        // Bind general task to an empty scene (0 graspable cubes!) — succeeds cleanly!
+        let bound = survey.bind_general_task(
+            &open_pin,
+            "Nano",
+            "Reach forward cleanly without contacting obstacles.",
+            vec![],
+            vec![],
+            vec!["Zero obstacle contacts".into()],
+        )?;
+        let sha = survey.activate_task(&bound)?;
+        assert_eq!(survey.active_task_for("Nano")?.unwrap().0, sha);
+
+        // Full Task CRUD: create v1 -> edit v2 -> reject duplicate name -> save_as -> delete
+        let mut draft = SavedTask {
+            name: "Obstacle avoidance reach".into(),
+            robot: "Nano".into(),
+            scene: Some(open_pin.clone()),
+            instruction: "Move left_j2_pitch by +0.12 rad.".into(),
+            ..Default::default()
+        };
+        let v1 = survey.save_task_doc(&draft, false)?;
+        assert_eq!(v1.revision, 1);
+        draft = v1.clone();
+        draft.instruction = "Move left_j2_pitch by +0.15 rad.".into();
+        let v2 = survey.save_task_doc(&draft, false)?;
+        assert_eq!(v2.revision, 2);
+        assert_eq!(v2.id, v1.id);
+
+        // Duplicate name across distinct IDs is rejected
+        assert!(survey.save_task_doc(&v2, true).is_err());
+        assert_eq!(
+            survey.unique_task_name("Obstacle avoidance reach"),
+            "Obstacle avoidance reach (2)"
+        );
+
+        let mut copy = v2.clone();
+        copy.name = "Obstacle avoidance reach (2)".into();
+        let v_copy = survey.save_task_doc(&copy, true)?;
+        assert_ne!(v_copy.id, v2.id);
+        assert_eq!(survey.saved_tasks()?.len(), 2);
+
+        survey.delete_task_doc(&v_copy.id)?;
+        assert_eq!(survey.saved_tasks()?.len(), 1);
+        Ok(())
     }
 }

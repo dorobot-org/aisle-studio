@@ -421,11 +421,11 @@ impl SceneEditorPane {
             .set_visible(cx, !on && self.library_open);
         self.view
             .widget(cx, ids!(agent_bar))
-            .set_visible(cx, !on && (self.agent_open || self.review_active()));
+            .set_visible(cx, false);
         self.view
             .widget(cx, ids!(ai_drawer_btn))
             .set_visible(cx, !on);
-        self.highlight(cx, ids!(ai_drawer_btn), self.agent_open || self.review_active());
+        self.highlight(cx, ids!(ai_drawer_btn), self.review_active());
         if on {
             for id in [
                 ids!(reference_row) as &[LiveId],

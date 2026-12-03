@@ -455,8 +455,14 @@ impl App {
             "aisle_task.binding_status",
             "aisle_task.detail",
             "aisle_task.codex",
-            "aisle_task.revise",
+            "aisle_task.reference",
             "aisle_task.revise_codex",
+            "aisle_task.project_task.scene_label",
+            "aisle_task.project_task.selection",
+            "aisle_task.project_task.result",
+            "aisle_task.project_task.task_name",
+            "aisle_task.project_task.bound_instruction",
+            "aisle_task.project_task.bound_criteria",
             "aisle_task.skill_contract",
             "aisle_task.skill_status",
             "aisle_task.skill_applied",
@@ -473,6 +479,7 @@ impl App {
             "aisle_scene.composer.viewport_context",
             "aisle_scene.composer.selected_asset_info",
             "aisle_scene.composer.room_detail",
+            "aisle_scene.composer.feedback",
             "aisle_scene.project_survey.file_label",
             "aisle_run.experiment_pane.exp_context",
             "aisle_run.experiment_pane.exp_detail",
@@ -483,6 +490,7 @@ impl App {
             "aisle_evidence.ev_catalog.ev_revision_detail",
             "aisle_evidence.ev_catalog.ev_diff",
             "aisle_evidence.ev_catalog.ev_files",
+            "aisle_evidence.qa_scope",
             "aisle_evidence.qa_identity",
             "aisle_evidence.qa_failures",
             "aisle_evidence.failure_detail",
@@ -558,10 +566,6 @@ impl App {
                 ids!(aisle_scene.composer.tree_visibility),
                 &["All objects", "Visible only", "Hidden only"],
             ),
-            (
-                ids!(aisle_scene.composer.proposal_provider),
-                &["Local commands", "Codex", "DeepSeek via Octos"],
-            ),
         ];
         for (path, sources) in static_dropdowns {
             let widget = self.ui.widget(cx, path);
@@ -598,7 +602,16 @@ impl App {
         let evidence_failed = has_evidence && w.evidence["task_success"] == false;
 
         let robot_st = 1.0_f64;
-        let scene_st = if has_custom_scene { 1.0 } else { 4.0 };
+        let scene_ready = has_custom_scene
+            || self.control_bus.as_ref().is_some_and(|b| {
+                b.scene
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .scene()
+                    .revision
+                    > 0
+            });
+        let scene_st = if scene_ready { 1.0 } else { 2.0 };
         let task_st = if !has_prepared {
             2.0
         } else if !controller_matches {
@@ -734,7 +747,7 @@ impl App {
         self.agent_feed = vec![
             AgentFeedItem::Assistant {
                 speaker: "Studio Agent".into(),
-                text: "Ready across Robot, Scene, Task, Run, and Evidence. Ask me to inspect URDF joints, build or optimize a room layout, prepare a task controller, or diagnose a failed trial.".into(),
+                text: "Ready across Robot, Scene, Task, Run, and Evidence. Ask me to inspect URDF joints, edit a scene layout, create or bind a task, prepare a controller, or diagnose a failed trial.".into(),
             },
         ];
     }
@@ -1193,164 +1206,6 @@ impl App {
         });
     }
 
-    fn run_closed_loop_living_room(&mut self, cx: &mut Cx) -> Result<String, String> {
-        let disp = self
-            .security_dispatcher
-            .clone()
-            .ok_or_else(|| "Control bus not initialized".to_string())?;
-        let bus = self
-            .control_bus
-            .clone()
-            .ok_or_else(|| "Control bus not initialized".to_string())?;
-
-        // 1. Inspect live scene state.
-        let (state, mut rev) = disp
-            .dispatch_tool("scene.get_state", &serde_json::json!({}), None, None)
-            .map_err(|e| e.to_string())?;
-        self.agent_feed.push(AgentFeedItem::Tool {
-            name: "scene.get_state()".into(),
-            detail: format!("{} objects · rev {rev}", state["instance_count"]),
-            warn: false,
-        });
-
-        // 2. Ensure Coffee table, Chair, Red/Blue/Green cube assets exist in the catalog.
-        let existing_names: Vec<String> = state["catalog"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|a| a["name"].as_str().map(str::to_owned))
-            .collect();
-        let specs = [
-            (
-                "Coffee table",
-                serde_json::json!({
-                    "name": "Coffee table",
-                    "shape": "four_leg_table",
-                    "dimensions_m": [1.0, 0.6, 0.45],
-                    "appearance": "wood",
-                    "surface_name": "tabletop",
-                    "physics": { "movable": false, "friction": 0.65 },
-                }),
-            ),
-            (
-                "Chair",
-                serde_json::json!({
-                    "name": "Chair",
-                    "shape": "box",
-                    "dimensions_m": [0.5, 0.5, 0.8],
-                    "appearance": "gray",
-                    "physics": { "movable": false, "friction": 0.6 },
-                }),
-            ),
-            (
-                "Red cube",
-                serde_json::json!({
-                    "name": "Red cube",
-                    "shape": "box",
-                    "dimensions_m": [0.06, 0.06, 0.06],
-                    "appearance": "red",
-                    "physics": { "movable": true, "graspable": true, "mass_kg": 0.12 },
-                }),
-            ),
-            (
-                "Blue cube",
-                serde_json::json!({
-                    "name": "Blue cube",
-                    "shape": "box",
-                    "dimensions_m": [0.06, 0.06, 0.06],
-                    "appearance": "blue",
-                    "physics": { "movable": true, "graspable": true, "mass_kg": 0.12 },
-                }),
-            ),
-            (
-                "Green cube",
-                serde_json::json!({
-                    "name": "Green cube",
-                    "shape": "box",
-                    "dimensions_m": [0.06, 0.06, 0.06],
-                    "appearance": "green",
-                    "physics": { "movable": true, "graspable": true, "mass_kg": 0.12 },
-                }),
-            ),
-        ];
-        for (name, mut args) in specs {
-            if !existing_names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
-                args["expected_state_rev"] = serde_json::json!(rev);
-                let (_, next_rev) = disp
-                    .dispatch_tool("scene.create_asset", &args, Some(rev), None)
-                    .map_err(|e| e.to_string())?;
-                rev = next_rev;
-            }
-        }
-        self.agent_feed.push(AgentFeedItem::Tool {
-            name: "scene.create_asset()".into(),
-            detail: i18n::text(self.language, "Coffee table, Chair, 3 cubes"),
-            warn: false,
-        });
-
-        // 3. Place living room instances faithfully matching the prompt (1 table, 2 chairs, 3 cubes)
-        // with clean tabletop clearance so scene.validate() reports 0 issues.
-        let (patch_res, _next_rev) = disp
-            .dispatch_tool(
-                "scene.patch",
-                &serde_json::json!({
-                    "instruction": "Build living room layout with Coffee table, 2 Chairs, and 3 graspable cubes",
-                    "ops": [
-                        { "op": "add", "asset": "Coffee table", "name": "Coffee table", "position_m": [0.85, 0.0, 0.0], "yaw_deg": 0.0 },
-                        { "op": "add", "asset": "Chair", "name": "Chair 1", "position_m": [1.75, 0.65, 0.0], "yaw_deg": -20.0 },
-                        { "op": "add", "asset": "Chair", "name": "Chair 2", "position_m": [1.75, -0.65, 0.0], "yaw_deg": 20.0 },
-                        { "op": "add", "asset": "Red cube", "name": "Red cube", "position_m": [0.65, -0.14, 0.451], "yaw_deg": 0.0 },
-                        { "op": "add", "asset": "Blue cube", "name": "Blue cube", "position_m": [0.78, 0.02, 0.451], "yaw_deg": 0.0 },
-                        { "op": "add", "asset": "Green cube", "name": "Green cube", "position_m": [0.65, 0.14, 0.451], "yaw_deg": 0.0 }
-                    ],
-                    "expected_state_rev": rev,
-                }),
-                Some(rev),
-                None,
-            )
-            .map_err(|e| e.to_string())?;
-        let issue_count = patch_res["issue_count"].as_u64().unwrap_or(0);
-        let issue_detail = if self.language == Language::Chinese {
-            format!("{issue_count} 处冲突 · 可达性正常")
-        } else if issue_count == 1 {
-            "1 issue · reach OK".to_owned()
-        } else {
-            format!("{issue_count} issues · reach OK")
-        };
-        self.agent_feed.push(AgentFeedItem::Tool {
-            name: "scene.validate()".into(),
-            detail: issue_detail,
-            warn: issue_count > 0,
-        });
-
-        // 4. Sync immediately into live Makepad 3D SceneEditorPane.
-        let export = bus
-            .scene
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .export_for_ui();
-        self.last_synced_scene_rev = export.state_rev;
-        self.ui
-            .scene_editor_pane(cx, ids!(aisle_scene.composer))
-            .apply_store_export(cx, &export);
-        self.persist_nexus_environment();
-        let obj_count = export.scene.instances.len();
-        let done_text = if self.language == Language::Chinese {
-            format!("已搭建客厅场景（咖啡桌、2 把椅子与 3 个可抓取方块，共 {obj_count} 个对象，{issue_count} 处冲突）。可点击上方撤销回退。")
-        } else {
-            format!("Built living room with Coffee table, 2 Chairs, and 3 graspable cubes ({obj_count} objects, {issue_count} collisions) within reach. Use Undo to revert.")
-        };
-        if let Some(AgentFeedItem::Assistant { text, .. }) = self
-            .agent_feed
-            .iter_mut()
-            .rev()
-            .find(|i| matches!(i, AgentFeedItem::Assistant { text, .. } if text.contains("Running requested") || text.contains("正在执行")))
-        {
-            *text = done_text.clone();
-        }
-        Ok(done_text)
-    }
-
     fn build_nexus_env_json(&self) -> serde_json::Value {
         let friction_default = if self.nexus_friction > 0.01 {
             self.nexus_friction
@@ -1777,8 +1632,13 @@ impl App {
             .or_else(|| act["task"].as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("Pick up the red cube and place it on the coffee table.")
+            .ok_or_else(|| "Task instruction cannot be empty".to_owned())?
             .to_owned();
+        let task_name = act["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let pickup_hint = act["pickup"]
             .as_str()
             .or_else(|| act["object"].as_str())
@@ -1789,36 +1649,58 @@ impl App {
             .or_else(|| act["placement"].as_str())
             .map(|s| s.trim().to_lowercase())
             .filter(|s| !s.is_empty());
-
-        // If the live SceneStore has instances (e.g. agent-added graspable cubes/tables),
-        // save a clean revision first so Task Binding can bind it cleanly.
-        let mut candidate_pin: Option<dorobot_studio_core::survey::scene::Revision> = None;
-        if let Some(bus) = self.control_bus.clone() {
-            let (has_instances, needs_save, current_pin) = {
-                let store = bus.scene.lock().unwrap_or_else(|e| e.into_inner());
-                let exp = store.export_for_ui();
-                let insts = !exp.scene.instances.is_empty();
-                let unsaved = exp.scene.revision == 0 || exp.scene.id.is_empty();
-                let pin = exp.scene.reference();
-                (insts, unsaved, pin)
-            };
-            if has_instances {
-                if needs_save {
-                    let sname = act["scene_name"].as_str().or(Some("Workspace room"));
-                    candidate_pin = Some(self.agent_save_scene(cx, sname)?);
-                } else {
-                    // Save a fresh revision if live edits diverged from disk
-                    candidate_pin = self
-                        .agent_save_scene(cx, act["scene_name"].as_str())
-                        .ok()
-                        .or(current_pin);
-                }
-            }
-        }
+        let criteria: Vec<String> = act["criteria"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let survey = dorobot_studio_core::survey::Survey::new(
             dorobot_studio_core::runtime::user_data().join("aisle/survey"),
         );
+        let _ = survey.ensure_default_scenes();
+
+        // Resolve target scene: explicit scene_name, current live SceneStore (saving revision if edited), or first saved scene.
+        let mut candidate_pin: Option<dorobot_studio_core::survey::scene::Revision> = None;
+        if let Some(sname) = act["scene_name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(saved) = survey.scenes() {
+                if let Some(found) = saved.iter().find(|s| s.name.eq_ignore_ascii_case(sname)) {
+                    candidate_pin = found.reference();
+                }
+            }
+        }
+        if candidate_pin.is_none() {
+            if let Some(bus) = self.control_bus.clone() {
+                let (has_instances, needs_save, current_pin) = {
+                    let store = bus.scene.lock().unwrap_or_else(|e| e.into_inner());
+                    let exp = store.export_for_ui();
+                    let insts = !exp.scene.instances.is_empty();
+                    let unsaved = exp.scene.revision == 0 || exp.scene.id.is_empty();
+                    let pin = exp.scene.reference();
+                    (insts, unsaved, pin)
+                };
+                if has_instances {
+                    if needs_save {
+                        let sname = act["scene_name"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| survey.unique_scene_name("Workspace scene"));
+                        candidate_pin = Some(self.agent_save_scene(cx, Some(&sname))?);
+                    } else {
+                        candidate_pin = self
+                            .agent_save_scene(cx, act["scene_name"].as_str())
+                            .ok()
+                            .or(current_pin);
+                    }
+                }
+            }
+        }
+
         let pin = if let Some(p) = candidate_pin {
             p
         } else {
@@ -1828,136 +1710,336 @@ impl App {
                 .and_then(|s| s.reference())
                 .ok_or_else(|| {
                     if self.language == Language::Chinese {
-                        "当前还没有已保存的场景。请先在「场景」页添加可抓取物体和桌面，或让我帮你搭建房间。".to_owned()
+                        "当前还没有已保存的场景。请先在「场景」页打开或保存一个场景。".to_owned()
                     } else {
-                        "No saved scene available yet. Add a graspable object and placement surface in Scene first, or ask me to create them.".to_owned()
+                        "No saved scene available yet. Open or save a scene in Scene first.".to_owned()
                     }
                 })?
         };
 
         let scene = survey.scene_revision(&pin).map_err(|e| e.to_string())?;
         let assets = survey.pinned_assets(&scene).map_err(|e| e.to_string())?;
+        let robot = self.backend.aisle().map_or(Robot::Nano, |w| w.robot);
 
-        let mut graspables: Vec<(String, String)> = Vec::new();
-        let mut surfaces: Vec<(String, dorobot_studio_core::survey::scene::validation::Support)> = Vec::new();
-        for inst in &scene.instances {
-            let Some(asset) = assets.get(&inst.asset) else { continue };
-            if asset.physics.graspable.value && asset.physics.movable.value {
-                graspables.push((inst.name.clone(), inst.id.clone()));
+        let mut target_objects: Vec<String> = Vec::new();
+        if let Some(arr) = act["target_objects"].as_array() {
+            for v in arr {
+                if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    target_objects.push(s.to_owned());
+                }
             }
-            if !asset.physics.movable.value {
-                for surf in &asset.geometry.surfaces {
-                    surfaces.push((
-                        format!("{} / {}", inst.name, surf.name),
-                        dorobot_studio_core::survey::scene::validation::Support {
-                            instance: inst.id.clone(),
-                            surface: surf.name.clone(),
-                        },
-                    ));
+        } else if let Some(kw) = pickup_hint.as_deref() {
+            if let Some(inst) = scene
+                .instances
+                .iter()
+                .find(|i| i.name.to_lowercase().contains(kw))
+                .or_else(|| {
+                    scene.instances.iter().find(|i| {
+                        kw.split_whitespace()
+                            .any(|w| w.len() >= 3 && i.name.to_lowercase().contains(w))
+                    })
+                })
+            {
+                target_objects.push(inst.name.clone());
+            }
+        }
+
+        let mut target_surfaces: Vec<String> = Vec::new();
+        if let Some(arr) = act["target_surfaces"].as_array() {
+            for v in arr {
+                if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    target_surfaces.push(s.to_owned());
+                }
+            }
+        } else if let Some(kw) = surface_hint.as_deref() {
+            for inst in &scene.instances {
+                if let Some(asset) = assets.get(&inst.asset) {
+                    for surf in &asset.geometry.surfaces {
+                        let label = format!("{} / {}", inst.name, surf.name);
+                        if label.to_lowercase().contains(kw)
+                            || kw
+                                .split_whitespace()
+                                .any(|w| w.len() >= 3 && label.to_lowercase().contains(w))
+                        {
+                            target_surfaces.push(label);
+                            break;
+                        }
+                    }
                 }
             }
         }
 
-        if graspables.is_empty() {
-            let surf_list = if surfaces.is_empty() {
-                "none".to_owned()
+        // Save or update a first-class SavedTask document in the Task Library.
+        let existing_tasks = survey.saved_tasks().unwrap_or_default();
+        let desired_name = task_name.unwrap_or_else(|| {
+            let trimmed: String = instruction.chars().take(36).collect();
+            let base = trimmed.trim().trim_end_matches('.');
+            if base.is_empty() {
+                survey.unique_task_name("Task")
             } else {
-                surfaces.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>().join(", ")
-            };
-            return Err(if self.language == Language::Chinese {
-                format!(
-                    "场景「{}」中没有可移动且可抓取的物体（可用放置表面：{}）。我可以先为你添加可抓取红方块（及咖啡桌），再绑定并准备任务。",
-                    scene.name, surf_list
-                )
-            } else {
-                format!(
-                    "Scene '{}' has no movable, graspable object (available surfaces: {}). Ask me to add graspable red cubes (and a coffee table if needed), or use Built-in scene.",
-                    scene.name, surf_list
-                )
-            });
-        }
-        if surfaces.is_empty() {
-            return Err(if self.language == Language::Chinese {
-                format!(
-                    "场景「{}」中没有可用的放置表面（例如桌面）。请先添加一个桌面/工作台再绑定任务。",
-                    scene.name
-                )
-            } else {
-                format!(
-                    "Scene '{}' has no placement surface (such as a tabletop). Add a table surface first.",
-                    scene.name
-                )
-            });
-        }
+                base.to_owned()
+            }
+        });
+        let existing = existing_tasks
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(&desired_name));
+        let task_doc = dorobot_studio_core::survey::task::SavedTask {
+            id: existing.map(|t| t.id.clone()).unwrap_or_default(),
+            revision: existing.map(|t| t.revision).unwrap_or(0),
+            parent: existing.and_then(|t| t.parent.clone()),
+            name: desired_name.clone(),
+            robot: robot.name().to_owned(),
+            scene: Some(pin.clone()),
+            instruction: instruction.clone(),
+            target_objects: target_objects.clone(),
+            target_surfaces: target_surfaces.clone(),
+            success_criteria: criteria.clone(),
+        };
+        let saved_doc = survey.save_task_doc(&task_doc, false).map_err(|e| e.to_string())?;
 
-        let (pickup_label, pickup_id) = pickup_hint
-            .as_deref()
-            .and_then(|kw| {
-                graspables
-                    .iter()
-                    .find(|(n, _)| n.to_lowercase().contains(kw))
-                    .or_else(|| {
-                        graspables.iter().find(|(n, _)| {
-                            kw.split_whitespace()
-                                .any(|w| w.len() >= 3 && n.to_lowercase().contains(w))
-                        })
-                    })
-            })
-            .unwrap_or(&graspables[0])
-            .clone();
-        let (surface_label, support) = surface_hint
-            .as_deref()
-            .and_then(|kw| {
-                surfaces
-                    .iter()
-                    .find(|(l, _)| l.to_lowercase().contains(kw))
-                    .or_else(|| {
-                        surfaces.iter().find(|(l, _)| {
-                            kw.split_whitespace()
-                                .any(|w| w.len() >= 3 && l.to_lowercase().contains(w))
-                        })
-                    })
-            })
-            .unwrap_or(&surfaces[0])
-            .clone();
-
-        let task = survey
-            .bind_pickup(&pin, &instruction, &pickup_id, &support)
+        let bound = survey
+            .bind_general_task(
+                &pin,
+                robot.name(),
+                &instruction,
+                target_objects.clone(),
+                target_surfaces.clone(),
+                criteria,
+            )
             .map_err(|e| e.to_string())?;
-        let sha = survey.activate_task(&task).map_err(|e| e.to_string())?;
+        let sha = survey.activate_task(&bound).map_err(|e| e.to_string())?;
         self.update_bound_status();
         self.ui
             .text_input(cx, ids!(aisle_task.instruction))
             .set_text(cx, &instruction);
-        let robot = self.backend.aisle().map_or(Robot::Nano, |w| w.robot);
         let tb = self.ui.task_binding(cx, ids!(aisle_task.project_task));
         tb.browse(cx, Some(pin.clone()), robot);
         tb.set_instruction(cx, &instruction);
         self.agent_feed.push(AgentFeedItem::Tool {
             name: "task.bind_scene()".into(),
-            detail: format!("{} · {} → {}", scene.name, pickup_label, surface_label),
+            detail: format!("{} · {} v{}", saved_doc.name, scene.name, pin.revision),
             warn: false,
         });
         Ok(if self.language == Language::Chinese {
             format!(
-                "已绑定任务「{}」（场景：{} v{} · 抓取：{} → 放置：{} · {}）。",
-                instruction,
+                "已保存并绑定任务「{}」v{}（场景：{} v{} · {}）。",
+                saved_doc.name,
+                saved_doc.revision,
                 scene.name,
                 pin.revision,
-                pickup_label,
-                surface_label,
                 &sha[..8]
             )
         } else {
             format!(
-                "Bound task '{}' (scene {} v{} · pickup {} → surface {} · {}).",
-                instruction,
+                "Saved & bound task '{}' v{} (scene {} v{} · {}).",
+                saved_doc.name,
+                saved_doc.revision,
                 scene.name,
                 pin.revision,
-                pickup_label,
-                surface_label,
                 &sha[..8]
             )
+        })
+    }
+
+    fn agent_save_task(&mut self, cx: &mut Cx, act: &serde_json::Value) -> Result<String, String> {
+        let survey = dorobot_studio_core::survey::Survey::new(
+            dorobot_studio_core::runtime::user_data().join("aisle/survey"),
+        );
+        let robot = self.backend.aisle().map_or(Robot::Nano, |w| w.robot);
+        let name = act["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| survey.unique_task_name("New task"));
+        let instruction = act["instruction"]
+            .as_str()
+            .or_else(|| act["task"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Task instruction cannot be empty".to_owned())?
+            .to_owned();
+        let criteria: Vec<String> = act["criteria"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let target_objects: Vec<String> = act["target_objects"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let target_surfaces: Vec<String> = act["target_surfaces"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let scene_pin = act["scene_name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|sname| {
+                survey
+                    .scenes()
+                    .ok()?
+                    .into_iter()
+                    .find(|s| s.name.eq_ignore_ascii_case(sname))
+                    .and_then(|s| s.reference())
+            })
+            .or_else(|| survey.scenes().ok()?.first().and_then(|s| s.reference()));
+        let existing_tasks = survey.saved_tasks().unwrap_or_default();
+        let existing = existing_tasks
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(&name));
+        let doc = dorobot_studio_core::survey::task::SavedTask {
+            id: existing.map(|t| t.id.clone()).unwrap_or_default(),
+            revision: existing.map(|t| t.revision).unwrap_or(0),
+            parent: existing.and_then(|t| t.parent.clone()),
+            name: name.clone(),
+            robot: robot.name().to_owned(),
+            scene: scene_pin.clone(),
+            instruction: instruction.clone(),
+            target_objects,
+            target_surfaces,
+            success_criteria: criteria,
+        };
+        let saved = survey.save_task_doc(&doc, false).map_err(|e| e.to_string())?;
+        self.ui
+            .task_binding(cx, ids!(aisle_task.project_task))
+            .browse(cx, scene_pin, robot);
+        self.agent_feed.push(AgentFeedItem::Tool {
+            name: "task.save()".into(),
+            detail: format!("{} · v{}", saved.name, saved.revision),
+            warn: false,
+        });
+        Ok(if self.language == Language::Chinese {
+            format!("已保存任务「{}」v{}。", saved.name, saved.revision)
+        } else {
+            format!("Saved task '{}' v{}.", saved.name, saved.revision)
+        })
+    }
+
+    fn agent_delete_task(&mut self, cx: &mut Cx, act: &serde_json::Value) -> Result<String, String> {
+        let query = act["name"]
+            .as_str()
+            .or_else(|| act["id"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Specify a task name or id to delete".to_owned())?;
+        let survey = dorobot_studio_core::survey::Survey::new(
+            dorobot_studio_core::runtime::user_data().join("aisle/survey"),
+        );
+        let tasks = survey.saved_tasks().map_err(|e| e.to_string())?;
+        let target = tasks
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(query) || t.id.eq_ignore_ascii_case(query))
+            .ok_or_else(|| format!("Saved task '{query}' not found"))?;
+        survey.delete_task_doc(&target.id).map_err(|e| e.to_string())?;
+        let robot = self.backend.aisle().map_or(Robot::Nano, |w| w.robot);
+        self.ui
+            .task_binding(cx, ids!(aisle_task.project_task))
+            .browse(cx, None, robot);
+        self.agent_feed.push(AgentFeedItem::Tool {
+            name: "task.delete()".into(),
+            detail: target.name.clone(),
+            warn: false,
+        });
+        Ok(if self.language == Language::Chinese {
+            format!("已删除任务「{}」。", target.name)
+        } else {
+            format!("Deleted task '{}'.", target.name)
+        })
+    }
+
+    fn agent_select_task(&mut self, cx: &mut Cx, act: &serde_json::Value) -> Result<String, String> {
+        let query = act["name"]
+            .as_str()
+            .or_else(|| act["id"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Specify a task name or id to select".to_owned())?;
+        let survey = dorobot_studio_core::survey::Survey::new(
+            dorobot_studio_core::runtime::user_data().join("aisle/survey"),
+        );
+        let tasks = survey.saved_tasks().map_err(|e| e.to_string())?;
+        let target = tasks
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(query) || t.id.eq_ignore_ascii_case(query))
+            .ok_or_else(|| format!("Saved task '{query}' not found"))?;
+        let pin = target
+            .scene
+            .clone()
+            .or_else(|| survey.scenes().ok()?.first().and_then(|s| s.reference()))
+            .ok_or_else(|| "No saved scene available for this task".to_owned())?;
+        let robot = self.backend.aisle().map_or(Robot::Nano, |w| w.robot);
+        let bound = survey
+            .bind_general_task(
+                &pin,
+                robot.name(),
+                &target.instruction,
+                target.target_objects.clone(),
+                target.target_surfaces.clone(),
+                target.success_criteria.clone(),
+            )
+            .map_err(|e| e.to_string())?;
+        let _ = survey.activate_task(&bound).map_err(|e| e.to_string())?;
+        self.update_bound_status();
+        self.ui
+            .text_input(cx, ids!(aisle_task.instruction))
+            .set_text(cx, &target.instruction);
+        let tb = self.ui.task_binding(cx, ids!(aisle_task.project_task));
+        tb.browse(cx, Some(pin), robot);
+        tb.set_instruction(cx, &target.instruction);
+        self.agent_feed.push(AgentFeedItem::Tool {
+            name: "task.select()".into(),
+            detail: target.name.clone(),
+            warn: false,
+        });
+        Ok(if self.language == Language::Chinese {
+            format!("已切换到任务「{}」。", target.name)
+        } else {
+            format!("Selected task '{}'.", target.name)
+        })
+    }
+
+    fn agent_delete_scene(&mut self, cx: &mut Cx, act: &serde_json::Value) -> Result<String, String> {
+        let query = act["name"]
+            .as_str()
+            .or_else(|| act["id"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Specify a scene name or id to delete".to_owned())?;
+        let survey = dorobot_studio_core::survey::Survey::new(
+            dorobot_studio_core::runtime::user_data().join("aisle/survey"),
+        );
+        let scenes = survey.scenes().map_err(|e| e.to_string())?;
+        let target = scenes
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(query) || s.id.eq_ignore_ascii_case(query))
+            .ok_or_else(|| format!("Saved scene '{query}' not found"))?;
+        survey.delete_scene(&target.id).map_err(|e| e.to_string())?;
+        let robot = self.backend.aisle().map_or(Robot::Nano, |w| w.robot);
+        self.ui
+            .task_binding(cx, ids!(aisle_task.project_task))
+            .browse(cx, None, robot);
+        self.agent_feed.push(AgentFeedItem::Tool {
+            name: "scene.delete()".into(),
+            detail: target.name.clone(),
+            warn: false,
+        });
+        Ok(if self.language == Language::Chinese {
+            format!("已删除场景「{}」。", target.name)
+        } else {
+            format!("Deleted scene '{}'.", target.name)
         })
     }
 
@@ -2002,7 +2084,7 @@ impl App {
         }));
     }
 
-    fn submit_agent_prompt(&mut self, cx: &mut Cx, prompt: String) {
+    fn submit_agent_prompt(&mut self, _cx: &mut Cx, prompt: String) {
         self.agent_open_override = Some(true);
         self.sync_bus_profile();
         let turn_id = format!("turn-{}", self.agent_feed.len() + 1);
@@ -2010,100 +2092,32 @@ impl App {
         self.agent_feed.push(AgentFeedItem::User { text: prompt.clone() });
         let lower = prompt.to_lowercase();
 
-        if lower.contains("hardware") || lower.contains("preflight") || lower.contains("dds") || prompt.contains("硬件") {
-            self.agent_feed.push(AgentFeedItem::Tool {
-                name: "robot.run_hardware_preflight()".into(),
-                detail: "approval required".into(),
-                warn: true,
-            });
-            self.trigger_hardware_approval();
-            self.persist_agent_session();
-            return;
-        }
         // Offline local fallbacks ONLY when no coding agent is connected.
         // When a local coding agent (Codex / Claude Code / Octos) IS connected, route every
         // prompt through the real live native stdio bridge so the agent reasons and emits AISLE_ACTIONs.
         if !self.agent_profile.connected {
-            if lower.contains("reference") || lower.contains("prepare") || prompt.contains("参考任务") {
-                let task = self
-                    .bound_status
-                    .as_ref()
-                    .map(|(_, instr)| instr.clone())
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| AISLE_REFERENCE.to_string());
-                if let Some(disp) = &self.security_dispatcher {
-                    let _ = disp.dispatch_tool(
-                        "task.prepare_controller",
-                        &serde_json::json!({
-                            "instruction": task,
-                            "provider": "reference",
-                            "onboard_rgb": true,
-                            "revise": false,
-                        }),
-                        None,
-                        None,
-                    );
-                }
+            if lower.contains("hardware") || lower.contains("preflight") || lower.contains("dds") || prompt.contains("硬件") {
                 self.agent_feed.push(AgentFeedItem::Tool {
-                    name: "task.prepare_controller()".into(),
-                    detail: "offline fallback".into(),
-                    warn: false,
+                    name: "robot.run_hardware_preflight()".into(),
+                    detail: "approval required".into(),
+                    warn: true,
                 });
-                self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
-                    task,
-                    planner: AislePlanner::Reference,
-                    revise: false,
-                }));
-                self.agent_feed.push(AgentFeedItem::Assistant {
-                    speaker: "Studio Agent".into(),
-                    text: "Prepared the reference controller offline. Connect Codex, Claude Code, or Octos in ⚙ Agent setup for live coding-agent reasoning.".into(),
-                });
+                self.trigger_hardware_approval();
                 self.persist_agent_session();
                 return;
             }
-            if lower.contains("shoulder") || lower.contains("joint") || prompt.contains("关节") || prompt.contains("肩") {
+            if lower.contains("joint") || lower.contains("urdf") || prompt.contains("关节") {
                 self.navigate("aisle_robot");
                 self.backend.dispatch(Intent::Aisle(AisleAction::Inspect));
-                if let Some(disp) = &self.security_dispatcher {
-                    let _ = disp.dispatch_tool(
-                        "robot.highlight_joints",
-                        &serde_json::json!({ "names": ["left_shoulder_pitch"], "focus": true }),
-                        None,
-                        None,
-                    );
-                }
                 self.agent_feed.push(AgentFeedItem::Tool {
-                    name: "robot.highlight_joints()".into(),
-                    detail: "clamped to URDF limits".into(),
+                    name: "robot.inspect_urdf()".into(),
+                    detail: "loaded URDF kinematics".into(),
                     warn: false,
                 });
                 self.agent_feed.push(AgentFeedItem::Assistant {
                     speaker: "Studio Agent".into(),
                     text: "Opened Robot setup and loaded URDF joint limits. Connect a coding agent in ⚙ Agent setup for live AI assistance.".into(),
                 });
-                self.persist_agent_session();
-                return;
-            }
-            if lower.contains("living room") || lower.contains("build") || lower.contains("room") || prompt.contains("客厅") || prompt.contains("搭建") {
-                self.navigate("aisle_scene");
-                match self.run_closed_loop_living_room(cx) {
-                    Ok(summary) => {
-                        self.agent_feed.push(AgentFeedItem::Assistant {
-                            speaker: "Studio Agent".into(),
-                            text: summary,
-                        });
-                        self.agent_feed.push(AgentFeedItem::Preview {
-                            summary: "Living room applied · Coffee table, Chair 1, Red cube · 0 collisions".into(),
-                            applied: true,
-                        });
-                    }
-                    Err(err) => {
-                        self.agent_feed.push(AgentFeedItem::Assistant {
-                            speaker: "Studio Agent".into(),
-                            text: format!("Scene update blocked: {err}"),
-                        });
-                    }
-                }
                 self.persist_agent_session();
                 return;
             }
@@ -2136,7 +2150,7 @@ impl App {
                 } else {
                     self.agent_feed.push(AgentFeedItem::Assistant {
                         speaker: "Studio Agent".into(),
-                        text: "No prepared controller yet — prepare a reference task first or connect a coding agent.".into(),
+                        text: "No prepared controller yet — open Task to define a task and prepare a controller, or connect a coding agent.".into(),
                     });
                 }
                 self.persist_agent_session();
@@ -2241,37 +2255,57 @@ impl App {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(dorobot_studio_core::runtime::root);
 
+        let survey_ctx = dorobot_studio_core::survey::Survey::new(
+            dorobot_studio_core::runtime::user_data().join("aisle/survey"),
+        );
+        let saved_scene_names: Vec<String> = survey_ctx
+            .scenes()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| format!("{} (v{})", s.name, s.revision))
+            .collect();
+        let saved_task_names: Vec<String> = survey_ctx
+            .saved_tasks()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| format!("{} (v{})", t.name, t.revision))
+            .collect();
+
         let full_prompt = format!(
             "You are the embedded robotics coding assistant inside AISLE Studio \
-             (AI-driven Simulation & Learning Environment — a local Rust robotics workbench with local Nexus 3D multibody physics for URDF robot arms). \
+             (AI-driven Simulation & Learning Environment — a local Rust robotics workbench with local Nexus 3D multibody physics for URDF robots). \
              Current studio state: page={page}, task_view={task_view_name}, robot={robot}, urdf={urdf_rel}, {bound_summary}, \
+             saved_scenes={saved_scene_names:?}, saved_tasks={saved_task_names:?}, \
              graspable_objects={graspable_summary}, placement_surfaces={surface_summary}, {scene_summary}, {sim_summary}. \
              Do NOT ask unnecessary clarifying questions; respond in concise plain prose (no Markdown tables, no **asterisks**, no code fences).\n\
              CRITICAL DISTINCTION — ROBOT TASK DEFINITION vs SCENE LAYOUT EDITING:\n\
-             - When the user describes a ROBOT BEHAVIOR / MANIPULATION GOAL (such as 'pick up red cubes on the floor and place them on the coffee table', 'grasp the cube', 'stack blocks', especially on page=aisle_task), \
-               NEVER use move_object to teleport objects to the destination! Teleporting objects defeats the robot task.\n\
+             - When the user describes a ROBOT BEHAVIOR / GOAL (especially on page=aisle_task), \
+               NEVER use move_object to teleport objects to the goal destination! Teleporting objects defeats the robot task.\n\
              - Instead, to define a robot task so it becomes Ready to run:\n\
-               1) If the scene is missing the requested graspable object or placement surface, add them at their STARTING positions using add_object (with movable=true, graspable=true for floor cubes, and shape='four_leg_table', surface_name='tabletop' for tables).\n\
-               2) Emit bind_task to save & bind the pickup object and placement surface in the active scene, AND emit prepare_task to synthesize the robot controller so the UI reports 'Ready to run'.\n\
-               3) Only emit start_simulation if the user explicitly asked to run/start the simulation now; otherwise stop after prepare_task so the user sees Ready to run.\n\
-             - Use move_object ONLY when the user explicitly asks to edit/reposition props or obstacles in the scene layout (e.g. 'move Steel pillar out of reach').\n\
+               1) If the scene is missing objects or surfaces needed for the task, add them at their STARTING positions using add_object.\n\
+               2) Emit bind_task to save & bind the task to the active scene (target_objects, target_surfaces, and criteria are all optional), AND emit prepare_task to synthesize the robot controller so the UI reports 'Ready to run'.\n\
+               3) Only emit start_simulation if the user explicitly asked to run/start the simulation now; otherwise stop after prepare_task.\n\
+             - Use move_object ONLY when the user explicitly asks to edit/reposition props or obstacles in the scene layout.\n\
+             - Tasks and Scenes both support full CRUD (create, edit/save revision, select, delete) with unique names.\n\
              Action directives (emit on their own lines using exact JSON syntax):\n\
              AISLE_ACTION: {{\"op\":\"select_robot\",\"robot\":\"Nano\"}}\n\
-             AISLE_ACTION: {{\"op\":\"bind_task\",\"instruction\":\"Pick up the red cube and place it on the coffee table.\",\"pickup\":\"Red cube\",\"surface\":\"Coffee table\"}}\n\
-             AISLE_ACTION: {{\"op\":\"prepare_task\",\"task\":\"Pick up the red cube and place it on the coffee table.\"}}\n\
-             AISLE_ACTION: {{\"op\":\"save_scene\",\"name\":\"Workspace room\"}}\n\
-             AISLE_ACTION: {{\"op\":\"add_object\",\"name\":\"Red cube\",\"dimensions_m\":[0.06,0.06,0.06],\"position_m\":[0.45,0.15,0.0],\"yaw_deg\":0,\"appearance\":\"red\",\"shape\":\"box\",\"movable\":true,\"graspable\":true,\"friction\":0.7}}\n\
-             AISLE_ACTION: {{\"op\":\"move_object\",\"target\":\"Steel pillar\",\"position_m\":[1.6,-1.0,0.0],\"yaw_deg\":0}}\n\
-             AISLE_ACTION: {{\"op\":\"remove_object\",\"target\":\"Steel pillar\"}}\n\
+             AISLE_ACTION: {{\"op\":\"bind_task\",\"name\":\"Task title\",\"instruction\":\"Describe the robot goal\",\"target_objects\":[\"Object A\"],\"target_surfaces\":[\"Surface B\"],\"criteria\":[\"Success check\"]}}\n\
+             AISLE_ACTION: {{\"op\":\"save_task\",\"name\":\"Task title\",\"instruction\":\"Describe the robot goal\",\"criteria\":[\"Optional criterion\"]}}\n\
+             AISLE_ACTION: {{\"op\":\"select_task\",\"name\":\"Task title\"}}\n\
+             AISLE_ACTION: {{\"op\":\"delete_task\",\"name\":\"Task title\"}}\n\
+             AISLE_ACTION: {{\"op\":\"prepare_task\",\"task\":\"Describe the robot goal\"}}\n\
+             AISLE_ACTION: {{\"op\":\"save_scene\",\"name\":\"Unique scene name\"}}\n\
+             AISLE_ACTION: {{\"op\":\"delete_scene\",\"name\":\"Scene name\"}}\n\
+             AISLE_ACTION: {{\"op\":\"add_object\",\"name\":\"Object name\",\"dimensions_m\":[0.1,0.1,0.1],\"position_m\":[0.5,0.0,0.0],\"yaw_deg\":0,\"appearance\":\"blue\",\"shape\":\"box\",\"movable\":true,\"graspable\":true,\"friction\":0.7}}\n\
+             AISLE_ACTION: {{\"op\":\"move_object\",\"target\":\"Object name\",\"position_m\":[1.2,0.0,0.0],\"yaw_deg\":0}}\n\
+             AISLE_ACTION: {{\"op\":\"remove_object\",\"target\":\"Object name\"}}\n\
              AISLE_ACTION: {{\"op\":\"clear_scene\"}}\n\
              AISLE_ACTION: {{\"op\":\"set_environment\",\"gravity_z\":-9.81,\"friction\":0.75,\"fixture\":\"standard\"}}\n\
-             AISLE_ACTION: {{\"op\":\"build_living_room\"}}\n\
-             AISLE_ACTION: {{\"op\":\"prepare_reference\"}}\n\
              AISLE_ACTION: {{\"op\":\"start_simulation\"}}\n\
-             AISLE_ACTION: {{\"op\":\"run_aisle_loop\"}}\n\
              AISLE_ACTION: {{\"op\":\"repair_and_rerun\"}}\n\
              AISLE_ACTION: {{\"op\":\"highlight_joint\",\"joint\":\"left_j2_pitch\"}}\n\
-             AISLE_ACTION: {{\"op\":\"diagnose_evidence\"}}\n\n\
+             AISLE_ACTION: {{\"op\":\"diagnose_evidence\"}}\n\
+             AISLE_ACTION: {{\"op\":\"hardware_preflight\",\"endpoint\":\"en0@0\"}}\n\n\
              User request: {prompt}"
         );
 
@@ -2408,6 +2442,80 @@ impl App {
                         }
                     }
                 }
+                "delete_scene" => {
+                    match self.agent_delete_scene(cx, &act) {
+                        Ok(summary) => {
+                            self.agent_feed.push(AgentFeedItem::Assistant {
+                                speaker: "Studio Agent".into(),
+                                text: summary,
+                            });
+                        }
+                        Err(err) => {
+                            self.agent_feed.push(AgentFeedItem::Tool {
+                                name: "scene.delete()".into(),
+                                detail: err,
+                                warn: true,
+                            });
+                        }
+                    }
+                }
+                "create_task" | "save_task" => {
+                    self.navigate("aisle_task");
+                    self.task_view = TaskView::Scene;
+                    match self.agent_save_task(cx, &act) {
+                        Ok(summary) => {
+                            self.agent_feed.push(AgentFeedItem::Assistant {
+                                speaker: "Studio Agent".into(),
+                                text: summary,
+                            });
+                        }
+                        Err(err) => {
+                            self.agent_feed.push(AgentFeedItem::Tool {
+                                name: "task.save()".into(),
+                                detail: err,
+                                warn: true,
+                            });
+                        }
+                    }
+                }
+                "select_task" => {
+                    self.navigate("aisle_task");
+                    self.task_view = TaskView::Scene;
+                    match self.agent_select_task(cx, &act) {
+                        Ok(summary) => {
+                            self.agent_feed.push(AgentFeedItem::Assistant {
+                                speaker: "Studio Agent".into(),
+                                text: summary,
+                            });
+                        }
+                        Err(err) => {
+                            self.agent_feed.push(AgentFeedItem::Tool {
+                                name: "task.select()".into(),
+                                detail: err,
+                                warn: true,
+                            });
+                        }
+                    }
+                }
+                "delete_task" => {
+                    self.navigate("aisle_task");
+                    self.task_view = TaskView::Scene;
+                    match self.agent_delete_task(cx, &act) {
+                        Ok(summary) => {
+                            self.agent_feed.push(AgentFeedItem::Assistant {
+                                speaker: "Studio Agent".into(),
+                                text: summary,
+                            });
+                        }
+                        Err(err) => {
+                            self.agent_feed.push(AgentFeedItem::Tool {
+                                name: "task.delete()".into(),
+                                detail: err,
+                                warn: true,
+                            });
+                        }
+                    }
+                }
                 "bind_task" => {
                     self.navigate("aisle_task");
                     self.task_view = TaskView::Scene;
@@ -2431,16 +2539,13 @@ impl App {
                     self.agent_prepare_task(cx, &act);
                     return;
                 }
-                "prepare_reference" => {
-                    self.navigate("aisle_task");
-                    self.task_view = TaskView::Controller;
-                    let prev_prepared = self.backend.aisle().and_then(|w| w.prepared.clone());
-                    self.pending_task_ready_notify = Some((prev_prepared, AISLE_REFERENCE.into()));
-                    self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
-                        task: AISLE_REFERENCE.into(),
-                        planner: AislePlanner::Reference,
-                        revise: false,
-                    }));
+                "hardware_preflight" => {
+                    self.agent_feed.push(AgentFeedItem::Tool {
+                        name: "robot.run_hardware_preflight()".into(),
+                        detail: "approval required".into(),
+                        warn: true,
+                    });
+                    self.trigger_hardware_approval();
                     return;
                 }
                 "start_simulation" => {
@@ -2558,10 +2663,6 @@ impl App {
                 "set_environment" => {
                     let _ = self.agent_set_environment(&act);
                 }
-                "build_living_room" => {
-                    self.navigate("aisle_scene");
-                    let _ = self.run_closed_loop_living_room(cx);
-                }
                 "highlight_joint" => {
                     self.navigate("aisle_robot");
                     self.backend.dispatch(Intent::Aisle(AisleAction::Inspect));
@@ -2665,7 +2766,7 @@ impl App {
                         .bound_status
                         .as_ref()
                         .map(|(lbl, _)| lbl.clone())
-                        .unwrap_or_else(|| i18n::text(self.language, "Built-in scene"));
+                        .unwrap_or_else(|| i18n::text(self.language, "Active workspace"));
                     let ready_msg = if self.language == Language::Chinese {
                         format!(
                             "✓ 任务已就绪，可运行仿真（Ready to run）· 场景：{bound_note} · 控制器：{joint} ({delta:+.3} rad, Kp {kp:.1}, Kd {kd:.2})。点击「打开运行」或让我「启动仿真」即可开始。"
@@ -3015,24 +3116,24 @@ impl App {
             };
             let (q1, q2) = match page_id {
                 "aisle_robot" => (
-                    i18n::text(self.language, "Highlight shoulder"),
-                    i18n::text(self.language, "Reference task"),
+                    i18n::text(self.language, "Inspect URDF joints"),
+                    i18n::text(self.language, "Check robot setup"),
                 ),
                 "aisle_scene" => (
-                    i18n::text(self.language, "Build living room"),
-                    i18n::text(self.language, "Reference task"),
+                    i18n::text(self.language, "Describe a workspace"),
+                    i18n::text(self.language, "Validate layout"),
                 ),
                 "aisle_task" => (
-                    i18n::text(self.language, "Reference task"),
-                    i18n::text(self.language, "Start simulation"),
+                    i18n::text(self.language, "Define a task"),
+                    i18n::text(self.language, "Prepare controller"),
                 ),
                 "aisle_run" => (
                     i18n::text(self.language, "Start simulation"),
-                    i18n::text(self.language, "Reference task"),
+                    i18n::text(self.language, "Check readiness"),
                 ),
                 _ => (
-                    i18n::text(self.language, "Diagnose trial"),
-                    i18n::text(self.language, "Hardware preflight"),
+                    i18n::text(self.language, "Diagnose last trial"),
+                    i18n::text(self.language, "Summarize results"),
                 ),
             };
             self.ui.agent_pane(cx, ids!(agent_pane)).sync_state(
@@ -3119,7 +3220,13 @@ impl App {
                     .as_ref()
                     .and_then(|(s, _)| s.split(" · ").next())
                     .map(str::to_owned)
-                    .unwrap_or_else(|| i18n::text(self.language, "Default room"));
+                    .or_else(|| {
+                        self.control_bus.as_ref().and_then(|b| {
+                            let name = b.scene.lock().unwrap_or_else(|e| e.into_inner()).scene().name.clone();
+                            (!name.trim().is_empty() && name != "Untitled room").then_some(name)
+                        })
+                    })
+                    .unwrap_or_else(|| i18n::text(self.language, "Active workspace"));
                 let ctrl_ctx = if w.prepared.is_some() {
                     i18n::text(self.language, "Controller ready")
                 } else {
@@ -3206,17 +3313,13 @@ impl App {
                     cx,
                     &format!(
                         "○ {}",
-                        i18n::text(self.language, "Built-in reference scene · ready for quick trial")
+                        i18n::text(self.language, "No scene task bound yet — select or create a task in Scene binding")
                     ),
                 );
             }
             self.ui.button(cx, ids!(aisle_task.reference)).set_text(
                 cx,
-                if active.is_some() {
-                    "Use reference"
-                } else {
-                    "Use reference task"
-                },
+                &i18n::text(self.language, "Generate baseline"),
             );
             // Dynamically bind the Stage 3 primary synthesis CTA to the user's connected local
             // coding agent (Codex / Claude Code / Octos) with crisp non-clipping labels!
@@ -3233,16 +3336,16 @@ impl App {
             };
             self.ui.button(cx, ids!(aisle_task.codex)).set_text(cx, &primary_agent_lbl);
             let p_codex: f64 = if codex_primary { 1.0 } else { 0.0 };
-            let p_octos: f64 = if codex_primary { 0.0 } else { 1.0 };
+            let p_ref: f64 = if codex_primary { 0.0 } else { 1.0 };
             let mut codex_btn = self.ui.widget(cx, ids!(aisle_task.codex));
             script_apply_eval!(cx, codex_btn, {
                 draw_bg +: { light: #(light), promote: #(p_codex) }
                 draw_text +: { light: #(light), promote: #(p_codex) }
             });
-            let mut octos_btn = self.ui.widget(cx, ids!(aisle_task.octos));
-            script_apply_eval!(cx, octos_btn, {
-                draw_bg +: { light: #(light), promote: #(p_octos) }
-                draw_text +: { light: #(light), promote: #(p_octos) }
+            let mut ref_btn = self.ui.widget(cx, ids!(aisle_task.reference));
+            script_apply_eval!(cx, ref_btn, {
+                draw_bg +: { light: #(light), promote: #(p_ref) }
+                draw_text +: { light: #(light), promote: #(p_ref) }
             });
             let revise_lbl = if self.agent_profile.connected {
                 match self.agent_profile.runtime {
@@ -3256,9 +3359,6 @@ impl App {
             self.ui
                 .button(cx, ids!(aisle_task.revise_codex))
                 .set_text(cx, &revise_lbl);
-            self.ui
-                .button(cx, ids!(aisle_task.revise))
-                .set_text(cx, &i18n::text(self.language, "Revise · DeepSeek"));
         }
         if self.pages.selected() == Some("aisle_run") {
             if let Some(w) = self.backend.aisle() {
@@ -3275,10 +3375,18 @@ impl App {
                     let scene_name = summary.split(" · ").next().unwrap_or(summary);
                     format!("✓  {} · {}", i18n::text(self.language, "Scene"), scene_name)
                 } else {
+                    let fallback_scene = self
+                        .control_bus
+                        .as_ref()
+                        .and_then(|b| {
+                            let name = b.scene.lock().unwrap_or_else(|e| e.into_inner()).scene().name.clone();
+                            (!name.trim().is_empty() && name != "Untitled room").then_some(name)
+                        })
+                        .unwrap_or_else(|| i18n::text(self.language, "Active workspace"));
                     format!(
                         "○  {} · {}",
                         i18n::text(self.language, "Scene"),
-                        i18n::text(self.language, "Default room (optional)")
+                        fallback_scene
                     )
                 };
                 let controller_matches = w.prepared.is_some()
@@ -3306,7 +3414,7 @@ impl App {
                         i18n::text(self.language, "Task"),
                         i18n::text(
                             self.language,
-                            "No controller prepared yet — open Task or run the quick reference task."
+                            "No controller prepared yet — open Task to define and prepare a controller."
                         )
                     )
                 };
@@ -3368,7 +3476,6 @@ impl App {
                         "aisle_robot.device_endpoint",
                         "aisle_robot.inspector",
                         "aisle_scene.conditions_mode",
-                        "aisle_scene.room_mode",
                         "aisle_scene.next_task",
                         "aisle_run.check_robot",
                         "aisle_run.check_scene",
@@ -3393,18 +3500,20 @@ impl App {
                         "aisle_task.skill_contract",
                         "aisle_task.skill_status",
                         "aisle_task.skill_applied",
+                        "aisle_task.project_task.task_library",
+                        "aisle_task.project_task.new_task",
+                        "aisle_task.project_task.save_task",
+                        "aisle_task.project_task.save_task_as",
+                        "aisle_task.project_task.delete_task",
                         "aisle_task.project_task.library",
                         "aisle_task.project_task.reload_library",
                         "aisle_task.project_task.earlier_scene",
                         "aisle_task.project_task.later_scene",
                         "aisle_task.project_task.scene_label",
+                        "aisle_task.project_task.task_name",
                         "aisle_task.project_task.bound_instruction",
+                        "aisle_task.project_task.bound_criteria",
                         "aisle_task.project_task.binding_inspector",
-                        "aisle_task.project_task.g1_joint",
-                        "aisle_task.project_task.g1_delta",
-                        "aisle_task.project_task.g1_mass",
-                        "aisle_task.project_task.g1_speed",
-                        "aisle_task.project_task.g1_offset",
                         "aisle_task.project_task.pickup",
                         "aisle_task.project_task.placement",
                         "aisle_task.project_task.selection",
@@ -3413,18 +3522,15 @@ impl App {
                         "aisle_task.project_task.open_scene_btn",
                         "aisle_task.project_task.activate",
                         "aisle_task.project_task.continue_controller",
-                        "aisle_task.project_task.clear",
                         "aisle_task.instruction",
                         "aisle_task.onboard",
                         "aisle_task.codex",
-                        "aisle_task.octos",
                         "aisle_task.reference",
-                        "aisle_task.revise",
-                        "aisle_task.turned_stance",
                         "aisle_task.revise_codex",
                         "aisle_task.detail",
                         "aisle_run.start_run",
                         "aisle_run.stop_run",
+                        "aisle_run.open_evidence",
                         "aisle_run.experiment_mode",
                         "aisle_run.experiment_pane.exp_configs",
                         "aisle_run.experiment_pane.exp_load",
@@ -3480,8 +3586,6 @@ impl App {
                         "aisle_run.experiment_pane.exp_rule_info",
                         "aisle_run.experiment_pane.exp_rule_toggle",
                         "aisle_robot.inspect",
-                        "aisle_robot.standard",
-                        "aisle_robot.compliant",
                         "aisle_scene.asset_mode",
                         "aisle_scene.composer_mode",
                         "aisle_scene.composer.library",
@@ -3747,7 +3851,6 @@ impl App {
                         "aisle_scene.project_survey.suggest_scale",
                         "aisle_scene.project_survey.suggest_axis",
                         "aisle_scene.project_survey.suggest_codex",
-                        "aisle_scene.project_survey.suggest_octos",
                         "aisle_scene.project_survey.suggest_groups",
                         "aisle_scene.project_survey.suggest_source",
                         "aisle_scene.project_survey.suggest_photo",
@@ -3902,15 +4005,13 @@ impl App {
                         "aisle_run.ready_robot",
                         "aisle_run.ready_scene",
                         "aisle_run.ready_task",
-                        "aisle_run.quick_ref_run",
                         "aisle_run.review_robot_empty",
                         "aisle_run.review_scene_empty",
-                        "aisle_evidence.quick_ref_ev",
                         "aisle_robot.robot_choice",
-                        "aisle_robot.skip_to_task",
                         "aisle_robot.joint_slider",
                         "aisle_robot.joint_pose_val",
                         "aisle_robot.joint_reset",
+                        "aisle_scene.composer.delete_scene",
                         "aisle_scene.composer.empty_starter",
                         "aisle_scene.composer.starter_agent",
                         "aisle_scene.composer.starter_cube",
@@ -3986,6 +4087,11 @@ impl MatchEvent for App {
         i18n::set_language(self.language);
         frame::set_light_mode(if self.dark { 0.0 } else { 1.0 });
         dorobot_studio_core::sync_appearance(cx, !self.dark);
+        let startup_survey = dorobot_studio_core::survey::Survey::new(
+            dorobot_studio_core::runtime::user_data().join("aisle/survey"),
+        );
+        let _ = startup_survey.ensure_default_scenes();
+        let _ = startup_survey.ensure_default_tasks();
         if let Some(page) = self.backend.aisle().and_then(|w| w.last_page()) {
             let _ = self.pages.select(&page);
         }
@@ -4321,12 +4427,13 @@ impl MatchEvent for App {
             }
             AgentPaneAction::None => {}
         }
-        if self.ui.button(cx, ids!(aisle_scene.composer.starter_agent)).clicked(actions) {
-            self.submit_agent_prompt(
-                cx,
-                "Build a living room with a coffee table in front of Nano, two chairs beside it, and 3 graspable cubes within reach.".into(),
-            );
+        if self.ui.button(cx, ids!(aisle_scene.composer.starter_agent)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_scene.composer.ai_drawer_btn)).clicked(actions)
+        {
+            self.agent_open_override = Some(true);
             self.sync(cx);
+            let input_area = self.ui.widget(cx, ids!(agent_pane.chat_input)).area();
+            cx.set_key_focus(input_area);
             return;
         }
         if self.ui.button(cx, ids!(aisle_evidence.diagnose_ev)).clicked(actions) {
@@ -4357,7 +4464,7 @@ impl MatchEvent for App {
                     .is_some_and(|m| !m.is_empty())
             });
             let prompt = if failed && has_obstacle_contact {
-                "Diagnose the obstacle contact failure from last_run contacts and nexus_env, move the colliding obstacle safely out of reach (e.g. x=1.6, y=-1.0, z=0.0) using move_object, and re-run using start_simulation."
+                "Diagnose the obstacle contact failure from last_run contacts and nexus_env, reposition the colliding obstacle safely out of the robot's path using move_object, and re-run using start_simulation."
             } else if failed {
                 "Diagnose why the last trial failed from its telemetry (check kp, kd, fixture, tracking error) and repair & re-run the controller using repair_and_rerun so it passes."
             } else {
@@ -4409,25 +4516,8 @@ impl MatchEvent for App {
         } else if self.ui.button(cx, ids!(aisle_run.check_robot)).clicked(actions)
             || self.ui.button(cx, ids!(aisle_run.review_robot_empty)).clicked(actions) {
             self.navigate("aisle_robot");
-        } else if self.ui.button(cx, ids!(aisle_run.quick_ref_run)).clicked(actions)
-            || self.ui.button(cx, ids!(aisle_evidence.quick_ref_ev)).clicked(actions) {
-            let task = self
-                .bound_status
-                .as_ref()
-                .map(|(_, instr)| instr.clone())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| AISLE_REFERENCE.to_string());
-            self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
-                task,
-                planner: AislePlanner::Reference,
-                revise: false,
-            }));
-            self.select_task_view(cx, TaskView::Controller);
-            self.navigate("aisle_run");
         } else if self.ui.button(cx, ids!(aisle_run.prepare_run)).clicked(actions)
-            || self.ui.button(cx, ids!(aisle_scene.next_task)).clicked(actions)
-            || self.ui.button(cx, ids!(aisle_robot.skip_to_task)).clicked(actions)
-            || self.ui.button(cx, ids!(aisle_scene.composer.starter_skip)).clicked(actions) {
+            || self.ui.button(cx, ids!(aisle_scene.next_task)).clicked(actions) {
             self.select_task_view(cx, TaskView::Controller);
             self.navigate("aisle_task");
         } else if self.ui.button(cx, ids!(aisle_task.project_task.continue_controller)).clicked(actions) {
@@ -4467,7 +4557,9 @@ impl MatchEvent for App {
         } else if self.ui.button(cx, ids!(aisle_task.skill_mode)).clicked(actions) {
             self.select_task_view(cx, TaskView::Skills);
         } else if self.ui.button(cx, ids!(aisle_task.project_task.activate)).clicked(actions)
-            || self.ui.button(cx, ids!(aisle_task.project_task.clear)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_task.project_task.save_task)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_task.project_task.save_task_as)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_task.project_task.delete_task)).clicked(actions)
         {
             self.update_bound_status();
             self.persist_nexus_environment();

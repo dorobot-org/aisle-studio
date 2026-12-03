@@ -417,6 +417,18 @@ impl Survey {
         fs::create_dir_all(&root)?;
         let mut saved = draft.clone();
         saved.name = saved.name.trim().to_string();
+        ensure!(!saved.name.is_empty(), "Name the scene before saving");
+        let existing_id = if save_as { "" } else { draft.id.as_str() };
+        if let Ok(existing) = self.scenes() {
+            if existing.iter().any(|s| {
+                s.id != existing_id && s.name.trim().eq_ignore_ascii_case(&saved.name)
+            }) {
+                bail!(
+                    "A scene named '{}' already exists. Choose a unique name or reopen it to save a new revision.",
+                    saved.name
+                );
+            }
+        }
         let dir = if let Some(pin) = draft.reference() {
             self.scene_revision(&pin)?;
             if save_as {
@@ -453,6 +465,127 @@ impl Survey {
             }
             Err(e) => Err(e.error.into()),
         }
+    }
+
+    pub fn unique_scene_name(&self, desired: &str) -> String {
+        let base = desired.trim();
+        let base = if base.is_empty() { "Workspace room" } else { base };
+        let existing: Vec<String> = self
+            .scenes()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| s.name.trim().to_lowercase())
+            .collect();
+        if !existing.iter().any(|n| n == &base.to_lowercase()) {
+            return base.to_owned();
+        }
+        for idx in 2..=999 {
+            let cand = format!("{base} ({idx})");
+            if !existing.iter().any(|n| n == &cand.to_lowercase()) {
+                return cand;
+            }
+        }
+        format!("{base} ({})", std::process::id())
+    }
+
+    pub fn delete_scene(&self, scene_id: &str) -> Result<()> {
+        let id = scene_id.trim();
+        ensure!(
+            !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains(".."),
+            "Invalid scene ID"
+        );
+        let dir = self.root.join("scenes").join(id);
+        ensure!(dir.is_dir(), "Scene not found");
+        fs::remove_dir_all(&dir)?;
+        // Clear any active bound task markers that referenced the deleted scene so no stale binding remains.
+        if let Ok(entries) = fs::read_dir(&self.root) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name == "active-task" || name.starts_with("active-task-") {
+                    if let Ok(sha) = fs::read_to_string(entry.path()) {
+                        let task_path = self.root.join("tasks").join(format!("{}.json", sha.trim()));
+                        if let Ok(raw) = fs::read(&task_path) {
+                            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+                                if v["scene"]["id"].as_str() == Some(id) {
+                                    let _ = fs::remove_file(entry.path());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Seeds editable, inspectable default scenes into the normal Scene Library when empty
+    /// so every workflow uses real scenes instead of a separate "built-in room" bypass.
+    pub fn ensure_default_scenes(&self) -> Result<Vec<Scene>> {
+        let existing = self.scenes()?;
+        if !existing.is_empty() {
+            return Ok(existing);
+        }
+        use super::asset::{Dimension, Origin, PhysicalAsset, Shape, Unit};
+        let make_dim = |v: f64| {
+            Some(Dimension {
+                value: v,
+                unit: Unit::M,
+                provenance: Origin::Operator,
+            })
+        };
+
+        // 1. Open Calibration Lab (clean open workspace floor)
+        let mut open_lab = Scene::default();
+        open_lab.name = "Open Calibration Lab".into();
+        open_lab.room_m = [4.0, 4.0];
+        let open_lab = self.save_scene(&open_lab, false)?;
+
+        // 2. Tabletop Workspace (workbench table + 3 graspable cubes)
+        let mut table_phys = PhysicalAsset::default();
+        table_phys.shape = Shape::FourLegTable;
+        table_phys.movable.edit(false);
+        table_phys.graspable.edit(false);
+        table_phys.appearance.edit("wood".into());
+        table_phys.friction.edit(0.7);
+        table_phys.surface_name.edit("tabletop".into());
+        let table_asset = self.save_asset(&Asset {
+            name: self.unique_asset_name("Workbench table"),
+            category: "Furniture".into(),
+            dimensions: [make_dim(1.0), make_dim(0.6), make_dim(0.45)],
+            physics: table_phys,
+            ..Default::default()
+        })?;
+
+        let make_cube = |label: &str, color: &str| -> Result<Asset> {
+            let mut phys = PhysicalAsset::default();
+            phys.shape = Shape::Box;
+            phys.movable.edit(true);
+            phys.graspable.edit(true);
+            phys.mass_kg.edit(Some(0.18));
+            phys.friction.edit(0.75);
+            phys.appearance.edit(color.into());
+            self.save_asset(&Asset {
+                name: self.unique_asset_name(label),
+                category: "Manipulable".into(),
+                dimensions: [make_dim(0.06), make_dim(0.06), make_dim(0.06)],
+                physics: phys,
+                ..Default::default()
+            })
+        };
+        let red_cube = make_cube("Red cube", "red")?;
+        let green_cube = make_cube("Green cube", "green")?;
+        let blue_cube = make_cube("Blue cube", "blue")?;
+
+        let mut tabletop = Scene::default();
+        tabletop.name = "Tabletop Workspace".into();
+        tabletop.room_m = [4.0, 4.0];
+        let _ = tabletop.place(&table_asset, [0.85, 0.0, 0.0])?;
+        let _ = tabletop.place(&red_cube, [0.42, 0.22, 0.0])?;
+        let _ = tabletop.place(&green_cube, [0.46, 0.0, 0.0])?;
+        let _ = tabletop.place(&blue_cube, [0.42, -0.22, 0.0])?;
+        let tabletop = self.save_scene(&tabletop, false)?;
+
+        Ok(vec![open_lab, tabletop])
     }
 }
 
@@ -527,6 +660,12 @@ mod tests {
             ..chair.clone()
         })?;
         assert_eq!(lib.asset_revision(&variant.instances[0].asset)?, chair);
+        // Duplicate scene names across distinct IDs are rejected; delete_scene cleans up.
+        let dup = lib.save_scene(&editor.scene, true);
+        assert!(dup.is_err(), "duplicate scene name must be rejected");
+        assert_eq!(lib.unique_scene_name("One chair"), "One chair (2)");
+        lib.delete_scene(&variant.id)?;
+        assert_eq!(lib.scenes()?.len(), 1);
         Ok(())
     }
 }

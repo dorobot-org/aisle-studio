@@ -331,9 +331,9 @@ script_mod! {
             draw_label +:{color:#(theme_rgb(0xE5E7EC, 0x1C1C1E)) color_active:#(theme_rgb(0xFFFFFF, 0x0055B8)) color_match:#(theme_rgb(0x64B5FF, 0x007AFF))}
             draw_row +:{color_active:#(theme_rgb(0x19334D, 0xE5F0FF)) color_hover:#(theme_rgb(0x2D313A, 0xF0F4FA))}
             draw_heading.color:#(theme_rgb(0xA8B2C1, 0x5B6270)) draw_meta.color:#(theme_rgb(0x98A0AD, 0x6E7480))}
-        library_bar := Row{padding:Inset{left:8 right:8 top:4 bottom:4} library := Choice{width:210} open_scene := Tool{text:"Open"}
+        library_bar := Row{padding:Inset{left:8 right:8 top:4 bottom:4} library := Choice{width:240} open_scene := Tool{text:"Open"}
             new_scene := Tool{text:"New"} scene_name := Field{empty_text:"Scene name"}
-             save_as := Tool{text:"Save As"}}
+             save_as := Tool{text:"Save As"} delete_scene := Tool{text:"Delete"}}
 
         room_photo_panel := Panel{visible:false width:Fill height:Fill flow:Down spacing:1 draw_bg.color:#(theme_rgb(0x18191D, 0xF2F2F7))
             Strip{height:40 padding:Inset{left:14 right:14} draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9))
@@ -415,15 +415,15 @@ script_mod! {
                                 }
                             }
                             Heading{text:"How would you like to start this scene?" draw_text.text_style:mod.widgets.ux.FONT_BOLD{font_size:13.5}}
-                            starter_hint := Caption{max_lines:2 text:"A custom scene is optional for reference tasks, or ask the Studio Agent to build and optimize a room live."}
-                            starter_agent := Primary{width:Fill height:36 text:"✦ Ask Agent to Build & Optimize Room"}
+                            starter_hint := Caption{max_lines:2 text:"Open a default scene from the library, build from photos, or describe a workspace in Studio Agent."}
+                            starter_agent := Primary{width:Fill height:36 text:"✦ Describe Workspace in Agent"}
                             Row{spacing:8
                                 starter_cube := Command{width:Fill height:34 text:"Load Starter Cube"}
                                 starter_photo := Command{width:Fill height:34 text:"Build from Photos"}
                             }
                             Row{spacing:8
                                 starter_dismiss := Command{width:Fill height:34 text:"Start Blank 3D Grid"}
-                                starter_skip := Command{width:Fill height:34 text:"Skip → Built-in Room"}
+                                starter_skip := Command{width:Fill height:34 text:"Open Default Scene"}
                             }
                         }
                     }
@@ -438,7 +438,7 @@ script_mod! {
                             a := AssetSlot{} b := AssetSlot{} c := AssetSlot{} d := AssetSlot{}}}
                 }
                 viewpoint := Caption{visible:false}
-                agent_bar := Row{padding:Inset{left:6 right:6 top:4 bottom:4} proposal_provider := Choice{width:162 labels:["Local commands" "Codex" "DeepSeek via Octos"]} instruction := Field{empty_text:"Describe a room edit"} propose := Tool{text:"Preview"}}
+                agent_bar := Row{visible:false padding:Inset{left:6 right:6 top:4 bottom:4} proposal_provider := Choice{width:162 labels:["Studio Agent"]} instruction := Field{empty_text:"Describe a scene edit"} propose := Tool{text:"Preview"}}
                 reference_row := Row{padding:Inset{left:6 right:6} reference_prompt := Caption{} reference_choices := Choice{width:156} confirm_reference := Tool{text:"Use selection"}}
                 source_label := Caption{padding:Inset{left:6 right:6}}
                 proposal_row := Row{padding:Inset{left:6 right:6 bottom:4} summary := Caption{} apply := Primary{text:"Apply proposal"} cancel := Tool{text:"Discard proposal"}}
@@ -842,7 +842,7 @@ impl SceneEditorPane {
     fn note(&self, cx: &mut Cx, text: &str) {
         self.view.widget(cx, ids!(shortcuts)).set_visible(cx, false);
         self.view.widget(cx, ids!(feedback)).set_visible(cx, true);
-        self.view.label(cx, ids!(feedback)).set_text(cx, text);
+        self.view.label(cx, ids!(feedback)).set_text(cx, &i18n::tr(text));
     }
     fn show_shortcuts(&self, cx: &mut Cx) {
         self.view.label(cx, ids!(feedback)).set_text(cx, "");
@@ -889,26 +889,22 @@ impl SceneEditorPane {
         }
         self.filter_assets(cx);
         let library = self.view.drop_down(cx, ids!(library));
-        library.set_labels(
-            cx,
-            self.saved
-                .iter()
-                .map(|s| format!("{} · v{}", s.name, s.revision))
-                .collect(),
-        );
+        let disambiguated = crate::task_binding::disambiguated_scene_labels(&self.saved);
+        library.set_labels(cx, disambiguated);
         if let Some(i) = self.saved.iter().position(|s| s.id == self.editor.scene.id) {
             library.set_selected_item(cx, i);
         }
+        dorobot_studio_core::ui::frame::set_button_enabled(
+            cx,
+            &self.view.widget(cx, ids!(delete_scene)),
+            !self.editor.scene.id.is_empty() && self.editor.scene.revision > 0,
+        );
         Ok(())
     }
     fn sync_document_menu(&self, cx: &mut Cx) {
         let doc = self.view.drop_down(cx, ids!(doc_name));
         let mut labels = vec![self.visible_scene().name.clone()];
-        labels.extend(
-            self.saved
-                .iter()
-                .map(|s| format!("{}   ·   v{}", s.name, s.revision)),
-        );
+        labels.extend(crate::task_binding::disambiguated_scene_labels(&self.saved));
         doc.set_labels(cx, labels);
         doc.set_selected_item(cx, 0);
         doc.set_disabled(
@@ -1854,6 +1850,39 @@ impl SceneEditorPane {
             self.sync(cx);
             return Ok(());
         }
+        if self.view.button(cx, ids!(starter_skip)).clicked(a) {
+            let p = project();
+            let _ = p.ensure_default_scenes();
+            self.refresh(cx)?;
+            let preferred = self
+                .saved
+                .iter()
+                .find(|s| s.name.contains("Tabletop"))
+                .or_else(|| self.saved.first())
+                .cloned();
+            if let Some(scene) = preferred {
+                self.starter_dismissed = true;
+                self.open(cx, scene);
+            }
+            return Ok(());
+        }
+        if self.view.button(cx, ids!(delete_scene)).clicked(a) {
+            if !self.editor.scene.id.is_empty() && self.editor.scene.revision > 0 {
+                let id = self.editor.scene.id.clone();
+                let removed = self.editor.scene.name.clone();
+                project().delete_scene(&id).map_err(|e| e.to_string())?;
+                self.refresh(cx)?;
+                let next = self.saved.first().cloned().unwrap_or_default();
+                self.open(cx, next);
+                let msg = if i18n::language() == i18n::Language::Chinese {
+                    format!("已删除场景「{removed}」")
+                } else {
+                    format!("Deleted scene '{removed}'")
+                };
+                self.note(cx, &msg);
+            }
+            return Ok(());
+        }
         if self.view.button(cx, ids!(starter_cube)).clicked(a) {
             self.view.drop_down(cx, ids!(primitive)).set_selected_item(cx, 0);
             self.workspace.command = Some(id!(mesh_create));
@@ -1876,8 +1905,6 @@ impl SceneEditorPane {
         }
         let library_requested = self.workspace.command == Some(id!(show_library));
         let save_as_requested = self.workspace.command == Some(id!(open_save_as));
-        let ai_requested = self.view.button(cx, ids!(ai_drawer_btn)).clicked(a)
-            || self.workspace.command == Some(id!(toggle_ai_drawer));
         if library_requested || save_as_requested {
             self.library_open = if save_as_requested { true } else { !self.library_open };
             self.sync(cx);
@@ -1886,9 +1913,8 @@ impl SceneEditorPane {
             }
             return Ok(());
         }
-        if ai_requested {
-            self.agent_open = !self.agent_open;
-            self.sync(cx);
+        if self.workspace.command == Some(id!(toggle_ai_drawer)) {
+            self.note(cx, "Use Studio Agent (⌘J) to edit the scene with AI");
             return Ok(());
         }
         if self.view.button(cx, ids!(focus_editor)).clicked(a) {
@@ -2337,8 +2363,8 @@ impl Widget for SceneEditorPane {
             return;
         }
         let a = cx.capture_actions(|cx| self.view.handle_event(cx, event, scope));
-        if self.view.button(cx, ids!(starter_skip)).clicked(&a)
-            || self.view.button(cx, ids!(starter_agent)).clicked(&a)
+        if self.view.button(cx, ids!(starter_agent)).clicked(&a)
+            || self.view.button(cx, ids!(ai_drawer_btn)).clicked(&a)
         {
             if self.view.button(cx, ids!(starter_agent)).clicked(&a) {
                 self.starter_dismissed = true;
@@ -2633,7 +2659,8 @@ impl SceneEditorPaneRef {
         let target = w
             .saved
             .iter()
-            .find(|s| s.name.eq_ignore_ascii_case(needle) || s.id.eq_ignore_ascii_case(needle))
+            .find(|s| s.id.eq_ignore_ascii_case(needle))
+            .or_else(|| w.saved.iter().find(|s| s.name.eq_ignore_ascii_case(needle)))
             .cloned();
         if let Some(scene) = target {
             w.open(cx, scene);
