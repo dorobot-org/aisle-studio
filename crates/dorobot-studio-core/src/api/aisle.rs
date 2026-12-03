@@ -1275,8 +1275,22 @@ impl Workbench {
                 let task = self.task.clone();
                 let provider = planner.name().to_owned();
                 let run_dir = out_dir.clone();
+                let robot_cal = self.robot_calibration.clone();
                 let studio_root = crate::runtime::root();
                 let profile_path = crate::runtime::user_data().join("agent_profile.json");
+                let attach_camera_profile = move |dir: &Path| {
+                    if robot_cal.is_object() {
+                        let ctrl_path = dir.join("controller.json");
+                        if let Ok(raw) = fs::read_to_string(&ctrl_path) {
+                            if let Ok(mut doc) = serde_json::from_str::<Value>(&raw) {
+                                doc["robot_camera_profile"] = robot_cal.clone();
+                                if let Ok(bytes) = serde_json::to_vec_pretty(&doc) {
+                                    let _ = fs::write(&ctrl_path, bytes);
+                                }
+                            }
+                        }
+                    }
+                };
                 let handle = std::thread::Builder::new()
                     .name("aisle-native-prepare".into())
                     .spawn(move || {
@@ -1285,6 +1299,7 @@ impl Workbench {
                                 &robot, &urdf_path, &task, &provider, &run_dir, None, None, None,
                                 None, None,
                             )?;
+                            attach_camera_profile(&run_dir);
                             return Ok(());
                         }
                         // Unified native coding-agent AISLE prepare/revise loop (NO MCP, NO Python!):
@@ -1374,6 +1389,7 @@ impl Workbench {
                             kd,
                             rationale,
                         )?;
+                        attach_camera_profile(&run_dir);
                         Ok(())
                     });
                 let Ok(handle) = handle else {

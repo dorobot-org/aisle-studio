@@ -485,7 +485,7 @@ script_mod! {
                     Selected := ActiveRow{} GroupedSelected := ActiveRow{indent := TreeGuide{}}}
                 tree_grip := SolidView{height:4 width:Fill draw_bg.color:#(theme_rgb(0x141519, 0xDCE0E8))}
                 Strip{height:30 spacing:5 padding:Inset{left:8 right:6} Icon{width:15 height:15 icon_walk:Walk{width:13 height:13} draw_icon +:{svg:crate_resource("self:resources/modeling/object.svg") color:#(theme_rgb(0x64B5FF, 0x007AFF))}}
-                    properties_title := Heading{width:Fill max_lines:1 text_overflow:Ellipsis text:"Object Properties"}
+                    properties_title := Heading{width:Fill max_lines:1 text_overflow:Ellipsis text:"Properties"}
                     object_actions := Row{width:Fit height:Fit spacing:2
                         focus_object := Command{height:24 padding:Inset{left:6 right:6 top:2 bottom:2} text:"Frame" a11y_name:"Frame selected object"}
                         hide_object := Command{height:24 padding:Inset{left:6 right:6 top:2 bottom:2} text:"Hide" a11y_name:"Toggle visibility of selected object"}
@@ -1320,7 +1320,7 @@ impl SceneEditorPane {
                 } else {
                     let count = asset.geometry.colliders.len();
                     let unit = if count == 1 { "collider" } else { "colliders" };
-                    format!("Asset v{revision}   ·   {count} {unit}")
+                    format!("v{revision} · {count} {unit}")
                 }
             })
             .unwrap_or_default();
@@ -2669,7 +2669,11 @@ impl SceneEditorPaneRef {
         }
         w.pinned.extend(export.pinned.clone());
         w.catalog = export.catalog.clone();
-        w.editor.open(export.scene.clone());
+        if w.editor.scene.id == export.scene.id {
+            w.editor.change(export.scene.clone());
+        } else {
+            w.editor.open(export.scene.clone());
+        }
         if export.scene.revision > 0 {
             w.baseline = export.scene.clone();
         }

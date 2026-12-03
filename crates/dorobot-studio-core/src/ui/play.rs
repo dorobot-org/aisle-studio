@@ -62,8 +62,9 @@ script_mod! {
     }
 
     let GroupHead = Label{
+        width: Fill max_lines: 2 text_overflow: Ellipsis
         text: "group"
-        margin: Inset{left: 12. top: 10. bottom: 3.}
+        margin: Inset{left: 12. right: 8. top: 10. bottom: 3.}
         draw_text +: {
             light: instance(0.0)
             text_style: mod.widgets.ux.TEXT_CHIP{}
@@ -990,6 +991,85 @@ impl PlayScreenRef {
             inner.layout_width = -1.0;
         }
         self.adapt_layout(cx);
+    }
+
+    pub fn handle_toolbar_actions(&self, cx: &mut Cx, actions: &Actions) -> bool {
+        let mut handled = false;
+        let (ep, sig, det, panels, prev, next, panel_toggles, cycle, reset) = {
+            let Some(inner) = self.borrow() else {
+                return false;
+            };
+            (
+                inner.view.button(cx, ids!(toolbar.episodes_btn)).clicked(actions),
+                inner.view.button(cx, ids!(toolbar.signals_btn)).clicked(actions),
+                inner.view.button(cx, ids!(toolbar.details_btn)).clicked(actions),
+                inner.view.button(cx, ids!(toolbar.panels_btn)).clicked(actions),
+                inner.view.button(cx, ids!(toolbar.signal_nav.signal_prev)).clicked(actions),
+                inner.view.button(cx, ids!(toolbar.signal_nav.signal_next)).clicked(actions),
+                [
+                    (0usize, inner.view.button(cx, ids!(panel_tools.robot_toggle)).clicked(actions)),
+                    (1usize, inner.view.button(cx, ids!(panel_tools.camera_a_toggle)).clicked(actions)),
+                    (2usize, inner.view.button(cx, ids!(panel_tools.camera_b_toggle)).clicked(actions)),
+                    (3usize, inner.view.button(cx, ids!(panel_tools.error_toggle)).clicked(actions)),
+                    (4usize, inner.view.button(cx, ids!(panel_tools.camera_c_toggle)).clicked(actions)),
+                ],
+                inner.view.button(cx, ids!(panel_tools.layout_cycle)).clicked(actions),
+                inner.view.button(cx, ids!(panel_tools.layout_reset)).clicked(actions),
+            )
+        };
+        if ep {
+            self.toggle_pane(cx, "episodes");
+            handled = true;
+        }
+        if sig {
+            self.toggle_pane(cx, "signals");
+            handled = true;
+        }
+        if det {
+            self.toggle_pane(cx, "details");
+            handled = true;
+        }
+        if panels {
+            if let Some(mut inner) = self.borrow_mut() {
+                let w = inner.view.widget(cx, ids!(panel_tools));
+                let next_vis = !w.visible();
+                w.set_visible(cx, next_vis);
+                inner.view.redraw(cx);
+            }
+            handled = true;
+        }
+        if prev {
+            self.shift_signals(cx, -2);
+            handled = true;
+        }
+        if next {
+            self.shift_signals(cx, 2);
+            handled = true;
+        }
+        for (idx, clicked) in panel_toggles {
+            if clicked {
+                if let Some(inner) = self.borrow() {
+                    inner.view.flex_panels(cx, ids!(upper.grid)).toggle_panel(cx, idx);
+                }
+                self.adapt_layout(cx);
+                handled = true;
+            }
+        }
+        if cycle {
+            if let Some(inner) = self.borrow() {
+                inner.view.flex_panels(cx, ids!(upper.grid)).cycle_layout(cx);
+            }
+            self.adapt_layout(cx);
+            handled = true;
+        }
+        if reset {
+            if let Some(inner) = self.borrow() {
+                inner.view.flex_panels(cx, ids!(upper.grid)).reset(cx);
+            }
+            self.adapt_layout(cx);
+            handled = true;
+        }
+        handled
     }
 
     pub fn adapt_layout(&self, cx: &mut Cx) {

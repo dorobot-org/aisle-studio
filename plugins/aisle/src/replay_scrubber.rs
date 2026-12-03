@@ -142,6 +142,7 @@ script_mod! {
         width: Fill height: Fit flow: Down spacing: 6
         scrub := Slider {
             width: Fill height: 30 min: 0 max: 1
+            text_input +: { visible: false }
             draw_bg +: {
                 color: #(if frame::light_mode() > 0.5 { vec4(0.847, 0.882, 0.922, 1.0) } else { vec4(0.204, 0.220, 0.259, 1.0) })
                 color_hover: #(if frame::light_mode() > 0.5 { vec4(0.800, 0.847, 0.902, 1.0) } else { vec4(0.247, 0.267, 0.314, 1.0) })

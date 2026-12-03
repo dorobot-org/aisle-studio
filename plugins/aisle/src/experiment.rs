@@ -69,7 +69,7 @@ script_mod! {
                 Line{exp_preview_prev := Tool{text:"Previous layout"} exp_preview_next := Tool{text:"Next layout"}}
               }
             }
-            exp_form := ScrollYView{width:354 height:Fill flow:Down spacing:7
+            exp_form := ScrollYView{width:354 height:Fill flow:Down spacing:7 padding:Inset{bottom:16}
                 Label{text:"Run configuration"}
                 Line{Label{text:"Name"} exp_name := Field{empty_text:"Experiment name"}}
                 Line{Label{text:"Worker"} exp_worker := AisleChoice{width:Fill} exp_check_worker := Tool{text:"Check worker"}}
@@ -346,6 +346,20 @@ impl ExperimentPane {
             &self.view.widget(cx, ids!(exp_preview)),
             self.task.is_some(),
         );
+        let rep_count = self.job["repetitions"].as_array().map_or(0, Vec::len);
+        let has_reps = rep_count > 0;
+        let active_rep = self.job["repetitions"]
+            .get(self.selected)
+            .and_then(|r| r["state"].as_str())
+            .is_some_and(|s| matches!(s, "queued" | "running" | "reserved"));
+        for (id, on) in [
+            (ids!(exp_prev) as &[LiveId], rep_count > 1),
+            (ids!(exp_next), rep_count > 1),
+            (ids!(exp_cancel), has_reps && active_rep),
+            (ids!(exp_retry), has_reps && !active_rep),
+        ] {
+            dorobot_studio_core::ui::frame::set_button_enabled(cx, &self.view.widget(cx, id), on);
+        }
         self.poll_preview(cx);
         self.children
             .retain_mut(|p| p.try_wait().ok().flatten().is_none());

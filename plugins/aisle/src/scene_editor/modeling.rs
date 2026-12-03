@@ -1281,6 +1281,8 @@ impl SceneEditorPane {
                 self.apply_mesh(cx)?;
             } else {
                 self.model = None;
+                self.workspace.filter.clear();
+                self.view.text_input(cx, ids!(tree_filter)).set_text(cx, "");
                 self.sync(cx);
             }
         } else {
@@ -1641,6 +1643,8 @@ impl SceneEditorPane {
         if click(ids!(mesh_cancel)) {
             self.model = None;
             self.nav_drag = None;
+            self.workspace.filter.clear();
+            self.view.text_input(cx, ids!(tree_filter)).set_text(cx, "");
             self.sync(cx);
             self.note(cx, "Mesh draft discarded");
             return Ok(true);

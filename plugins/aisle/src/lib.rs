@@ -401,7 +401,28 @@ script_mod! {
                             let idle=mix(mix(#xE5E7EC,#x232933,self.light),#xFFFFFF,self.promote)
                             return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
                         }}
-                    } codex := FormButton{width:Fill text:"Ask Codex"}}
+                    } codex := FormButton{width:Fill text:"Ask Codex"
+                        draw_bg +:{promote:instance(0.0) pixel:fn(){
+                            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                            sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
+                            let base=mix(#x2B2E35,#xFFFFFF,self.light)
+                            let hov=mix(#x19334D,#xE5F0FF,self.light)
+                            let dn=mix(#x234263,#xD5E5F9,self.light)
+                            let normal=mix(mix(base,hov,self.hover*0.5),dn,self.down)
+                            let accent_base=mix(#x0A84FF,#x007AFF,self.light)
+                            let accent_press=mix(#x0066CC,#x0055B8,self.light)
+                            let accent=mix(mix(accent_base,accent_press,self.hover*0.35),accent_press,self.down)
+                            let fill=mix(normal,accent,self.promote)
+                            sdf.fill_keep(mix(fill,mix(#x25272D,#xE5E5EA,self.light),self.disabled))
+                            let edge0=mix(#x3E424B,#xD1D1D6,self.light)
+                            sdf.stroke(mix(mix(edge0,accent_base,self.promote),mix(#x64B5FF,#x0060CC,self.light),self.focus),1.0)
+                            return sdf.result
+                        }}
+                        draw_text +:{promote:instance(0.0) get_color:fn(){
+                            let idle=mix(mix(#xE5E7EC,#x232933,self.light),#xFFFFFF,self.promote)
+                            return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
+                        }}
+                    }}
                     controller_section := View{width:Fill height:Fit flow:Down spacing:8
                         FormTitle{text:"Prepared controller"}
                         detail := Body{max_lines:0}
@@ -429,7 +450,10 @@ script_mod! {
         PageBody{
         row := View{width:Fill height:Fill flow:Right spacing:12
             model_card := Card{width:Fill height:Fill
-                Bar{FormTitle{width:Fill text:"URDF 3D Preview"} Section{width:Fit text:"Drag to orbit · Scroll to zoom"}}
+                Bar{
+                    FormTitle{width:Fill max_lines:1 text_overflow:Ellipsis text:"URDF 3D Preview"}
+                    Section{width:Fit max_lines:1 text:"Drag to orbit · Scroll to zoom"}
+                }
                 model_loading := Body{visible:false}
                 robot := PreviewRobot{tint_selected_links:true}
             }
@@ -439,7 +463,7 @@ script_mod! {
                     robot_choice := AisleChoice{width:Fill height:44 draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["Adora Nano · Dual-Arm (17 DOF)" "Unitree G1 · Humanoid (29 DOF)"]}
                     fixture_controls := View{width:Fill height:Fit flow:Down spacing:8
                         Section{text:"Simulation fixture"} fixture_kind := Body{}
-                        fixed_fixtures := Bar{standard := FormButton{text:"Standard"} compliant := FormButton{text:"Compliant"}}
+                        fixed_fixtures := Bar{standard := SubTool{text:"Standard"} compliant := SubTool{text:"Compliant"}}
                         camera_profile := View{width:Fill height:Fit flow:Down spacing:6.0
                             Section{text:"Onboard camera rendering"}
                             Bar{original_visuals := mod.widgets.ux.ToolButton{text:"Original"} compact_visuals := mod.widgets.ux.ToolButton{text:"Compact"}}
@@ -467,6 +491,7 @@ script_mod! {
                             }
                             joint_slider := Slider{
                                 width:Fill height:28 min:0 max:1 default:0.5
+                                text_input +:{visible:false}
                                 draw_bg +:{
                                     color:#(if frame::light_mode() > 0.5 { vec4(0.847, 0.882, 0.922, 1.0) } else { vec4(0.204, 0.220, 0.259, 1.0) })
                                     color_hover:#(if frame::light_mode() > 0.5 { vec4(0.800, 0.847, 0.902, 1.0) } else { vec4(0.247, 0.267, 0.314, 1.0) })
@@ -539,13 +564,18 @@ script_mod! {
                 default_room := mod.widgets.ux.ToolButton{text:"Use default room"}}
             }
             inspector := Card{width:Fill height:Fill padding:0.0
-                fixture_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:16.0 spacing:10.0
-                Section{text:"Simulation conditions"} fixture_kind := Body{}
+                fixture_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:16.0 spacing:12.0
+                FormTitle{text:"Simulation conditions"}
+                fixture_kind := Body{}
+                physics_fixture_bar := Bar{
+                    standard := SubTool{text:"Standard (Kp 28)"}
+                    compliant := SubTool{text:"Compliant (Kp 18)"}
+                }
                 standing_fixtures := Bar{
                     level := mod.widgets.ux.ToolButton{text:"Level floor"}
                     impact := mod.widgets.ux.ToolButton{text:"Impact test"}
                 }
-                fixture := Body{}
+                fixture := Body{max_lines:16}
                 layouts := View{width:Fill height:Fit flow:Down spacing:6.0
                     Bar{spacing:4.0 seed_title := Section{} layout0 := mod.widgets.ux.ToolButton{text:"0"} layout1 := mod.widgets.ux.ToolButton{text:"1"} layout2 := mod.widgets.ux.ToolButton{text:"2"}}
                     Bar{seed_input := TextInput{width:Fill height:32 empty_text:"Enter a layout seed"} apply_seed := mod.widgets.ux.ToolButton{text:"Set seed"}}
@@ -614,8 +644,30 @@ script_mod! {
                     Bar{cancel_job := mod.widgets.ux.StopButton{text:"Cancel job"} fetch_job := mod.widgets.ux.ToolButton{text:"Fetch evidence"}}
                 }
             }
-            inspector := Card{width:275 height:Fill measure_label := Section{} detail := Body{}
-                start_run := mod.widgets.ux.PrimaryButton{text:"Start run"} stop_run := mod.widgets.ux.StopButton{text:"Stop"}
+            inspector := Card{width:285 height:Fill measure_label := Section{} detail := Body{max_lines:14}
+                Bar{start_run := mod.widgets.ux.ToolButton{text:"Start run"
+                    draw_bg +:{promote:instance(1.0) pixel:fn(){
+                        let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                        sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
+                        let base=mix(#x2B2E35,#xFFFFFF,self.light)
+                        let hov=mix(#x19334D,#xE5F0FF,self.light)
+                        let dn=mix(#x234263,#xD5E5F9,self.light)
+                        let normal=mix(mix(base,hov,self.hover*0.5),dn,self.down)
+                        let accent_base=mix(#x0A84FF,#x007AFF,self.light)
+                        let accent_press=mix(#x0066CC,#x0055B8,self.light)
+                        let accent=mix(mix(accent_base,accent_press,self.hover*0.35),accent_press,self.down)
+                        let fill=mix(normal,accent,self.promote)
+                        sdf.fill_keep(mix(fill,mix(#x25272D,#xE5E5EA,self.light),self.disabled))
+                        let edge0=mix(#x3E424B,#xD1D1D6,self.light)
+                        sdf.stroke(mix(mix(edge0,accent_base,self.promote),mix(#x64B5FF,#x0060CC,self.light),self.focus),1.0)
+                        return sdf.result
+                    }}
+                    draw_text +:{promote:instance(1.0) get_color:fn(){
+                        let idle=mix(mix(#xE5E7EC,#x232933,self.light),#xFFFFFF,self.promote)
+                        return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
+                    }}
+                } stop_run := mod.widgets.ux.StopButton{text:"Stop"}}
+                open_evidence := mod.widgets.ux.PrimaryButton{visible:false width:Fill text:"Open Evidence →"}
             }
         }
         status := Body{visible:false}
@@ -687,7 +739,9 @@ script_mod! {
         summary := Card{width:Fill height:Fit summary_title := Section{text:"Task outcome"} verdict := Title{} detail := Body{}
             Bar{prepare_evidence := mod.widgets.ux.PrimaryButton{visible:false height:44 text:"Open Task"}
                 quick_ref_ev := mod.widgets.ux.ToolButton{visible:false height:44 text:"Quick reference task"}}}
-        plot := Card{width:Fill height:Fill trace_label := Section{} trace := Spark{width:Fill height:Fill} scale := Section{} run_scrubber := ReplayScrubber{visible:false}}
+        plot := Card{width:Fill height:Fill trace_label := Section{} trace := Spark{width:Fill height:Fill}
+            Bar{scale_start := Section{width:Fill text:""} scale_end := Section{width:Fit text:""}}
+            run_scrubber := ReplayScrubber{visible:false}}
         decision_card := Card{width:Fill height:Fill
             decision_title := Title{}
             Body{text:"Camera order from left to right · Head, left wrist, right wrist"}
@@ -700,7 +754,28 @@ script_mod! {
             current_change := mod.widgets.ux.ToolButton{text:"Current revision"}
         }
         trial_bar := Bar{trial_selector := AisleChoice{width:200} previous := mod.widgets.ux.ToolButton{text:"Previous run"} next := mod.widgets.ux.ToolButton{text:"Next run"}
-            diagnose_ev := mod.widgets.ux.PrimaryButton{text:"✦ Diagnose & Fix"}
+            diagnose_ev := mod.widgets.ux.ToolButton{text:"✦ Diagnose & Fix"
+                draw_bg +:{promote:instance(0.0) pixel:fn(){
+                    let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                    sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
+                    let base=mix(#x2B2E35,#xFFFFFF,self.light)
+                    let hov=mix(#x19334D,#xE5F0FF,self.light)
+                    let dn=mix(#x234263,#xD5E5F9,self.light)
+                    let normal=mix(mix(base,hov,self.hover*0.5),dn,self.down)
+                    let accent_base=mix(#x0A84FF,#x007AFF,self.light)
+                    let accent_press=mix(#x0066CC,#x0055B8,self.light)
+                    let accent=mix(mix(accent_base,accent_press,self.hover*0.35),accent_press,self.down)
+                    let fill=mix(normal,accent,self.promote)
+                    sdf.fill_keep(mix(fill,mix(#x25272D,#xE5E5EA,self.light),self.disabled))
+                    let edge0=mix(#x3E424B,#xD1D1D6,self.light)
+                    sdf.stroke(mix(mix(edge0,accent_base,self.promote),mix(#x64B5FF,#x0060CC,self.light),self.focus),1.0)
+                    return sdf.result
+                }}
+                draw_text +:{promote:instance(0.0) get_color:fn(){
+                    let idle=mix(mix(#xE5E7EC,#x232933,self.light),#xFFFFFF,self.promote)
+                    return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
+                }}
+            }
             folder := mod.widgets.ux.ToolButton{text:"Open run folder"}
             export := mod.widgets.ux.PrimaryButton{text:"Export episode"} replay := mod.widgets.ux.PrimaryButton{text:"Open in Replay"} train_reach := mod.widgets.ux.ToolButton{text:"Train shoulder correction"} train_grasp := mod.widgets.ux.ToolButton{text:"Train grasp detector"}}
         status := Body{visible:false}
@@ -789,15 +864,17 @@ impl Panel {
         let Ok(meta) = file.metadata() else { return };
         const SMALL: u64 = 4 + 480 * 320 * 3;
         const LARGE: u64 = 4 + 480 * 360 * 3;
-        let height = match meta.len() {
-            SMALL => 320,
-            LARGE => 360,
+        const HD: u64 = 4 + 640 * 400 * 3;
+        let (width, height) = match meta.len() {
+            SMALL => (480, 320),
+            LARGE => (480, 360),
+            HD => (640, 400),
             _ => return,
         };
-        let mut rgb = vec![0; 480 * height * 3];
+        let mut rgb = vec![0; width * height * 3];
         if file.read_exact(&mut rgb).is_ok() {
             if let Some(mut view) = camera.borrow_mut() {
-                view.set_measured_frame(cx, (480, height), &rgb, tick, dir);
+                view.set_measured_frame(cx, (width, height), &rgb, tick, dir);
                 self.frame = Some((dir.clone(), tick));
             }
         }
@@ -882,6 +959,9 @@ impl PluginPanel for Panel {
                     (ids!(review_scene_empty), Themed::Both),
                     (ids!(quick_ref_ev), Themed::Both),
                     (ids!(diagnose_ev), Themed::Both),
+                    (ids!(open_evidence), Themed::Both),
+                    (ids!(standard), Themed::Both),
+                    (ids!(compliant), Themed::Both),
                     (ids!(sub_bar), Themed::Bg),
                     (ids!(scene_modes), Themed::Bg),
                     (ids!(robot_heading), Themed::Text),

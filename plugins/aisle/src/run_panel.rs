@@ -97,7 +97,7 @@ impl Panel {
             } else if frame.is_object() {
                 "Background RGB snapshot"
             } else {
-                "Choose Get snapshot to view the latest background RGB image"
+                "Connect to a worker to stream live video or run a background job"
             },
             stream && active,
         );
@@ -257,9 +257,47 @@ impl Panel {
                 w.progress["step"].as_f64().unwrap_or_default() * 0.005
             )
         } else if let Some(angle) = w.progress["measured_rad"].as_f64() {
-            format!("{angle:+.5} rad\nPhysics step {} / 121", w.progress["step"])
+            let lang = dorobot_studio_core::i18n::language();
+            let step = w.progress["step"].as_u64().unwrap_or(0);
+            let total_steps = w.evidence["steps"].as_u64().unwrap_or(121);
+            let target = w.progress["target_rad"]
+                .as_f64()
+                .or_else(|| w.evidence["requested_delta"].as_f64())
+                .or_else(|| w.plan["delta_rad"].as_f64())
+                .unwrap_or(0.1);
+            let err = angle - target;
+            let joint = w.evidence["joint"]
+                .as_str()
+                .or_else(|| w.plan["joint"].as_str())
+                .unwrap_or("left_j2_pitch");
+            let backend = match w.evidence["backend"].as_str() {
+                Some("metal") => "Nexus3D · Apple Metal",
+                Some("cpu") => "Nexus3D · CPU",
+                _ => "Nexus3D Native",
+            };
+            let status_line = match w.evidence["task_success"].as_bool() {
+                Some(true) if !w.busy() => dorobot_studio_core::i18n::text(lang, "✓ Passed · within joint limits"),
+                Some(false) if !w.busy() => dorobot_studio_core::i18n::text(lang, "✕ Failed · review in Evidence"),
+                _ => dorobot_studio_core::i18n::text(lang, "● Running live dynamics…"),
+            };
+            if lang == dorobot_studio_core::i18n::Language::Chinese {
+                format!(
+                    "{status_line}\n\n引擎：{backend}\n关节：{joint}\n目标角度：{target:+.4} rad\n实测角度：{angle:+.5} rad\n跟踪误差：{err:+.5} rad\n物理步数：{step} / {total_steps}"
+                )
+            } else {
+                format!(
+                    "{status_line}\n\nEngine: {backend}\nJoint: {joint}\nTarget: {target:+.4} rad\nMeasured: {angle:+.5} rad\nError: {err:+.5} rad\nPhysics steps: {step} / {total_steps}"
+                )
+            }
         } else {
-            "Waiting for a measurement".into()
+            let lang = dorobot_studio_core::i18n::language();
+            let joint = w.plan["joint"].as_str().unwrap_or("left_j2_pitch");
+            let target = w.plan["delta_rad"].as_f64().unwrap_or(0.1);
+            if lang == dorobot_studio_core::i18n::Language::Chinese {
+                format!("就绪 · Nexus3D 原生仿真\n关节：{joint}\n目标角度：{target:+.3} rad\n点击“开始运行”执行闭环物理仿真。")
+            } else {
+                format!("Ready · Nexus3D Native\nJoint: {joint}\nTarget: {target:+.3} rad\nClick Start run to execute closed-loop physics.")
+            }
         };
         self.label(cx, ids!(detail), &text);
         self.root
@@ -268,5 +306,23 @@ impl Panel {
         self.root
             .widget(cx, ids!(stop_run))
             .set_visible(cx, w.busy());
+        let has_result = !w.busy() && w.evidence["task_success"].is_boolean();
+        let light = frame::light_mode();
+        let promote_start: f64 = if has_result { 0.0 } else { 1.0 };
+        let mut start_w = self.root.widget(cx, ids!(start_run));
+        script_apply_eval!(cx, start_w, {
+            draw_bg +: { light: #(light), promote: #(promote_start) }
+            draw_text +: { light: #(light), promote: #(promote_start) }
+        });
+        self.root.button(cx, ids!(start_run)).set_text(
+            cx,
+            if has_result { "Run again" } else { "Start run" },
+        );
+        self.root
+            .widget(cx, ids!(open_evidence))
+            .set_visible(cx, has_result);
+        self.root
+            .button(cx, ids!(open_evidence))
+            .set_enabled(cx, has_result);
     }
 }

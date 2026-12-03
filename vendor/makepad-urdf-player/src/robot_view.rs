@@ -959,7 +959,14 @@ impl RobotView {
         let (bmin, bmax) = robot.bounds_world();
         let center = (bmin + bmax) * 0.5;
         let radius = ((bmax - bmin).length() * 0.5).max(0.05);
-        let distance = (radius * 3.1).clamp(0.15, 40.0);
+        let distance = (radius * 3.85).clamp(0.15, 40.0);
+        // Face humanoid URDFs (e.g. Unitree G1) toward the operator instead of away.
+        self.camera.orbit_yaw = if robot.name.to_ascii_lowercase().contains("g1") {
+            -2.42
+        } else {
+            DEFAULT_YAW
+        };
+        self.camera.orbit_pitch = DEFAULT_PITCH;
         // The camera sits at target - forward * distance, and forward tilts UP
         // by DEFAULT_PITCH, so a low target drops the camera underneath the
         // ground plane (the 4x8 array ended up 0.14 m below it, looking at the

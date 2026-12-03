@@ -60,7 +60,7 @@ script_mod! {
         }
 
         sheet := View{
-            width: 520 height: Fit flow: Down spacing: 0
+            width: 560 height: Fit flow: Down spacing: 0
             show_bg: true
             draw_bg +: {
                 light: instance(0.0)

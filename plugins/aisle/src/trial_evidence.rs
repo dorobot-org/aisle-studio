@@ -38,7 +38,7 @@ script_mod! {
                     }
                     ev_image := VideoPlayer{width:Fill height:Fill}
                 }
-                ev_scrub := Slider{width:Fill height:34 min:0 max:1}
+                ev_scrub := Slider{width:Fill height:34 min:0 max:1 text_input +:{visible:false}}
                 Line{ev_play := Tool{text:"Play"} ev_back := Tool{text:"Previous frame"} ev_forward := Tool{text:"Next frame"} ev_phase := AisleChoice{width:Fill}}
                 ev_trace := Txt{} ev_channels := Txt{} ev_files := Txt{}
             }

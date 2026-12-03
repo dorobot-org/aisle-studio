@@ -186,9 +186,9 @@ impl SceneEditorPane {
             draft.inspector.title()
         } else {
             match self.workspace.properties {
-                Properties::Object => "Object Properties",
-                Properties::Assets => "Asset Library",
-                Properties::Scene => "Scene Properties",
+                Properties::Object => "Properties",
+                Properties::Assets => "Assets",
+                Properties::Scene => "Room",
             }
         };
         self.view
