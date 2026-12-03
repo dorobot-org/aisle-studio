@@ -37,7 +37,7 @@ impl Panel {
         let instructions = if !setup {
             "Open Robot → Hardware preflight to check an adapter for the selected robot."
         } else if !selected {
-            "Select a successful trial for this robot in Evidence or run a simulation."
+            "Hardware preflight checklist (read-only · zero motor commands):\n1. Complete a passing closed-loop simulation for this robot in Run.\n2. Verify adapter / DDS telemetry endpoint (e.g. en0@0).\n3. Confirm operator approval via AISLE Studio host security boundary."
         } else if standing {
             "Replay encoders and IMU from the selected simulation or observe an external DDS publisher. Motor output stays disabled."
         } else if g1 {

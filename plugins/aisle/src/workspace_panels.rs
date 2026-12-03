@@ -127,18 +127,25 @@ impl Panel {
                 w.revisions.len()
             )
         } else {
+            let lang = dorobot_studio_core::i18n::language();
+            let rev_lbl = dorobot_studio_core::i18n::text(lang, "revision");
+            let gains = match (w.plan["kp"].as_f64(), w.plan["kd"].as_f64()) {
+                (Some(kp), Some(kd)) => format!("   ·   Kp {kp:.1}  Kd {kd:.2}"),
+                _ => String::new(),
+            };
             format!(
-                "{}   ·   {}\n{:+.3} rad   ·   {}   ·   revision {}/{}",
+                "{}   ·   {}\n{:+.3} rad{gains}\n{}   ·   {rev_lbl} {}/{}",
                 w.robot.name(),
                 w.plan["joint"].as_str().unwrap_or(""),
                 w.plan["delta_rad"].as_f64().unwrap_or_default(),
                 if w.plan["reach_checkpoint"].is_string() {
-                    "Trained shoulder correction"
+                    dorobot_studio_core::i18n::text(lang, "Trained shoulder correction")
                 } else {
                     w.plan["policy_model"]
                         .as_str()
                         .or_else(|| w.plan["provider"].as_str())
                         .unwrap_or("")
+                        .to_owned()
                 },
                 w.revision_index().unwrap_or(0) + 1,
                 w.revisions.len()
@@ -322,7 +329,12 @@ impl Panel {
                         Some(error) => {
                             format!("{label} · {error:.2} px max on {} check points", check["check_points"])
                         }
-                        None => label.to_owned(),
+                        None => match name {
+                            "head" => format!("{label} · 640×480 RGB-D · FOV 69° · head_tilt"),
+                            "left_wrist" => format!("{label} · 640×480 RGB · FOV 64° · left_wrist_cam"),
+                            "right_wrist" => format!("{label} · 640×480 RGB · FOV 64° · right_wrist_cam"),
+                            _ => format!("{label} · 640×480 RGB · URDF default mount"),
+                        },
                     });
                 }
                 if w.robot_calibration.is_null() && profile["cameras"].is_object() {
@@ -334,17 +346,48 @@ impl Panel {
         self.model(cx, w);
         self.sync_joint_inspector(cx, w, joints);
         self.root.button(cx, ids!(inspect)).set_enabled(cx, !w.busy());
-        self.label(
+        let inspected = w.scene["robot"].as_str() == Some(w.robot.name())
+            && w.scene["joint_count"].as_u64().is_some();
+        let lang = dorobot_studio_core::i18n::language();
+        let summary_text = if inspected {
+            let jc = w.scene["joint_count"].as_u64().unwrap_or(0);
+            let mc = w.scene["mesh_count"].as_u64().unwrap_or(0);
+            if lang == dorobot_studio_core::i18n::Language::Chinese {
+                format!("{jc} 个可动关节 · {mc} 个网格资产")
+            } else {
+                format!("{jc} movable joints · {mc} mesh assets")
+            }
+        } else {
+            match w.robot {
+                Robot::Nano => dorobot_studio_core::i18n::text(
+                    lang,
+                    "17 movable joints · 28 visual STLs · click Inspect model to hash URDF",
+                ),
+                Robot::G1 => dorobot_studio_core::i18n::text(
+                    lang,
+                    "29 movable joints · 35 visual STLs · click Inspect model to hash URDF",
+                ),
+            }
+        };
+        self.label(cx, ids!(detail), &summary_text);
+        let chip_tone: f64 = if inspected { 1.0 } else { 0.0 };
+        let mut chip = self.root.widget(cx, ids!(urdf_ok_chip));
+        script_apply_eval!(cx, chip, { draw_bg +: { light: #(light), tone: #(chip_tone) } });
+        let mut chip_txt = self.root.widget(cx, ids!(urdf_ok_chip.chip_text));
+        script_apply_eval!(cx, chip_txt, { draw_text +: { light: #(light), tone: #(chip_tone) } });
+        self.root.label(cx, ids!(urdf_ok_chip.chip_text)).set_text(
             cx,
-            ids!(detail),
-            &w.scene["joint_count"]
-                .as_u64()
-                .map(|count| format!("{count} movable joints · {} mesh assets", w.scene["mesh_count"]))
-                .unwrap_or_else(|| "Read the URDF to inspect meshes and motion limits.".into()),
+            &if inspected {
+                dorobot_studio_core::i18n::text(lang, "✓ URDF verified")
+            } else {
+                dorobot_studio_core::i18n::text(lang, "○ URDF loaded")
+            },
         );
         self.root.widget(cx, ids!(fixed_fixtures)).set_visible(cx, !standing && !mobile);
-        self.root.button(cx, ids!(standard)).set_enabled(cx, !w.busy() && w.compliant);
-        self.root.button(cx, ids!(compliant)).set_enabled(cx, !w.busy() && !w.compliant);
+        self.root.button(cx, ids!(standard)).set_enabled(cx, !w.busy());
+        self.root.button(cx, ids!(compliant)).set_enabled(cx, !w.busy());
+        frame::sync_nav_button(cx, &self.root.widget(cx, ids!(standard)), !w.compliant, light);
+        frame::sync_nav_button(cx, &self.root.widget(cx, ids!(compliant)), w.compliant, light);
         self.label(
             cx,
             ids!(fixture_kind),
@@ -588,6 +631,13 @@ impl Panel {
                 .set_enabled(cx, !w.busy() && w.rgb_timing != timing);
         }
         self.root
+            .widget(cx, ids!(physics_fixture_bar))
+            .set_visible(cx, !standing && !mobile);
+        self.root.button(cx, ids!(standard)).set_enabled(cx, !w.busy());
+        self.root.button(cx, ids!(compliant)).set_enabled(cx, !w.busy());
+        frame::sync_nav_button(cx, &self.root.widget(cx, ids!(standard)), !w.compliant, light);
+        frame::sync_nav_button(cx, &self.root.widget(cx, ids!(compliant)), w.compliant, light);
+        self.root
             .widget(cx, ids!(standing_fixtures))
             .set_visible(cx, standing);
         self.root
@@ -607,22 +657,19 @@ impl Panel {
                 .button(cx, id)
                 .set_enabled(cx, !w.busy() && w.layout_seed != seed);
         }
-        self.label(
-            cx,
-            ids!(fixture),
-            if mobile {
-                "Three floor cubes · head and two wrist RGB cameras · wheel drive"
-            } else if standing {
-                if w.impact {
-                    "0.25 kg block at 1.2 m/s · both feet and recovery monitored"
-                } else {
-                    "Free pelvis · ankle feedback · both feet monitored"
-                }
-            } else if w.compliant {
-                "Compliant · position gain 18"
+        let physics_detail = if mobile {
+            "Engine: Nexus3D Native (Apple Metal / CPU)\nTimestep: 0.010 s (100 Hz) · Gravity: −9.81 m/s²\nSensors: Head + Left/Right Wrist RGB cameras · Wheel drive\nTask fixture: Three floor cubes with contact & support validation"
+        } else if standing {
+            if w.impact {
+                "Engine: Nexus3D Native (Apple Metal / CPU)\nTimestep: 0.005 s (200 Hz) · Gravity: −9.81 m/s²\nFixture: 0.25 kg impact block at 1.2 m/s · Both feet & recovery monitored"
             } else {
-                "Standard · position gain 28"
-            },
-        );
+                "Engine: Nexus3D Native (Apple Metal / CPU)\nTimestep: 0.005 s (200 Hz) · Gravity: −9.81 m/s²\nFixture: Free pelvis · Ankle feedback · Both feet monitored"
+            }
+        } else if w.compliant {
+            "Engine: Nexus3D Native (Apple Metal / CPU)\nTimestep: 0.010 s (100 Hz) · Horizon: 121 physics steps (1.21 s)\nColliders: OBB proxy meshes · Self-contacts disabled\nActuator profile: Compliant · Position gain Kp 18 · Velocity damping 12"
+        } else {
+            "Engine: Nexus3D Native (Apple Metal / CPU)\nTimestep: 0.010 s (100 Hz) · Horizon: 121 physics steps (1.21 s)\nColliders: OBB proxy meshes · Self-contacts disabled\nActuator profile: Standard · Position gain Kp 28 · Velocity damping 32"
+        };
+        self.label(cx, ids!(fixture), physics_detail);
     }
 }

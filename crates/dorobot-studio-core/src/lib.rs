@@ -29,6 +29,7 @@ pub mod playback_controls;
 /// Keep Makepad's desktop stylesheet synchronized with Studio's Dark/Light polarity.
 pub fn sync_appearance(cx: &mut makepad_widgets::Cx, light: bool) {
     dorobot_ux::sync_appearance(cx, light);
+    makepad_app_shell::theme::set_global_dark_mode(if light { 0.0 } else { 1.0 });
 }
 
 /// 宿主先注册共享依赖，再注册插件自己的界面类型。
@@ -36,6 +37,7 @@ pub fn register_ui_with_theme(
     vm: &mut makepad_widgets::ScriptVm,
     light: bool,
 ) -> makepad_widgets::ScriptValue {
+    makepad_app_shell::theme::set_global_dark_mode(if light { 0.0 } else { 1.0 });
     dorobot_ux::install_ios(vm, light);
     makepad_widgets::script_mod(vm);
     dorobot_ux::script_mod(vm);

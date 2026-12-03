@@ -375,7 +375,7 @@ script_mod! {
             }
             ApprovalRow := View{
                 width: Fill height: Fit
-                padding: Inset{left: 12 right: 12 top: 4 bottom: 4}
+                padding: Inset{left: 12 right: 12 top: 4 bottom: 10}
                 card := View{
                     width: Fill height: Fit flow: Right align: Align{y: 0.5} spacing: 8
                     padding: Inset{left: 10 right: 10 top: 8 bottom: 8}
@@ -424,7 +424,7 @@ script_mod! {
             width: Fill height: Fit flow: Right spacing: 6 align: Align{y: 0.5}
             padding: Inset{left: 12 right: 12 top: 6 bottom: 10}
             chat_input := AgentInput{
-                empty_text: "Ask agent to edit, bind, run, or diagnose…"
+                empty_text: "Ask Studio Agent…"
             }
             btn_send := mod.widgets.ux.PrimaryButton{
                 height: 34 min_height: 34
@@ -557,9 +557,9 @@ impl Widget for AgentPane {
                             let w_f = if *warn { 1.0 } else { 0.0 };
                             let mut td = row.widget(cx, ids!(tool_detail));
                             script_apply_eval!(cx, td, {draw_text +: {light: #(light), warn: #(w_f)}});
-                            row.label(cx, ids!(tool_name)).set_text(cx, name);
+                            row.label(cx, ids!(tool_name)).set_text(cx, &i18n::tr(name));
                             let prefix = if *warn { "⚠ " } else { "✓ " };
-                            row.label(cx, ids!(tool_detail)).set_text(cx, &format!("{prefix}{detail}"));
+                            row.label(cx, ids!(tool_detail)).set_text(cx, &format!("{prefix}{}", i18n::tr(detail)));
                             row.draw_all(cx, &mut Scope::empty());
                         }
                         AgentFeedItem::Assistant { speaker, text } => {
@@ -570,8 +570,9 @@ impl Widget for AgentPane {
                             script_apply_eval!(cx, sp, {draw_text +: {light: #(light)}});
                             let mut bd = row.widget(cx, ids!(body));
                             script_apply_eval!(cx, bd, {draw_text +: {light: #(light)}});
-                            row.label(cx, ids!(speaker)).set_text(cx, speaker);
-                            row.label(cx, ids!(body)).set_text(cx, text);
+                            row.label(cx, ids!(speaker)).set_text(cx, &i18n::tr(speaker));
+                            let clean = i18n::tr(text).replace("**", "").replace('`', "");
+                            row.label(cx, ids!(body)).set_text(cx, &clean);
                             row.draw_all(cx, &mut Scope::empty());
                         }
                         AgentFeedItem::Preview { summary, applied } => {
@@ -603,7 +604,7 @@ impl Widget for AgentPane {
                             script_apply_eval!(cx, tl, {draw_text +: {light: #(light)}});
                             let mut btn = row.widget(cx, ids!(btn_review));
                             script_apply_eval!(cx, btn, {draw_bg +: {light: #(light)} draw_text +: {light: #(light)}});
-                            row.label(cx, ids!(title)).set_text(cx, &format!("⚠ {title} · {status}"));
+                            row.label(cx, ids!(title)).set_text(cx, &format!("⚠ {} · {}", i18n::tr(title), i18n::tr(status)));
                             row.button(cx, ids!(btn_review)).set_text(cx, &i18n::tr("Review"));
                             row.draw_all(cx, &mut Scope::empty());
                         }
@@ -653,7 +654,15 @@ impl AgentPaneRef {
         let mut pill = inner.view.widget(cx, ids!(profile_pill));
         script_apply_eval!(cx, pill, {draw_bg +: {light: #(light), connected: #(conn_f)}});
         inner.view.label(cx, ids!(profile_label)).set_text(cx, profile_badge);
-        inner.view.label(cx, ids!(ctx_label)).set_text(cx, context_text);
+        // Hide the profile pill in the narrow side-dock header so [⚙] [Dock] [✕] never clip
+        // in EN or zh-CN; surface the active agent profile cleanly in the context strip instead.
+        inner.view.widget(cx, ids!(profile_pill)).set_visible(cx, dock_bottom);
+        let side_ctx = if connected {
+            format!("● {profile_badge} · {context_text}")
+        } else {
+            context_text.to_owned()
+        };
+        inner.view.label(cx, ids!(ctx_label)).set_text(cx, &side_ctx);
         inner.view.label(cx, ids!(policy_label)).set_text(cx, policy_text);
         inner.view.label(cx, ids!(bottom_ctx_inline)).set_text(
             cx,
@@ -671,12 +680,15 @@ impl AgentPaneRef {
         inner.view.button(cx, ids!(qchip_2)).set_text(cx, &format!("✦ {}", quick_prompts[1]));
         inner.view.widget(cx, ids!(qchip_2)).set_visible(cx, !quick_prompts[1].is_empty());
 
-        if inner.items != items {
+        let items_changed = inner.items != items;
+        if items_changed {
             inner.items = items.to_vec();
+        }
+        if (items_changed || dock_changed) && !inner.items.is_empty() {
             let last = inner.items.len().saturating_sub(1);
-            if !inner.items.is_empty() {
-                inner.view.portal_list(cx, ids!(chat_list)).keep_index_visible(cx, last);
-            }
+            let list = inner.view.portal_list(cx, ids!(chat_list));
+            list.set_first_id(last);
+            list.keep_index_visible(cx, last);
             inner.view.redraw(cx);
         }
     }

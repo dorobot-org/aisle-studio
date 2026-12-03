@@ -216,6 +216,34 @@ fn backend() -> FileBackend {
     FileBackend::new(dorobot_studio_core::runtime::user_data().join("datasets"))
 }
 
+fn localize_shell_status(lang: Language, raw: &str) -> String {
+    if lang != Language::Chinese {
+        return raw.to_owned();
+    }
+    if raw == "Ready" {
+        return "就绪".to_owned();
+    }
+    let parts: Vec<&str> = raw.split(" · ").collect();
+    if parts.len() >= 2 {
+        let translated: Vec<String> = parts
+            .into_iter()
+            .map(|p| match p.trim() {
+                "Completed" => "已完成".to_owned(),
+                "Running" => "运行中".to_owned(),
+                "Preparing" => "生成中".to_owned(),
+                "Failed" => "失败".to_owned(),
+                "scene" => "模型检查".to_owned(),
+                "prepare" => "控制器生成".to_owned(),
+                "run" => "仿真运行".to_owned(),
+                "export" => "数据集导出".to_owned(),
+                other => i18n::text(lang, other),
+            })
+            .collect();
+        return translated.join(" · ");
+    }
+    i18n::text(lang, raw)
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum TaskView {
     #[default]
@@ -293,7 +321,13 @@ struct App {
     #[rust]
     pending_native_actions: Vec<serde_json::Value>,
     #[rust]
+    turn_dispatched_actions: Vec<serde_json::Value>,
+    #[rust]
     aisle_loop_stage: u8,
+    #[rust]
+    aisle_loop_prev_prepared: Option<std::path::PathBuf>,
+    #[rust]
+    aisle_loop_prev_selected: Option<std::path::PathBuf>,
     #[rust]
     control_bus: Option<Arc<StudioControlBus>>,
     #[rust]
@@ -368,6 +402,7 @@ impl App {
             "main_window.caption_bar.caption_label",
             "brand",
             "lang_toggle",
+            "shell_status",
             "agent_toggle_btn",
             "shell_context",
             "shell_agent_dot",
@@ -377,6 +412,7 @@ impl App {
             "agent_pane.bottom_ctx_inline",
             "agent_pane.qchip_1",
             "agent_pane.qchip_2",
+            "agent_pane.chat_list",
             "agent_onboarding.ob_status_pill.chip_text",
             "agent_onboarding.banner_chip.chip_text",
             "agent_onboarding.account_status",
@@ -390,6 +426,9 @@ impl App {
             "approval_modal.imp_risk",
             "approval_modal.imp_rev",
             "approval_modal.tech_payload",
+            "aisle_robot.urdf_ok_chip.chip_text",
+            "aisle_robot.urdf_fk_chip.chip_text",
+            "aisle_robot.detail",
             "aisle_robot.joint_name",
             "aisle_robot.joint_detail",
             "aisle_robot.joint_pose_val",
@@ -398,14 +437,26 @@ impl App {
             "aisle_robot.calibration_detail",
             "aisle_robot.device_result",
             "aisle_robot.device_info",
+            "aisle_robot.status",
+            "aisle_scene.status",
+            "aisle_task.status",
+            "aisle_run.status",
+            "aisle_evidence.status",
             "aisle_run.ready_robot",
             "aisle_run.ready_scene",
             "aisle_run.ready_task",
+            "aisle_run.detail",
             "aisle_task.binding_status",
+            "aisle_task.detail",
             "aisle_task.skill_contract",
             "aisle_task.skill_status",
             "aisle_task.skill_applied",
             "aisle_task.controller_changes",
+            "aisle_evidence.detail",
+            "aisle_evidence.scale_start",
+            "aisle_evidence.scale_end",
+            "aisle_evidence.run_scrubber.clock",
+            "aisle_scene.composer.source_label",
             "aisle_scene.composer.photo_filename",
             "aisle_scene.composer.mesh_identity_name",
             "aisle_scene.composer.mesh_axis",
@@ -1150,7 +1201,7 @@ impl App {
             warn: false,
         });
 
-        // 2. Ensure Coffee table, Chair, and Red cube assets exist in the catalog.
+        // 2. Ensure Coffee table, Chair, Red/Blue/Green cube assets exist in the catalog.
         let existing_names: Vec<String> = state["catalog"]
             .as_array()
             .into_iter()
@@ -1189,6 +1240,26 @@ impl App {
                     "physics": { "movable": true, "graspable": true, "mass_kg": 0.12 },
                 }),
             ),
+            (
+                "Blue cube",
+                serde_json::json!({
+                    "name": "Blue cube",
+                    "shape": "box",
+                    "dimensions_m": [0.06, 0.06, 0.06],
+                    "appearance": "blue",
+                    "physics": { "movable": true, "graspable": true, "mass_kg": 0.12 },
+                }),
+            ),
+            (
+                "Green cube",
+                serde_json::json!({
+                    "name": "Green cube",
+                    "shape": "box",
+                    "dimensions_m": [0.06, 0.06, 0.06],
+                    "appearance": "green",
+                    "physics": { "movable": true, "graspable": true, "mass_kg": 0.12 },
+                }),
+            ),
         ];
         for (name, mut args) in specs {
             if !existing_names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
@@ -1201,20 +1272,24 @@ impl App {
         }
         self.agent_feed.push(AgentFeedItem::Tool {
             name: "scene.create_asset()".into(),
-            detail: "Coffee table, Chair, Red cube".into(),
+            detail: i18n::text(self.language, "Coffee table, Chair, 3 cubes"),
             warn: false,
         });
 
-        // 3. Place living room instances & validate collisions.
+        // 3. Place living room instances faithfully matching the prompt (1 table, 2 chairs, 3 cubes)
+        // with clean tabletop clearance so scene.validate() reports 0 issues.
         let (patch_res, _next_rev) = disp
             .dispatch_tool(
                 "scene.patch",
                 &serde_json::json!({
-                    "instruction": "Build living room layout with Coffee table, Chair, and Red cube",
+                    "instruction": "Build living room layout with Coffee table, 2 Chairs, and 3 graspable cubes",
                     "ops": [
                         { "op": "add", "asset": "Coffee table", "name": "Coffee table", "position_m": [0.85, 0.0, 0.0], "yaw_deg": 0.0 },
-                        { "op": "add", "asset": "Chair", "name": "Chair 1", "position_m": [1.80, 0.65, 0.0], "yaw_deg": -20.0 },
-                        { "op": "add", "asset": "Red cube", "name": "Red cube", "position_m": [0.38, -0.32, 0.0], "yaw_deg": 0.0 }
+                        { "op": "add", "asset": "Chair", "name": "Chair 1", "position_m": [1.75, 0.65, 0.0], "yaw_deg": -20.0 },
+                        { "op": "add", "asset": "Chair", "name": "Chair 2", "position_m": [1.75, -0.65, 0.0], "yaw_deg": 20.0 },
+                        { "op": "add", "asset": "Red cube", "name": "Red cube", "position_m": [0.65, -0.14, 0.451], "yaw_deg": 0.0 },
+                        { "op": "add", "asset": "Blue cube", "name": "Blue cube", "position_m": [0.78, 0.02, 0.451], "yaw_deg": 0.0 },
+                        { "op": "add", "asset": "Green cube", "name": "Green cube", "position_m": [0.65, 0.14, 0.451], "yaw_deg": 0.0 }
                     ],
                     "expected_state_rev": rev,
                 }),
@@ -1223,9 +1298,16 @@ impl App {
             )
             .map_err(|e| e.to_string())?;
         let issue_count = patch_res["issue_count"].as_u64().unwrap_or(0);
+        let issue_detail = if self.language == Language::Chinese {
+            format!("{issue_count} 处冲突 · 可达性正常")
+        } else if issue_count == 1 {
+            "1 issue · reach OK".to_owned()
+        } else {
+            format!("{issue_count} issues · reach OK")
+        };
         self.agent_feed.push(AgentFeedItem::Tool {
             name: "scene.validate()".into(),
-            detail: format!("{issue_count} issues · reach OK"),
+            detail: issue_detail,
             warn: issue_count > 0,
         });
 
@@ -1239,10 +1321,21 @@ impl App {
         self.ui
             .scene_editor_pane(cx, ids!(aisle_scene.composer))
             .apply_store_export(cx, &export);
-        Ok(format!(
-            "Built living room ({} objects, {issue_count} collisions) live in Scene via StudioControlBus. Click Undo below to revert.",
-            export.scene.instances.len()
-        ))
+        let obj_count = export.scene.instances.len();
+        let done_text = if self.language == Language::Chinese {
+            format!("已搭建客厅场景（咖啡桌、2 把椅子与 3 个可抓取方块，共 {obj_count} 个对象，{issue_count} 处冲突）。可点击上方撤销回退。")
+        } else {
+            format!("Built living room with Coffee table, 2 Chairs, and 3 graspable cubes ({obj_count} objects, {issue_count} collisions) within reach. Use Undo to revert.")
+        };
+        if let Some(AgentFeedItem::Assistant { text, .. }) = self
+            .agent_feed
+            .iter_mut()
+            .rev()
+            .find(|i| matches!(i, AgentFeedItem::Assistant { text, .. } if text.contains("Running requested") || text.contains("正在执行")))
+        {
+            *text = done_text.clone();
+        }
+        Ok(done_text)
     }
 
     fn submit_agent_prompt(&mut self, cx: &mut Cx, prompt: String) {
@@ -1396,10 +1489,13 @@ impl App {
         let runtime = profile.runtime;
         let model = profile.model_or_profile.clone();
         let page = self.pages.selected().unwrap_or("aisle_robot").to_owned();
-        let robot = self.backend.aisle().map_or("Adora Nano", |w| match w.robot {
-            Robot::Nano => "Adora Nano",
-            Robot::G1 => "Unitree G1",
-        });
+        let (robot, urdf_rel) = self.backend.aisle().map_or(
+            ("Adora Nano", "data/adora_nano/adora_nano.urdf"),
+            |w| match w.robot {
+                Robot::Nano => ("Adora Nano", "data/adora_nano/adora_nano.urdf"),
+                Robot::G1 => ("Unitree G1", "data/g1/g1.urdf"),
+            },
+        );
         let sim_summary = self
             .backend
             .aisle()
@@ -1411,10 +1507,25 @@ impl App {
                 } else {
                     "Failed"
                 };
+                let req = ev["requested_delta"]
+                    .as_f64()
+                    .or_else(|| ev["requested_rad"].as_f64())
+                    .unwrap_or(0.0);
+                let meas = ev["measured_delta"]
+                    .as_f64()
+                    .or_else(|| ev["measured_rad"].as_f64())
+                    .unwrap_or(0.0);
+                let joint = ev["joint"]
+                    .as_str()
+                    .or_else(|| w.plan["joint"].as_str())
+                    .unwrap_or("left_j2_pitch");
+                let fixture = ev["fixture"].as_str().unwrap_or("standard");
+                let kp = w.plan["kp"].as_f64().unwrap_or(14.0);
+                let kd = w.plan["kd"].as_f64().unwrap_or(0.45);
+                let tol = ev["tolerance_rad"].as_f64().unwrap_or(0.015);
                 format!(
-                    "last_run={{verdict:{verdict}, requested:{:.3}rad, measured:{:.5}rad, steps:{}}}",
-                    ev["requested_delta"].as_f64().or_else(|| ev["requested_rad"].as_f64()).unwrap_or(0.0),
-                    ev["measured_delta"].as_f64().or_else(|| ev["measured_rad"].as_f64()).unwrap_or(0.0),
+                    "last_run={{verdict:{verdict}, joint:{joint}, fixture:{fixture}, kp:{kp:.2}, kd:{kd:.2}, requested:{req:+.4}rad, measured:{meas:+.5}rad, error:{:+.5}rad, tolerance:{tol:.3}rad, steps:{}}}",
+                    meas - req,
                     ev["steps"].as_u64().unwrap_or(0),
                 )
             })
@@ -1439,10 +1550,11 @@ impl App {
         let full_prompt = format!(
             "You are the embedded robotics coding assistant inside AISLE Studio \
              (AI-driven Simulation & Learning Environment — a local Rust robotics workbench with local Nexus 3D multibody physics for URDF robot arms). \
-             Current studio state: page={page}, robot={robot}, {scene_summary}, {sim_summary}. \
-             Do NOT ask unnecessary clarifying questions; be concise and helpful for robotics engineering.\n\
-             When the user asks to run the robotics simulation loop or perform a Studio action, emit one or more action directives on their own lines using this exact syntax:\n\
+             Current studio state: page={page}, robot={robot}, urdf={urdf_rel}, {scene_summary}, {sim_summary}. \
+             Do NOT ask unnecessary clarifying questions; respond in concise plain prose (no Markdown tables, no **asterisks**, no code fences).\n\
+             When the user asks to perform a Studio action, emit one or more action directives on their own lines using this exact syntax:\n\
              AISLE_ACTION: {{\"op\":\"run_aisle_loop\"}} (prepares robot joint controller, runs local Nexus 3D physics simulation, opens Evidence tab)\n\
+             AISLE_ACTION: {{\"op\":\"repair_and_rerun\"}} (diagnoses a failed trial, revises controller gains/parameters via active coding agent, re-runs Nexus 3D simulation, opens Evidence)\n\
              AISLE_ACTION: {{\"op\":\"prepare_reference\"}}\n\
              AISLE_ACTION: {{\"op\":\"start_simulation\"}}\n\
              AISLE_ACTION: {{\"op\":\"build_living_room\"}}\n\
@@ -1454,6 +1566,7 @@ impl App {
         let (tx, rx) = mpsc::channel::<BridgeEvent>();
         self.agent_rx = Some(rx);
         self.agent_streaming_active = false;
+        self.turn_dispatched_actions.clear();
         self.agent_feed.push(AgentFeedItem::Tool {
             name: format!("{} (native bridge)", runtime.display_name()),
             detail: format!("{model} · {page} · no MCP"),
@@ -1516,9 +1629,9 @@ impl App {
     }
 
     fn execute_native_agent_actions(&mut self, cx: &mut Cx) {
-        let actions = std::mem::take(&mut self.pending_native_actions);
-        let had_actions = !actions.is_empty();
-        for act in actions {
+        let is_busy = self.backend.aisle().is_some_and(|w| w.busy());
+        if !is_busy && self.aisle_loop_stage == 0 && !self.pending_native_actions.is_empty() {
+            let act = self.pending_native_actions.remove(0);
             let op = act.get("op").and_then(|v| v.as_str()).unwrap_or("");
             match op {
                 "run_aisle_loop" => {
@@ -1527,6 +1640,10 @@ impl App {
                         detail: "prepare -> native Nexus sim -> evidence".into(),
                         warn: false,
                     });
+                    self.aisle_loop_prev_prepared =
+                        self.backend.aisle().and_then(|w| w.prepared.clone());
+                    self.aisle_loop_prev_selected =
+                        self.backend.aisle().and_then(|w| w.selected.clone());
                     self.aisle_loop_stage = 1;
                     self.navigate("aisle_task");
                     self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
@@ -1555,23 +1672,105 @@ impl App {
                     self.navigate("aisle_robot");
                     self.backend.dispatch(Intent::Aisle(AisleAction::Inspect));
                 }
+                "repair_and_rerun" => {
+                    let repair_task = self
+                        .backend
+                        .aisle()
+                        .map(|w| {
+                            let joint = w.evidence["joint"]
+                                .as_str()
+                                .or_else(|| w.plan["joint"].as_str())
+                                .unwrap_or("left_j2_pitch");
+                            let target = w.evidence["requested_delta"]
+                                .as_f64()
+                                .or_else(|| w.plan["delta_rad"].as_f64())
+                                .unwrap_or(0.10);
+                            let fixture = w.evidence["fixture"].as_str().unwrap_or("standard");
+                            format!(
+                                "Repair failed controller for {joint} to reach {target:+.3} rad within 0.015 rad tolerance on {fixture} fixture"
+                            )
+                        })
+                        .unwrap_or_else(|| AISLE_REFERENCE.into());
+                    self.agent_feed.push(AgentFeedItem::Tool {
+                        name: "aisle.repair_controller()".into(),
+                        detail: "revise gains -> native Nexus sim -> evidence".into(),
+                        warn: false,
+                    });
+                    self.aisle_loop_prev_prepared =
+                        self.backend.aisle().and_then(|w| w.prepared.clone());
+                    self.aisle_loop_prev_selected =
+                        self.backend.aisle().and_then(|w| w.selected.clone());
+                    self.aisle_loop_stage = 1;
+                    self.navigate("aisle_task");
+                    self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
+                        task: repair_task,
+                        planner: AislePlanner::Codex,
+                        revise: true,
+                    }));
+                }
                 "diagnose_evidence" => {
-                    self.navigate("aisle_evidence");
+                    let failed = self
+                        .backend
+                        .aisle()
+                        .is_some_and(|w| w.evidence["task_success"].as_bool() == Some(false));
+                    if failed {
+                        let repair_task = self
+                            .backend
+                            .aisle()
+                            .map(|w| {
+                                let joint = w.evidence["joint"]
+                                    .as_str()
+                                    .or_else(|| w.plan["joint"].as_str())
+                                    .unwrap_or("left_j2_pitch");
+                                let target = w.evidence["requested_delta"]
+                                    .as_f64()
+                                    .or_else(|| w.plan["delta_rad"].as_f64())
+                                    .unwrap_or(0.10);
+                                let fixture = w.evidence["fixture"].as_str().unwrap_or("standard");
+                                format!(
+                                    "Repair failed controller for {joint} to reach {target:+.3} rad within 0.015 rad tolerance on {fixture} fixture"
+                                )
+                            })
+                            .unwrap_or_else(|| AISLE_REFERENCE.into());
+                        self.agent_feed.push(AgentFeedItem::Tool {
+                            name: "aisle.repair_controller()".into(),
+                            detail: "revise gains -> native Nexus sim -> evidence".into(),
+                            warn: false,
+                        });
+                        self.aisle_loop_prev_prepared =
+                            self.backend.aisle().and_then(|w| w.prepared.clone());
+                        self.aisle_loop_prev_selected =
+                            self.backend.aisle().and_then(|w| w.selected.clone());
+                        self.aisle_loop_stage = 1;
+                        self.navigate("aisle_task");
+                        self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
+                            task: repair_task,
+                            planner: AislePlanner::Codex,
+                            revise: true,
+                        }));
+                    } else {
+                        self.navigate("aisle_evidence");
+                    }
                 }
                 _ => {}
             }
-        }
-        if had_actions {
             return;
         }
-        // Advance staged native AISLE loop automatically once prepare -> run -> evidence finishes!
+        // Advance staged native AISLE loop deterministically ONLY after the new Prepare revision
+        // and new Run directory are published (eliminating stale-state races).
         if let Some(w) = self.backend.aisle() {
-            if self.aisle_loop_stage == 1 && !w.busy() && w.prepared.is_some() {
+            if self.aisle_loop_stage == 1
+                && !w.busy()
+                && w.prepared.is_some()
+                && w.prepared != self.aisle_loop_prev_prepared
+            {
+                self.aisle_loop_prev_selected = w.selected.clone();
                 self.aisle_loop_stage = 2;
                 self.navigate("aisle_run");
                 self.backend.dispatch(Intent::Aisle(AisleAction::Run));
             } else if self.aisle_loop_stage == 2
                 && !w.busy()
+                && w.selected != self.aisle_loop_prev_selected
                 && w.evidence.get("task_success").is_some()
             {
                 let passed = w.evidence["task_success"].as_bool().unwrap_or(false);
@@ -1582,13 +1781,31 @@ impl App {
                 let steps = w.evidence["steps"].as_u64().unwrap_or(0);
                 self.aisle_loop_stage = 0;
                 self.navigate("aisle_evidence");
-                self.agent_feed.push(AgentFeedItem::Preview {
-                    summary: format!(
+                let summary = if self.language == Language::Chinese {
+                    format!(
+                        "AISLE 闭环完成 · {} · 实测 {:+.5} rad（{} 步）",
+                        if passed { "通过" } else { "未通过" },
+                        measured,
+                        steps
+                    )
+                } else {
+                    format!(
                         "AISLE loop complete · {} · measured {:+.5} rad ({} steps)",
                         if passed { "Passed" } else { "Failed" },
                         measured,
                         steps
-                    ),
+                    )
+                };
+                if let Some(AgentFeedItem::Assistant { text, .. }) = self
+                    .agent_feed
+                    .iter_mut()
+                    .rev()
+                    .find(|i| matches!(i, AgentFeedItem::Assistant { text, .. } if text.contains("Running requested") || text.contains("正在执行")))
+                {
+                    *text = summary.clone();
+                }
+                self.agent_feed.push(AgentFeedItem::Preview {
+                    summary,
                     applied: passed,
                 });
             }
@@ -1648,7 +1865,10 @@ impl App {
                         for line in text.lines() {
                             if let Some(json_str) = line.trim().strip_prefix("AISLE_ACTION:") {
                                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
-                                    self.pending_native_actions.push(v);
+                                    if !self.turn_dispatched_actions.contains(&v) {
+                                        self.turn_dispatched_actions.push(v.clone());
+                                        self.pending_native_actions.push(v);
+                                    }
                                     extracted_action = true;
                                 }
                             }
@@ -1695,7 +1915,10 @@ impl App {
                                 for line in cur.lines() {
                                     if let Some(json_str) = line.trim().strip_prefix("AISLE_ACTION:") {
                                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
-                                            self.pending_native_actions.push(v);
+                                            if !self.turn_dispatched_actions.contains(&v) {
+                                                self.turn_dispatched_actions.push(v.clone());
+                                                self.pending_native_actions.push(v);
+                                            }
                                             extracted_action = true;
                                         }
                                     }
@@ -1759,11 +1982,17 @@ impl App {
         let connected = self.agent_profile.connected;
         let conn_f = if connected { 1.0 } else { 0.0 };
         let open = self.agent_visible();
-        let wide_header = self.window_width >= 1120.0;
+        let wide_header = self.window_width >= 1160.0;
 
         self.ui
             .widget(cx, ids!(agent_setup_btn))
-            .set_visible(cx, wide_header && !self.replay);
+            .set_visible(cx, !self.replay);
+        let setup_label = if wide_header {
+            i18n::text(self.language, "⚙ Agent setup")
+        } else {
+            "⚙".to_owned()
+        };
+        self.ui.button(cx, ids!(agent_setup_btn)).set_text(cx, &setup_label);
         frame::sync_nav_button(cx, &self.ui.widget(cx, ids!(agent_setup_btn)), self.onboarding_open, light);
 
         let toggle_label = if self.window_width >= 1180.0 {
@@ -1794,13 +2023,17 @@ impl App {
             );
         }
 
-        if self.applied_dock_bottom != self.agent_dock_bottom {
-            self.applied_dock_bottom = self.agent_dock_bottom;
+        // Responsive layout: on narrow windows (< 1180px), automatically dock the Studio Agent
+        // panel to the bottom so the 3D URDF Preview and Scene viewport never get crushed!
+        let effective_dock_bottom = self.agent_dock_bottom || self.window_width < 1180.0;
+        if self.applied_dock_bottom != effective_dock_bottom {
+            self.applied_dock_bottom = effective_dock_bottom;
             let mut split = self.ui.widget(cx, ids!(shell_split));
             let mut slot = self.ui.widget(cx, ids!(agent_pane_slot));
-            if self.agent_dock_bottom {
+            if effective_dock_bottom {
+                let bottom_h = if self.window_width < 1180.0 { 184.0 } else { 224.0 };
                 script_apply_eval!(cx, split, {flow: mod.turtle.Down});
-                script_apply_eval!(cx, slot, {width: mod.turtle.Fill height: 254.0});
+                script_apply_eval!(cx, slot, {width: mod.turtle.Fill height: #(bottom_h)});
             } else {
                 script_apply_eval!(cx, split, {flow: mod.turtle.Right});
                 script_apply_eval!(cx, slot, {width: 400.0 height: mod.turtle.Fill});
@@ -1867,7 +2100,7 @@ impl App {
             };
             self.ui.agent_pane(cx, ids!(agent_pane)).sync_state(
                 cx,
-                self.agent_dock_bottom,
+                effective_dock_bottom,
                 connected,
                 &profile_badge,
                 &context_text,
@@ -1941,8 +2174,9 @@ impl App {
             .set_visible(cx, !composer_chrome);
         if !composer_chrome {
             if let Some(w) = self.backend.aisle() {
-                let msg = if w.status.is_empty() { "Ready" } else { &w.status };
-                self.ui.label(cx, ids!(shell_status)).set_text(cx, msg);
+                let raw_msg = if w.status.is_empty() { "Ready" } else { &w.status };
+                let msg = localize_shell_status(self.language, raw_msg);
+                self.ui.label(cx, ids!(shell_status)).set_text(cx, &msg);
                 let scene_ctx = self
                     .bound_status
                     .as_ref()
@@ -1957,7 +2191,7 @@ impl App {
                 let mode_label = i18n::text(self.language, if self.dark { "Dark" } else { "Light" });
                 self.ui.label(cx, ids!(shell_context)).set_text(
                     cx,
-                    &format!("{} · {} · {} · {}", w.robot.name(), scene_ctx, ctrl_ctx, mode_label),
+                    &format!("·  {} · {} · {} · {}", w.robot.name(), scene_ctx, ctrl_ctx, mode_label),
                 );
             }
         }
@@ -2047,6 +2281,47 @@ impl App {
                     "Use reference task"
                 },
             );
+            // Dynamically bind the Stage 3 primary synthesis CTA to the user's connected local
+            // coding agent (Codex / Claude Code / Octos) with crisp non-clipping labels!
+            let light = frame::light_mode();
+            let codex_primary = self.agent_profile.connected;
+            let primary_agent_lbl = if self.agent_profile.connected {
+                match self.agent_profile.runtime {
+                    RuntimeKind::Codex => i18n::text(self.language, "Ask Codex"),
+                    RuntimeKind::ClaudeCode => i18n::text(self.language, "Ask Claude"),
+                    RuntimeKind::Octos => i18n::text(self.language, "Ask Octos"),
+                }
+            } else {
+                i18n::text(self.language, "Ask Codex")
+            };
+            self.ui.button(cx, ids!(aisle_task.codex)).set_text(cx, &primary_agent_lbl);
+            let p_codex: f64 = if codex_primary { 1.0 } else { 0.0 };
+            let p_octos: f64 = if codex_primary { 0.0 } else { 1.0 };
+            let mut codex_btn = self.ui.widget(cx, ids!(aisle_task.codex));
+            script_apply_eval!(cx, codex_btn, {
+                draw_bg +: { light: #(light), promote: #(p_codex) }
+                draw_text +: { light: #(light), promote: #(p_codex) }
+            });
+            let mut octos_btn = self.ui.widget(cx, ids!(aisle_task.octos));
+            script_apply_eval!(cx, octos_btn, {
+                draw_bg +: { light: #(light), promote: #(p_octos) }
+                draw_text +: { light: #(light), promote: #(p_octos) }
+            });
+            let revise_lbl = if self.agent_profile.connected {
+                match self.agent_profile.runtime {
+                    RuntimeKind::Codex => i18n::text(self.language, "Revise · Codex"),
+                    RuntimeKind::ClaudeCode => i18n::text(self.language, "Revise · Claude"),
+                    RuntimeKind::Octos => i18n::text(self.language, "Revise · Octos"),
+                }
+            } else {
+                i18n::text(self.language, "Revise · Codex")
+            };
+            self.ui
+                .button(cx, ids!(aisle_task.revise_codex))
+                .set_text(cx, &revise_lbl);
+            self.ui
+                .button(cx, ids!(aisle_task.revise_octos))
+                .set_text(cx, &i18n::text(self.language, "Revise · DeepSeek"));
         }
         if self.pages.selected() == Some("aisle_run") {
             if let Some(w) = self.backend.aisle() {
@@ -2243,6 +2518,8 @@ impl App {
                         "aisle_run.experiment_pane.exp_rule_info",
                         "aisle_run.experiment_pane.exp_rule_toggle",
                         "aisle_robot.inspect",
+                        "aisle_robot.standard",
+                        "aisle_robot.compliant",
                         "aisle_scene.asset_mode",
                         "aisle_scene.composer_mode",
                         "aisle_scene.composer.library",
@@ -2679,6 +2956,13 @@ impl App {
                         "aisle_scene.composer.starter_skip",
                         "aisle_scene.composer.starter_dismiss",
                         "aisle_evidence.diagnose_ev",
+                        "aisle_evidence.archive_path",
+                        "aisle_evidence.baseline_path",
+                        "aisle_evidence.verify_archive",
+                        "aisle_evidence.compare_archives",
+                        "aisle_evidence.cohort_verdict",
+                        "aisle_evidence.cohort_detail",
+                        "aisle_evidence.failure_detail",
                         "agent_setup_btn",
                         "agent_toggle_btn",
                         "agent_pane_slot",
@@ -3084,7 +3368,16 @@ impl MatchEvent for App {
             return;
         }
         if self.ui.button(cx, ids!(aisle_evidence.diagnose_ev)).clicked(actions) {
-            self.submit_agent_prompt(cx, "Diagnose last trial failure and suggest layout fix".into());
+            let failed = self
+                .backend
+                .aisle()
+                .is_some_and(|w| w.evidence["task_success"].as_bool() == Some(false));
+            let prompt = if failed {
+                "Diagnose why the last trial failed from its telemetry (check kp, kd, fixture, tracking error) and repair & re-run the controller using repair_and_rerun so it passes."
+            } else {
+                "Diagnose the last trial telemetry and suggest any controller or scene improvements."
+            };
+            self.submit_agent_prompt(cx, prompt.into());
             self.sync(cx);
             return;
         }
@@ -3109,6 +3402,8 @@ impl MatchEvent for App {
         if self.ui.button(cx, ids!(aisle_task.next_run)).clicked(actions)
             || self.ui.button(cx, ids!(aisle_robot.run_preflight_trial)).clicked(actions) {
             self.navigate("aisle_run");
+        } else if self.ui.button(cx, ids!(aisle_run.open_evidence)).clicked(actions) {
+            self.navigate("aisle_evidence");
         } else if self.ui.button(cx, ids!(aisle_evidence.ev_catalog.ev_edit_scene)).clicked(actions) {
             if let Some(name) = self
                 .ui
@@ -3191,6 +3486,8 @@ impl MatchEvent for App {
             self.replay = false;
             self.navigate("aisle_evidence");
         } else if self.replay {
+            let play = self.ui.play_screen(cx, ids!(page_play));
+            let _ = play.handle_toolbar_actions(cx, actions);
             for action in actions.iter().filter_map(|a| a.as_widget_action()) {
                 let intent = match action.cast::<TimelineAction>() {
                     TimelineAction::Seek(t) => Some(Intent::Seek(t)),
@@ -3209,12 +3506,13 @@ impl MatchEvent for App {
                     self.backend.dispatch(i);
                 }
             }
-            if let Some(ep) = self
-                .ui
-                .play_screen(cx, ids!(page_play))
-                .clicked_episode(cx, actions)
-            {
+            if let Some(ep) = play.clicked_episode(cx, actions) {
                 self.backend.dispatch(Intent::SelectEpisode(ep));
+            }
+            if let Some(current_ep) = self.backend.playback().selected {
+                if let Some(intent) = play.curation_intent(cx, actions, current_ep) {
+                    self.backend.dispatch(intent);
+                }
             }
         } else {
             let open = ["replay", "previous_change", "current_change"]

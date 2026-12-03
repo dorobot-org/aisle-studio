@@ -39,6 +39,10 @@ pub fn current_language() -> Language {
     ACTIVE_LANGUAGE.with(|l| l.get())
 }
 
+pub fn language() -> Language {
+    current_language()
+}
+
 pub fn language_revision() -> u64 {
     LANGUAGE_REVISION.with(|r| r.get())
 }

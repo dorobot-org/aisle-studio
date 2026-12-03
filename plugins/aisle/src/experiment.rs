@@ -69,7 +69,7 @@ script_mod! {
                 Line{exp_preview_prev := Tool{text:"Previous layout"} exp_preview_next := Tool{text:"Next layout"}}
               }
             }
-            exp_form := ScrollYView{width:354 height:Fill flow:Down spacing:7
+            exp_form := ScrollYView{width:354 height:Fill flow:Down spacing:7 padding:Inset{bottom:16}
                 Label{text:"Run configuration"}
                 Line{Label{text:"Name"} exp_name := Field{empty_text:"Experiment name"}}
                 Line{Label{text:"Worker"} exp_worker := AisleChoice{width:Fill} exp_check_worker := Tool{text:"Check worker"}}
@@ -136,6 +136,12 @@ pub struct ExperimentPane {
     preview: LayoutPreview,
     #[rust]
     workers: WorkerSelection,
+    #[rust]
+    robot_name: String,
+    #[rust]
+    robot_urdf: Option<PathBuf>,
+    #[rust]
+    compliant: bool,
 }
 fn root() -> PathBuf {
     runtime::user_data().join("aisle")
@@ -162,6 +168,27 @@ fn placement_labels(placements: &Value) -> Vec<String> {
     }
     values
 }
+fn repetition_seed(cfg: &Value, index: usize) -> u64 {
+    let mode = cfg["seed_mode"].as_str().unwrap_or("sequence");
+    let base = cfg["base_seed"].as_u64().unwrap_or(42);
+    match mode {
+        "explicit" => cfg["seeds"]
+            .as_array()
+            .and_then(|arr| arr.get(index))
+            .and_then(Value::as_u64)
+            .unwrap_or(base + index as u64),
+        "identical" => base,
+        _ => base + index as u64,
+    }
+}
+
+fn atomic_write_batch(path: &Path, doc: &Value) -> Result<(), String> {
+    let tmp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec_pretty(doc).map_err(|e| e.to_string())?;
+    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
 const MODES: [&str; 3] = ["sequence", "explicit", "identical"];
 const TYPES: [&str; 4] = ["number", "integer", "boolean", "enum"];
 const BINDINGS: [&str; 7] = [
@@ -264,6 +291,9 @@ impl ExperimentPane {
     }
     fn context(&mut self, cx: &mut Cx, w: &Workbench) {
         let opening = !self.loaded;
+        self.robot_name = w.robot.name().to_owned();
+        self.robot_urdf = Some(w.robot.model());
+        self.compliant = w.compliant;
         self.initialize(cx);
         if self.controller != w.prepared
             || self.controller_sha != w.prepared_digest().unwrap_or_default()
@@ -320,32 +350,55 @@ impl ExperimentPane {
             }
         }
         self.update_worker(cx);
-        let text = self
-            .task
-            .as_ref()
-            .map(|t| {
-                format!(
-                    "{} · scene v{}   /   {}   /   {}   /   controller {}   /   {}",
-                    t.scene.name,
-                    t.scene.revision,
-                    t.robot,
-                    t.instruction,
-                    self.controller_sha.get(..10).unwrap_or(""),
-                    self.worker_alias()
-                )
-            })
-            .unwrap_or_else(|| "Prepare a scene-bound controller in Task".into());
+        let text = if let Some(t) = &self.task {
+            format!(
+                "{} · scene v{}   /   {}   /   {}   /   controller {}   /   {}",
+                t.scene.name,
+                t.scene.revision,
+                t.robot,
+                t.instruction,
+                self.controller_sha.get(..10).unwrap_or(""),
+                self.worker_alias()
+            )
+        } else if let Some(ctrl_path) = &self.controller {
+            let ctrl = json_file(ctrl_path).unwrap_or_default();
+            let robot = ctrl["robot"].as_str().unwrap_or(self.robot_name.as_str());
+            let joint = ctrl["joint"].as_str().unwrap_or("left_j2_pitch");
+            let delta = ctrl["delta_rad"].as_f64().unwrap_or(0.1);
+            format!(
+                "Built-in room   /   {robot}   /   {joint} ({delta:+.2} rad)   /   controller {}   /   {}",
+                self.controller_sha.get(..10).unwrap_or(""),
+                self.worker_alias()
+            )
+        } else {
+            "Prepare a controller in Task first".into()
+        };
+        let has_runnable = self.task.is_some() || self.controller.is_some();
         self.view.label(cx, ids!(exp_context)).set_text(cx, &text);
         dorobot_studio_core::ui::frame::set_button_enabled(
             cx,
             &self.view.widget(cx, ids!(exp_start)),
-            self.task.is_some() && self.workers.ready && self.workers.start.is_none(),
+            has_runnable && self.workers.ready && self.workers.start.is_none(),
         );
         dorobot_studio_core::ui::frame::set_button_enabled(
             cx,
             &self.view.widget(cx, ids!(exp_preview)),
-            self.task.is_some(),
+            has_runnable,
         );
+        let rep_count = self.job["repetitions"].as_array().map_or(0, Vec::len);
+        let has_reps = rep_count > 0;
+        let active_rep = self.job["repetitions"]
+            .get(self.selected)
+            .and_then(|r| r["status"].as_str())
+            .is_some_and(|s| matches!(s, "planned" | "running"));
+        for (id, on) in [
+            (ids!(exp_prev) as &[LiveId], rep_count > 1),
+            (ids!(exp_next), rep_count > 1),
+            (ids!(exp_cancel), has_reps && active_rep),
+            (ids!(exp_retry), has_reps && !active_rep),
+        ] {
+            dorobot_studio_core::ui::frame::set_button_enabled(cx, &self.view.widget(cx, id), on);
+        }
         self.poll_preview(cx);
         self.children
             .retain_mut(|p| p.try_wait().ok().flatten().is_none());
@@ -921,6 +974,9 @@ impl ExperimentPane {
             .set_selected_item(cx, self.configs.len().saturating_sub(1));
         Ok(p)
     }
+    pub(super) fn use_native(&self) -> bool {
+        std::env::var_os("DOROBOT_USE_PYTHON_WORKER").is_none() && self.worker_alias() == "local"
+    }
     fn command(&self) -> Result<Command, String> {
         let repo = runtime::root();
         let mut cmd =
@@ -942,6 +998,117 @@ impl ExperimentPane {
         Ok(String::from_utf8_lossy(&p.stdout).trim().into())
     }
     fn supervise(&mut self, folder: &Path) -> Result<(), String> {
+        if self.use_native() {
+            let batch_dir = folder.to_path_buf();
+            let fallback_robot = if self.robot_name.is_empty() {
+                "Nano".to_owned()
+            } else {
+                self.robot_name.clone()
+            };
+            let fallback_urdf = self
+                .robot_urdf
+                .clone()
+                .unwrap_or_else(|| dorobot_studio_core::api::aisle::Robot::Nano.model());
+            let fallback_fixture = if self.compliant {
+                "compliant".to_owned()
+            } else {
+                "standard".to_owned()
+            };
+            std::thread::Builder::new()
+                .name("aisle-native-batch".into())
+                .spawn(move || {
+                    let batch_file = batch_dir.join("batch.json");
+                    loop {
+                        let Ok(mut doc) = json_file(&batch_file) else {
+                            break;
+                        };
+                        let next_idx = doc["repetitions"].as_array().and_then(|rows| {
+                            rows.iter()
+                                .position(|r| r["status"].as_str() == Some("planned"))
+                        });
+                        let Some(idx) = next_idx else {
+                            break;
+                        };
+                        let run_id = doc["repetitions"][idx]["run_id"]
+                            .as_str()
+                            .unwrap_or("rep-1")
+                            .to_owned();
+                        let cancel_path = batch_dir.join("requests").join(format!("{run_id}.cancel"));
+                        if cancel_path.exists() {
+                            doc["repetitions"][idx]["status"] = json!("cancelled");
+                            doc["repetitions"][idx]["reason"] = json!("Cancelled by operator");
+                            let _ = atomic_write_batch(&batch_file, &doc);
+                            SignalToUI::set_ui_signal();
+                            continue;
+                        }
+                        doc["repetitions"][idx]["status"] = json!("running");
+                        let _ = atomic_write_batch(&batch_file, &doc);
+                        SignalToUI::set_ui_signal();
+
+                        let robot = doc["robot"]
+                            .as_str()
+                            .unwrap_or(&fallback_robot)
+                            .to_owned();
+                        let urdf_path = doc["urdf_path"]
+                            .as_str()
+                            .map(PathBuf::from)
+                            .filter(|p| p.is_file())
+                            .unwrap_or_else(|| fallback_urdf.clone());
+                        let fixture = doc["fixture"]
+                            .as_str()
+                            .unwrap_or(&fallback_fixture)
+                            .to_owned();
+                        let controller_path = batch_dir.join("controller.json");
+                        let bound_scene_path = batch_dir
+                            .join("bound-task.json")
+                            .is_file()
+                            .then(|| batch_dir.join("bound-task.json"));
+                        let out_dir = batch_dir.join(&run_id);
+
+                        let req = dorobot_nexus_native::NativeSimRequest {
+                            robot,
+                            urdf_path,
+                            controller_path,
+                            fixture,
+                            out_dir,
+                            bound_scene_path,
+                        };
+                        let sim = dorobot_nexus_native::run_native_simulation(&req);
+                        let Ok(mut doc) = json_file(&batch_file) else {
+                            break;
+                        };
+                        match sim {
+                            Ok(outcome) => {
+                                let err_rad = outcome.measured_delta - outcome.requested_delta;
+                                doc["repetitions"][idx]["status"] = if outcome.task_success {
+                                    json!("completed")
+                                } else {
+                                    json!("failed")
+                                };
+                                doc["repetitions"][idx]["task_success"] = json!(outcome.task_success);
+                                doc["repetitions"][idx]["backend"] = json!(outcome.backend);
+                                doc["repetitions"][idx]["reason"] = json!(format!(
+                                    "{} · measured {:+.4} rad (err {:+.4} rad, {} steps, {})",
+                                    if outcome.task_success { "Passed" } else { "Failed" },
+                                    outcome.measured_delta,
+                                    err_rad,
+                                    outcome.steps,
+                                    outcome.backend
+                                ));
+                            }
+                            Err(err) => {
+                                doc["repetitions"][idx]["status"] = json!("failed");
+                                doc["repetitions"][idx]["task_success"] = json!(false);
+                                doc["repetitions"][idx]["reason"] = json!(err.to_string());
+                            }
+                        }
+                        let _ = atomic_write_batch(&batch_file, &doc);
+                        SignalToUI::set_ui_signal();
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
         let log = fs::OpenOptions::new()
             .append(true)
             .create(true)
@@ -1175,7 +1342,84 @@ impl ExperimentPane {
             let controller = self
                 .controller
                 .as_ref()
-                .ok_or("Prepare a scene-bound controller")?;
+                .ok_or("Prepare a controller in Task first")?
+                .clone();
+            if self.use_native() {
+                let cfg = json_file(&config).map_err(|e| e.to_string())?;
+                let count = cfg["repeat_count"].as_u64().unwrap_or(1).max(1) as usize;
+                let now_ns = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|e| e.to_string())?
+                    .as_nanos();
+                let folder = root().join("experiments").join(format!("{now_ns}-native-batch"));
+                fs::create_dir_all(folder.join("requests")).map_err(|e| e.to_string())?;
+                fs::copy(&controller, folder.join("controller.json")).map_err(|e| e.to_string())?;
+                let bound_src = controller.with_file_name("bound-task.json");
+                if bound_src.is_file() {
+                    let _ = fs::copy(&bound_src, folder.join("bound-task.json"));
+                }
+                let ctrl_doc = json_file(&controller).unwrap_or_default();
+                let robot = ctrl_doc["robot"]
+                    .as_str()
+                    .unwrap_or(if self.robot_name.is_empty() {
+                        "Nano"
+                    } else {
+                        self.robot_name.as_str()
+                    })
+                    .to_owned();
+                let urdf_path = self
+                    .robot_urdf
+                    .clone()
+                    .unwrap_or_else(|| dorobot_studio_core::api::aisle::Robot::Nano.model());
+                let fixture = if self.compliant { "compliant" } else { "standard" };
+                let default_rec = &cfg["recording"];
+                let mut reps = Vec::with_capacity(count);
+                for idx in 0..count {
+                    let rep_num = idx + 1;
+                    let seed = repetition_seed(&cfg, idx);
+                    let ov = &cfg["overrides"][&rep_num.to_string()];
+                    let trace = ov["robot_trace"]
+                        .as_bool()
+                        .or_else(|| default_rec["robot_trace"].as_bool())
+                        .unwrap_or(false);
+                    let hist = ov["agent_history"]
+                        .as_bool()
+                        .or_else(|| default_rec["agent_history"].as_bool())
+                        .unwrap_or(false);
+                    reps.push(json!({
+                        "repetition": rep_num,
+                        "run_id": format!("rep-{rep_num:04}"),
+                        "seed": seed,
+                        "status": "planned",
+                        "recording": {
+                            "robot_trace": trace,
+                            "agent_history": hist,
+                        },
+                        "sampled_values": {},
+                        "placements": {},
+                        "reason": "",
+                    }));
+                }
+                let created = format!("{now_ns}");
+                let batch_doc = json!({
+                    "created": created,
+                    "engine": "nexus3d-native",
+                    "robot": robot,
+                    "urdf_path": urdf_path.to_string_lossy(),
+                    "fixture": fixture,
+                    "controller_sha256": self.controller_sha,
+                    "configuration": cfg,
+                    "repetitions": reps,
+                });
+                atomic_write_batch(&folder.join("batch.json"), &batch_doc)?;
+                self.batch = Some(folder.clone());
+                self.selected = 0;
+                self.job = Value::Null;
+                self.archives(cx).map_err(|e| e.to_string())?;
+                self.supervise(&folder)?;
+                self.note(cx, "Native batch started");
+                return Ok(());
+            }
             let mut command = self.command()?;
             command
                 .arg("create")
@@ -1214,14 +1458,42 @@ impl ExperimentPane {
             let folder = self.batch.clone().ok_or("Select a batch")?;
             let id = self.job["repetitions"][self.selected]["run_id"]
                 .as_str()
-                .ok_or("Select a trial")?;
-            self.output(
-                self.command()?
-                    .arg(if retry { "retry" } else { "cancel" })
-                    .arg(&folder)
-                    .arg(id),
-            )?;
-            self.supervise(&folder)?;
+                .ok_or("Select a trial")?
+                .to_owned();
+            if self.use_native() {
+                let req_dir = folder.join("requests");
+                let _ = fs::create_dir_all(&req_dir);
+                let cancel_file = req_dir.join(format!("{id}.cancel"));
+                let batch_file = folder.join("batch.json");
+                let mut doc = json_file(&batch_file).map_err(|e| e.to_string())?;
+                if retry {
+                    let _ = fs::remove_file(&cancel_file);
+                    if let Some(row) = doc["repetitions"].get_mut(self.selected) {
+                        row["status"] = json!("planned");
+                        row["reason"] = json!("Queued for retry");
+                    }
+                    atomic_write_batch(&batch_file, &doc)?;
+                    self.supervise(&folder)?;
+                } else {
+                    let _ = fs::write(&cancel_file, b"cancel");
+                    if let Some(row) = doc["repetitions"].get_mut(self.selected) {
+                        if row["status"].as_str() == Some("planned") {
+                            row["status"] = json!("cancelled");
+                            row["reason"] = json!("Cancelled by operator");
+                            atomic_write_batch(&batch_file, &doc)?;
+                        }
+                    }
+                }
+                self.poll(cx);
+            } else {
+                self.output(
+                    self.command()?
+                        .arg(if retry { "retry" } else { "cancel" })
+                        .arg(&folder)
+                        .arg(&id),
+                )?;
+                self.supervise(&folder)?;
+            }
             self.note(
                 cx,
                 if retry {

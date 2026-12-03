@@ -111,6 +111,18 @@ impl Widget for Spark {
             let y_of = |v: f64| rect.pos.y + 2.0 + (1.0 - (v - mn) / rg) * h;
             let n = self.data.len();
             let x_of = |i: usize| rect.pos.x + i as f64 / (n - 1) as f64 * rect.size.x;
+            // subtle horizontal gridlines (25%, 50%, 75%)
+            self.draw_flat.color = pal::mixv(t.deep(), t.edge(), 0.55);
+            for frac in [0.25f64, 0.50, 0.75] {
+                let gy = rect.pos.y + 2.0 + frac * h;
+                self.draw_flat.draw_abs(
+                    cx,
+                    Rect {
+                        pos: dvec2(rect.pos.x, gy),
+                        size: dvec2(rect.size.x, 1.0),
+                    },
+                );
+            }
             // baseline hair
             self.draw_flat.color = t.edge();
             self.draw_flat.draw_abs(
@@ -120,39 +132,57 @@ impl Widget for Spark {
                     size: dvec2(rect.size.x, 1.0),
                 },
             );
-            // area fill: quad blending ignores alpha here, so premix an
-            // opaque wash toward the panel ground instead
+            // Smooth interpolated area wash (2px columns so sparse trajectories never stair-step)
             let ground = t.deep();
-            let fill = pal::mixv(ground, color, 0.22);
-            for i in 0..n {
-                let x = x_of(i);
-                let y = y_of(self.data[i]);
-                let w = (rect.size.x / (n - 1) as f64).max(1.0);
-                self.draw_flat.color = fill;
-                self.draw_flat.draw_abs(
-                    cx,
-                    Rect {
-                        pos: dvec2(x, y),
-                        size: dvec2(w, (rect.pos.y + rect.size.y - 1.0 - y).max(0.0)),
-                    },
-                );
-            }
-            // line: vertical bars connecting consecutive samples
-            self.draw_flat.color = color;
-            let mut prev = y_of(self.data[0]);
+            let fill = pal::mixv(ground, color, 0.20);
+            self.draw_flat.color = fill;
+            let bottom_y = rect.pos.y + rect.size.y - 1.0;
             for i in 1..n {
                 let x0 = x_of(i - 1);
                 let x1 = x_of(i);
-                let y = y_of(self.data[i]);
-                let (a, b) = if prev < y { (prev, y) } else { (y, prev) };
-                self.draw_flat.draw_abs(
-                    cx,
-                    Rect {
-                        pos: dvec2(x0, a),
-                        size: dvec2((x1 - x0).max(1.0), (b - a).max(1.6)),
-                    },
-                );
-                prev = y;
+                let y0 = y_of(self.data[i - 1]);
+                let y1 = y_of(self.data[i]);
+                let seg_w = (x1 - x0).max(1.0);
+                let steps = (seg_w / 2.0).ceil().clamp(1.0, 48.0) as usize;
+                let col_w = (seg_w / steps as f64).max(1.0) + 0.5;
+                for s in 0..steps {
+                    let frac = (s as f64 + 0.5) / steps as f64;
+                    let sx = x0 + (x1 - x0) * (s as f64 / steps as f64);
+                    let sy = y0 + (y1 - y0) * frac;
+                    self.draw_flat.draw_abs(
+                        cx,
+                        Rect {
+                            pos: dvec2(sx, sy),
+                            size: dvec2(col_w, (bottom_y - sy).max(0.0)),
+                        },
+                    );
+                }
+            }
+            // Smooth continuous polyline connecting consecutive samples
+            self.draw_flat.color = color;
+            let stroke = 2.4;
+            for i in 1..n {
+                let x0 = x_of(i - 1);
+                let x1 = x_of(i);
+                let y0 = y_of(self.data[i - 1]);
+                let y1 = y_of(self.data[i]);
+                let dist = (x1 - x0).hypot(y1 - y0);
+                let steps = (dist / 2.0).ceil().clamp(1.0, 64.0) as usize;
+                for s in 0..steps {
+                    let t0 = s as f64 / steps as f64;
+                    let t1 = (s + 1) as f64 / steps as f64;
+                    let ax = x0 + (x1 - x0) * t0;
+                    let ay = y0 + (y1 - y0) * t0;
+                    let bx = x0 + (x1 - x0) * t1;
+                    let by = y0 + (y1 - y0) * t1;
+                    self.draw_flat.draw_abs(
+                        cx,
+                        Rect {
+                            pos: dvec2(ax.min(bx), ay.min(by) - stroke * 0.5),
+                            size: dvec2((bx - ax).abs().max(stroke), (by - ay).abs().max(stroke)),
+                        },
+                    );
+                }
             }
             // threshold line, dashed
             if let Some(g) = self.goal {

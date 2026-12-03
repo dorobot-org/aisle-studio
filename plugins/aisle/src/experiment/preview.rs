@@ -59,6 +59,74 @@ impl ExperimentPane {
         if !(1..=count).contains(&repetition) {
             return Err("Choose a repetition in this experiment".into());
         }
+        if self.use_native() {
+            let seed = super::repetition_seed(&cfg, repetition - 1);
+            let scene = self
+                .task
+                .as_ref()
+                .map(|t| t.scene.clone())
+                .unwrap_or_default();
+            let assets = self
+                .task
+                .as_ref()
+                .map(|t| {
+                    t.assets
+                        .iter()
+                        .map(|a| {
+                            (
+                                Revision {
+                                    id: a.id.clone(),
+                                    revision: a.revision,
+                                },
+                                a.clone(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let robot = if self.robot_name.is_empty() {
+                "Nano".to_owned()
+            } else {
+                self.robot_name.clone()
+            };
+            let fixture = if self.compliant { "compliant" } else { "standard" };
+            let (tx, rx) = mpsc::channel();
+            self.preview = LayoutPreview {
+                repetition,
+                pending: Some(rx),
+            };
+            self.show_preview(cx, true);
+            self.view
+                .button(cx, ids!(exp_preview_prev))
+                .set_enabled(cx, repetition > 1);
+            self.view
+                .button(cx, ids!(exp_preview_next))
+                .set_enabled(cx, repetition < count);
+            self.view
+                .label(cx, ids!(exp_preview_status))
+                .set_text(cx, &format!("Rendering repetition {repetition} of {count}…"));
+            self.view.label(cx, ids!(exp_preview_values)).set_text(cx, "");
+            std::thread::spawn(move || {
+                let camera = Camera::new(scene.room_m, true);
+                let view = Viewport::render(&scene, &assets, camera, None);
+                let heading = format!(
+                    "Repetition {repetition} of {count} · Seed {seed} · Nexus3D Native ({robot})"
+                );
+                let values = format!(
+                    "{} objects · {:.1} × {:.1} m · fixture {fixture}",
+                    scene.instances.len(),
+                    scene.room_m[0],
+                    scene.room_m[1],
+                );
+                let _ = tx.send(Ok(RenderedLayout {
+                    rgb: view.image.into_raw(),
+                    heading,
+                    values,
+                }));
+                SignalToUI::set_ui_signal();
+            });
+            return Ok(());
+        }
         let task = self
             .task
             .as_ref()

@@ -150,9 +150,9 @@ script_mod! {
                 draw_bg +: {tone: 1.0}
                 chip_text +: {text: "✓ Codex · gpt-5.4" draw_text +: {tone: 1.0}}
             }
-            btn_back_ws := mod.widgets.ux.PrimaryButton{
+            btn_back_ws := mod.widgets.ux.ToolButton{
                 height: 30 min_height: 30
-                padding: Inset{left: 14 right: 14 top: 0 bottom: 0}
+                padding: Inset{left: 12 right: 12 top: 0 bottom: 0}
                 text: "← Back to Workspace"
             }
         }
@@ -360,16 +360,29 @@ script_mod! {
                             adv_bridge := ObKvBox{}
                         }
                     }
-
-                    // Footer Row
-                    ob_footer := View{
-                        width: Fill height: Fit flow: Right align: Align{y: 0.5} spacing: 8
-                        padding: Inset{top: 6}
-                        footer_hint := ObMuted{text: "Saved profile is used automatically in the Studio Agent panel."}
-                        btn_cancel := mod.widgets.ux.ToolButton{height: 32 min_height: 32 text: "Cancel"}
-                        btn_save := mod.widgets.ux.PrimaryButton{height: 32 min_height: 32 padding: Inset{left: 14 right: 14} text: "Save local agent profile"}
-                    }
                 }
+            }
+        }
+
+        // Sticky bottom action bar — always visible even when Advanced settings is expanded.
+        ob_footer := View{
+            width: Fill height: 52 flow: Right align: Align{x: 0.5 y: 0.5}
+            padding: Inset{left: 24 right: 24 top: 0 bottom: 0}
+            show_bg: true
+            draw_bg +: {
+                light: instance(0.0)
+                pixel: fn() {
+                    let base = mix(#x1C1E23, #xFFFFFF, self.light)
+                    let edge = mix(#x2B2E36, #xDFE2E8, self.light)
+                    let top = 1.0 - step(1.0, self.pos.y * self.rect_size.y)
+                    return mix(base, edge, top)
+                }
+            }
+            View{
+                width: 760 height: Fit flow: Right align: Align{y: 0.5} spacing: 8
+                footer_hint := ObMuted{text: "Saved profile is used automatically in the Studio Agent panel."}
+                btn_cancel := mod.widgets.ux.ToolButton{height: 32 min_height: 32 text: "Cancel"}
+                btn_save := mod.widgets.ux.PrimaryButton{height: 32 min_height: 32 padding: Inset{left: 14 right: 14} text: "Save local agent profile"}
             }
         }
     }
@@ -385,6 +398,8 @@ pub struct AgentOnboardingPane {
     effort_ids: Vec<String>,
     #[rust]
     applied_theme_rev: u64,
+    #[rust]
+    applied_lang: Option<i18n::Language>,
 }
 
 impl Widget for AgentOnboardingPane {
@@ -503,6 +518,7 @@ impl Widget for AgentOnboardingPane {
                     (ids!(adv_transport.val), frame::Themed::Text),
                     (ids!(adv_bridge), frame::Themed::Bg),
                     (ids!(adv_bridge.val), frame::Themed::Text),
+                    (ids!(ob_footer), frame::Themed::Bg),
                     (ids!(footer_hint), frame::Themed::Text),
                     (ids!(btn_cancel), frame::Themed::Both),
                     (ids!(btn_save), frame::Themed::Both),
@@ -704,14 +720,15 @@ impl AgentOnboardingPaneRef {
             )
         };
         let sub_line = if let Some(detail) = probe.and_then(|p| p.auth_detail.as_deref()) {
-            detail.to_owned()
+            let cleaned = detail.replace('`', "");
+            i18n::tr(&cleaned)
         } else if connected {
             i18n::tr("Connected via native stdio bridge (no MCP required). Ready across Robot, Scene, Task, Run, Evidence, and the AISLE loop.")
         } else {
             match profile.runtime {
-                RuntimeKind::Codex => i18n::tr("Sign in on OpenAI's page (`codex login`), then click Check local account."),
-                RuntimeKind::ClaudeCode => i18n::tr("Sign in via Claude Code (`claude auth login`), then click Check local account."),
-                RuntimeKind::Octos => i18n::tr("Configure a local Octos profile (`octos init`), then click Check local account."),
+                RuntimeKind::Codex => i18n::tr("Sign in on OpenAI's page (codex login), then click Check local account."),
+                RuntimeKind::ClaudeCode => i18n::tr("Sign in via Claude Code (claude auth login), then click Check local account."),
+                RuntimeKind::Octos => i18n::tr("Configure a local Octos profile (octos init), then click Check local account."),
             }
         };
         inner.view.label(cx, ids!(account_status)).set_text(cx, &status_line);
@@ -724,12 +741,39 @@ impl AgentOnboardingPaneRef {
         inner.view.button(cx, ids!(btn_connect)).set_text(cx, &connect_btn_lbl);
         inner.view.widget(cx, ids!(btn_connect)).set_visible(cx, !connected);
 
+        let cur_lang = i18n::language();
+        let lang_changed = inner.applied_lang != Some(cur_lang);
+        if lang_changed {
+            inner.applied_lang = Some(cur_lang);
+            let rt_labels = vec![
+                i18n::tr("Codex (OpenAI Codex CLI)"),
+                i18n::tr("Claude Code (Anthropic CLI)"),
+                i18n::tr("Octos (Local Octos Profiles)"),
+            ];
+            inner.view.drop_down(cx, ids!(ob_runtime)).set_labels(cx, rt_labels);
+            let pol_labels = vec![
+                i18n::tr("Preview draft edits first · Ask operator on hardware/release (Recommended)"),
+                i18n::tr("Auto-apply draft edits (+1-click Undo) · Ask operator on hardware/release"),
+                i18n::tr("Read-only advisor (inspect & diagnose only)"),
+            ];
+            inner.view.drop_down(cx, ids!(ob_policy)).set_labels(cx, pol_labels);
+        }
+
         // Models dropdown
         let models = runtime_models(profile.runtime, probes);
         let ids_vec: Vec<String> = models.iter().map(|(id, _)| id.clone()).collect();
-        if inner.model_ids != ids_vec {
+        if inner.model_ids != ids_vec || lang_changed {
             inner.model_ids = ids_vec;
-            let labels: Vec<String> = models.iter().map(|(_, lbl)| i18n::tr(lbl)).collect();
+            let labels: Vec<String> = models
+                .iter()
+                .map(|(_, lbl)| {
+                    if cur_lang == i18n::Language::Chinese {
+                        lbl.replace("(Default)", "（默认）").replace("(default)", "（默认）")
+                    } else {
+                        lbl.clone()
+                    }
+                })
+                .collect();
             inner.view.drop_down(cx, ids!(ob_model)).set_labels(cx, labels);
         }
         let m_idx = inner
@@ -746,7 +790,7 @@ impl AgentOnboardingPaneRef {
         // Effort dropdown
         let efforts = runtime_efforts(profile.runtime);
         let eff_ids: Vec<String> = efforts.iter().map(|(id, _)| id.clone()).collect();
-        if inner.effort_ids != eff_ids {
+        if inner.effort_ids != eff_ids || lang_changed {
             inner.effort_ids = eff_ids;
             let labels: Vec<String> = efforts.iter().map(|(_, lbl)| i18n::tr(lbl)).collect();
             inner.view.drop_down(cx, ids!(ob_effort)).set_labels(cx, labels);

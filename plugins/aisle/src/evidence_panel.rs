@@ -360,21 +360,32 @@ impl Panel {
             }
             summary
         } else if let Some(angle) = w.evidence["measured_delta"].as_f64() {
-            format!(
-                "{} · {} · {} fixture\nRequested {:+.3} rad    Measured {:+.5} rad    {} observations\nLimits {} over {} physics steps.",
-                w.evidence["robot"].as_str().unwrap_or(""),
-                w.evidence["joint"].as_str().unwrap_or(""),
-                w.evidence["fixture"].as_str().unwrap_or("standard"),
-                w.evidence["requested_delta"].as_f64().unwrap_or_default(),
-                angle,
-                w.evidence["frames"],
-                if w.evidence["within_limits"].as_bool() == Some(true) {
-                    "respected"
-                } else {
-                    "exceeded"
-                },
-                w.evidence["steps"]
-            )
+            let lang = dorobot_studio_core::i18n::language();
+            let req = w.evidence["requested_delta"].as_f64().unwrap_or_default();
+            let err = angle - req;
+            let robot = w.evidence["robot"].as_str().unwrap_or("");
+            let joint = w.evidence["joint"].as_str().unwrap_or("");
+            let fixture_raw = w.evidence["fixture"].as_str().unwrap_or("standard");
+            let frames = w.evidence["frames"].as_u64().unwrap_or(0);
+            let steps = w.evidence["steps"].as_u64().unwrap_or(0);
+            let ok_lim = w.evidence["within_limits"].as_bool() == Some(true);
+            let backend = match w.evidence["backend"].as_str() {
+                Some("metal") => "Apple Metal",
+                Some("cpu") => "CPU",
+                _ => "Nexus3D",
+            };
+            if lang == dorobot_studio_core::i18n::Language::Chinese {
+                let fx = if fixture_raw == "compliant" { "柔顺夹具" } else { "标准夹具" };
+                let lim = if ok_lim { "符合关节限位" } else { "超出关节限位" };
+                format!(
+                    "{robot} · {joint} · {fx} · {backend}\n目标 {req:+.3} rad    实测 {angle:+.5} rad    误差 {err:+.5} rad    {frames} 帧观测\n全程 {steps} 个物理步均{lim}。"
+                )
+            } else {
+                format!(
+                    "{robot} · {joint} · {fixture_raw} fixture · {backend}\nRequested {req:+.3} rad    Measured {angle:+.5} rad    Error {err:+.5} rad    {frames} observations\nLimits {} over {steps} physics steps.",
+                    if ok_lim { "respected" } else { "exceeded" },
+                )
+            }
         } else {
             w.evidence["reason"]
                 .as_str()
@@ -488,31 +499,43 @@ impl Panel {
                 "Measured joint angle · radians"
             },
         );
-        let scale = if transfer && !trace.is_empty() {
-            format!(
-                "Final table contacts {} · {:.1} s simulated",
-                trace[trace.len() - 1],
-                w.evidence["physics_ticks"].as_f64().unwrap_or_default() * 0.01
+        let (scale_left, scale_right) = if transfer && !trace.is_empty() {
+            (
+                format!("Final table contacts {}", trace[trace.len() - 1]),
+                format!("{:.1} s simulated", w.evidence["physics_ticks"].as_f64().unwrap_or_default() * 0.01),
             )
         } else if mobile && !trace.is_empty() {
-            format!(
-                "First {:.3} m                         Last {:.3} m",
-                trace[0],
-                trace[trace.len() - 1]
+            (
+                format!("First {:.3} m", trace[0]),
+                format!("Last {:.3} m", trace[trace.len() - 1]),
             )
         } else if standing && !trace.is_empty() {
-            format!(
-                "10 s standing trial · last shoulder angle {:+.4} rad",
-                trace[trace.len() - 1]
+            (
+                "0.00 s".into(),
+                format!("10.00 s · {:+.4} rad", trace[trace.len() - 1]),
             )
         } else if let (Some(start), Some(end)) = (trace.first(), trace.last()) {
-            format!(
-                "0.01 s   {start:+.5} rad                             1.21 s   {end:+.5} rad"
+            let lang = dorobot_studio_core::i18n::language();
+            let total_s = w.evidence["steps"].as_f64().unwrap_or(121.0) * 0.01;
+            let goal_hint = w.evidence["requested_delta"]
+                .as_f64()
+                .map(|g| {
+                    if lang == dorobot_studio_core::i18n::Language::Chinese {
+                        format!("（目标 {g:+.3} rad）")
+                    } else {
+                        format!("  (target {g:+.3} rad)")
+                    }
+                })
+                .unwrap_or_default();
+            (
+                format!("0.01 s · {start:+.5} rad"),
+                format!("{total_s:.2} s · {end:+.5} rad{goal_hint}"),
             )
         } else {
-            "Awaiting completed trajectory".into()
+            ("Awaiting completed trajectory".into(), String::new())
         };
-        self.label(cx, ids!(scale), &scale);
+        self.label(cx, ids!(scale_start), &scale_left);
+        self.label(cx, ids!(scale_end), &scale_right);
         let replay_key = (w.selected.clone(), trace.len());
         if self.run_replay_key.as_ref() != Some(&replay_key) {
             self.run_replay.reset(trace.len());
@@ -544,7 +567,12 @@ impl Panel {
             } else if standing {
                 format!("sample {} / {}   ·   shoulder {val:+.4} rad", idx + 1, trace.len())
             } else {
-                format!("sample {} / {}   ·   {val:+.5} rad", idx + 1, trace.len())
+                let lang = dorobot_studio_core::i18n::language();
+                if lang == dorobot_studio_core::i18n::Language::Chinese {
+                    format!("样本 {} / {}   ·   {val:+.5} rad", idx + 1, trace.len())
+                } else {
+                    format!("sample {} / {}   ·   {val:+.5} rad", idx + 1, trace.len())
+                }
             }
         } else {
             String::new()
@@ -552,9 +580,18 @@ impl Panel {
         self.root
             .replay_scrubber(cx, ids!(run_scrubber))
             .sync(cx, &self.run_replay, &clock);
+        let goal = (!transfer && !mobile).then(|| w.evidence["requested_delta"].as_f64()).flatten();
         let spark = self.root.spark(cx, ids!(trace));
-        spark.set(cx, &trace, None, 3, light as f32);
+        spark.set(cx, &trace, goal, 3, light as f32);
         spark.set_cursor(cx, has_trace.then_some(self.run_replay.index));
+        // Only highlight Diagnose & Fix as primary blue when the trial failed;
+        // on Passed trials, keep Export episode / Open in Replay as the single primary CTA.
+        let promote_diag: f64 = if w.evidence["task_success"] == false { 1.0 } else { 0.0 };
+        let mut diag_btn = self.root.widget(cx, ids!(diagnose_ev));
+        script_apply_eval!(cx, diag_btn, {
+            draw_bg +: { light: #(light), promote: #(promote_diag) }
+            draw_text +: { light: #(light), promote: #(promote_diag) }
+        });
         let pos = w
             .history
             .iter()
@@ -679,12 +716,24 @@ impl Panel {
                 "Nexus simulation   /   Batch evaluation"
             },
         );
+        let has_archive = !self
+            .root
+            .text_input(cx, ids!(archive_path))
+            .text()
+            .trim()
+            .is_empty();
+        let has_baseline = !self
+            .root
+            .text_input(cx, ids!(baseline_path))
+            .text()
+            .trim()
+            .is_empty();
         self.root
             .button(cx, ids!(verify_archive))
-            .set_enabled(cx, !w.busy());
+            .set_enabled(cx, !w.busy() && has_archive);
         self.root
             .button(cx, ids!(compare_archives))
-            .set_enabled(cx, !w.busy());
+            .set_enabled(cx, !w.busy() && has_archive && has_baseline);
         let failures = result[if comparing { "changes" } else { "failures" }].as_array();
         self.root.button(cx, ids!(earlier_failure)).set_text(
             cx,

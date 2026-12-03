@@ -229,6 +229,11 @@ pub fn prepare_controller(
         }
     }
 
+    let default_gain = if robot.eq_ignore_ascii_case("G1") {
+        26.0
+    } else {
+        default_kp()
+    };
     let controller = NativeController {
         joint: desired_joint.to_owned(),
         delta_rad: delta,
@@ -236,7 +241,7 @@ pub fn prepare_controller(
         task: task.to_owned(),
         provider: provider.to_owned(),
         model_hash: scene.model_hash,
-        kp: kp.unwrap_or_else(default_kp),
+        kp: kp.unwrap_or(default_gain),
         kd: kd.unwrap_or_else(default_kd),
         steps: default_steps(),
         agent_rationale: rationale,
@@ -275,12 +280,15 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     let (backend, backend_name) = select_nexus_backend();
 
     // Load real robot URDF into NexusState via rapier3d-urdf.
+    // Convert high-poly STL collision meshes (e.g. G1's 380k-triangle CAD STLs) to fast OBB
+    // proxy colliders so Nexus3D Metal GPU narrow-phase stays fast and hang-free.
     let opts = UrdfLoaderOptions {
         create_colliders_from_collision_shapes: true,
         create_colliders_from_visual_shapes: false,
         apply_imported_mass_props: true,
         make_roots_fixed: true,
         enable_joint_collisions: false,
+        mesh_converter: Some(rp::MeshConverter::Obb),
         scale: 1.0,
         shift: rp::Pose::IDENTITY,
         ..Default::default()
@@ -320,19 +328,21 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                 | urdf_rs::JointType::Prismatic
         ) {
             let ax = free_axis_of(&rj.joint);
+            let max_force = (uj.limit.effort as f32).max(150.0);
             rj.joint
                 .set_motor_model(ax, rp::MotorModel::AccelerationBased);
             rj.joint.set_motor_velocity(ax, 0.0, motor_damping);
-            rj.joint.set_motor_max_force(ax, 100.0);
+            rj.joint.set_motor_max_force(ax, max_force);
         }
     }
 
     let mut state = NexusState::default();
-    // Always insert a non-empty ground plane collider below the robot so Nexus LBVH broad-phase
-    // is well-conditioned even when inspecting robots without floor contact.
+    // Always insert a non-empty ground plane collider well below both Nano (z >= -0.05m)
+    // and G1 humanoid feet (z >= -0.82m) so fixed-root inspection never spawns intersecting
+    // the floor while keeping Nexus LBVH broad-phase well-conditioned.
     {
         let floor_body = rp::RigidBodyBuilder::fixed()
-            .translation(rp::Vector::new(0.0, 0.0, -0.5))
+            .translation(rp::Vector::new(0.0, 0.0, -1.5))
             .build();
         let floor_col = rp::ColliderBuilder::cuboid(5.0, 5.0, 0.05).build();
         state.insert_rigid_body(floor_body, floor_col);
@@ -344,6 +354,25 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         &mut world.multibody_joints,
         UrdfMultibodyOptions::DISABLE_SELF_CONTACTS,
     );
+
+    // Build parent-child body index edges (offset by +1 for the floor body at index 0)
+    // so the operator camera renders a true articulated robot skeleton.
+    let body_index_by_handle: std::collections::HashMap<rp::RigidBodyHandle, usize> = world
+        .bodies
+        .iter()
+        .enumerate()
+        .map(|(idx, (h, _))| (h, idx))
+        .collect();
+    let body_edges: Vec<(usize, usize, bool)> = handles
+        .joints
+        .iter()
+        .zip(parsed_urdf.joints.iter())
+        .filter_map(|(jh, uj)| {
+            let p = *body_index_by_handle.get(&jh.link1)?;
+            let c = *body_index_by_handle.get(&jh.link2)?;
+            Some((p, c, uj.name == ctrl.joint))
+        })
+        .collect();
 
     // Map rigid body handle -> URDF joint name (for child link of each URDF joint).
     let mut name_by_body: std::collections::HashMap<rp::RigidBodyHandle, String> =
@@ -530,8 +559,11 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                 };
                 render_operator_frame(
                     &body_poses,
+                    &body_edges,
                     q_rel,
+                    target_rel,
                     &req.robot,
+                    backend_name,
                     frame_idx,
                     &cam_dir.join(format!("{frame_idx:06}.png")),
                     &req.out_dir.join("frame.png"),
@@ -629,26 +661,32 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     })
 }
 
-/// Renders a crisp 480x320 operator camera preview directly from live Nexus 3D body poses (pure Rust).
+/// Renders a crisp 640x400 operator camera preview directly from live Nexus 3D body poses (pure Rust),
+/// drawing the articulated parent-child URDF kinematic skeleton, chassis silhouette, active actuator
+/// sweep arc, and bottom telemetry strip.
+#[allow(clippy::too_many_arguments)]
 fn render_operator_frame(
     poses: &[nexus3d::rbd::math::Pose],
+    edges: &[(usize, usize, bool)],
     q_rel: f32,
+    target_rel: f32,
     robot: &str,
+    backend_name: &str,
     frame_idx: usize,
     cam_png: &Path,
     latest_png: &Path,
     preview_rgb: &Path,
 ) {
-    let w: u32 = 480;
-    let h: u32 = 320;
+    let w: u32 = 640;
+    let h: u32 = 400;
     let mut rgb = vec![0u8; (w * h * 3) as usize];
 
-    // Deep slate gradient backdrop matching AISLE Studio operator viewport
+    // Deep studio gradient backdrop matching AISLE Studio viewport
     for y in 0..h {
         let t = y as f32 / h as f32;
-        let r = (34.0 + t * 14.0) as u8;
-        let g = (41.0 + t * 16.0) as u8;
-        let b = (56.0 + t * 22.0) as u8;
+        let r = (24.0 + t * 14.0) as u8;
+        let g = (29.0 + t * 16.0) as u8;
+        let b = (40.0 + t * 22.0) as u8;
         for x in 0..w {
             let idx = ((y * w + x) * 3) as usize;
             rgb[idx] = r;
@@ -657,81 +695,245 @@ fn render_operator_frame(
         }
     }
 
-    // Subtle ground grid lines projected in isometric operator view
+    let is_g1 = robot.eq_ignore_ascii_case("G1");
+    let floor_z = if is_g1 { -0.78f32 } else { 0.0f32 };
+    let z_center = if is_g1 { -0.05f32 } else { 0.38f32 };
+    let cam_dist = if is_g1 { 2.55f32 } else { 2.05f32 };
+
     let project = |px: f32, py: f32, pz: f32| -> (i32, i32, f32) {
-        // Isometric operator camera looking from (+1.6, -1.6, +1.1) toward robot center
-        let yaw = 0.72f32;
-        let pitch = 0.42f32;
+        // 3/4 isometric studio view facing the robot front (+X/+Y)
+        let yaw = if is_g1 { -2.35f32 } else { 0.68f32 };
+        let pitch = 0.34f32;
         let rx = px * yaw.cos() - py * yaw.sin();
         let ry = px * yaw.sin() + py * yaw.cos();
-        let rz = pz - 0.45;
+        let rz = pz - z_center;
         let cx = rx;
         let cy = ry * pitch.sin() + rz * pitch.cos();
-        let depth = ry * pitch.cos() - rz * pitch.sin() + 2.4;
-        let scale = 290.0 / depth.max(0.4);
-        let sx = (w as f32 * 0.5 + cx * scale) as i32;
-        let sy = (h as f32 * 0.58 - cy * scale) as i32;
+        let depth = ry * pitch.cos() - rz * pitch.sin() + cam_dist;
+        let scale = 390.0 / depth.max(0.4);
+        let sx = (w as f32 * 0.50 + cx * scale) as i32;
+        let sy = (h as f32 * 0.52 - cy * scale) as i32;
         (sx, sy, depth)
     };
 
-    // Draw subtle floor grid
-    for g in -4..=4 {
+    // Draw subtle ground plane grid & RGB world origin triad
+    for g in -5..=5 {
         let f = g as f32 * 0.25;
-        draw_line(&mut rgb, w, h, project(f, -1.0, 0.0), project(f, 1.0, 0.0), [54, 63, 82]);
-        draw_line(&mut rgb, w, h, project(-1.0, f, 0.0), project(1.0, f, 0.0), [54, 63, 82]);
+        let col = if g == 0 { [66, 78, 102] } else { [42, 49, 66] };
+        draw_line(&mut rgb, w, h, project(f, -1.25, floor_z), project(f, 1.25, floor_z), col);
+        draw_line(&mut rgb, w, h, project(-1.25, f, floor_z), project(1.25, f, floor_z), col);
+    }
+    let o0 = project(0.0, 0.0, floor_z);
+    draw_thick_line(&mut rgb, w, h, o0, project(0.32, 0.0, floor_z), 1, [220, 82, 82]);
+    draw_thick_line(&mut rgb, w, h, o0, project(0.0, 0.32, floor_z), 1, [82, 200, 120]);
+
+    // Ground shadow ellipse beneath robot
+    let shadow_c = project(0.0, 0.0, floor_z);
+    for dy in -18..=18 {
+        for dx in -56..=56 {
+            let nx = dx as f32 / 56.0;
+            let ny = dy as f32 / 18.0;
+            if nx * nx + ny * ny <= 1.0 {
+                let x = shadow_c.0 + dx;
+                let y = shadow_c.1 + dy;
+                if x >= 0 && x < w as i32 && y >= 0 && y < h as i32 {
+                    let k = 0.55 + 0.45 * (nx * nx + ny * ny);
+                    let idx = ((y as u32 * w + x as u32) * 3) as usize;
+                    rgb[idx] = (rgb[idx] as f32 * k) as u8;
+                    rgb[idx + 1] = (rgb[idx + 1] as f32 * k) as u8;
+                    rgb[idx + 2] = (rgb[idx + 2] as f32 * k) as u8;
+                }
+            }
+        }
     }
 
-    // Painter-sort real Nexus 3D body positions back-to-front and render shaded robot links
-    let mut items: Vec<(f32, i32, i32, usize)> = poses
+    // Draw mobile base chassis silhouette for Adora Nano so its body reads immediately
+    if !is_g1 {
+        let base_pts = [
+            project(-0.18, -0.26, 0.04),
+            project(0.18, -0.26, 0.04),
+            project(0.18, 0.26, 0.04),
+            project(-0.18, 0.26, 0.04),
+            project(-0.18, -0.26, 0.28),
+            project(0.18, -0.26, 0.28),
+            project(0.18, 0.26, 0.28),
+            project(-0.18, 0.26, 0.28),
+        ];
+        // Chassis wireframe + shaded vertical pillars
+        for &(a, b) in &[
+            (0, 1), (1, 2), (2, 3), (3, 0),
+            (4, 5), (5, 6), (6, 7), (7, 4),
+            (0, 4), (1, 5), (2, 6), (3, 7),
+        ] {
+            draw_thick_line(&mut rgb, w, h, base_pts[a], base_pts[b], 2, [198, 206, 220]);
+        }
+    }
+
+    // Painter-sort real parent-child URDF kinematic edges back-to-front!
+    let mut segs: Vec<(f32, usize, usize, bool)> = edges
         .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let t = p.translation;
-            let (sx, sy, d) = project(t.x, t.y, t.z);
-            (d, sx, sy, i)
+        .filter_map(|&(p, c, is_target)| {
+            // Skip floor body (idx 0)
+            if p == 0 || c == 0 {
+                return None;
+            }
+            let pa = poses.get(p)?.translation;
+            let pb = poses.get(c)?.translation;
+            if !pa.x.is_finite() || !pb.x.is_finite() {
+                return None;
+            }
+            let (_, _, da) = project(pa.x, pa.y, pa.z);
+            let (_, _, db) = project(pb.x, pb.y, pb.z);
+            Some(((da + db) * 0.5, p, c, is_target))
         })
         .collect();
-    items.sort_by(|a, b| b.0.total_cmp(&a.0));
+    segs.sort_by(|a, b| b.0.total_cmp(&a.0));
 
-    let is_g1 = robot.eq_ignore_ascii_case("G1");
-    for (depth, sx, sy, idx) in items {
-        let rad = ((22.0 / depth.max(0.8)) as i32).clamp(6, 28);
-        let col = if idx == 0 {
-            [186, 194, 208] // base chassis
+    let mut active_anchor: Option<(f32, f32, f32)> = None;
+    for (depth, p, c, is_target) in &segs {
+        let pa = poses[*p].translation;
+        let pb = poses[*c].translation;
+        let a = project(pa.x, pa.y, pa.z);
+        let b = project(pb.x, pb.y, pb.z);
+        if *is_target {
+            active_anchor = Some((pb.x, pb.y, pb.z));
+        }
+        let thickness = ((11.0 / depth.max(0.9)) as i32).clamp(3, 8);
+        let col = if *is_target {
+            [56, 214, 232] // Cyan highlight for actively controlled joint link
         } else if is_g1 {
-            [72, 168, 245] // Unitree G1 accent
+            [176, 188, 206] // Unitree G1 silver-slate skeleton
+        } else if pa.z > 0.30 || pb.z > 0.30 {
+            [244, 146, 36] // Adora Nano signature articulated orange arms
         } else {
-            // Adora Nano signature amber/orange articulated arm links
-            let shade = (idx as i32 * 7) % 35;
-            [242u8, (158 + shade).min(220) as u8, 28u8]
+            [196, 204, 218] // Adora Nano white/silver chassis & mast
         };
-        draw_disc(&mut rgb, w, h, sx, sy, rad, col);
+        draw_thick_line(&mut rgb, w, h, a, b, thickness, col);
+        let hub_r = (thickness + 2).clamp(4, 10);
+        let hub_col = if *is_target {
+            [92, 238, 255]
+        } else if is_g1 {
+            [68, 162, 245]
+        } else {
+            [46, 54, 68]
+        };
+        draw_disc(&mut rgb, w, h, b.0, b.1, hub_r, hub_col);
     }
 
-    // Highlight live shoulder pitch articulation vector so movement is unmistakable
-    let shoulder = project(0.18, 0.14, 0.58);
-    let elbow = project(
-        0.18 + 0.32 * q_rel.cos(),
-        0.14,
-        0.58 + 0.32 * q_rel.sin(),
-    );
-    draw_thick_line(&mut rgb, w, h, shoulder, elbow, 4, [255, 196, 48]);
-    draw_disc(&mut rgb, w, h, elbow.0, elbow.1, 8, [64, 214, 224]);
+    // Draw live controlled-joint target (dashed ghost) & measured (bright cyan/amber) articulation indicator
+    let (ax, ay, az) = active_anchor.unwrap_or(if is_g1 {
+        (0.0, 0.22, 0.28)
+    } else {
+        (0.16, 0.16, 0.56)
+    });
+    let joint_pt = project(ax, ay, az);
+    let tgt_end = project(ax + 0.28 * target_rel.cos(), ay, az + 0.28 * target_rel.sin());
+    let cur_end = project(ax + 0.28 * q_rel.cos(), ay, az + 0.28 * q_rel.sin());
+    draw_line(&mut rgb, w, h, joint_pt, tgt_end, [110, 180, 255]);
+    draw_thick_line(&mut rgb, w, h, joint_pt, cur_end, 4, [255, 198, 48]);
+    draw_disc(&mut rgb, w, h, joint_pt.0, joint_pt.1, 7, [255, 255, 255]);
+    draw_disc(&mut rgb, w, h, cur_end.0, cur_end.1, 8, [56, 224, 236]);
 
-    // Encode PNGs + raw RGB preview (header: u16 w, u16 h + RGB24 matching worker.py format)
+    // Clean translucent bottom telemetry HUD strip (rendered in dark slate)
+    let hud_y0 = h.saturating_sub(30);
+    for y in hud_y0..h {
+        for x in 0..w {
+            let idx = ((y * w + x) * 3) as usize;
+            rgb[idx] = ((rgb[idx] as u16 * 35) / 100) as u8;
+            rgb[idx + 1] = ((rgb[idx + 1] as u16 * 35) / 100) as u8;
+            rgb[idx + 2] = ((rgb[idx + 2] as u16 * 38) / 100) as u8;
+        }
+    }
+    // Thin top accent line on HUD strip
+    for x in 0..w {
+        let idx = ((hud_y0 * w + x) * 3) as usize;
+        rgb[idx] = 56;
+        rgb[idx + 1] = 68;
+        rgb[idx + 2] = 88;
+    }
+    // Live green GPU status dot + crisp bitmap telemetry readout on HUD strip
+    draw_disc(&mut rgb, w, h, 16, (hud_y0 + 15) as i32, 4, [48, 209, 88]);
+    let hud_text = format!(
+        "NEXUS3D {}  {}  Q {:+.4} RAD  F{:02}",
+        backend_name.to_uppercase(),
+        robot.to_uppercase(),
+        q_rel,
+        frame_idx + 1
+    );
+    draw_hud_text(&mut rgb, w, h, 28, hud_y0 + 11, &hud_text, [218, 226, 238]);
+
+    // Encode PNGs + raw RGB preview (4-byte big-endian frame tick + RGB24 matching show_camera format)
     if let Some(img) = image::RgbImage::from_raw(w, h, rgb.clone()) {
         let _ = img.save(cam_png);
         let _ = img.save(latest_png);
     }
     let mut raw = Vec::with_capacity(4 + rgb.len());
-    raw.extend_from_slice(&(w as u16).to_le_bytes());
-    raw.extend_from_slice(&(h as u16).to_le_bytes());
+    raw.extend_from_slice(&((frame_idx + 1) as u32).to_be_bytes());
     raw.extend_from_slice(&rgb);
     let tmp = preview_rgb.with_extension("rgb.tmp");
     if fs::write(&tmp, &raw).is_ok() {
         let _ = fs::rename(&tmp, preview_rgb);
     }
-    let _ = frame_idx;
+}
+
+fn draw_hud_text(rgb: &mut [u8], w: u32, h: u32, mut x0: u32, y0: u32, text: &str, col: [u8; 3]) {
+    for ch in text.chars() {
+        let g = hud_glyph(ch);
+        for (ry, row) in g.iter().enumerate() {
+            let py = y0 + ry as u32;
+            if py >= h {
+                continue;
+            }
+            for rx in 0..5u32 {
+                if (row >> (4 - rx)) & 1 != 0 {
+                    let px = x0 + rx;
+                    if px < w {
+                        let idx = ((py * w + px) * 3) as usize;
+                        rgb[idx] = col[0];
+                        rgb[idx + 1] = col[1];
+                        rgb[idx + 2] = col[2];
+                    }
+                }
+            }
+        }
+        x0 += 7;
+    }
+}
+
+fn hud_glyph(c: char) -> [u8; 7] {
+    match c {
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
+        '3' => [0x0E, 0x11, 0x01, 0x06, 0x01, 0x11, 0x0E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x11, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        _ => [0; 7],
+    }
 }
 
 fn draw_disc(rgb: &mut [u8], w: u32, h: u32, cx: i32, cy: i32, r: i32, col: [u8; 3]) {
@@ -852,6 +1054,63 @@ mod tests {
         assert!(run_dir.join("trajectory.json").is_file());
         assert!(run_dir.join("frame.png").is_file());
         assert!(run_dir.join("preview.rgb").is_file());
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn native_nexus3d_unitree_g1_closed_loop_sim_converges_without_python() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let urdf = root.join("data/g1/g1.urdf");
+        assert!(urdf.is_file(), "missing {}", urdf.display());
+
+        let out_dir = std::env::temp_dir().join(format!(
+            "dorobot-nexus-native-g1-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&out_dir);
+        let prep_dir = out_dir.join("prepare");
+        let run_dir = out_dir.join("run");
+
+        let ctrl = prepare_controller(
+            "G1",
+            &urdf,
+            "Inspect the left shoulder with a small positive joint movement.",
+            "reference",
+            &prep_dir,
+            None,
+            Some(0.1),
+            None,
+            None,
+            None,
+        )
+        .expect("prepare_controller G1 succeeded");
+        assert_eq!(ctrl.joint, "left_shoulder_pitch_joint");
+
+        let outcome = run_native_simulation(&NativeSimRequest {
+            robot: "G1".into(),
+            urdf_path: urdf,
+            controller_path: prep_dir.join("controller.json"),
+            fixture: "standard".into(),
+            out_dir: run_dir.clone(),
+            bound_scene_path: None,
+        })
+        .expect("run_native_simulation G1 succeeded");
+
+        eprintln!(
+            "[native nexus3d G1] backend={} joint={} requested={:+.4} measured={:+.5} passed={} steps={} frames={}",
+            outcome.backend,
+            outcome.joint,
+            outcome.requested_delta,
+            outcome.measured_delta,
+            outcome.task_success,
+            outcome.steps,
+            outcome.frames
+        );
+        assert!(outcome.within_limits);
+        assert!(outcome.task_success, "expected G1 Passed: {outcome:?}");
+        assert_eq!(outcome.frames, 25);
+        assert!(run_dir.join("result.json").is_file());
+        assert!(run_dir.join("frame.png").is_file());
         let _ = fs::remove_dir_all(&out_dir);
     }
 }

@@ -588,8 +588,9 @@ impl TimeSeriesPlot {
 
     /// Update Y-axis labels to show actual value range
     fn update_y_axis_labels(&mut self, cx: &mut Cx) {
-        let max_text = format!("{:.2}", self.value_range.1);
-        let min_text = format!("{:.2}", self.value_range.0);
+        let clean = |v: f64| if v.abs() < 0.005 { 0.0 } else { v };
+        let max_text = format!("{:.2}", clean(self.value_range.1));
+        let min_text = format!("{:.2}", clean(self.value_range.0));
         self.view
             .label(cx, ids!(content.y_axis.max_label))
             .set_text(cx, &max_text);
@@ -609,7 +610,7 @@ impl TimeSeriesPlot {
         }
 
         // Use full height with small padding
-        let padding = 4.0;
+        let padding = 6.0;
         let draw_top = rect.pos.y + padding;
         let draw_height = rect.size.y - (padding * 2.0);
 
@@ -620,8 +621,8 @@ impl TimeSeriesPlot {
         let visible_start = self.time_range.0;
         let visible_end = self.time_range.1;
 
-        // Draw each channel as vertical bars (1 pixel wide) connecting consecutive points
-        // This works well for dense time series data
+        // Draw each channel as a smooth continuous polyline using 2px interpolated steps
+        // so sparse 20-30 Hz trajectories never break into chunky blocks or dropped segments.
         for channel in &self.channels {
             if !channel.visible || channel.data.is_empty() {
                 continue;
@@ -629,14 +630,11 @@ impl TimeSeriesPlot {
 
             self.draw_line.color = channel.color;
 
-            // Past the palette a hue repeats, so identity comes from a dash
-            // pattern measured in pixels along the trace: 0 draws solid, and
-            // each level above shortens the on/off period.
             let dash_period = match channel.dash {
                 0 => 0.0,
-                1 => 7.0,
-                2 => 4.0,
-                _ => 2.0,
+                1 => 8.0,
+                2 => 5.0,
+                _ => 3.0,
             };
             let mut run = 0.0_f64;
 
@@ -658,23 +656,36 @@ impl TimeSeriesPlot {
                 let y_norm = ((*v - self.value_range.0) / value_span).clamp(0.0, 1.0);
                 let y = draw_top + (1.0 - y_norm) * draw_height;
 
-                // Draw a vertical bar from prev_y to current y at this x position
                 if let (Some(py), Some(px)) = (prev_y, prev_x) {
-                    let min_y = py.min(y);
-                    let max_y = py.max(y);
-                    let bar_height = (max_y - min_y).max(2.0);
-
-                    // Draw vertical bar
-                    run += (x - px).abs().max(1.0);
-                    let gap = dash_period > 0.0 && ((run / dash_period).floor() as i64) % 2 == 1;
-                    if !gap {
-                        self.draw_line.draw_abs(
-                            cx,
-                            Rect {
-                                pos: dvec2(px, min_y),
-                                size: dvec2((x - px).max(1.0), bar_height),
-                            },
-                        );
+                    let dx = x - px;
+                    let dy = y - py;
+                    let dist = dx.hypot(dy);
+                    let steps = (dist / 2.0).ceil().clamp(1.0, 64.0) as usize;
+                    let stroke = 2.2;
+                    for s in 0..steps {
+                        let t0 = s as f64 / steps as f64;
+                        let t1 = (s + 1) as f64 / steps as f64;
+                        let x0 = px + dx * t0;
+                        let y0 = py + dy * t0;
+                        let x1 = px + dx * t1;
+                        let y1 = py + dy * t1;
+                        let seg_len = (x1 - x0).hypot(y1 - y0).max(0.5);
+                        run += seg_len;
+                        let gap =
+                            dash_period > 0.0 && ((run / dash_period).floor() as i64) % 2 == 1;
+                        if !gap {
+                            let rx = x0.min(x1);
+                            let ry = y0.min(y1);
+                            let rw = (x1 - x0).abs().max(stroke);
+                            let rh = (y1 - y0).abs().max(stroke);
+                            self.draw_line.draw_abs(
+                                cx,
+                                Rect {
+                                    pos: dvec2(rx, ry - stroke * 0.5),
+                                    size: dvec2(rw, rh),
+                                },
+                            );
+                        }
                     }
                 }
 
