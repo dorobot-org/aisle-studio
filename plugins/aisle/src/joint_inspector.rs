@@ -1,6 +1,36 @@
 use super::*;
 use serde_json::Value;
 
+fn joint_bounds(joint: &Value) -> (f32, f32, &'static str) {
+    let kind = joint["type"].as_str().unwrap_or_default();
+    let limits = &joint["limits"];
+    let (default_lo, default_hi, unit) = if kind == "prismatic" {
+        (0.0_f32, 0.05_f32, "m")
+    } else {
+        (-std::f32::consts::PI, std::f32::consts::PI, "rad")
+    };
+    let lo = limits["lower"].as_f64().map(|v| v as f32).unwrap_or(default_lo);
+    let hi = limits["upper"].as_f64().map(|v| v as f32).unwrap_or(default_hi);
+    if hi > lo + 1e-6 {
+        (lo, hi, unit)
+    } else {
+        (default_lo, default_hi, unit)
+    }
+}
+
+fn filtered_joints<'a>(w: &'a Workbench, query: &str) -> Vec<&'a Value> {
+    let q = query.to_lowercase();
+    w.scene["joints"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|joint| {
+            let name = joint["name"].as_str().unwrap_or_default().to_lowercase();
+            q.split_whitespace().all(|word| name.contains(word))
+        })
+        .collect()
+}
+
 fn joint_details(joint: &Value) -> String {
     let kind = joint["type"].as_str().unwrap_or_default();
     let limits = &joint["limits"];
@@ -57,6 +87,39 @@ impl Panel {
             self.joint_robot = None;
             return false; // Let the regular scene action select the requested mode.
         }
+        if self.root.button(cx, ids!(joint_reset)).clicked(actions) {
+            if let Some(mut view) = self.root.robot_view(cx, ids!(robot)).borrow_mut() {
+                let count = view.joint_angles().len();
+                if count > 0 {
+                    view.set_joint_angles(cx, &vec![0.0_f32; count]);
+                }
+            }
+            return true;
+        }
+        if let Some(norm) = self.root.slider(cx, ids!(joint_slider)).slided(actions) {
+            if let Some(w) = b.aisle() {
+                let query = self.root.text_input(cx, ids!(joint_query)).text();
+                let matches = filtered_joints(w, &query);
+                let idx = self.joint_index.min(matches.len().saturating_sub(1));
+                if let Some(joint) = matches.get(idx) {
+                    if let Some(name) = joint["name"].as_str() {
+                        let (lo, hi, _) = joint_bounds(joint);
+                        let target = lo + (norm as f32).clamp(0.0, 1.0) * (hi - lo);
+                        if let Some(mut view) = self.root.robot_view(cx, ids!(robot)).borrow_mut() {
+                            let names = view.movable_joint_names();
+                            if let Some(pos) = names.iter().position(|n| n == name) {
+                                let mut angles = view.joint_angles();
+                                if pos < angles.len() {
+                                    angles[pos] = target;
+                                    view.set_joint_angles(cx, &angles);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return true;
+        }
         if self
             .root
             .text_input(cx, ids!(joint_query))
@@ -75,22 +138,12 @@ impl Panel {
     }
 
     pub(super) fn sync_joint_inspector(&mut self, cx: &mut Cx, w: &Workbench, open: bool) {
-        let mut selected = None;
+        let mut selected: Option<&str> = None;
+        let mut selected_joint: Option<&Value> = None;
         if open {
             let catalog = w.scene["joints"].as_array();
-            let query = self
-                .root
-                .text_input(cx, ids!(joint_query))
-                .text()
-                .to_lowercase();
-            let matches: Vec<_> = catalog
-                .into_iter()
-                .flatten()
-                .filter(|joint| {
-                    let name = joint["name"].as_str().unwrap_or_default().to_lowercase();
-                    query.split_whitespace().all(|word| name.contains(word))
-                })
-                .collect();
+            let query = self.root.text_input(cx, ids!(joint_query)).text();
+            let matches = filtered_joints(w, &query);
             self.joint_index = self.joint_index.min(matches.len().saturating_sub(1));
             self.root
                 .button(cx, ids!(joint_previous))
@@ -101,6 +154,7 @@ impl Panel {
             let total = catalog.map_or(0, Vec::len);
             let count = if let Some(joint) = matches.get(self.joint_index) {
                 selected = joint["name"].as_str();
+                selected_joint = Some(*joint);
                 self.label(cx, ids!(joint_detail), &joint_details(joint));
                 if matches.len() == total {
                     format!("Joint {} of {total}", self.joint_index + 1)
@@ -123,6 +177,35 @@ impl Panel {
             };
             self.label(cx, ids!(joint_count), &count);
             self.label(cx, ids!(joint_name), selected.unwrap_or_default());
+
+            let fk_state = selected_joint.and_then(|joint| {
+                let name = joint["name"].as_str()?;
+                let view = self.root.robot_view(cx, ids!(robot));
+                let inner = view.borrow()?;
+                let names = inner.movable_joint_names();
+                let pos = names.iter().position(|n| n == name)?;
+                let cur = inner.joint_angles().get(pos).copied().unwrap_or(0.0);
+                let (lo, hi, unit) = joint_bounds(joint);
+                let norm = ((cur - lo) / (hi - lo)).clamp(0.0, 1.0) as f64;
+                Some((cur, lo, hi, unit, norm))
+            });
+            let has_fk = fk_state.is_some();
+            self.root.widget(cx, ids!(fk_box)).set_visible(cx, has_fk);
+            self.root.widget(cx, ids!(joint_reset)).set_visible(cx, has_fk);
+            if let Some((cur, lo, hi, unit, norm)) = fk_state {
+                self.root.slider(cx, ids!(joint_slider)).set_value(cx, norm);
+                let near_limit = if !(0.06..=0.94).contains(&norm) { 1.0_f64 } else { 0.0_f64 };
+                let mut fk_box = self.root.widget(cx, ids!(fk_box));
+                script_apply_eval!(cx, fk_box, {draw_bg +: {near_limit: #(near_limit)}});
+                let val_str = if unit == "m" {
+                    format!("{cur:.3} m")
+                } else {
+                    format!("{cur:+.2} rad")
+                };
+                self.label(cx, ids!(joint_pose_val), &val_str);
+                self.label(cx, ids!(joint_bounds_lo), &format!("{lo:.2} {unit}"));
+                self.label(cx, ids!(joint_bounds_hi), &format!("{hi:.2} {unit}"));
+            }
         }
         if let Some(mut view) = self.root.robot_view(cx, ids!(robot)).borrow_mut() {
             let visible = view.control_highlights();

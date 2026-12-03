@@ -20,8 +20,8 @@ profiling = []  # Enable performance profiling output
 episode = ["dep:parquet", "dep:arrow"]
 
 [dependencies]
-makepad-widgets = { git = "https://github.com/makepad/makepad", branch = "dev" }
-makepad-xr = { git = "https://github.com/makepad/makepad", branch = "dev" }
+makepad-widgets = { git = "https://github.com/makepad/makepad.git", rev = "15cf31c3a0f67f762acf7c382b8322554b6415d3", default-features = false }
+makepad-xr = { git = "https://github.com/makepad/makepad.git", rev = "15cf31c3a0f67f762acf7c382b8322554b6415d3" }
 urdf-rs = "0.9"
 glam = "0.29"
 stl_io = "0.7"

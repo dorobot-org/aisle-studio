@@ -1,4 +1,8 @@
 //! 编译时链接的 Rust 原生插件契约；不将 Rust trait 当作稳定动态库 ABI。
+pub use dorobot_agent_bridge::{
+    AgentCommand, AgentControllable, AgentError, AgentOrigin, ApplyMode, CommandResult, SafetyTier,
+    ToolSpec, UiInvalidation,
+};
 use dorobot_studio_core::api::{Backend, Screen};
 pub use makepad_widgets::*;
 
@@ -33,6 +37,18 @@ pub trait StudioPlugin {
     fn descriptor(&self) -> PluginDescriptor;
     fn register(&self, vm: &mut ScriptVm);
     fn create(&self, panel: &str, vm: &mut ScriptVm) -> Result<Box<dyn PluginPanel>, String>;
+    /// Re-apply freshly reloaded DSL defaults to an existing mounted panel instance.
+    fn reapply(&self, _panel: &str, root: &mut WidgetRef, vm: &mut ScriptVm) {
+        let source = root.script_source();
+        if source != ScriptObject::ZERO {
+            root.script_apply(
+                vm,
+                &Apply::ScriptReapply,
+                &mut Scope::empty(),
+                source.into(),
+            );
+        }
+    }
     fn can_disable(&self, _backend: &dyn Backend) -> Result<(), String> {
         Ok(())
     }
@@ -410,32 +426,46 @@ impl PluginRegistry {
         }
     }
 
-    /// 动态创建的根不在宿主 DSL 中，主题重载时单独重放它们的源对象。
+    /// 动态创建的根不在宿主 DSL 中，主题重载时单独重放它们的最新原型。
     pub fn reapply(&mut self, cx: &mut Cx) {
         cx.with_vm(|vm| {
             for panel in &self.mounted {
                 let mut root = panel.instance.root();
-                let source = root.script_source();
-                if source != ScriptObject::ZERO {
-                    root.script_apply(
-                        vm,
-                        &Apply::ScriptReapply,
-                        &mut Scope::empty(),
-                        source.into(),
-                    );
+                if let Some(plugin) = self
+                    .plugins
+                    .iter()
+                    .find(|p| p.factory.descriptor().id == panel.owner)
+                {
+                    plugin.factory.reapply(panel.descriptor.id, &mut root, vm);
+                } else {
+                    let source = root.script_source();
+                    if source != ScriptObject::ZERO {
+                        root.script_apply(
+                            vm,
+                            &Apply::ScriptReapply,
+                            &mut Scope::empty(),
+                            source.into(),
+                        );
+                    }
                 }
             }
-            for button in self.toolbox_buttons.iter().chain(&self.tab_buttons) {
+            for button in &self.toolbox_buttons {
                 let mut button = button.widget.clone();
-                let source = button.script_source();
-                if source != ScriptObject::ZERO {
-                    button.script_apply(
-                        vm,
-                        &Apply::ScriptReapply,
-                        &mut Scope::empty(),
-                        source.into(),
-                    );
-                }
+                let value = script_eval!(vm, {
+                    use mod.prelude.widgets.* use mod.widgets.*
+                    mod.widgets.ux.QuietButton{width: Fill height: 40 min_height: 40
+                        align: Align{x: 0.0 y: 0.5} padding: Inset{left: 12. right: 12.}
+                        draw_text +: {text_style: mod.widgets.ux.TEXT_NAV{}}}
+                });
+                button.script_apply(vm, &Apply::ScriptReapply, &mut Scope::empty(), value);
+            }
+            for button in &self.tab_buttons {
+                let mut button = button.widget.clone();
+                let value = script_eval!(vm, {
+                    use mod.prelude.widgets.* use mod.widgets.*
+                    mod.widgets.ux.WorkspaceTab{}
+                });
+                button.script_apply(vm, &Apply::ScriptReapply, &mut Scope::empty(), value);
             }
         });
     }

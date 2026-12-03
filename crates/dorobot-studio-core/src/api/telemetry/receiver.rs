@@ -1,19 +1,24 @@
-use super::{
-    wire::PREFIX, Descriptor, PoseFrame, SourceCatalog, SourceId, MAX_PAYLOAD, MAX_SOURCES,
-};
+#[cfg(feature = "telemetry")]
+use super::{wire::PREFIX, Descriptor, PoseFrame, SourceId, MAX_PAYLOAD, MAX_SOURCES};
+use super::SourceCatalog;
+#[cfg(feature = "telemetry")]
+use std::collections::BTreeMap;
 use std::{
-    collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
+#[cfg(feature = "telemetry")]
+use std::{thread, time::Duration};
 use thiserror::Error;
+#[cfg(feature = "telemetry")]
 use zenoh::{handlers::RingChannel, sample::SampleKind, Wait};
 
+#[cfg(feature = "telemetry")]
 const DESCRIPTOR_TIMEOUT: Duration = Duration::from_millis(300);
+#[cfg(feature = "telemetry")]
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 type SharedCatalog = Arc<Mutex<SourceCatalog>>;
 
@@ -36,6 +41,8 @@ impl Default for ZenohOptions {
 pub enum ReceiverError {
     #[error("Zenoh mode must be peer or client, and client mode needs a connect endpoint")]
     Config,
+    #[error("Zenoh telemetry feature is disabled in this build")]
+    Disabled,
     #[error("could not start the Zenoh receiver: {0}")]
     Worker(#[from] std::io::Error),
 }
@@ -47,6 +54,7 @@ pub struct ZenohReceiver {
 }
 
 impl ZenohReceiver {
+    #[cfg(feature = "telemetry")]
     pub fn start(options: ZenohOptions) -> Result<Self, ReceiverError> {
         if !matches!(options.mode.as_str(), "peer" | "client")
             || (options.mode == "client" && options.connect_endpoints.is_empty())
@@ -79,6 +87,11 @@ impl ZenohReceiver {
         })
     }
 
+    #[cfg(not(feature = "telemetry"))]
+    pub fn start(_options: ZenohOptions) -> Result<Self, ReceiverError> {
+        Err(ReceiverError::Disabled)
+    }
+
     pub fn poll(&mut self, _now: Instant) -> &SourceCatalog {
         if let Ok(shared) = self.shared.try_lock() {
             if self.catalog.generation != shared.generation {
@@ -95,6 +108,7 @@ impl Drop for ZenohReceiver {
     }
 }
 
+#[cfg(feature = "telemetry")]
 fn receive(options: &ZenohOptions, shared: &SharedCatalog, stop: &AtomicBool) -> zenoh::Result<()> {
     let mut config = zenoh::Config::default();
     config.insert_json5("mode", &serde_json::to_string(&options.mode)?)?;
@@ -171,6 +185,7 @@ fn receive(options: &ZenohOptions, shared: &SharedCatalog, stop: &AtomicBool) ->
     Ok(())
 }
 
+#[cfg(feature = "telemetry")]
 fn get_descriptor(
     session: &zenoh::Session,
     source: &SourceId,

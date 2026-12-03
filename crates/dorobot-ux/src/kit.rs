@@ -76,6 +76,9 @@ pub struct Spark {
     pub tone: u8,
     #[rust]
     pub light: f32,
+    /// Optional active sample playhead drawn as a vertical cursor line.
+    #[rust]
+    pub cursor: Option<usize>,
 }
 
 impl Widget for Spark {
@@ -178,6 +181,25 @@ impl Widget for Spark {
                     size: dvec2(4.0, 4.0),
                 },
             );
+            if let Some(ci) = self.cursor.filter(|&i| i < n) {
+                let cx_pos = x_of(ci);
+                let cy_pos = y_of(self.data[ci]);
+                self.draw_flat.color = t.vio();
+                self.draw_flat.draw_abs(
+                    cx,
+                    Rect {
+                        pos: dvec2(cx_pos - 0.75, rect.pos.y + 1.0),
+                        size: dvec2(1.5, (rect.size.y - 2.0).max(0.0)),
+                    },
+                );
+                self.draw_flat.draw_abs(
+                    cx,
+                    Rect {
+                        pos: dvec2(cx_pos - 3.0, cy_pos - 3.0),
+                        size: dvec2(6.0, 6.0),
+                    },
+                );
+            }
         }
         DrawStep::done()
     }
@@ -191,6 +213,14 @@ impl SparkRef {
             s.tone = tone;
             s.light = light;
             s.view.redraw(cx);
+        }
+    }
+    pub fn set_cursor(&self, cx: &mut Cx, cursor: Option<usize>) {
+        if let Some(mut s) = self.borrow_mut() {
+            if s.cursor != cursor {
+                s.cursor = cursor;
+                s.view.redraw(cx);
+            }
         }
     }
 }
