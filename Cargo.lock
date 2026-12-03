@@ -897,6 +897,7 @@ dependencies = [
 name = "dorobot-plugin-aisle"
 version = "0.1.0-rc.2"
 dependencies = [
+ "dorobot-nexus-native",
  "dorobot-studio-core",
  "dorobot-studio-plugin",
  "dorobot-ux",

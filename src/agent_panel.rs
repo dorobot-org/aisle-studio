@@ -571,7 +571,8 @@ impl Widget for AgentPane {
                             let mut bd = row.widget(cx, ids!(body));
                             script_apply_eval!(cx, bd, {draw_text +: {light: #(light)}});
                             row.label(cx, ids!(speaker)).set_text(cx, &i18n::tr(speaker));
-                            row.label(cx, ids!(body)).set_text(cx, &i18n::tr(text));
+                            let clean = i18n::tr(text).replace("**", "").replace('`', "");
+                            row.label(cx, ids!(body)).set_text(cx, &clean);
                             row.draw_all(cx, &mut Scope::empty());
                         }
                         AgentFeedItem::Preview { summary, applied } => {

@@ -265,14 +265,27 @@ impl OctosStdioSession {
                 }
             }),
         )?;
-        let _ = self.rpc_call_str_id(
+        let open_with_cwd = self.rpc_call_str_id(
             "session/open",
             json!({
                 "session_id": session_id,
                 "profile_id": safe_profile,
                 "cwd": cwd_str
             }),
-        )?;
+        );
+        if let Err(err) = open_with_cwd {
+            if err.to_string().contains("cwd_runtime_unavailable") {
+                let _ = self.rpc_call_str_id(
+                    "session/open",
+                    json!({
+                        "session_id": session_id,
+                        "profile_id": safe_profile
+                    }),
+                )?;
+            } else {
+                return Err(err);
+            }
+        }
         Ok(session_id)
     }
 
@@ -554,19 +567,47 @@ pub fn discover_local_profiles() -> Vec<String> {
         return Vec::new();
     };
     let profiles_dir = root.join("profiles");
-    let mut ids = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(profiles_dir) {
+    let mut enabled_ids = Vec::new();
+    let mut fallback_ids = Vec::new();
+    let mut saw_manifest = false;
+    if let Ok(entries) = std::fs::read_dir(&profiles_dir) {
         for entry in entries.flatten() {
             if entry.path().is_dir() {
                 if let Some(name) = entry.file_name().to_str() {
-                    if is_valid_profile_id(name) {
-                        ids.push(name.to_owned());
+                    if !is_valid_profile_id(name) || name == "skill-output" {
+                        continue;
+                    }
+                    let manifest = profiles_dir.join(format!("{name}.json"));
+                    if manifest.is_file() {
+                        saw_manifest = true;
+                        let is_enabled = std::fs::read_to_string(&manifest)
+                            .ok()
+                            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                            .and_then(|v| v.get("enabled").and_then(Value::as_bool))
+                            .unwrap_or(true);
+                        if is_enabled {
+                            enabled_ids.push(name.to_owned());
+                        }
+                    } else {
+                        fallback_ids.push(name.to_owned());
                     }
                 }
             }
         }
     }
-    ids.sort();
+    let mut ids = if saw_manifest && !enabled_ids.is_empty() {
+        enabled_ids
+    } else {
+        fallback_ids
+    };
+    ids.sort_by(|a, b| {
+        let rank = |s: &str| match s {
+            "dev" => 0,
+            "default" => 1,
+            _ => 2,
+        };
+        rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+    });
     ids
 }
 

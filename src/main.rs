@@ -321,7 +321,13 @@ struct App {
     #[rust]
     pending_native_actions: Vec<serde_json::Value>,
     #[rust]
+    turn_dispatched_actions: Vec<serde_json::Value>,
+    #[rust]
     aisle_loop_stage: u8,
+    #[rust]
+    aisle_loop_prev_prepared: Option<std::path::PathBuf>,
+    #[rust]
+    aisle_loop_prev_selected: Option<std::path::PathBuf>,
     #[rust]
     control_bus: Option<Arc<StudioControlBus>>,
     #[rust]
@@ -1483,10 +1489,13 @@ impl App {
         let runtime = profile.runtime;
         let model = profile.model_or_profile.clone();
         let page = self.pages.selected().unwrap_or("aisle_robot").to_owned();
-        let robot = self.backend.aisle().map_or("Adora Nano", |w| match w.robot {
-            Robot::Nano => "Adora Nano",
-            Robot::G1 => "Unitree G1",
-        });
+        let (robot, urdf_rel) = self.backend.aisle().map_or(
+            ("Adora Nano", "data/adora_nano/adora_nano.urdf"),
+            |w| match w.robot {
+                Robot::Nano => ("Adora Nano", "data/adora_nano/adora_nano.urdf"),
+                Robot::G1 => ("Unitree G1", "data/g1/g1.urdf"),
+            },
+        );
         let sim_summary = self
             .backend
             .aisle()
@@ -1498,10 +1507,25 @@ impl App {
                 } else {
                     "Failed"
                 };
+                let req = ev["requested_delta"]
+                    .as_f64()
+                    .or_else(|| ev["requested_rad"].as_f64())
+                    .unwrap_or(0.0);
+                let meas = ev["measured_delta"]
+                    .as_f64()
+                    .or_else(|| ev["measured_rad"].as_f64())
+                    .unwrap_or(0.0);
+                let joint = ev["joint"]
+                    .as_str()
+                    .or_else(|| w.plan["joint"].as_str())
+                    .unwrap_or("left_j2_pitch");
+                let fixture = ev["fixture"].as_str().unwrap_or("standard");
+                let kp = w.plan["kp"].as_f64().unwrap_or(14.0);
+                let kd = w.plan["kd"].as_f64().unwrap_or(0.45);
+                let tol = ev["tolerance_rad"].as_f64().unwrap_or(0.015);
                 format!(
-                    "last_run={{verdict:{verdict}, requested:{:.3}rad, measured:{:.5}rad, steps:{}}}",
-                    ev["requested_delta"].as_f64().or_else(|| ev["requested_rad"].as_f64()).unwrap_or(0.0),
-                    ev["measured_delta"].as_f64().or_else(|| ev["measured_rad"].as_f64()).unwrap_or(0.0),
+                    "last_run={{verdict:{verdict}, joint:{joint}, fixture:{fixture}, kp:{kp:.2}, kd:{kd:.2}, requested:{req:+.4}rad, measured:{meas:+.5}rad, error:{:+.5}rad, tolerance:{tol:.3}rad, steps:{}}}",
+                    meas - req,
                     ev["steps"].as_u64().unwrap_or(0),
                 )
             })
@@ -1526,10 +1550,11 @@ impl App {
         let full_prompt = format!(
             "You are the embedded robotics coding assistant inside AISLE Studio \
              (AI-driven Simulation & Learning Environment — a local Rust robotics workbench with local Nexus 3D multibody physics for URDF robot arms). \
-             Current studio state: page={page}, robot={robot}, {scene_summary}, {sim_summary}. \
-             Do NOT ask unnecessary clarifying questions; be concise and helpful for robotics engineering.\n\
-             When the user asks to run the robotics simulation loop or perform a Studio action, emit one or more action directives on their own lines using this exact syntax:\n\
+             Current studio state: page={page}, robot={robot}, urdf={urdf_rel}, {scene_summary}, {sim_summary}. \
+             Do NOT ask unnecessary clarifying questions; respond in concise plain prose (no Markdown tables, no **asterisks**, no code fences).\n\
+             When the user asks to perform a Studio action, emit one or more action directives on their own lines using this exact syntax:\n\
              AISLE_ACTION: {{\"op\":\"run_aisle_loop\"}} (prepares robot joint controller, runs local Nexus 3D physics simulation, opens Evidence tab)\n\
+             AISLE_ACTION: {{\"op\":\"repair_and_rerun\"}} (diagnoses a failed trial, revises controller gains/parameters via active coding agent, re-runs Nexus 3D simulation, opens Evidence)\n\
              AISLE_ACTION: {{\"op\":\"prepare_reference\"}}\n\
              AISLE_ACTION: {{\"op\":\"start_simulation\"}}\n\
              AISLE_ACTION: {{\"op\":\"build_living_room\"}}\n\
@@ -1541,6 +1566,7 @@ impl App {
         let (tx, rx) = mpsc::channel::<BridgeEvent>();
         self.agent_rx = Some(rx);
         self.agent_streaming_active = false;
+        self.turn_dispatched_actions.clear();
         self.agent_feed.push(AgentFeedItem::Tool {
             name: format!("{} (native bridge)", runtime.display_name()),
             detail: format!("{model} · {page} · no MCP"),
@@ -1603,9 +1629,9 @@ impl App {
     }
 
     fn execute_native_agent_actions(&mut self, cx: &mut Cx) {
-        let actions = std::mem::take(&mut self.pending_native_actions);
-        let had_actions = !actions.is_empty();
-        for act in actions {
+        let is_busy = self.backend.aisle().is_some_and(|w| w.busy());
+        if !is_busy && self.aisle_loop_stage == 0 && !self.pending_native_actions.is_empty() {
+            let act = self.pending_native_actions.remove(0);
             let op = act.get("op").and_then(|v| v.as_str()).unwrap_or("");
             match op {
                 "run_aisle_loop" => {
@@ -1614,6 +1640,10 @@ impl App {
                         detail: "prepare -> native Nexus sim -> evidence".into(),
                         warn: false,
                     });
+                    self.aisle_loop_prev_prepared =
+                        self.backend.aisle().and_then(|w| w.prepared.clone());
+                    self.aisle_loop_prev_selected =
+                        self.backend.aisle().and_then(|w| w.selected.clone());
                     self.aisle_loop_stage = 1;
                     self.navigate("aisle_task");
                     self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
@@ -1642,23 +1672,105 @@ impl App {
                     self.navigate("aisle_robot");
                     self.backend.dispatch(Intent::Aisle(AisleAction::Inspect));
                 }
+                "repair_and_rerun" => {
+                    let repair_task = self
+                        .backend
+                        .aisle()
+                        .map(|w| {
+                            let joint = w.evidence["joint"]
+                                .as_str()
+                                .or_else(|| w.plan["joint"].as_str())
+                                .unwrap_or("left_j2_pitch");
+                            let target = w.evidence["requested_delta"]
+                                .as_f64()
+                                .or_else(|| w.plan["delta_rad"].as_f64())
+                                .unwrap_or(0.10);
+                            let fixture = w.evidence["fixture"].as_str().unwrap_or("standard");
+                            format!(
+                                "Repair failed controller for {joint} to reach {target:+.3} rad within 0.015 rad tolerance on {fixture} fixture"
+                            )
+                        })
+                        .unwrap_or_else(|| AISLE_REFERENCE.into());
+                    self.agent_feed.push(AgentFeedItem::Tool {
+                        name: "aisle.repair_controller()".into(),
+                        detail: "revise gains -> native Nexus sim -> evidence".into(),
+                        warn: false,
+                    });
+                    self.aisle_loop_prev_prepared =
+                        self.backend.aisle().and_then(|w| w.prepared.clone());
+                    self.aisle_loop_prev_selected =
+                        self.backend.aisle().and_then(|w| w.selected.clone());
+                    self.aisle_loop_stage = 1;
+                    self.navigate("aisle_task");
+                    self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
+                        task: repair_task,
+                        planner: AislePlanner::Codex,
+                        revise: true,
+                    }));
+                }
                 "diagnose_evidence" => {
-                    self.navigate("aisle_evidence");
+                    let failed = self
+                        .backend
+                        .aisle()
+                        .is_some_and(|w| w.evidence["task_success"].as_bool() == Some(false));
+                    if failed {
+                        let repair_task = self
+                            .backend
+                            .aisle()
+                            .map(|w| {
+                                let joint = w.evidence["joint"]
+                                    .as_str()
+                                    .or_else(|| w.plan["joint"].as_str())
+                                    .unwrap_or("left_j2_pitch");
+                                let target = w.evidence["requested_delta"]
+                                    .as_f64()
+                                    .or_else(|| w.plan["delta_rad"].as_f64())
+                                    .unwrap_or(0.10);
+                                let fixture = w.evidence["fixture"].as_str().unwrap_or("standard");
+                                format!(
+                                    "Repair failed controller for {joint} to reach {target:+.3} rad within 0.015 rad tolerance on {fixture} fixture"
+                                )
+                            })
+                            .unwrap_or_else(|| AISLE_REFERENCE.into());
+                        self.agent_feed.push(AgentFeedItem::Tool {
+                            name: "aisle.repair_controller()".into(),
+                            detail: "revise gains -> native Nexus sim -> evidence".into(),
+                            warn: false,
+                        });
+                        self.aisle_loop_prev_prepared =
+                            self.backend.aisle().and_then(|w| w.prepared.clone());
+                        self.aisle_loop_prev_selected =
+                            self.backend.aisle().and_then(|w| w.selected.clone());
+                        self.aisle_loop_stage = 1;
+                        self.navigate("aisle_task");
+                        self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
+                            task: repair_task,
+                            planner: AislePlanner::Codex,
+                            revise: true,
+                        }));
+                    } else {
+                        self.navigate("aisle_evidence");
+                    }
                 }
                 _ => {}
             }
-        }
-        if had_actions {
             return;
         }
-        // Advance staged native AISLE loop automatically once prepare -> run -> evidence finishes!
+        // Advance staged native AISLE loop deterministically ONLY after the new Prepare revision
+        // and new Run directory are published (eliminating stale-state races).
         if let Some(w) = self.backend.aisle() {
-            if self.aisle_loop_stage == 1 && !w.busy() && w.prepared.is_some() {
+            if self.aisle_loop_stage == 1
+                && !w.busy()
+                && w.prepared.is_some()
+                && w.prepared != self.aisle_loop_prev_prepared
+            {
+                self.aisle_loop_prev_selected = w.selected.clone();
                 self.aisle_loop_stage = 2;
                 self.navigate("aisle_run");
                 self.backend.dispatch(Intent::Aisle(AisleAction::Run));
             } else if self.aisle_loop_stage == 2
                 && !w.busy()
+                && w.selected != self.aisle_loop_prev_selected
                 && w.evidence.get("task_success").is_some()
             {
                 let passed = w.evidence["task_success"].as_bool().unwrap_or(false);
@@ -1753,7 +1865,10 @@ impl App {
                         for line in text.lines() {
                             if let Some(json_str) = line.trim().strip_prefix("AISLE_ACTION:") {
                                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
-                                    self.pending_native_actions.push(v);
+                                    if !self.turn_dispatched_actions.contains(&v) {
+                                        self.turn_dispatched_actions.push(v.clone());
+                                        self.pending_native_actions.push(v);
+                                    }
                                     extracted_action = true;
                                 }
                             }
@@ -1800,7 +1915,10 @@ impl App {
                                 for line in cur.lines() {
                                     if let Some(json_str) = line.trim().strip_prefix("AISLE_ACTION:") {
                                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
-                                            self.pending_native_actions.push(v);
+                                            if !self.turn_dispatched_actions.contains(&v) {
+                                                self.turn_dispatched_actions.push(v.clone());
+                                                self.pending_native_actions.push(v);
+                                            }
                                             extracted_action = true;
                                         }
                                     }
@@ -2164,15 +2282,14 @@ impl App {
                 },
             );
             // Dynamically bind the Stage 3 primary synthesis CTA to the user's connected local
-            // coding agent (Codex / Claude Code / Octos) instead of hardcoding DeepSeek!
+            // coding agent (Codex / Claude Code / Octos) with crisp non-clipping labels!
             let light = frame::light_mode();
-            let codex_primary = self.agent_profile.connected
-                && matches!(self.agent_profile.runtime, RuntimeKind::Codex | RuntimeKind::ClaudeCode);
+            let codex_primary = self.agent_profile.connected;
             let primary_agent_lbl = if self.agent_profile.connected {
                 match self.agent_profile.runtime {
-                    RuntimeKind::Codex => i18n::text(self.language, "Prepare with Codex"),
-                    RuntimeKind::ClaudeCode => i18n::text(self.language, "Prepare with Claude Code"),
-                    RuntimeKind::Octos => i18n::text(self.language, "Prepare with Octos"),
+                    RuntimeKind::Codex => i18n::text(self.language, "Ask Codex"),
+                    RuntimeKind::ClaudeCode => i18n::text(self.language, "Ask Claude"),
+                    RuntimeKind::Octos => i18n::text(self.language, "Ask Octos"),
                 }
             } else {
                 i18n::text(self.language, "Ask Codex")
@@ -2190,12 +2307,21 @@ impl App {
                 draw_bg +: { light: #(light), promote: #(p_octos) }
                 draw_text +: { light: #(light), promote: #(p_octos) }
             });
-            if self.agent_profile.connected && self.agent_profile.runtime == RuntimeKind::ClaudeCode {
-                self.ui.button(cx, ids!(aisle_task.revise_codex)).set_text(
-                    cx,
-                    &i18n::text(self.language, "Revise with Claude Code"),
-                );
-            }
+            let revise_lbl = if self.agent_profile.connected {
+                match self.agent_profile.runtime {
+                    RuntimeKind::Codex => i18n::text(self.language, "Revise · Codex"),
+                    RuntimeKind::ClaudeCode => i18n::text(self.language, "Revise · Claude"),
+                    RuntimeKind::Octos => i18n::text(self.language, "Revise · Octos"),
+                }
+            } else {
+                i18n::text(self.language, "Revise · Codex")
+            };
+            self.ui
+                .button(cx, ids!(aisle_task.revise_codex))
+                .set_text(cx, &revise_lbl);
+            self.ui
+                .button(cx, ids!(aisle_task.revise_octos))
+                .set_text(cx, &i18n::text(self.language, "Revise · DeepSeek"));
         }
         if self.pages.selected() == Some("aisle_run") {
             if let Some(w) = self.backend.aisle() {
@@ -2392,6 +2518,8 @@ impl App {
                         "aisle_run.experiment_pane.exp_rule_info",
                         "aisle_run.experiment_pane.exp_rule_toggle",
                         "aisle_robot.inspect",
+                        "aisle_robot.standard",
+                        "aisle_robot.compliant",
                         "aisle_scene.asset_mode",
                         "aisle_scene.composer_mode",
                         "aisle_scene.composer.library",
@@ -2828,6 +2956,13 @@ impl App {
                         "aisle_scene.composer.starter_skip",
                         "aisle_scene.composer.starter_dismiss",
                         "aisle_evidence.diagnose_ev",
+                        "aisle_evidence.archive_path",
+                        "aisle_evidence.baseline_path",
+                        "aisle_evidence.verify_archive",
+                        "aisle_evidence.compare_archives",
+                        "aisle_evidence.cohort_verdict",
+                        "aisle_evidence.cohort_detail",
+                        "aisle_evidence.failure_detail",
                         "agent_setup_btn",
                         "agent_toggle_btn",
                         "agent_pane_slot",
@@ -3233,7 +3368,16 @@ impl MatchEvent for App {
             return;
         }
         if self.ui.button(cx, ids!(aisle_evidence.diagnose_ev)).clicked(actions) {
-            self.submit_agent_prompt(cx, "Diagnose last trial failure and suggest layout fix".into());
+            let failed = self
+                .backend
+                .aisle()
+                .is_some_and(|w| w.evidence["task_success"].as_bool() == Some(false));
+            let prompt = if failed {
+                "Diagnose why the last trial failed from its telemetry (check kp, kd, fixture, tracking error) and repair & re-run the controller using repair_and_rerun so it passes."
+            } else {
+                "Diagnose the last trial telemetry and suggest any controller or scene improvements."
+            };
+            self.submit_agent_prompt(cx, prompt.into());
             self.sync(cx);
             return;
         }

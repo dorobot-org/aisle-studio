@@ -1035,6 +1035,8 @@ impl SceneEditorPane {
         }
         self.pinned.insert(pin, saved);
         self.model = None;
+        self.workspace.filter.clear();
+        self.view.text_input(cx, ids!(tree_filter)).set_text(cx, "");
         self.commit(cx, scene);
         self.refresh(cx)?;
         self.sync(cx);
