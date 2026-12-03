@@ -1278,12 +1278,25 @@ impl Workbench {
                 let robot_cal = self.robot_calibration.clone();
                 let studio_root = crate::runtime::root();
                 let profile_path = crate::runtime::user_data().join("agent_profile.json");
+                let active_bound_sha = crate::survey::Survey::new(self.root.join("survey"))
+                    .active_task_for(self.robot.name())
+                    .ok()
+                    .flatten()
+                    .map(|(sha, _)| sha);
                 let attach_camera_profile = move |dir: &Path| {
-                    if robot_cal.is_object() {
-                        let ctrl_path = dir.join("controller.json");
-                        if let Ok(raw) = fs::read_to_string(&ctrl_path) {
-                            if let Ok(mut doc) = serde_json::from_str::<Value>(&raw) {
+                    let ctrl_path = dir.join("controller.json");
+                    if let Ok(raw) = fs::read_to_string(&ctrl_path) {
+                        if let Ok(mut doc) = serde_json::from_str::<Value>(&raw) {
+                            let mut dirty = false;
+                            if robot_cal.is_object() {
                                 doc["robot_camera_profile"] = robot_cal.clone();
+                                dirty = true;
+                            }
+                            if let Some(sha) = &active_bound_sha {
+                                doc["bound_task_sha256"] = Value::String(sha.clone());
+                                dirty = true;
+                            }
+                            if dirty {
                                 if let Ok(bytes) = serde_json::to_vec_pretty(&doc) {
                                     let _ = fs::write(&ctrl_path, bytes);
                                 }
@@ -1341,14 +1354,20 @@ impl Workbench {
                         } else {
                             "Honor any explicit kp, kd, joint, or delta_rad requested in the Task verbatim when valid."
                         };
+                        let joint_guidance = if robot.eq_ignore_ascii_case("G1") {
+                            "Joint selection rule: for arm reaching, grasping, pickup, or manipulation tasks, choose an articulated arm joint (default: left_shoulder_pitch_joint); only pick head/waist/leg joints if explicitly requested."
+                        } else {
+                            "Joint selection rule: for arm reaching, grasping, pickup, or manipulation tasks (such as picking up cubes or placing objects on a table), choose an articulated arm joint (default: left_j2_pitch); NEVER pick head_pan_joint, head_tilt_joint, or wheel joints unless explicitly requested."
+                        };
                         let prompt = format!(
                             "You are the AISLE robotics controller synthesizer for {robot}.\n\
                              Task: {task}\n\
                              Available URDF joints: {joints_csv}\n\
+                             {joint_guidance}\n\
                              Prior trial feedback:\n{feedback_summary}\n\
                              {repair_guidance}\n\
                              Respond with ONLY a single JSON object (no markdown): \
-                             {{\"joint\":\"<joint_name>\",\"delta_rad\":0.10,\"kp\":14.0,\"kd\":0.45,\"rationale\":\"<1 sentence>\"}}"
+                             {{\"joint\":\"<joint_name>\",\"delta_rad\":0.10,\"kp\":22.0,\"kd\":0.45,\"rationale\":\"<1 sentence>\"}}"
                         );
                         let (tx, _rx) = std::sync::mpsc::channel();
                         let reply = dorobot_agent_bridge::run_native_turn(

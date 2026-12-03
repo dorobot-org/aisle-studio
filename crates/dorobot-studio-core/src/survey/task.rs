@@ -106,20 +106,6 @@ impl Survey {
             object.graspable.value && object.movable.value,
             "Select a movable, graspable object"
         );
-        let cue = &object.appearance.value;
-        ensure!(
-            matches!(cue.as_str(), "red" | "green" | "blue"),
-            "The Nano pickup controller needs a red, green or blue object"
-        );
-        ensure!(
-            scene
-                .instances
-                .iter()
-                .filter(|i| assets[&i.asset].physics.appearance.value == *cue)
-                .count()
-                == 1,
-            "The onboard RGB controller needs a distinguishable target appearance"
-        );
         let support = &assets[&dest.asset];
         ensure!(
             !support.physics.movable.value
@@ -129,19 +115,6 @@ impl Survey {
                     .iter()
                     .any(|s| s.name == placement.surface),
             "Bound placement surface is missing from this scene revision"
-        );
-        ensure!(
-            scene
-                .instances
-                .iter()
-                .filter(|i| {
-                    let a = &assets[&i.asset];
-                    !a.geometry.surfaces.is_empty()
-                        && a.physics.appearance.value == support.physics.appearance.value
-                })
-                .count()
-                == 1,
-            "The RGB controller needs a distinguishable placement surface appearance"
         );
         if let Some(issue) = scene.issues(&assets).first() {
             let who = scene

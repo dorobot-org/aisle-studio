@@ -1461,5 +1461,20 @@
   "✦ Ask Agent to Build & Optimize Room": "✦ 让智能体搭建并优化房间",
   "✦ Diagnose & Fix": "✦ 智能体诊断修复",
   "✦ Highlight left shoulder": "✦ 高亮左肩关节",
-  "✦ Inspect joint limits": "✦ 检查关节限位"
+  "✦ Inspect joint limits": "✦ 检查关节限位",
+  "The scene needs a movable, graspable object.": "当前场景缺少可移动且可抓取的物体。",
+  "Choose object": "选择物体",
+  "Choose surface": "选择表面",
+  "Bound pickup is missing": "已绑定的抓取物体已缺失",
+  "Bound surface is missing": "已绑定的放置表面已缺失",
+  "The bound pickup object was deleted from this revision. Choose a replacement.": "已绑定的抓取物体在此版本中已被删除，请重新选择。",
+  "The bound placement surface is missing from this revision. Choose a replacement.": "已绑定的放置表面在此版本中缺失，请重新选择。",
+  "Multiple graspable objects. Choose the intended pickup object.": "检测到多个可抓取物体，请选择目标抓取物体。",
+  "Choose the destination surface.": "请选择目标放置表面。",
+  "Orange brackets mark the pickup. Teal marks the placement surface.": "橙色方框标记抓取物体，青色标记放置表面。点击「使用此任务」后即可生成控制器并运行。",
+  "Built-in scene": "内置场景",
+  "Built-in scene selected": "已切换回内置场景",
+  "Ready to run": "已就绪，可运行仿真",
+  "✓ Ready to run": "✓ 已就绪，可运行仿真",
+  "Task {0} saved · continue to Controller to prepare it": "任务 {0} 已绑定 · 点击「继续前往控制器」生成控制器"
 }

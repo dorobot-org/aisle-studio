@@ -135,11 +135,13 @@ impl TaskBinding {
                     },
                 ),
             );
-            if let Some(t) = active
-                .as_ref()
-                .filter(|t| Some(&t.scene.id) == preferred.as_ref().map(|p| &p.id))
-            {
-                if let SceneGoal::Pickup { pickup, placement } = &t.goal {
+        }
+        if let Some(t) = active
+            .as_ref()
+            .filter(|t| Some(&t.scene.id) == preferred.as_ref().map(|p| &p.id))
+        {
+            if let SceneGoal::Pickup { pickup, placement } = &t.goal {
+                if !self.loaded || self.pickup.is_none() || self.scene.as_ref().map(|s| &s.id) != Some(&t.scene.id) {
                     self.pickup = Some(pickup.clone());
                     self.placement = Some(placement.clone());
                 }
@@ -305,20 +307,20 @@ impl TaskBinding {
             .supports
             .iter()
             .position(|(_, link)| Some(link) == self.placement.as_ref());
-        let pick_hint = if self.pickup.is_some() && pick.is_none() {
+        let pick_hint = dorobot_studio_core::i18n::tr(if self.pickup.is_some() && pick.is_none() {
             "Bound pickup is missing"
         } else {
             "Choose object"
-        };
-        let surface_hint = if self.placement.is_some() && place.is_none() {
+        });
+        let surface_hint = dorobot_studio_core::i18n::tr(if self.placement.is_some() && place.is_none() {
             "Bound surface is missing"
         } else {
             "Choose surface"
-        };
+        });
         for (id, hint, names, selection) in [
             (
                 ids!(pickup) as &[LiveId],
-                pick_hint,
+                pick_hint.as_str(),
                 self.pickup_choices
                     .iter()
                     .map(|x| x.0.clone())
@@ -327,7 +329,7 @@ impl TaskBinding {
             ),
             (
                 ids!(placement),
-                surface_hint,
+                surface_hint.as_str(),
                 self.supports.iter().map(|x| x.0.clone()).collect(),
                 place,
             ),
@@ -339,10 +341,10 @@ impl TaskBinding {
         }
         let picked = pick
             .map(|i| self.pickup_choices[i].0.as_str())
-            .unwrap_or(pick_hint);
+            .unwrap_or(pick_hint.as_str());
         let support = place
             .map(|i| self.supports[i].0.as_str())
-            .unwrap_or(surface_hint);
+            .unwrap_or(surface_hint.as_str());
         self.view
             .label(cx, ids!(selection))
             .set_text(cx, &format!("Pickup · {picked}\nSurface · {support}"));
@@ -351,7 +353,7 @@ impl TaskBinding {
             &self.view.widget(cx, ids!(activate)),
             pick.is_some() && place.is_some(),
         );
-        let message = if self.pickup.is_some() && pick.is_none() {
+        let message = dorobot_studio_core::i18n::tr(if self.pickup.is_some() && pick.is_none() {
             "The bound pickup object was deleted from this revision. Choose a replacement."
         } else if self.placement.is_some() && place.is_none() {
             "The bound placement surface is missing from this revision. Choose a replacement."
@@ -363,8 +365,8 @@ impl TaskBinding {
             "Choose the destination surface."
         } else {
             "Orange brackets mark the pickup. Teal marks the placement surface."
-        };
-        self.note(cx, message);
+        });
+        self.note(cx, &message);
         let frame = Viewport::render_bindings(
             s,
             &self.assets,
@@ -397,6 +399,13 @@ impl TaskBindingRef {
             if let Err(e) = w.refresh(cx, pin) {
                 w.note(cx, &e);
             }
+        }
+    }
+    pub fn set_instruction(&self, cx: &mut Cx, text: &str) {
+        if let Some(w) = self.borrow_mut() {
+            w.view
+                .text_input(cx, ids!(bound_instruction))
+                .set_text(cx, text);
         }
     }
 }

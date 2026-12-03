@@ -128,13 +128,14 @@ impl Panel {
             )
         } else {
             let lang = dorobot_studio_core::i18n::language();
+            let ready_lbl = dorobot_studio_core::i18n::text(lang, "✓ Ready to run");
             let rev_lbl = dorobot_studio_core::i18n::text(lang, "revision");
             let gains = match (w.plan["kp"].as_f64(), w.plan["kd"].as_f64()) {
                 (Some(kp), Some(kd)) => format!("   ·   Kp {kp:.1}  Kd {kd:.2}"),
                 _ => String::new(),
             };
             format!(
-                "{}   ·   {}\n{:+.3} rad{gains}\n{}   ·   {rev_lbl} {}/{}",
+                "{ready_lbl}   ·   {}   ·   {}\n{:+.3} rad{gains}\n{}   ·   {rev_lbl} {}/{}",
                 w.robot.name(),
                 w.plan["joint"].as_str().unwrap_or(""),
                 w.plan["delta_rad"].as_f64().unwrap_or_default(),
