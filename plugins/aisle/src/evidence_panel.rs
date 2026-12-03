@@ -374,15 +374,44 @@ impl Panel {
                 Some("cpu") => "CPU",
                 _ => "Nexus3D",
             };
+            let env_objs = w.evidence["environment_objects"]
+                .as_array()
+                .map_or(0, Vec::len);
+            let gravity_z = w.evidence["gravity_z"].as_f64().unwrap_or(0.0);
+            let contact_line = w.evidence["environment_contacts"]
+                .as_object()
+                .filter(|m| !m.is_empty())
+                .map(|m| {
+                    let list = m
+                        .iter()
+                        .map(|(k, v)| format!("{k} ({} obs)", v.as_u64().unwrap_or(0)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if lang == dorobot_studio_core::i18n::Language::Chinese {
+                        format!("\n⚠ 环境碰撞：{list}")
+                    } else {
+                        format!("\n⚠ Obstacle contact: {list}")
+                    }
+                })
+                .unwrap_or_default();
+            let env_line = if env_objs > 0 || gravity_z.abs() > 0.05 {
+                if lang == dorobot_studio_core::i18n::Language::Chinese {
+                    format!("\nNexus 环境：{env_objs} 个物体 · 重力 {gravity_z:.2} m/s²")
+                } else {
+                    format!("\nNexus env: {env_objs} object(s) · gravity {gravity_z:.2} m/s²")
+                }
+            } else {
+                String::new()
+            };
             if lang == dorobot_studio_core::i18n::Language::Chinese {
                 let fx = if fixture_raw == "compliant" { "柔顺夹具" } else { "标准夹具" };
                 let lim = if ok_lim { "符合关节限位" } else { "超出关节限位" };
                 format!(
-                    "{robot} · {joint} · {fx} · {backend}\n目标 {req:+.3} rad    实测 {angle:+.5} rad    误差 {err:+.5} rad    {frames} 帧观测\n全程 {steps} 个物理步均{lim}。"
+                    "{robot} · {joint} · {fx} · {backend}\n目标 {req:+.3} rad    实测 {angle:+.5} rad    误差 {err:+.5} rad    {frames} 帧观测\n全程 {steps} 个物理步均{lim}。{env_line}{contact_line}"
                 )
             } else {
                 format!(
-                    "{robot} · {joint} · {fixture_raw} fixture · {backend}\nRequested {req:+.3} rad    Measured {angle:+.5} rad    Error {err:+.5} rad    {frames} observations\nLimits {} over {steps} physics steps.",
+                    "{robot} · {joint} · {fixture_raw} fixture · {backend}\nRequested {req:+.3} rad    Measured {angle:+.5} rad    Error {err:+.5} rad    {frames} observations\nLimits {} over {steps} physics steps.{env_line}{contact_line}",
                     if ok_lim { "respected" } else { "exceeded" },
                 )
             }

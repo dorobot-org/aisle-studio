@@ -344,6 +344,10 @@ struct App {
     #[rust]
     last_stop_counter: u64,
     #[rust]
+    nexus_gravity_z: f32,
+    #[rust]
+    nexus_friction: f32,
+    #[rust]
     last_nav_page: String,
     #[rust]
     chat_model: ChatModel,
@@ -1086,13 +1090,16 @@ impl App {
                 .scene_editor_pane(cx, ids!(aisle_scene.composer))
                 .snapshot_for_store()
             {
-                if let Some(rev) = bus
+                let synced_rev = bus
                     .scene
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .sync_from_ui(Some(self.last_synced_scene_rev), scene, pinned, catalog, selected)
-                {
-                    self.last_synced_scene_rev = rev;
+                    .sync_from_ui(Some(self.last_synced_scene_rev), scene, pinned, catalog, selected);
+                if let Some(rev) = synced_rev {
+                    if rev != self.last_synced_scene_rev {
+                        self.last_synced_scene_rev = rev;
+                        self.persist_nexus_environment();
+                    }
                 }
             }
         }
@@ -1321,6 +1328,7 @@ impl App {
         self.ui
             .scene_editor_pane(cx, ids!(aisle_scene.composer))
             .apply_store_export(cx, &export);
+        self.persist_nexus_environment();
         let obj_count = export.scene.instances.len();
         let done_text = if self.language == Language::Chinese {
             format!("已搭建客厅场景（咖啡桌、2 把椅子与 3 个可抓取方块，共 {obj_count} 个对象，{issue_count} 处冲突）。可点击上方撤销回退。")
@@ -1336,6 +1344,371 @@ impl App {
             *text = done_text.clone();
         }
         Ok(done_text)
+    }
+
+    fn build_nexus_env_json(&self) -> serde_json::Value {
+        let friction_default = if self.nexus_friction > 0.01 {
+            self.nexus_friction
+        } else {
+            0.65
+        };
+        let mut objects = Vec::new();
+        if let Some(bus) = &self.control_bus {
+            let export = bus
+                .scene
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .export_for_ui();
+            for inst in &export.scene.instances {
+                let asset = export.pinned.get(&inst.asset);
+                let dims = asset
+                    .and_then(|a| {
+                        if let Some(mesh) = &a.mesh {
+                            let mut lo = [f64::INFINITY; 3];
+                            let mut hi = [f64::NEG_INFINITY; 3];
+                            for v in &mesh.vertices {
+                                for k in 0..3 {
+                                    lo[k] = lo[k].min(v[k]);
+                                    hi[k] = hi[k].max(v[k]);
+                                }
+                            }
+                            if lo.iter().all(|v| v.is_finite()) && hi.iter().all(|v| v.is_finite())
+                            {
+                                return Some([
+                                    (hi[0] - lo[0]).max(0.02),
+                                    (hi[1] - lo[1]).max(0.02),
+                                    (hi[2] - lo[2]).max(0.02),
+                                ]);
+                            }
+                        }
+                        let mut d = [0.25f64; 3];
+                        let mut any = false;
+                        for k in 0..3 {
+                            if let Some(dim) = &a.dimensions[k] {
+                                d[k] = dim.metres().max(0.02);
+                                any = true;
+                            }
+                        }
+                        any.then_some(d)
+                    })
+                    .unwrap_or([0.25, 0.25, 0.25]);
+                let friction = asset
+                    .map(|a| a.physics.friction.value as f32)
+                    .unwrap_or(friction_default);
+                let movable = asset.is_some_and(|a| a.physics.movable.value);
+                let color = asset.and_then(|a| {
+                    let app = a.physics.appearance.value.trim().to_lowercase();
+                    if !app.is_empty() && app != "neutral" {
+                        return Some(app);
+                    }
+                    let n = a.name.to_lowercase();
+                    if n.contains("red") || n.contains("pillar") || n.contains("obstacle") || n.contains("barrier") {
+                        Some("red".to_owned())
+                    } else if n.contains("blue") {
+                        Some("blue".to_owned())
+                    } else if n.contains("green") {
+                        Some("green".to_owned())
+                    } else if n.contains("table") || n.contains("wood") {
+                        Some("wood".to_owned())
+                    } else {
+                        None
+                    }
+                });
+                objects.push(serde_json::json!({
+                    "id": inst.id,
+                    "name": inst.name,
+                    "position_m": inst.position_m,
+                    "dimensions_m": dims,
+                    "yaw_deg": inst.yaw_deg,
+                    "movable": movable,
+                    "friction": friction,
+                    "color": color,
+                }));
+            }
+        }
+        serde_json::json!({
+            "gravity_z": self.nexus_gravity_z,
+            "friction": friction_default,
+            "objects": objects,
+        })
+    }
+
+    fn persist_nexus_environment(&self) {
+        let env = self.build_nexus_env_json();
+        let path = dorobot_studio_core::runtime::user_data()
+            .join("aisle")
+            .join("nexus-env.json");
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("json.tmp");
+        if let Ok(bytes) = serde_json::to_vec_pretty(&env) {
+            if std::fs::write(&tmp, bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+
+    fn sync_scene_export_to_ui(&mut self, cx: &mut Cx) -> usize {
+        let Some(bus) = self.control_bus.clone() else {
+            return 0;
+        };
+        let export = bus
+            .scene
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .export_for_ui();
+        self.last_synced_scene_rev = export.state_rev;
+        let count = export.scene.instances.len();
+        self.ui
+            .scene_editor_pane(cx, ids!(aisle_scene.composer))
+            .apply_store_export(cx, &export);
+        self.persist_nexus_environment();
+        count
+    }
+
+    fn agent_add_object(&mut self, cx: &mut Cx, act: &serde_json::Value) -> Result<String, String> {
+        let disp = self
+            .security_dispatcher
+            .clone()
+            .ok_or_else(|| "Control bus not initialized".to_string())?;
+        let name = act["name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Obstacle")
+            .trim()
+            .to_owned();
+        let dims = act["dimensions_m"]
+            .as_array()
+            .map(|a| {
+                [
+                    a.first().and_then(serde_json::Value::as_f64).unwrap_or(0.22).clamp(0.02, 4.0),
+                    a.get(1).and_then(serde_json::Value::as_f64).unwrap_or(0.22).clamp(0.02, 4.0),
+                    a.get(2).and_then(serde_json::Value::as_f64).unwrap_or(0.65).clamp(0.02, 3.0),
+                ]
+            })
+            .unwrap_or([0.22, 0.22, 0.65]);
+        let pos = act["position_m"]
+            .as_array()
+            .map(|a| {
+                [
+                    a.first().and_then(serde_json::Value::as_f64).unwrap_or(0.5),
+                    a.get(1).and_then(serde_json::Value::as_f64).unwrap_or(0.0),
+                    a.get(2).and_then(serde_json::Value::as_f64).unwrap_or(0.0),
+                ]
+            })
+            .unwrap_or([0.5, 0.0, 0.0]);
+        let yaw_deg = act["yaw_deg"].as_f64().unwrap_or(0.0);
+        let appearance = act["appearance"]
+            .as_str()
+            .or_else(|| act["color"].as_str())
+            .unwrap_or("red");
+        let shape = act["shape"].as_str().unwrap_or("box");
+        let movable = act["movable"].as_bool().unwrap_or(false);
+        let friction = act["friction"].as_f64().unwrap_or(0.65).clamp(0.05, 2.0);
+
+        let (state, mut rev) = disp
+            .dispatch_tool("scene.get_state", &serde_json::json!({}), None, None)
+            .map_err(|e| e.to_string())?;
+        let existing_names: Vec<String> = state["catalog"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a["name"].as_str().map(str::to_owned))
+            .collect();
+        let asset_name = if existing_names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            format!("{name} ({:.0}x{:.0}x{:.0}cm)", dims[0] * 100.0, dims[1] * 100.0, dims[2] * 100.0)
+        } else {
+            name.clone()
+        };
+        if !existing_names.iter().any(|n| n.eq_ignore_ascii_case(&asset_name)) {
+            let mut create_args = serde_json::json!({
+                "name": asset_name,
+                "shape": shape,
+                "dimensions_m": dims,
+                "appearance": appearance,
+                "physics": { "movable": movable, "friction": friction },
+                "expected_state_rev": rev,
+            });
+            if shape == "four_leg_table" {
+                create_args["surface_name"] = serde_json::json!("tabletop");
+            }
+            let (_, next_rev) = disp
+                .dispatch_tool("scene.create_asset", &create_args, Some(rev), None)
+                .map_err(|e| e.to_string())?;
+            rev = next_rev;
+        }
+        let _ = disp
+            .dispatch_tool(
+                "scene.patch",
+                &serde_json::json!({
+                    "instruction": format!("Add {name} at [{:.2}, {:.2}, {:.2}]", pos[0], pos[1], pos[2]),
+                    "ops": [{
+                        "op": "add",
+                        "asset": asset_name,
+                        "name": name,
+                        "position_m": pos,
+                        "yaw_deg": yaw_deg,
+                    }],
+                    "expected_state_rev": rev,
+                }),
+                Some(rev),
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        let count = self.sync_scene_export_to_ui(cx);
+        self.agent_feed.push(AgentFeedItem::Tool {
+            name: "nexus.add_object()".into(),
+            detail: format!("{name} @ ({:.2}, {:.2}, {:.2})m · {count} obj", pos[0], pos[1], pos[2]),
+            warn: false,
+        });
+        Ok(format!("Added {name} ({:.2}×{:.2}×{:.2} m) at ({:.2}, {:.2}, {:.2}) m into Nexus 3D.", dims[0], dims[1], dims[2], pos[0], pos[1], pos[2]))
+    }
+
+    fn agent_move_object(&mut self, cx: &mut Cx, act: &serde_json::Value) -> Result<String, String> {
+        let disp = self
+            .security_dispatcher
+            .clone()
+            .ok_or_else(|| "Control bus not initialized".to_string())?;
+        let target = act["target"]
+            .as_str()
+            .or_else(|| act["name"].as_str())
+            .ok_or_else(|| "move_object requires `target`".to_string())?;
+        let pos = act["position_m"]
+            .as_array()
+            .ok_or_else(|| "move_object requires `position_m`".to_string())?;
+        let p = [
+            pos.first().and_then(serde_json::Value::as_f64).unwrap_or(1.4),
+            pos.get(1).and_then(serde_json::Value::as_f64).unwrap_or(0.0),
+            pos.get(2).and_then(serde_json::Value::as_f64).unwrap_or(0.0),
+        ];
+        let (_, rev) = disp
+            .dispatch_tool("scene.get_state", &serde_json::json!({}), None, None)
+            .map_err(|e| e.to_string())?;
+        let mut op = serde_json::json!({
+            "op": "pose",
+            "target": target,
+            "position_m": p,
+        });
+        if let Some(yaw) = act["yaw_deg"].as_f64() {
+            op["yaw_deg"] = serde_json::json!(yaw);
+        }
+        let _ = disp
+            .dispatch_tool(
+                "scene.patch",
+                &serde_json::json!({
+                    "instruction": format!("Move {target} to [{:.2}, {:.2}, {:.2}]", p[0], p[1], p[2]),
+                    "ops": [op],
+                    "expected_state_rev": rev,
+                }),
+                Some(rev),
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        let _ = self.sync_scene_export_to_ui(cx);
+        self.agent_feed.push(AgentFeedItem::Tool {
+            name: "nexus.move_object()".into(),
+            detail: format!("{target} → ({:.2}, {:.2}, {:.2})m", p[0], p[1], p[2]),
+            warn: false,
+        });
+        Ok(format!("Moved {target} to ({:.2}, {:.2}, {:.2}) m in Nexus 3D.", p[0], p[1], p[2]))
+    }
+
+    fn agent_remove_object(&mut self, cx: &mut Cx, act: &serde_json::Value) -> Result<String, String> {
+        let disp = self
+            .security_dispatcher
+            .clone()
+            .ok_or_else(|| "Control bus not initialized".to_string())?;
+        let target = act["target"]
+            .as_str()
+            .or_else(|| act["name"].as_str())
+            .ok_or_else(|| "remove_object requires `target`".to_string())?;
+        let (_, rev) = disp
+            .dispatch_tool("scene.get_state", &serde_json::json!({}), None, None)
+            .map_err(|e| e.to_string())?;
+        let _ = disp
+            .dispatch_tool(
+                "scene.patch",
+                &serde_json::json!({
+                    "instruction": format!("Remove {target}"),
+                    "ops": [{ "op": "remove", "target": target }],
+                    "expected_state_rev": rev,
+                }),
+                Some(rev),
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        let count = self.sync_scene_export_to_ui(cx);
+        self.agent_feed.push(AgentFeedItem::Tool {
+            name: "nexus.remove_object()".into(),
+            detail: format!("removed {target} · {count} left"),
+            warn: false,
+        });
+        Ok(format!("Removed {target} from Nexus 3D ({count} objects left)."))
+    }
+
+    fn agent_clear_scene(&mut self, cx: &mut Cx) -> Result<String, String> {
+        let disp = self
+            .security_dispatcher
+            .clone()
+            .ok_or_else(|| "Control bus not initialized".to_string())?;
+        let (state, rev) = disp
+            .dispatch_tool("scene.get_state", &serde_json::json!({}), None, None)
+            .map_err(|e| e.to_string())?;
+        let ops: Vec<serde_json::Value> = state["instances"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i["id"].as_str())
+            .map(|id| serde_json::json!({ "op": "remove", "target": id }))
+            .collect();
+        if !ops.is_empty() {
+            let _ = disp
+                .dispatch_tool(
+                    "scene.patch",
+                    &serde_json::json!({
+                        "instruction": "Clear scene",
+                        "ops": ops,
+                        "expected_state_rev": rev,
+                    }),
+                    Some(rev),
+                    None,
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        let _ = self.sync_scene_export_to_ui(cx);
+        self.agent_feed.push(AgentFeedItem::Tool {
+            name: "nexus.clear_scene()".into(),
+            detail: "0 objects".into(),
+            warn: false,
+        });
+        Ok("Cleared Nexus 3D scene.".into())
+    }
+
+    fn agent_set_environment(&mut self, act: &serde_json::Value) -> String {
+        if let Some(g) = act["gravity_z"].as_f64() {
+            self.nexus_gravity_z = (g as f32).clamp(-25.0, 25.0);
+        }
+        if let Some(f) = act["friction"].as_f64() {
+            self.nexus_friction = (f as f32).clamp(0.05, 2.0);
+        }
+        if let Some(fx) = act["fixture"].as_str() {
+            let compliant = fx.eq_ignore_ascii_case("compliant");
+            self.backend
+                .dispatch(Intent::Aisle(AisleAction::Fixture(compliant)));
+        }
+        self.persist_nexus_environment();
+        let summary = format!(
+            "g={:.2} m/s² · μ={:.2}",
+            self.nexus_gravity_z,
+            if self.nexus_friction > 0.01 { self.nexus_friction } else { 0.65 }
+        );
+        self.agent_feed.push(AgentFeedItem::Tool {
+            name: "nexus.set_environment()".into(),
+            detail: summary.clone(),
+            warn: false,
+        });
+        summary
     }
 
     fn submit_agent_prompt(&mut self, cx: &mut Cx, prompt: String) {
@@ -1523,22 +1896,21 @@ impl App {
                 let kp = w.plan["kp"].as_f64().unwrap_or(14.0);
                 let kd = w.plan["kd"].as_f64().unwrap_or(0.45);
                 let tol = ev["tolerance_rad"].as_f64().unwrap_or(0.015);
+                let contacts = ev["environment_contacts"]
+                    .as_object()
+                    .filter(|m| !m.is_empty())
+                    .map(|m| serde_json::Value::Object(m.clone()).to_string())
+                    .unwrap_or_else(|| "none".into());
+                let err_msg = ev["error"].as_str().unwrap_or("none");
                 format!(
-                    "last_run={{verdict:{verdict}, joint:{joint}, fixture:{fixture}, kp:{kp:.2}, kd:{kd:.2}, requested:{req:+.4}rad, measured:{meas:+.5}rad, error:{:+.5}rad, tolerance:{tol:.3}rad, steps:{}}}",
+                    "last_run={{verdict:{verdict}, joint:{joint}, fixture:{fixture}, kp:{kp:.2}, kd:{kd:.2}, requested:{req:+.4}rad, measured:{meas:+.5}rad, error:{:+.5}rad, tolerance:{tol:.3}rad, steps:{}, contacts:{contacts}, err:{err_msg}}}",
                     meas - req,
                     ev["steps"].as_u64().unwrap_or(0),
                 )
             })
             .unwrap_or_else(|| "last_run=none".into());
-        let scene_summary = self
-            .control_bus
-            .as_ref()
-            .map(|b| {
-                let s = b.scene.lock().unwrap().snapshot();
-                let count = s["instances"].as_array().map_or(0, |a| a.len());
-                format!("scene_objects={count}")
-            })
-            .unwrap_or_else(|| "scene_objects=0".into());
+        let env_json = self.build_nexus_env_json();
+        let scene_summary = format!("nexus_env={env_json}");
 
         let cwd = profile
             .custom_workspace
@@ -1552,12 +1924,17 @@ impl App {
              (AI-driven Simulation & Learning Environment — a local Rust robotics workbench with local Nexus 3D multibody physics for URDF robot arms). \
              Current studio state: page={page}, robot={robot}, urdf={urdf_rel}, {scene_summary}, {sim_summary}. \
              Do NOT ask unnecessary clarifying questions; respond in concise plain prose (no Markdown tables, no **asterisks**, no code fences).\n\
-             When the user asks to perform a Studio action, emit one or more action directives on their own lines using this exact syntax:\n\
-             AISLE_ACTION: {{\"op\":\"run_aisle_loop\"}} (prepares robot joint controller, runs local Nexus 3D physics simulation, opens Evidence tab)\n\
-             AISLE_ACTION: {{\"op\":\"repair_and_rerun\"}} (diagnoses a failed trial, revises controller gains/parameters via active coding agent, re-runs Nexus 3D simulation, opens Evidence)\n\
+             You can directly manipulate the live 3D Nexus physics environment and run simulations by emitting one or more action directives on their own lines using this exact syntax:\n\
+             AISLE_ACTION: {{\"op\":\"add_object\",\"name\":\"Steel pillar\",\"dimensions_m\":[0.22,0.22,0.70],\"position_m\":[0.22,0.22,0.0],\"yaw_deg\":0,\"appearance\":\"red\",\"shape\":\"box\",\"movable\":false,\"friction\":0.7}}\n\
+             AISLE_ACTION: {{\"op\":\"move_object\",\"target\":\"Steel pillar\",\"position_m\":[1.6,-1.0,0.0],\"yaw_deg\":0}}\n\
+             AISLE_ACTION: {{\"op\":\"remove_object\",\"target\":\"Steel pillar\"}}\n\
+             AISLE_ACTION: {{\"op\":\"clear_scene\"}}\n\
+             AISLE_ACTION: {{\"op\":\"set_environment\",\"gravity_z\":-9.81,\"friction\":0.75,\"fixture\":\"standard\"}}\n\
+             AISLE_ACTION: {{\"op\":\"build_living_room\"}}\n\
              AISLE_ACTION: {{\"op\":\"prepare_reference\"}}\n\
              AISLE_ACTION: {{\"op\":\"start_simulation\"}}\n\
-             AISLE_ACTION: {{\"op\":\"build_living_room\"}}\n\
+             AISLE_ACTION: {{\"op\":\"run_aisle_loop\"}} (prepares robot joint controller, runs local Nexus 3D physics simulation, opens Evidence tab)\n\
+             AISLE_ACTION: {{\"op\":\"repair_and_rerun\"}} (diagnoses a failed trial, revises controller gains/parameters via active coding agent, re-runs Nexus 3D simulation, opens Evidence)\n\
              AISLE_ACTION: {{\"op\":\"highlight_joint\",\"joint\":\"left_j2_pitch\"}}\n\
              AISLE_ACTION: {{\"op\":\"diagnose_evidence\"}}\n\n\
              User request: {prompt}"
@@ -1629,8 +2006,10 @@ impl App {
     }
 
     fn execute_native_agent_actions(&mut self, cx: &mut Cx) {
-        let is_busy = self.backend.aisle().is_some_and(|w| w.busy());
-        if !is_busy && self.aisle_loop_stage == 0 && !self.pending_native_actions.is_empty() {
+        while !self.backend.aisle().is_some_and(|w| w.busy())
+            && self.aisle_loop_stage == 0
+            && !self.pending_native_actions.is_empty()
+        {
             let act = self.pending_native_actions.remove(0);
             let op = act.get("op").and_then(|v| v.as_str()).unwrap_or("");
             match op {
@@ -1651,6 +2030,7 @@ impl App {
                         planner: AislePlanner::Reference,
                         revise: false,
                     }));
+                    return;
                 }
                 "prepare_reference" => {
                     self.navigate("aisle_task");
@@ -1659,10 +2039,88 @@ impl App {
                         planner: AislePlanner::Reference,
                         revise: false,
                     }));
+                    return;
                 }
                 "start_simulation" => {
+                    self.persist_nexus_environment();
                     self.navigate("aisle_run");
                     self.backend.dispatch(Intent::Aisle(AisleAction::Run));
+                    return;
+                }
+                "add_object" => {
+                    self.navigate("aisle_scene");
+                    match self.agent_add_object(cx, &act) {
+                        Ok(summary) => {
+                            self.agent_feed.push(AgentFeedItem::Preview {
+                                summary,
+                                applied: true,
+                            });
+                        }
+                        Err(err) => {
+                            self.agent_feed.push(AgentFeedItem::Tool {
+                                name: "nexus.add_object()".into(),
+                                detail: err,
+                                warn: true,
+                            });
+                        }
+                    }
+                }
+                "move_object" => {
+                    self.navigate("aisle_scene");
+                    match self.agent_move_object(cx, &act) {
+                        Ok(summary) => {
+                            self.agent_feed.push(AgentFeedItem::Preview {
+                                summary,
+                                applied: true,
+                            });
+                        }
+                        Err(err) => {
+                            self.agent_feed.push(AgentFeedItem::Tool {
+                                name: "nexus.move_object()".into(),
+                                detail: err,
+                                warn: true,
+                            });
+                        }
+                    }
+                }
+                "remove_object" => {
+                    self.navigate("aisle_scene");
+                    match self.agent_remove_object(cx, &act) {
+                        Ok(summary) => {
+                            self.agent_feed.push(AgentFeedItem::Preview {
+                                summary,
+                                applied: true,
+                            });
+                        }
+                        Err(err) => {
+                            self.agent_feed.push(AgentFeedItem::Tool {
+                                name: "nexus.remove_object()".into(),
+                                detail: err,
+                                warn: true,
+                            });
+                        }
+                    }
+                }
+                "clear_scene" => {
+                    self.navigate("aisle_scene");
+                    match self.agent_clear_scene(cx) {
+                        Ok(summary) => {
+                            self.agent_feed.push(AgentFeedItem::Preview {
+                                summary,
+                                applied: true,
+                            });
+                        }
+                        Err(err) => {
+                            self.agent_feed.push(AgentFeedItem::Tool {
+                                name: "nexus.clear_scene()".into(),
+                                detail: err,
+                                warn: true,
+                            });
+                        }
+                    }
+                }
+                "set_environment" => {
+                    let _ = self.agent_set_environment(&act);
                 }
                 "build_living_room" => {
                     self.navigate("aisle_scene");
@@ -1671,6 +2129,7 @@ impl App {
                 "highlight_joint" => {
                     self.navigate("aisle_robot");
                     self.backend.dispatch(Intent::Aisle(AisleAction::Inspect));
+                    return;
                 }
                 "repair_and_rerun" => {
                     let repair_task = self
@@ -1707,6 +2166,7 @@ impl App {
                         planner: AislePlanner::Codex,
                         revise: true,
                     }));
+                    return;
                 }
                 "diagnose_evidence" => {
                     let failed = self
@@ -1748,13 +2208,13 @@ impl App {
                             planner: AislePlanner::Codex,
                             revise: true,
                         }));
+                        return;
                     } else {
                         self.navigate("aisle_evidence");
                     }
                 }
                 _ => {}
             }
-            return;
         }
         // Advance staged native AISLE loop deterministically ONLY after the new Prepare revision
         // and new Run directory are published (eliminating stale-state races).
@@ -2383,7 +2843,8 @@ impl App {
                         "agent_model":self.agent_profile.model_or_profile,
                         "agent_feed_len":self.agent_feed.len(),
                         "agent_last":last_agent,
-                        "aisle_loop_stage":self.aisle_loop_stage}),
+                        "aisle_loop_stage":self.aisle_loop_stage,
+                        "nexus_env":self.build_nexus_env_json()}),
                     &[
                         "tabs.plugin_tab_aisle_robot",
                         "aisle_robot.next_scene",
@@ -3372,7 +3833,14 @@ impl MatchEvent for App {
                 .backend
                 .aisle()
                 .is_some_and(|w| w.evidence["task_success"].as_bool() == Some(false));
-            let prompt = if failed {
+            let has_obstacle_contact = self.backend.aisle().is_some_and(|w| {
+                w.evidence["environment_contacts"]
+                    .as_object()
+                    .is_some_and(|m| !m.is_empty())
+            });
+            let prompt = if failed && has_obstacle_contact {
+                "Diagnose the obstacle contact failure from last_run contacts and nexus_env, move the colliding obstacle safely out of reach (e.g. x=1.6, y=-1.0, z=0.0) using move_object, and re-run using start_simulation."
+            } else if failed {
                 "Diagnose why the last trial failed from its telemetry (check kp, kd, fixture, tracking error) and repair & re-run the controller using repair_and_rerun so it passes."
             } else {
                 "Diagnose the last trial telemetry and suggest any controller or scene improvements."
@@ -3575,7 +4043,10 @@ impl AppMain for App {
         }
         if matches!(event, Event::Signal) && self.started {
             let agent_changed = self.poll_agent_bridge();
-            if self.drain_control_bus(cx) || agent_changed {
+            let pending_ready = !self.pending_native_actions.is_empty()
+                && !self.backend.aisle().is_some_and(|w| w.busy())
+                && self.aisle_loop_stage == 0;
+            if self.drain_control_bus(cx) || agent_changed || pending_ready {
                 self.sync(cx);
             }
         }

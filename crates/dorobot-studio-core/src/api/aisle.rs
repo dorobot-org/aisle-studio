@@ -1438,6 +1438,10 @@ impl Workbench {
                 } else {
                     "standard".to_owned()
                 };
+                let env_path = {
+                    let p = self.root.join("nexus-env.json");
+                    p.is_file().then_some(p)
+                };
                 let req = dorobot_nexus_native::NativeSimRequest {
                     robot,
                     urdf_path,
@@ -1445,6 +1449,7 @@ impl Workbench {
                     fixture,
                     out_dir: out_dir.clone(),
                     bound_scene_path,
+                    env_path,
                 };
                 let handle = std::thread::Builder::new()
                     .name("aisle-native-nexus-run".into())

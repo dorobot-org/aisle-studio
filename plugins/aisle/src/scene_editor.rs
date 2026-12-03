@@ -2667,6 +2667,12 @@ impl SceneEditorPaneRef {
         if w.model.is_some() {
             return;
         }
+        if !w.loaded {
+            w.loaded = true;
+            w.expanded = false;
+            w.applied_lang_rev = i18n::language_revision();
+            w.show_shortcuts(cx);
+        }
         w.pinned.extend(export.pinned.clone());
         w.catalog = export.catalog.clone();
         if w.editor.scene.id == export.scene.id {

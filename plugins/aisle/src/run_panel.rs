@@ -280,13 +280,33 @@ impl Panel {
                 Some(false) if !w.busy() => dorobot_studio_core::i18n::text(lang, "✕ Failed · review in Evidence"),
                 _ => dorobot_studio_core::i18n::text(lang, "● Running live dynamics…"),
             };
+            let env_n = w.evidence["environment_objects"]
+                .as_array()
+                .map(|a| a.len() as u64)
+                .or_else(|| w.progress["env_objects"].as_u64())
+                .unwrap_or(0);
+            let gravity_z = w.evidence["gravity_z"].as_f64().unwrap_or(0.0);
+            let contacts_n = w.evidence["environment_contacts"]
+                .as_object()
+                .map(|m| m.len() as u64)
+                .or_else(|| w.progress["env_contacts"].as_u64())
+                .unwrap_or(0);
+            let env_line = if env_n > 0 || gravity_z.abs() > 0.05 {
+                if lang == dorobot_studio_core::i18n::Language::Chinese {
+                    format!("\n环境：{env_n} 个物体 · g={gravity_z:.2} m/s² · 碰撞 {contacts_n}")
+                } else {
+                    format!("\nEnv: {env_n} object(s) · g={gravity_z:.2} m/s² · contacts {contacts_n}")
+                }
+            } else {
+                String::new()
+            };
             if lang == dorobot_studio_core::i18n::Language::Chinese {
                 format!(
-                    "{status_line}\n\n引擎：{backend}\n关节：{joint}\n目标角度：{target:+.4} rad\n实测角度：{angle:+.5} rad\n跟踪误差：{err:+.5} rad\n物理步数：{step} / {total_steps}"
+                    "{status_line}\n\n引擎：{backend}\n关节：{joint}\n目标角度：{target:+.4} rad\n实测角度：{angle:+.5} rad\n跟踪误差：{err:+.5} rad\n物理步数：{step} / {total_steps}{env_line}"
                 )
             } else {
                 format!(
-                    "{status_line}\n\nEngine: {backend}\nJoint: {joint}\nTarget: {target:+.4} rad\nMeasured: {angle:+.5} rad\nError: {err:+.5} rad\nPhysics steps: {step} / {total_steps}"
+                    "{status_line}\n\nEngine: {backend}\nJoint: {joint}\nTarget: {target:+.4} rad\nMeasured: {angle:+.5} rad\nError: {err:+.5} rad\nPhysics steps: {step} / {total_steps}{env_line}"
                 )
             }
         } else {

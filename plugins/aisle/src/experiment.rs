@@ -1065,6 +1065,10 @@ impl ExperimentPane {
                             .then(|| batch_dir.join("bound-task.json"));
                         let out_dir = batch_dir.join(&run_id);
 
+                        let env_path = {
+                            let p = root().join("nexus-env.json");
+                            p.is_file().then_some(p)
+                        };
                         let req = dorobot_nexus_native::NativeSimRequest {
                             robot,
                             urdf_path,
@@ -1072,6 +1076,7 @@ impl ExperimentPane {
                             fixture,
                             out_dir,
                             bound_scene_path,
+                            env_path,
                         };
                         let sim = dorobot_nexus_native::run_native_simulation(&req);
                         let Ok(mut doc) = json_file(&batch_file) else {
