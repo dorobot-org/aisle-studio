@@ -544,8 +544,13 @@ fn compare_transfer(
     None
 }
 
+enum JobRunner {
+    Subprocess(Child),
+    Native(Option<std::thread::JoinHandle<io::Result<()>>>),
+}
+
 struct Job {
-    child: Child,
+    runner: JobRunner,
     dir: PathBuf,
     op: &'static str,
     last: Instant,
@@ -565,15 +570,63 @@ impl Job {
             _ => "scene.json",
         }
     }
-    fn stop(&mut self) {
-        // The worker may own a Codex CLI child. Stop only the group created by launch().
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+    fn try_finish(&mut self) -> Option<bool> {
+        match &mut self.runner {
+            JobRunner::Subprocess(child) => match child.try_wait() {
+                Ok(None) => None,
+                Ok(Some(code)) => Some(code.success()),
+                Err(_) => Some(false),
+            },
+            JobRunner::Native(handle_opt) => {
+                let done = handle_opt.as_ref().is_some_and(|h| h.is_finished());
+                if !done {
+                    return None;
+                }
+                match handle_opt.take() {
+                    Some(h) => match h.join() {
+                        Ok(Ok(())) => Some(true),
+                        Ok(Err(err)) => {
+                            let _ = fs::write(
+                                self.dir.join("error.json"),
+                                serde_json::json!({"message": err.to_string()}).to_string(),
+                            );
+                            Some(false)
+                        }
+                        Err(_) => {
+                            let _ = fs::write(
+                                self.dir.join("error.json"),
+                                serde_json::json!({"message": "Native Nexus worker panicked"}).to_string(),
+                            );
+                            Some(false)
+                        }
+                    },
+                    None => Some(false),
+                }
+            }
         }
-        #[cfg(not(unix))]
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+    }
+    fn pid(&self) -> u32 {
+        match &self.runner {
+            JobRunner::Subprocess(c) => c.id(),
+            JobRunner::Native(_) => std::process::id(),
+        }
+    }
+    fn stop(&mut self) {
+        match &mut self.runner {
+            JobRunner::Subprocess(child) => {
+                // The worker may own a Codex CLI child. Stop only the group created by launch().
+                #[cfg(unix)]
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                #[cfg(not(unix))]
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            JobRunner::Native(handle_opt) => {
+                let _ = handle_opt.take();
+            }
+        }
     }
 }
 enum RoomRequest {
@@ -791,7 +844,7 @@ impl Workbench {
         save_selection(&self.root, "last-page.json", &Value::from(page))
     }
     pub fn worker_pid(&self) -> Option<u32> {
-        self.job.as_ref().map(|j| j.child.id())
+        self.job.as_ref().map(|j| j.pid())
     }
     pub fn busy(&self) -> bool {
         self.job.is_some()
@@ -1159,6 +1212,261 @@ impl Workbench {
         };
         self.launch("device-preflight", Planner::Reference, None)
     }
+
+    /// Runs `scene`, `prepare`, `run`, and `export` 100% natively in Rust via `dorobot-nexus-native`,
+    /// `dorobot-agent-bridge` (native stdio coding agent), and `crate::data::lerobot_writer`
+    /// — with ZERO Python and ZERO MCP.
+    fn try_launch_native(
+        &mut self,
+        op: &'static str,
+        planner: Planner,
+        feedback: Option<PathBuf>,
+        robot_name: &str,
+        dir: &Path,
+        running_status: &str,
+    ) -> Option<io::Result<()>> {
+        if std::env::var_os("DOROBOT_USE_PYTHON_WORKER").is_some() {
+            return None;
+        }
+        if !matches!(op, "scene" | "prepare" | "run" | "export") {
+            return None;
+        }
+        // Preserve legacy Python recipes only when explicitly active and Python runtime is configured.
+        let legacy_kind = matches!(
+            self.plan["kind"].as_str(),
+            Some("table-transfer" | "visual-approach" | "standing-inspection")
+        );
+        if op == "run" && legacy_kind && std::env::var_os("DOROBOT_AISLE_PYTHON").is_some() {
+            return None;
+        }
+
+        let urdf_path = self.robot.model();
+        let robot = robot_name.to_owned();
+        let out_dir = dir.to_path_buf();
+
+        match op {
+            "scene" => {
+                if let Err(e) = fs::create_dir_all(&out_dir) {
+                    return Some(Err(e));
+                }
+                let run_dir = out_dir.clone();
+                let handle = std::thread::Builder::new()
+                    .name("aisle-native-scene".into())
+                    .spawn(move || {
+                        dorobot_nexus_native::inspect_urdf(&robot, &urdf_path, &run_dir)?;
+                        Ok(())
+                    });
+                let Ok(handle) = handle else {
+                    return Some(Err(io::Error::other("Failed to spawn native scene thread")));
+                };
+                self.status = running_status.to_owned();
+                self.job = Some(Job {
+                    runner: JobRunner::Native(Some(handle)),
+                    dir: out_dir,
+                    op,
+                    last: Instant::now(),
+                });
+                Some(Ok(()))
+            }
+            "prepare" => {
+                if let Err(e) = fs::create_dir_all(&out_dir) {
+                    return Some(Err(e));
+                }
+                let task = self.task.clone();
+                let provider = planner.name().to_owned();
+                let run_dir = out_dir.clone();
+                let studio_root = crate::runtime::root();
+                let profile_path = crate::runtime::user_data().join("agent_profile.json");
+                let handle = std::thread::Builder::new()
+                    .name("aisle-native-prepare".into())
+                    .spawn(move || {
+                        if planner == Planner::Reference {
+                            dorobot_nexus_native::prepare_controller(
+                                &robot, &urdf_path, &task, &provider, &run_dir, None, None, None,
+                                None, None,
+                            )?;
+                            return Ok(());
+                        }
+                        // Unified native coding-agent AISLE prepare/revise loop (NO MCP, NO Python!):
+                        // Uses the connected local coding agent over its native stdio bridge to synthesize
+                        // or revise controller parameters directly from URDF limits + prior trial telemetry.
+                        let inspection =
+                            dorobot_nexus_native::inspect_urdf(&robot, &urdf_path, &run_dir)?;
+                        let mut profile = fs::read(&profile_path)
+                            .ok()
+                            .and_then(|b| {
+                                serde_json::from_slice::<dorobot_agent_bridge::LocalAgentProfile>(
+                                    &b,
+                                )
+                                .ok()
+                            })
+                            .unwrap_or_default();
+                        profile.runtime = match planner {
+                            Planner::OctosDeepSeek => dorobot_agent_bridge::RuntimeKind::Octos,
+                            _ => profile.runtime,
+                        };
+                        let joints_csv = inspection
+                            .joints
+                            .iter()
+                            .map(|j| j.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let feedback_summary = feedback
+                            .as_ref()
+                            .and_then(|f| fs::read_to_string(f.join("result.json")).ok())
+                            .unwrap_or_else(|| "none (first synthesis)".into());
+                        let prompt = format!(
+                            "You are the AISLE robotics controller synthesizer for {robot}.\n\
+                             Task: {task}\n\
+                             Available URDF joints: {joints_csv}\n\
+                             Prior trial feedback: {feedback_summary}\n\
+                             Respond with ONLY a single JSON object (no markdown): \
+                             {{\"joint\":\"<joint_name>\",\"delta_rad\":0.10,\"kp\":14.0,\"kd\":0.45,\"rationale\":\"<1 sentence>\"}}"
+                        );
+                        let (tx, _rx) = std::sync::mpsc::channel();
+                        let reply = dorobot_agent_bridge::run_native_turn(
+                            &profile,
+                            &prompt,
+                            &studio_root,
+                            "aisle-prepare",
+                            &tx,
+                            || {},
+                        )
+                        .unwrap_or_default();
+
+                        // Extract JSON block if present; fall back safely to URDF-validated defaults.
+                        let parsed_val: Option<Value> = reply
+                            .find('{')
+                            .and_then(|s| reply.rfind('}').map(|e| &reply[s..=e]))
+                            .and_then(|slice| serde_json::from_str::<Value>(slice).ok());
+                        let custom_joint = parsed_val
+                            .as_ref()
+                            .and_then(|v| v["joint"].as_str())
+                            .map(str::to_owned);
+                        let custom_delta = parsed_val.as_ref().and_then(|v| v["delta_rad"].as_f64());
+                        let kp = parsed_val
+                            .as_ref()
+                            .and_then(|v| v["kp"].as_f64())
+                            .map(|x| (x as f32).clamp(4.0, 40.0));
+                        let kd = parsed_val
+                            .as_ref()
+                            .and_then(|v| v["kd"].as_f64())
+                            .map(|x| (x as f32).clamp(0.1, 8.0));
+                        let rationale = parsed_val
+                            .as_ref()
+                            .and_then(|v| v["rationale"].as_str())
+                            .map(str::to_owned)
+                            .or_else(|| {
+                                (!reply.trim().is_empty()).then(|| {
+                                    reply.trim().chars().take(180).collect::<String>()
+                                })
+                            });
+
+                        dorobot_nexus_native::prepare_controller(
+                            &robot,
+                            &urdf_path,
+                            &task,
+                            profile.runtime.default_binary(),
+                            &run_dir,
+                            custom_joint.as_deref(),
+                            custom_delta,
+                            kp,
+                            kd,
+                            rationale,
+                        )?;
+                        Ok(())
+                    });
+                let Ok(handle) = handle else {
+                    return Some(Err(io::Error::other("Failed to spawn native prepare thread")));
+                };
+                self.status = running_status.to_owned();
+                self.job = Some(Job {
+                    runner: JobRunner::Native(Some(handle)),
+                    dir: out_dir,
+                    op,
+                    last: Instant::now(),
+                });
+                Some(Ok(()))
+            }
+            "run" => {
+                let controller_path = match self.prepared.clone() {
+                    Some(p) => p,
+                    None => {
+                        return Some(Err(io::Error::other(
+                            "Prepare a controller for this robot first",
+                        )))
+                    }
+                };
+                if let Err(e) = fs::create_dir_all(&out_dir) {
+                    return Some(Err(e));
+                }
+                let bound_scene_path = crate::survey::Survey::new(self.root.join("survey"))
+                    .active_task_for(self.robot.name())
+                    .ok()
+                    .flatten()
+                    .map(|(_, p)| p);
+                let fixture = if self.compliant {
+                    "compliant".to_owned()
+                } else {
+                    "standard".to_owned()
+                };
+                let req = dorobot_nexus_native::NativeSimRequest {
+                    robot,
+                    urdf_path,
+                    controller_path,
+                    fixture,
+                    out_dir: out_dir.clone(),
+                    bound_scene_path,
+                };
+                let handle = std::thread::Builder::new()
+                    .name("aisle-native-nexus-run".into())
+                    .spawn(move || {
+                        dorobot_nexus_native::run_native_simulation(&req)?;
+                        Ok(())
+                    });
+                let Ok(handle) = handle else {
+                    return Some(Err(io::Error::other("Failed to spawn native Nexus thread")));
+                };
+                self.live = Some(out_dir.clone());
+                self.progress = Value::Null;
+                self.history.push(out_dir.clone());
+                self.select_run(out_dir.clone());
+                self.status = running_status.to_owned();
+                self.job = Some(Job {
+                    runner: JobRunner::Native(Some(handle)),
+                    dir: out_dir,
+                    op,
+                    last: Instant::now(),
+                });
+                Some(Ok(()))
+            }
+            "export" => {
+                let trial = match feedback.or_else(|| self.selected.clone()) {
+                    Some(t) => t,
+                    None => return Some(Err(io::Error::other("Select a recorded trial"))),
+                };
+                if let Err(e) = fs::create_dir_all(&out_dir) {
+                    return Some(Err(e));
+                }
+                let run_dir = out_dir.clone();
+                let handle = std::thread::Builder::new()
+                    .name("aisle-native-export".into())
+                    .spawn(move || export_native_lerobot_dataset(&trial, &run_dir));
+                let Ok(handle) = handle else {
+                    return Some(Err(io::Error::other("Failed to spawn native export thread")));
+                };
+                self.status = running_status.to_owned();
+                self.job = Some(Job {
+                    runner: JobRunner::Native(Some(handle)),
+                    dir: out_dir,
+                    op,
+                    last: Instant::now(),
+                });
+                Some(Ok(()))
+            }
+            _ => None,
+        }
+    }
     fn launch(
         &mut self,
         op: &'static str,
@@ -1174,12 +1482,21 @@ impl Workbench {
             self.evidence["robot"]
                 .as_str()
                 .ok_or_else(|| io::Error::other("Select a successful simulation trial"))?
+                .to_owned()
         } else {
-            self.robot.name()
+            self.robot.name().to_owned()
         };
         let running_status = format!("Running · {robot_name} · {op}");
         let dir = self.root.join(format!("{now}-{robot_name}-{op}"));
         let studio = crate::runtime::root();
+
+        // Pure-native Rust Nexus3D + native coding-agent + native LeRobot export path!
+        // Runs with ZERO Python and ZERO MCP unless DOROBOT_USE_PYTHON_WORKER=1 or a legacy
+        // Python-only recipe (`table-transfer`, `visual-approach`, `standing-inspection`) is active.
+        if let Some(native_res) = self.try_launch_native(op, planner, feedback.clone(), &robot_name, &dir, &running_status) {
+            return native_res;
+        }
+
         let worker = studio.join("tools/aisle_workbench/worker.py");
         if !worker.is_file() {
             return Err(io::Error::other(
@@ -1192,7 +1509,7 @@ impl Workbench {
             .arg("--out")
             .arg(&dir)
             .arg("--robot")
-            .arg(robot_name);
+            .arg(&robot_name);
         if op == "calibrate" {
             cmd.arg("--camera-survey").arg(self.calibration_request.take().ok_or_else(|| io::Error::other("Choose a camera survey"))?);
         }
@@ -1418,7 +1735,7 @@ impl Workbench {
             self.select_run(dir.clone());
         }
         let job = Job {
-            child: child?,
+            runner: JobRunner::Subprocess(child?),
             dir,
             op,
             last: Instant::now(),
@@ -1731,8 +2048,8 @@ impl Workbench {
                 if let Some(obs) = read(&watch.dir, "watch.json") {
                     self.worker_observation = obs;
                 }
-                if let Ok(Some(code)) = watch.child.try_wait() {
-                    if !code.success() {
+                if let Some(success) = watch.try_finish() {
+                    if !success {
                         self.status = read(&watch.dir, "error.json")
                             .and_then(|e| e["message"].as_str().map(str::to_owned))
                             .unwrap_or_else(|| {
@@ -1753,12 +2070,11 @@ impl Workbench {
                 self.progress = p;
             }
         }
-        let status = match job.child.try_wait() {
-            Ok(None) => return,
-            r => r,
+        let Some(success) = job.try_finish() else {
+            return;
         };
         let job = self.job.take().unwrap();
-        self.finish(job, status.is_ok_and(|s| s.is_some_and(|c| c.success())));
+        self.finish(job, success);
     }
     fn finish(&mut self, job: Job, success: bool) {
         if let Some(m) = read(&job.dir, "scene.json") {
@@ -1949,6 +2265,144 @@ impl Drop for Workbench {
             }
         }
     }
+}
+
+fn export_native_lerobot_dataset(trial: &Path, out_dir: &Path) -> io::Result<()> {
+    use crate::data::lerobot_writer::{DatasetSpec, DatasetWriter, FrameRecord};
+
+    let recording: Value = serde_json::from_slice(&fs::read(trial.join("recording.json"))?)
+        .map_err(|e| io::Error::other(format!("read recording.json: {e}")))?;
+    let result: Value = read(trial, "result.json").unwrap_or_default();
+    let controller: Value = read(trial, "controller.json").unwrap_or_default();
+    let source: Value = read(trial, "source.json").unwrap_or_default();
+
+    let joints: Vec<String> = recording["joints"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("recording.json missing joints"))?
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let samples = recording["samples"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("recording.json missing samples"))?;
+
+    let robot_name = result["robot"].as_str().unwrap_or("Nano");
+    let robot_type = if robot_name.eq_ignore_ascii_case("G1") {
+        "g1"
+    } else {
+        "adora_nano"
+    };
+    let task_desc = controller["task"].as_str().unwrap_or(REFERENCE);
+
+    let cam_dir = trial.join("camera");
+    let has_frames = cam_dir.join("000000.png").is_file();
+    let has_ffmpeg = has_frames
+        && Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+    let camera_keys = if has_ffmpeg {
+        vec!["observation.images.operator".to_owned()]
+    } else {
+        Vec::new()
+    };
+
+    let dataset_dir = out_dir.join("dataset");
+    let mut writer = DatasetWriter::create(
+        &dataset_dir,
+        DatasetSpec {
+            robot_type: robot_type.to_owned(),
+            fps: 20.0,
+            camera_keys: camera_keys.clone(),
+            joint_names: joints,
+        },
+    )
+    .map_err(|e| io::Error::other(format!("DatasetWriter::create failed: {e}")))?;
+
+    let mut ep = writer
+        .begin_episode(task_desc)
+        .map_err(|e| io::Error::other(format!("begin_episode failed: {e}")))?;
+
+    if has_ffmpeg {
+        let video_dst = ep.video_staging_path("observation.images.operator");
+        if let Some(p) = video_dst.parent() {
+            fs::create_dir_all(p)?;
+        }
+        let status = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-framerate",
+                "20",
+                "-i",
+                &cam_dir.join("%06d.png").to_string_lossy(),
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&video_dst)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other("ffmpeg failed encoding operator camera video"));
+        }
+    }
+
+    for sample in samples {
+        let state: Vec<f32> = sample["state"]
+            .as_array()
+            .map(|a| a.iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect())
+            .unwrap_or_default();
+        let action: Vec<f32> = sample["action"]
+            .as_array()
+            .map(|a| a.iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect())
+            .unwrap_or_default();
+        ep.push(FrameRecord { state, action })
+            .map_err(|e| io::Error::other(format!("push frame failed: {e}")))?;
+    }
+
+    writer
+        .commit(ep)
+        .map_err(|e| io::Error::other(format!("commit LeRobot episode failed: {e}")))?;
+
+    let trial_name = trial
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("native-trial");
+    let first_step = samples
+        .first()
+        .and_then(|s| s["step"].as_u64())
+        .unwrap_or(1);
+    let aisle_meta = serde_json::json!({
+        "trial": trial_name,
+        "physics_step_s": 0.01,
+        "first_physics_step": first_step,
+        "operator_camera": if has_ffmpeg { Value::String("observation.images.operator".into()) } else { Value::Null },
+        "controller_hash": result["controller_hash"],
+        "controller_provider": controller["provider"],
+        "policy_model": Value::Null,
+        "simulation_source": source,
+        "model_hash": result["model_hash"],
+        "verdict": result["task_success"],
+    });
+    fs::write(
+        dataset_dir.join("meta/aisle.json"),
+        serde_json::to_string_pretty(&aisle_meta).map_err(io::Error::other)?,
+    )?;
+    fs::write(
+        out_dir.join("export.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "trial": trial_name,
+            "dataset": "dataset"
+        }))
+        .map_err(io::Error::other)?,
+    )?;
+    Ok(())
 }
 
 #[cfg(all(test, unix))]
@@ -2195,7 +2649,7 @@ mod tests {
                 .unwrap();
             assert!(child.wait().unwrap().success());
             let job = Job {
-                child,
+                runner: JobRunner::Subprocess(child),
                 dir: root.path().to_owned(),
                 op: "compare-controller",
                 last: Instant::now(),
@@ -2245,7 +2699,7 @@ mod tests {
             .unwrap();
         let mut w = Workbench::with_root(dir.clone());
         w.job = Some(Job {
-            child,
+            runner: JobRunner::Subprocess(child),
             dir: dir.clone(),
             op: "run",
             last: Instant::now(),

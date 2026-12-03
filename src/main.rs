@@ -287,6 +287,14 @@ struct App {
     #[rust]
     agent_rx: Option<mpsc::Receiver<BridgeEvent>>,
     #[rust]
+    qual_rx: Option<mpsc::Receiver<ProviderProbe>>,
+    #[rust]
+    agent_streaming_active: bool,
+    #[rust]
+    pending_native_actions: Vec<serde_json::Value>,
+    #[rust]
+    aisle_loop_stage: u8,
+    #[rust]
     control_bus: Option<Arc<StudioControlBus>>,
     #[rust]
     security_dispatcher: Option<Arc<HostSecurityDispatcher>>,
@@ -382,8 +390,6 @@ impl App {
             "approval_modal.imp_risk",
             "approval_modal.imp_rev",
             "approval_modal.tech_payload",
-            "aisle_robot.nano",
-            "aisle_robot.g1",
             "aisle_robot.joint_name",
             "aisle_robot.joint_detail",
             "aisle_robot.joint_pose_val",
@@ -1257,193 +1263,459 @@ impl App {
             self.persist_agent_session();
             return;
         }
-        if lower.contains("reference") || lower.contains("prepare") || prompt.contains("参考任务") {
-            let task = self
-                .bound_status
-                .as_ref()
-                .map(|(_, instr)| instr.clone())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| AISLE_REFERENCE.to_string());
-            if let Some(disp) = &self.security_dispatcher {
-                let _ = disp.dispatch_tool(
-                    "task.prepare_controller",
-                    &serde_json::json!({
-                        "instruction": task,
-                        "provider": "reference",
-                        "onboard_rgb": true,
-                        "revise": false,
-                    }),
-                    None,
-                    None,
-                );
-            }
-            self.agent_feed.push(AgentFeedItem::Tool {
-                name: "task.prepare_controller()".into(),
-                detail: "dispatched".into(),
-                warn: false,
-            });
-            self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
-                task,
-                planner: AislePlanner::Reference,
-                revise: false,
-            }));
-            self.agent_feed.push(AgentFeedItem::Assistant {
-                speaker: "Studio Agent".into(),
-                text: "Prepared the reference controller for the active robot. Switch to Run to start the closed-loop Nexus simulation.".into(),
-            });
-            self.persist_agent_session();
-            return;
-        }
-        if lower.contains("shoulder") || lower.contains("joint") || prompt.contains("关节") || prompt.contains("肩") {
-            self.navigate("aisle_robot");
-            self.backend.dispatch(Intent::Aisle(AisleAction::Inspect));
-            if let Some(disp) = &self.security_dispatcher {
-                let _ = disp.dispatch_tool(
-                    "robot.highlight_joints",
-                    &serde_json::json!({ "names": ["left_shoulder_pitch"], "focus": true }),
-                    None,
-                    None,
-                );
-            }
-            self.agent_feed.push(AgentFeedItem::Tool {
-                name: "robot.highlight_joints()".into(),
-                detail: "clamped to URDF limits".into(),
-                warn: false,
-            });
-            self.agent_feed.push(AgentFeedItem::Assistant {
-                speaker: "Studio Agent".into(),
-                text: "Opened Robot setup and loaded URDF joint limits. Switch to Joint limits to jog actuators live with real-time FK.".into(),
-            });
-            self.persist_agent_session();
-            return;
-        }
-        if lower.contains("living room") || lower.contains("build") || lower.contains("room") || prompt.contains("客厅") || prompt.contains("搭建") {
-            self.navigate("aisle_scene");
-            match self.run_closed_loop_living_room(cx) {
-                Ok(summary) => {
-                    self.agent_feed.push(AgentFeedItem::Assistant {
-                        speaker: "Studio Agent".into(),
-                        text: summary,
-                    });
-                    self.agent_feed.push(AgentFeedItem::Preview {
-                        summary: "Living room applied · Coffee table, Chair 1, Red cube · 0 collisions".into(),
-                        applied: true,
-                    });
-                }
-                Err(err) => {
-                    self.agent_feed.push(AgentFeedItem::Assistant {
-                        speaker: "Studio Agent".into(),
-                        text: format!("Scene update blocked: {err}"),
-                    });
-                }
-            }
-            self.persist_agent_session();
-            return;
-        }
-        if lower.contains("diagnose") || lower.contains("trial") || prompt.contains("诊断") {
-            self.navigate("aisle_evidence");
-            if let Some(disp) = &self.security_dispatcher {
-                let _ = disp.dispatch_tool("evidence.get_state", &serde_json::json!({}), None, None);
-            }
-            self.agent_feed.push(AgentFeedItem::Tool {
-                name: "evidence.get_state()".into(),
-                detail: "loaded telemetry & contacts".into(),
-                warn: false,
-            });
-            self.agent_feed.push(AgentFeedItem::Assistant {
-                speaker: "Studio Agent".into(),
-                text: "Reviewed the latest trial outcome. Use the Replay Scrubber to inspect contact spikes, or ask me to shift obstacles and re-run a comparison trial.".into(),
-            });
-            self.persist_agent_session();
-            return;
-        }
-        if lower.contains("start simulation") || lower.contains("run sim") || prompt.contains("开始仿真") {
-            self.navigate("aisle_run");
-            if self.backend.aisle().is_some_and(|w| w.prepared.is_some() && !w.busy()) {
+        // Offline local fallbacks ONLY when no coding agent is connected.
+        // When a local coding agent (Codex / Claude Code / Octos) IS connected, route every
+        // prompt through the real live native stdio bridge so the agent reasons and emits AISLE_ACTIONs.
+        if !self.agent_profile.connected {
+            if lower.contains("reference") || lower.contains("prepare") || prompt.contains("参考任务") {
+                let task = self
+                    .bound_status
+                    .as_ref()
+                    .map(|(_, instr)| instr.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| AISLE_REFERENCE.to_string());
                 if let Some(disp) = &self.security_dispatcher {
                     let _ = disp.dispatch_tool(
-                        "run.start_simulation",
-                        &serde_json::json!({ "worker": "local" }),
+                        "task.prepare_controller",
+                        &serde_json::json!({
+                            "instruction": task,
+                            "provider": "reference",
+                            "onboard_rgb": true,
+                            "revise": false,
+                        }),
                         None,
                         None,
                     );
                 }
-                self.backend.dispatch(Intent::Aisle(AisleAction::Run));
                 self.agent_feed.push(AgentFeedItem::Tool {
-                    name: "run.start_simulation()".into(),
-                    detail: "Nexus solver started".into(),
+                    name: "task.prepare_controller()".into(),
+                    detail: "offline fallback".into(),
                     warn: false,
                 });
-            } else {
+                self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
+                    task,
+                    planner: AislePlanner::Reference,
+                    revise: false,
+                }));
                 self.agent_feed.push(AgentFeedItem::Assistant {
                     speaker: "Studio Agent".into(),
-                    text: "No prepared controller yet — click Prepare Reference Task in the Pre-Flight checklist or ask me to prepare a reference task first.".into(),
+                    text: "Prepared the reference controller offline. Connect Codex, Claude Code, or Octos in ⚙ Agent setup for live coding-agent reasoning.".into(),
                 });
+                self.persist_agent_session();
+                return;
             }
-            self.persist_agent_session();
-            return;
-        }
-
-        // General prompt: if connected to a local CLI runtime, attach host TrustedGuidance &
-        // live BridgeCredentials pointing to Studio's 0600 control socket.
-        if !self.agent_profile.connected {
+            if lower.contains("shoulder") || lower.contains("joint") || prompt.contains("关节") || prompt.contains("肩") {
+                self.navigate("aisle_robot");
+                self.backend.dispatch(Intent::Aisle(AisleAction::Inspect));
+                if let Some(disp) = &self.security_dispatcher {
+                    let _ = disp.dispatch_tool(
+                        "robot.highlight_joints",
+                        &serde_json::json!({ "names": ["left_shoulder_pitch"], "focus": true }),
+                        None,
+                        None,
+                    );
+                }
+                self.agent_feed.push(AgentFeedItem::Tool {
+                    name: "robot.highlight_joints()".into(),
+                    detail: "clamped to URDF limits".into(),
+                    warn: false,
+                });
+                self.agent_feed.push(AgentFeedItem::Assistant {
+                    speaker: "Studio Agent".into(),
+                    text: "Opened Robot setup and loaded URDF joint limits. Connect a coding agent in ⚙ Agent setup for live AI assistance.".into(),
+                });
+                self.persist_agent_session();
+                return;
+            }
+            if lower.contains("living room") || lower.contains("build") || lower.contains("room") || prompt.contains("客厅") || prompt.contains("搭建") {
+                self.navigate("aisle_scene");
+                match self.run_closed_loop_living_room(cx) {
+                    Ok(summary) => {
+                        self.agent_feed.push(AgentFeedItem::Assistant {
+                            speaker: "Studio Agent".into(),
+                            text: summary,
+                        });
+                        self.agent_feed.push(AgentFeedItem::Preview {
+                            summary: "Living room applied · Coffee table, Chair 1, Red cube · 0 collisions".into(),
+                            applied: true,
+                        });
+                    }
+                    Err(err) => {
+                        self.agent_feed.push(AgentFeedItem::Assistant {
+                            speaker: "Studio Agent".into(),
+                            text: format!("Scene update blocked: {err}"),
+                        });
+                    }
+                }
+                self.persist_agent_session();
+                return;
+            }
+            if lower.contains("diagnose") || lower.contains("trial") || prompt.contains("诊断") {
+                self.navigate("aisle_evidence");
+                if let Some(disp) = &self.security_dispatcher {
+                    let _ = disp.dispatch_tool("evidence.get_state", &serde_json::json!({}), None, None);
+                }
+                self.agent_feed.push(AgentFeedItem::Tool {
+                    name: "evidence.get_state()".into(),
+                    detail: "loaded telemetry & contacts".into(),
+                    warn: false,
+                });
+                self.agent_feed.push(AgentFeedItem::Assistant {
+                    speaker: "Studio Agent".into(),
+                    text: "Opened Evidence offline. Connect a coding agent in ⚙ Agent setup for live AI trial diagnosis.".into(),
+                });
+                self.persist_agent_session();
+                return;
+            }
+            if lower.contains("start simulation") || lower.contains("run sim") || prompt.contains("开始仿真") {
+                self.navigate("aisle_run");
+                if self.backend.aisle().is_some_and(|w| w.prepared.is_some() && !w.busy()) {
+                    self.backend.dispatch(Intent::Aisle(AisleAction::Run));
+                    self.agent_feed.push(AgentFeedItem::Tool {
+                        name: "run.start_simulation()".into(),
+                        detail: "native Nexus solver started".into(),
+                        warn: false,
+                    });
+                } else {
+                    self.agent_feed.push(AgentFeedItem::Assistant {
+                        speaker: "Studio Agent".into(),
+                        text: "No prepared controller yet — prepare a reference task first or connect a coding agent.".into(),
+                    });
+                }
+                self.persist_agent_session();
+                return;
+            }
             self.agent_feed.push(AgentFeedItem::Assistant {
                 speaker: "Studio Agent".into(),
-                text: "No local agent is connected yet. Click the gear icon (⚙) above to connect Codex, Claude Code, or Octos on this device.".into(),
+                text: "No local coding agent is connected yet. Click ⚙ Agent setup in the toolbar to sign in and verify Codex, Claude Code, or Octos.".into(),
             });
             self.persist_agent_session();
             return;
         }
-        let runtime = self.agent_profile.runtime;
-        let model = self.agent_profile.model_or_profile.clone();
+        let profile = self.agent_profile.clone();
+        let runtime = profile.runtime;
+        let model = profile.model_or_profile.clone();
         let page = self.pages.selected().unwrap_or("aisle_robot").to_owned();
         let robot = self.backend.aisle().map_or("Adora Nano", |w| match w.robot {
             Robot::Nano => "Adora Nano",
             Robot::G1 => "Unitree G1",
         });
-        let guidance = self
+        let sim_summary = self
+            .backend
+            .aisle()
+            .filter(|w| w.evidence.is_object() && !w.evidence.as_object().unwrap().is_empty())
+            .map(|w| {
+                let ev = &w.evidence;
+                let verdict = if ev["task_success"].as_bool().unwrap_or(false) {
+                    "Passed"
+                } else {
+                    "Failed"
+                };
+                format!(
+                    "last_run={{verdict:{verdict}, requested:{:.3}rad, measured:{:.5}rad, steps:{}}}",
+                    ev["requested_delta"].as_f64().or_else(|| ev["requested_rad"].as_f64()).unwrap_or(0.0),
+                    ev["measured_delta"].as_f64().or_else(|| ev["measured_rad"].as_f64()).unwrap_or(0.0),
+                    ev["steps"].as_u64().unwrap_or(0),
+                )
+            })
+            .unwrap_or_else(|| "last_run=none".into());
+        let scene_summary = self
             .control_bus
             .as_ref()
-            .map(|b| b.trusted_guidance_prompt())
-            .unwrap_or_default();
-        let tool_count = self
-            .security_dispatcher
-            .as_ref()
-            .map(|d| d.registry.list().len())
-            .unwrap_or(0);
+            .map(|b| {
+                let s = b.scene.lock().unwrap().snapshot();
+                let count = s["instances"].as_array().map_or(0, |a| a.len());
+                format!("scene_objects={count}")
+            })
+            .unwrap_or_else(|| "scene_objects=0".into());
+
+        let cwd = profile
+            .custom_workspace
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(dorobot_studio_core::runtime::root);
+
+        let full_prompt = format!(
+            "You are the embedded robotics coding assistant inside AISLE Studio \
+             (AI-driven Simulation & Learning Environment — a local Rust robotics workbench with local Nexus 3D multibody physics for URDF robot arms). \
+             Current studio state: page={page}, robot={robot}, {scene_summary}, {sim_summary}. \
+             Do NOT ask unnecessary clarifying questions; be concise and helpful for robotics engineering.\n\
+             When the user asks to run the robotics simulation loop or perform a Studio action, emit one or more action directives on their own lines using this exact syntax:\n\
+             AISLE_ACTION: {{\"op\":\"run_aisle_loop\"}} (prepares robot joint controller, runs local Nexus 3D physics simulation, opens Evidence tab)\n\
+             AISLE_ACTION: {{\"op\":\"prepare_reference\"}}\n\
+             AISLE_ACTION: {{\"op\":\"start_simulation\"}}\n\
+             AISLE_ACTION: {{\"op\":\"build_living_room\"}}\n\
+             AISLE_ACTION: {{\"op\":\"highlight_joint\",\"joint\":\"left_j2_pitch\"}}\n\
+             AISLE_ACTION: {{\"op\":\"diagnose_evidence\"}}\n\n\
+             User request: {prompt}"
+        );
+
         let (tx, rx) = mpsc::channel::<BridgeEvent>();
         self.agent_rx = Some(rx);
+        self.agent_streaming_active = false;
         self.agent_feed.push(AgentFeedItem::Tool {
-            name: format!("{}.dispatch()", runtime.default_binary()),
-            detail: format!("{model} · {page}"),
+            name: format!("{} (native bridge)", runtime.display_name()),
+            detail: format!("{model} · {page} · no MCP"),
             warn: false,
         });
-        std::thread::spawn(move || {
-            let probe = dorobot_agent_bridge::probe_runtime(runtime);
-            let version = probe.version.unwrap_or_else(|| "local CLI".into());
-            let _ = guidance;
-            let _ = tx.send(BridgeEvent::AssistantMessage {
-                turn_id,
-                text: format!(
-                    "[{runtime_name} · {model} ({version})] Connected to AISLE Studio ({tool_count} live tools, {page} · {robot}). Received: \"{prompt}\".",
-                    runtime_name = runtime.display_name(),
-                ),
-            });
-            SignalToUI::set_ui_signal();
-        });
+        std::thread::Builder::new()
+            .name("aisle-native-agent-turn".into())
+            .spawn(move || {
+                match dorobot_agent_bridge::run_native_turn(
+                    &profile,
+                    &full_prompt,
+                    &cwd,
+                    &turn_id,
+                    &tx,
+                    || SignalToUI::set_ui_signal(),
+                ) {
+                    Ok(reply) => {
+                        if reply.trim().is_empty() {
+                            let _ = tx.send(BridgeEvent::Notice(format!(
+                                "{} turn finished with empty response.",
+                                runtime.display_name()
+                            )));
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(BridgeEvent::Notice(format!(
+                            "{} native bridge error: {err}",
+                            runtime.display_name()
+                        )));
+                    }
+                }
+                SignalToUI::set_ui_signal();
+            })
+            .ok();
         self.persist_agent_session();
     }
 
-    fn poll_agent_bridge(&mut self) {
+    fn spawn_native_qualification(&mut self, runtimes: Vec<RuntimeKind>) {
+        let cwd = self
+            .agent_profile
+            .custom_workspace
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(dorobot_studio_core::runtime::root);
+        let (tx, rx) = mpsc::channel::<ProviderProbe>();
+        self.qual_rx = Some(rx);
+        std::thread::Builder::new()
+            .name("aisle-native-qualify".into())
+            .spawn(move || {
+                for rt in runtimes {
+                    let probe = dorobot_agent_bridge::qualify_runtime(rt, &cwd);
+                    if tx.send(probe).is_err() {
+                        break;
+                    }
+                    SignalToUI::set_ui_signal();
+                }
+            })
+            .ok();
+    }
+
+    fn execute_native_agent_actions(&mut self, cx: &mut Cx) {
+        let actions = std::mem::take(&mut self.pending_native_actions);
+        let had_actions = !actions.is_empty();
+        for act in actions {
+            let op = act.get("op").and_then(|v| v.as_str()).unwrap_or("");
+            match op {
+                "run_aisle_loop" => {
+                    self.agent_feed.push(AgentFeedItem::Tool {
+                        name: "aisle.loop()".into(),
+                        detail: "prepare -> native Nexus sim -> evidence".into(),
+                        warn: false,
+                    });
+                    self.aisle_loop_stage = 1;
+                    self.navigate("aisle_task");
+                    self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
+                        task: AISLE_REFERENCE.into(),
+                        planner: AislePlanner::Reference,
+                        revise: false,
+                    }));
+                }
+                "prepare_reference" => {
+                    self.navigate("aisle_task");
+                    self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
+                        task: AISLE_REFERENCE.into(),
+                        planner: AislePlanner::Reference,
+                        revise: false,
+                    }));
+                }
+                "start_simulation" => {
+                    self.navigate("aisle_run");
+                    self.backend.dispatch(Intent::Aisle(AisleAction::Run));
+                }
+                "build_living_room" => {
+                    self.navigate("aisle_scene");
+                    let _ = self.run_closed_loop_living_room(cx);
+                }
+                "highlight_joint" => {
+                    self.navigate("aisle_robot");
+                    self.backend.dispatch(Intent::Aisle(AisleAction::Inspect));
+                }
+                "diagnose_evidence" => {
+                    self.navigate("aisle_evidence");
+                }
+                _ => {}
+            }
+        }
+        if had_actions {
+            return;
+        }
+        // Advance staged native AISLE loop automatically once prepare -> run -> evidence finishes!
+        if let Some(w) = self.backend.aisle() {
+            if self.aisle_loop_stage == 1 && !w.busy() && w.prepared.is_some() {
+                self.aisle_loop_stage = 2;
+                self.navigate("aisle_run");
+                self.backend.dispatch(Intent::Aisle(AisleAction::Run));
+            } else if self.aisle_loop_stage == 2
+                && !w.busy()
+                && w.evidence.get("task_success").is_some()
+            {
+                let passed = w.evidence["task_success"].as_bool().unwrap_or(false);
+                let measured = w.evidence["measured_delta"]
+                    .as_f64()
+                    .or_else(|| w.evidence["measured_rad"].as_f64())
+                    .unwrap_or(0.0);
+                let steps = w.evidence["steps"].as_u64().unwrap_or(0);
+                self.aisle_loop_stage = 0;
+                self.navigate("aisle_evidence");
+                self.agent_feed.push(AgentFeedItem::Preview {
+                    summary: format!(
+                        "AISLE loop complete · {} · measured {:+.5} rad ({} steps)",
+                        if passed { "Passed" } else { "Failed" },
+                        measured,
+                        steps
+                    ),
+                    applied: passed,
+                });
+            }
+        }
+    }
+
+    fn poll_agent_bridge(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(rx) = &self.qual_rx {
+            while let Ok(probe) = rx.try_recv() {
+                changed = true;
+                if let Some(slot) = self
+                    .provider_probes
+                    .iter_mut()
+                    .find(|p| p.runtime == probe.runtime)
+                {
+                    *slot = probe.clone();
+                } else {
+                    self.provider_probes.push(probe.clone());
+                }
+                if probe.runtime == self.agent_profile.runtime {
+                    if !probe.live_models.is_empty()
+                        && !probe
+                            .live_models
+                            .iter()
+                            .any(|(id, _)| id == &self.agent_profile.model_or_profile)
+                    {
+                        self.agent_profile.model_or_profile = probe.live_models[0].0.clone();
+                    }
+                    if probe.auth_verified && agent_profile_path().is_file() {
+                        self.agent_profile.connected = true;
+                    }
+                }
+            }
+        }
         if let Some(rx) = &self.agent_rx {
             while let Ok(ev) = rx.try_recv() {
+                changed = true;
                 match ev {
-                    BridgeEvent::AssistantMessage { text, .. }
-                    | BridgeEvent::AssistantDelta { text, .. } => {
+                    BridgeEvent::AssistantDelta { text, .. } => {
+                        if self.agent_streaming_active {
+                            if let Some(AgentFeedItem::Assistant { text: cur, .. }) =
+                                self.agent_feed.last_mut()
+                            {
+                                cur.push_str(&text);
+                                continue;
+                            }
+                        }
+                        self.agent_streaming_active = true;
                         self.agent_feed.push(AgentFeedItem::Assistant {
-                            speaker: "Studio Agent".into(),
+                            speaker: self.agent_profile.runtime.display_name().into(),
                             text,
                         });
+                    }
+                    BridgeEvent::AssistantMessage { text, .. } => {
+                        let mut extracted_action = false;
+                        for line in text.lines() {
+                            if let Some(json_str) = line.trim().strip_prefix("AISLE_ACTION:") {
+                                if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
+                                    self.pending_native_actions.push(v);
+                                    extracted_action = true;
+                                }
+                            }
+                        }
+                        let clean: String = text
+                            .lines()
+                            .filter(|l| !l.trim().starts_with("AISLE_ACTION:"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                            .trim()
+                            .to_owned();
+                        let display = if !clean.is_empty() {
+                            clean
+                        } else if extracted_action {
+                            "Running requested AISLE Studio action…".to_owned()
+                        } else {
+                            String::new()
+                        };
+                        if self.agent_streaming_active {
+                            if let Some(AgentFeedItem::Assistant { text: cur, .. }) =
+                                self.agent_feed.last_mut()
+                            {
+                                if !display.is_empty() {
+                                    *cur = display;
+                                }
+                                self.agent_streaming_active = false;
+                                continue;
+                            }
+                        }
+                        self.agent_streaming_active = false;
+                        if !display.is_empty() {
+                            self.agent_feed.push(AgentFeedItem::Assistant {
+                                speaker: self.agent_profile.runtime.display_name().into(),
+                                text: display,
+                            });
+                        }
+                    }
+                    BridgeEvent::TurnCompleted { .. } => {
+                        if self.agent_streaming_active {
+                            if let Some(AgentFeedItem::Assistant { text: cur, .. }) =
+                                self.agent_feed.last_mut()
+                            {
+                                let mut extracted_action = false;
+                                for line in cur.lines() {
+                                    if let Some(json_str) = line.trim().strip_prefix("AISLE_ACTION:") {
+                                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
+                                            self.pending_native_actions.push(v);
+                                            extracted_action = true;
+                                        }
+                                    }
+                                }
+                                let cleaned: String = cur
+                                    .lines()
+                                    .filter(|l| !l.trim().starts_with("AISLE_ACTION:"))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                                    .trim()
+                                    .to_owned();
+                                if !cleaned.is_empty() {
+                                    *cur = cleaned;
+                                } else if extracted_action {
+                                    *cur = "Running requested AISLE Studio action…".to_owned();
+                                }
+                            }
+                        }
+                        self.agent_streaming_active = false;
+                        self.persist_agent_session();
                     }
                     BridgeEvent::ToolStarted { name, detail, .. } => {
                         self.agent_feed.push(AgentFeedItem::Tool {
@@ -1453,6 +1725,7 @@ impl App {
                         });
                     }
                     BridgeEvent::Notice(text) => {
+                        self.agent_streaming_active = false;
                         self.agent_feed.push(AgentFeedItem::Assistant {
                             speaker: "Studio Agent".into(),
                             text,
@@ -1465,6 +1738,9 @@ impl App {
         if let (Some(started), Some(pending)) = (self.approval_started, self.pending_approval.as_mut()) {
             let elapsed = started.elapsed().as_secs();
             let rem = dorobot_agent_bridge::APPROVAL_DEFAULT_DENY_SECS.saturating_sub(elapsed);
+            if pending.remaining_secs != rem {
+                changed = true;
+            }
             pending.remaining_secs = rem;
             if rem == 0 {
                 self.pending_approval = None;
@@ -1475,6 +1751,7 @@ impl App {
                 });
             }
         }
+        changed
     }
 
     fn sync_agent_and_overlays(&mut self, cx: &mut Cx) {
@@ -1809,6 +2086,15 @@ impl App {
         self.localize(cx);
         if std::env::var_os("DOROBOT_UX_REPORT").is_some() {
             if let Some(w) = self.backend.aisle() {
+                let last_agent = self.agent_feed.iter().rev().find_map(|item| match item {
+                    AgentFeedItem::Assistant { speaker, text } => {
+                        Some(serde_json::json!({"speaker": speaker, "text": text}))
+                    }
+                    AgentFeedItem::Preview { summary, applied } => {
+                        Some(serde_json::json!({"preview": summary, "applied": applied}))
+                    }
+                    _ => None,
+                });
                 dorobot_studio_core::ux_probe::write(
                     cx,
                     &self.ui,
@@ -1816,7 +2102,13 @@ impl App {
                         "dark":self.dark,"language":self.language.code(),
                         "untranslated":self.localizer.untranslated(),
                         "busy":w.busy(),"status":w.status,"controller":w.plan,"result":w.evidence,
-                        "selected":w.selected,"progress":w.progress}),
+                        "selected":w.selected,"progress":w.progress,
+                        "agent_connected":self.agent_profile.connected,
+                        "agent_runtime":self.agent_profile.runtime.display_name(),
+                        "agent_model":self.agent_profile.model_or_profile,
+                        "agent_feed_len":self.agent_feed.len(),
+                        "agent_last":last_agent,
+                        "aisle_loop_stage":self.aisle_loop_stage}),
                     &[
                         "tabs.plugin_tab_aisle_robot",
                         "aisle_robot.next_scene",
@@ -1885,8 +2177,6 @@ impl App {
                         "aisle_task.project_task.activate",
                         "aisle_task.project_task.continue_controller",
                         "aisle_task.project_task.clear",
-                        "aisle_robot.nano",
-                        "aisle_robot.g1",
                         "aisle_task.instruction",
                         "aisle_task.onboard",
                         "aisle_task.codex",
@@ -2398,8 +2688,16 @@ impl App {
                         "agent_pane.btn_close",
                         "agent_pane.qchip_1",
                         "agent_pane.qchip_2",
+                        "agent_pane.chat_input",
+                        "agent_pane.btn_send",
                         "agent_onboarding_slot",
                         "agent_onboarding",
+                        "agent_onboarding.ob_status_pill.chip_text",
+                        "agent_onboarding.btn_back_ws",
+                        "agent_onboarding.account_status",
+                        "agent_onboarding.account_sub",
+                        "agent_onboarding.btn_connect",
+                        "agent_onboarding.btn_check",
                         "agent_onboarding.btn_adv_toggle",
                         "agent_onboarding.btn_save",
                         "approval_modal_slot",
@@ -2454,7 +2752,14 @@ impl MatchEvent for App {
             .expect("Mount navigation");
         self.apply_tab_symbols(cx);
         self.provider_probes = probe_all_runtimes();
+        let has_saved_profile = agent_profile_path().is_file();
         self.agent_profile = load_agent_profile(&self.provider_probes);
+        // Hagency-style first-run onboarding on interactive desktop launches when no saved profile exists.
+        if !has_saved_profile && std::env::var_os("DOROBOT_UX_REPORT").is_none() {
+            self.agent_profile.connected = false;
+            self.onboarding_open = true;
+        }
+        self.spawn_native_qualification(RuntimeKind::ALL.to_vec());
         self.init_control_bus();
         self.seed_initial_agent_feed();
         self.started = true;
@@ -2467,8 +2772,9 @@ impl MatchEvent for App {
             return;
         }
         self.backend.poll();
-        self.poll_agent_bridge();
-        let bus_changed = self.drain_control_bus(cx);
+        let agent_changed = self.poll_agent_bridge();
+        self.execute_native_agent_actions(cx);
+        let bus_changed = self.drain_control_bus(cx) || agent_changed;
         let now = std::time::Instant::now();
         if let Some(previous) = self.last_tick.replace(now) {
             let state = self.backend.playback();
@@ -2519,7 +2825,15 @@ impl MatchEvent for App {
         if self.ui.button(cx, ids!(agent_setup_btn)).clicked(actions) {
             self.onboarding_open = !self.onboarding_open;
             if self.onboarding_open {
-                self.provider_probes = probe_all_runtimes();
+                let any_verified = self.provider_probes.iter().any(|p| p.auth_verified);
+                if !any_verified {
+                    self.spawn_native_qualification(RuntimeKind::ALL.to_vec());
+                } else {
+                    let rt = self.agent_profile.runtime;
+                    if !self.provider_probes.iter().any(|p| p.runtime == rt && p.auth_verified) {
+                        self.spawn_native_qualification(vec![rt]);
+                    }
+                }
             }
             self.sync(cx);
             return;
@@ -2632,13 +2946,41 @@ impl MatchEvent for App {
                 return;
             }
             OnboardingAction::ConnectLocal => {
-                self.provider_probes = probe_all_runtimes();
-                self.agent_profile.connected = true;
+                let rt = self.agent_profile.runtime;
+                let verified = self
+                    .provider_probes
+                    .iter()
+                    .any(|p| p.runtime == rt && p.auth_verified);
+                if verified {
+                    self.agent_profile.connected = true;
+                    save_agent_profile(&self.agent_profile);
+                    self.sync_bus_profile();
+                } else {
+                    let cwd = dorobot_studio_core::runtime::root();
+                    match dorobot_agent_bridge::start_provider_login(rt, &cwd) {
+                        Ok(msg) => {
+                            if let Some(p) =
+                                self.provider_probes.iter_mut().find(|p| p.runtime == rt)
+                            {
+                                p.auth_detail = Some(msg);
+                            }
+                        }
+                        Err(err) => {
+                            if let Some(p) =
+                                self.provider_probes.iter_mut().find(|p| p.runtime == rt)
+                            {
+                                p.auth_detail = Some(format!("Login launch error: {err}"));
+                            }
+                        }
+                    }
+                    self.spawn_native_qualification(vec![rt]);
+                }
                 self.sync(cx);
                 return;
             }
             OnboardingAction::CheckLocal | OnboardingAction::RefreshModels => {
-                self.provider_probes = probe_all_runtimes();
+                let rt = self.agent_profile.runtime;
+                self.spawn_native_qualification(vec![rt]);
                 self.sync(cx);
                 return;
             }
@@ -2681,7 +3023,10 @@ impl MatchEvent for App {
             }
             AgentPaneAction::OpenSetup => {
                 self.onboarding_open = true;
-                self.provider_probes = probe_all_runtimes();
+                let rt = self.agent_profile.runtime;
+                if !self.provider_probes.iter().any(|p| p.runtime == rt && p.auth_verified) {
+                    self.spawn_native_qualification(vec![rt]);
+                }
                 self.sync(cx);
                 return;
             }
@@ -2931,8 +3276,8 @@ impl AppMain for App {
             return;
         }
         if matches!(event, Event::Signal) && self.started {
-            self.poll_agent_bridge();
-            if self.drain_control_bus(cx) {
+            let agent_changed = self.poll_agent_bridge();
+            if self.drain_control_bus(cx) || agent_changed {
                 self.sync(cx);
             }
         }

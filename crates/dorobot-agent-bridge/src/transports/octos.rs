@@ -240,18 +240,94 @@ impl OctosStdioSession {
         }
     }
 
-    pub fn next_event(&mut self, timeout: Duration) -> Result<Option<BridgeEvent>, AgentError> {
-        let raw = match self.rx.recv_timeout(timeout) {
-            Ok(Ok(line)) => line,
-            Ok(Err(e)) => return Err(AgentError::Protocol(format!("octos stdout error: {e}"))),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                return Err(AgentError::Timeout(timeout.as_millis() as u64))
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+    /// Opens an OUP session bound to `profile_id` and `cwd` (Hagency ADR-193 protocol):
+    /// `permission/profile/set` -> `session/open`.
+    pub fn open_session(&mut self, profile_id: &str, cwd: &Path) -> Result<String, AgentError> {
+        let safe_profile = if is_valid_profile_id(profile_id) {
+            profile_id
+        } else {
+            "default"
         };
-        let frame: Value = serde_json::from_str(&raw)
-            .map_err(|e| AgentError::Protocol(format!("malformed Octos JSONL: {e}")))?;
-        Ok(parse_octos_frame(&frame))
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let session_id = format!("{safe_profile}:local:aisle-{nanos:x}");
+        let cwd_str = cwd.to_string_lossy().into_owned();
+        let _ = self.rpc_call_str_id(
+            "permission/profile/set",
+            json!({
+                "session_id": session_id,
+                "update": {
+                    "mode": "read_only",
+                    "network": "deny",
+                    "approval_policy": "on-request"
+                }
+            }),
+        )?;
+        let _ = self.rpc_call_str_id(
+            "session/open",
+            json!({
+                "session_id": session_id,
+                "profile_id": safe_profile,
+                "cwd": cwd_str
+            }),
+        )?;
+        Ok(session_id)
+    }
+
+    /// Dispatches one native turn over OUP (`turn/start` with canonical lowercase UUID) or ACP (`session/prompt`).
+    pub fn send_turn(&mut self, session_id: &str, prompt: &str) -> Result<String, AgentError> {
+        match self.mode {
+            OctosMode::OupStdio => {
+                let turn_uuid = fresh_lowercase_uuid();
+                let _ = self.rpc_call_str_id(
+                    "turn/start",
+                    json!({
+                        "session_id": session_id,
+                        "turn_id": turn_uuid,
+                        "input": [{ "kind": "text", "text": prompt }]
+                    }),
+                )?;
+                Ok(turn_uuid)
+            }
+            OctosMode::AcpCodingFull => {
+                self.next_id += 1;
+                self.send_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": self.next_id,
+                    "method": "session/prompt",
+                    "params": { "prompt": [{ "type": "text", "text": prompt }] }
+                }))?;
+                Ok(format!("acp-{}", self.next_id))
+            }
+        }
+    }
+
+    pub fn next_event(&mut self, timeout: Duration) -> Result<Option<BridgeEvent>, AgentError> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+            if rem.is_zero() {
+                return Err(AgentError::Timeout(timeout.as_millis() as u64));
+            }
+            let raw = match self.rx.recv_timeout(rem) {
+                Ok(Ok(line)) => line,
+                Ok(Err(e)) => return Err(AgentError::Protocol(format!("octos stdout error: {e}"))),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(AgentError::Timeout(timeout.as_millis() as u64))
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+            };
+            if raw.trim().is_empty() {
+                continue;
+            }
+            let frame: Value = serde_json::from_str(&raw)
+                .map_err(|e| AgentError::Protocol(format!("malformed Octos JSONL: {e}")))?;
+            if let Some(ev) = parse_octos_frame(&frame) {
+                return Ok(Some(ev));
+            }
+        }
     }
 
     pub fn interrupt_and_kill(&mut self) {
@@ -333,12 +409,72 @@ pub fn parse_octos_frame(frame: &Value) -> Option<BridgeEvent> {
     let params = frame.get("params").unwrap_or(&Value::Null);
     match method {
         "projection/envelope" => {
-            let kind = params.get("kind").and_then(Value::as_str).unwrap_or("");
             let turn_id = params
                 .get("turn_id")
                 .and_then(Value::as_str)
                 .unwrap_or("turn")
                 .to_owned();
+            // OUP v2 canonical envelope (`payload.type` + `payload.data`)
+            if let Some(payload) = params.get("payload") {
+                let ptype = payload.get("type").and_then(Value::as_str).unwrap_or("");
+                let data = payload.get("data").unwrap_or(&Value::Null);
+                match ptype {
+                    "assistant_persisted" => {
+                        let text = data.get("text").and_then(Value::as_str)?.to_owned();
+                        return Some(BridgeEvent::AssistantMessage { turn_id, text });
+                    }
+                    "assistant_delta" | "text_delta" => {
+                        let text = data
+                            .get("text")
+                            .or_else(|| data.get("delta"))
+                            .and_then(Value::as_str)?
+                            .to_owned();
+                        return Some(BridgeEvent::AssistantDelta { turn_id, text });
+                    }
+                    "tool_start" => {
+                        return Some(BridgeEvent::ToolStarted {
+                            call_id: data
+                                .get("tool_call_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("call")
+                                .to_owned(),
+                            name: data
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("tool")
+                                .to_owned(),
+                            detail: "running".into(),
+                        });
+                    }
+                    "tool_end" => {
+                        return Some(BridgeEvent::ToolCompleted {
+                            call_id: data
+                                .get("tool_call_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("call")
+                                .to_owned(),
+                            name: data
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("tool")
+                                .to_owned(),
+                            ok: true,
+                            detail: "ok".into(),
+                        });
+                    }
+                    "turn_terminal" => {
+                        let outcome = match data.get("outcome").and_then(Value::as_str) {
+                            Some("completed") => TurnOutcome::Completed,
+                            Some("interrupted") => TurnOutcome::Interrupted,
+                            _ => TurnOutcome::Errored,
+                        };
+                        return Some(BridgeEvent::TurnCompleted { turn_id, outcome });
+                    }
+                    _ => {}
+                }
+            }
+            // Legacy flat envelope (`params.kind`)
+            let kind = params.get("kind").and_then(Value::as_str).unwrap_or("");
             match kind {
                 "assistant_delta" => Some(BridgeEvent::AssistantDelta {
                     turn_id,
@@ -441,4 +577,22 @@ pub fn is_valid_profile_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn fresh_lowercase_uuid() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pid = std::process::id() as u128;
+    let hi = ((nanos >> 64) ^ (pid << 32)) as u64;
+    let lo = (nanos as u64) ^ 0x4a15_1e00_0000_0000;
+    format!(
+        "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
+        (lo >> 32) as u32,
+        ((lo >> 16) & 0xffff) as u16,
+        (lo & 0x0fff) as u16,
+        ((hi >> 48) & 0x0fff) as u16,
+        hi & 0x0000_ffff_ffff_ffff
+    )
 }

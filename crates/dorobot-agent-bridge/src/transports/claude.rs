@@ -64,16 +64,31 @@ impl ClaudeLaunchConfig {
         Ok(path)
     }
 
-    pub fn build_args(&self, mcp_config_path: &Path) -> Vec<String> {
+    /// Pure-native Claude Code launch (`claude -p --output-format stream-json --verbose`) without MCP.
+    pub fn native(binary: PathBuf, workdir: PathBuf, model: Option<String>) -> Self {
+        Self {
+            binary,
+            workdir,
+            mcp_bridge_binary: PathBuf::new(),
+            mcp_bridge_args: Vec::new(),
+            model,
+            resume_session_id: None,
+            ack_timeout_ms: CLAUDE_MIN_ACK_MS,
+        }
+    }
+
+    pub fn build_args(&self, mcp_config_path: Option<&Path>) -> Vec<String> {
         let mut args = vec![
             "-p".to_owned(),
             "--output-format".into(),
             "stream-json".into(),
             "--verbose".into(),
-            "--mcp-config".into(),
-            mcp_config_path.to_string_lossy().into_owned(),
-            "--strict-mcp-config".into(),
         ];
+        if let Some(mcp_path) = mcp_config_path {
+            args.push("--mcp-config".into());
+            args.push(mcp_path.to_string_lossy().into_owned());
+            args.push("--strict-mcp-config".into());
+        }
         if let Some(model) = &self.model {
             args.push("--model".into());
             args.push(model.clone());
@@ -100,13 +115,18 @@ impl ClaudeTurnRunner {
         prompt: &str,
         creds: Option<&BridgeCredentials>,
     ) -> Result<Self, AgentError> {
-        let mcp_path = cfg
-            .write_mcp_config()
-            .map_err(|e| AgentError::ProcessFailed(format!("write .mcp.json: {e}")))?;
-        let _ = cfg.write_settings_guard();
+        let mcp_path = if cfg.mcp_bridge_binary.as_os_str().is_empty() {
+            None
+        } else {
+            let p = cfg
+                .write_mcp_config()
+                .map_err(|e| AgentError::ProcessFailed(format!("write .mcp.json: {e}")))?;
+            let _ = cfg.write_settings_guard();
+            Some(p)
+        };
 
         let mut cmd = Command::new(&cfg.binary);
-        cmd.args(cfg.build_args(&mcp_path));
+        cmd.args(cfg.build_args(mcp_path.as_deref()));
         cmd.current_dir(&cfg.workdir);
         apply_sanitized_env(&mut cmd, creds);
 

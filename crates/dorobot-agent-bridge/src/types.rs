@@ -34,9 +34,9 @@ impl RuntimeKind {
 
     pub fn transport_summary(self) -> &'static str {
         match self {
-            Self::Codex => "codex app-server --stdio",
-            Self::ClaudeCode => "claude -p --output-format stream-json",
-            Self::Octos => "octos serve --stdio (OUP) / octos acp --profile coding-full",
+            Self::Codex => "codex app-server --listen stdio:// (native bridge)",
+            Self::ClaudeCode => "claude -p --output-format stream-json (native bridge)",
+            Self::Octos => "octos serve --stdio (native OUP bridge)",
         }
     }
 }
@@ -435,7 +435,7 @@ impl ChatModel {
     }
 }
 
-/// Non-credential local runtime discovery snapshot shown on Local Agent Onboarding (ADR 0003 D2b).
+/// Non-credential local runtime discovery & native account qualification snapshot (Hagency model).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderProbe {
     pub runtime: RuntimeKind,
@@ -443,6 +443,18 @@ pub struct ProviderProbe {
     pub binary_path: Option<String>,
     pub version: Option<String>,
     pub discovered_profiles: Vec<String>,
+    /// True only when the native bridge verified an active local login (never inferred from `$PATH`).
+    #[serde(default)]
+    pub auth_verified: bool,
+    /// Human-readable signed-in account summary (e.g. `ChatGPT · Plus`, `Claude account`), never a token.
+    #[serde(default)]
+    pub account_label: Option<String>,
+    /// Diagnostic detail or sign-in guidance from the native bridge qualification handshake.
+    #[serde(default)]
+    pub auth_detail: Option<String>,
+    /// Live models returned directly by the native bridge (`model/list` / CLI discovery).
+    #[serde(default)]
+    pub live_models: Vec<(String, String)>,
 }
 
 /// Persisted local agent profile (never contains API keys or tokens).

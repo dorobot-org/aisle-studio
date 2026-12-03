@@ -1,15 +1,17 @@
-//! Pure-Rust stdio transport adapters for Codex, Claude Code, and Octos (ADR 0003 D3).
+//! Pure-Rust native stdio transport adapters for Codex, Claude Code, and Octos (Hagency model).
 
 pub mod claude;
 pub mod codex;
 pub mod octos;
 
 use crate::security::apply_sanitized_env;
-use crate::types::{ProviderProbe, RuntimeKind};
-use std::path::PathBuf;
-use std::process::Command;
+use crate::types::{AgentError, BridgeEvent, LocalAgentProfile, ProviderProbe, RuntimeKind, TurnOutcome};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
-/// Non-blocking CLI probe inspecting installed local binaries without touching user credentials.
+/// Fast non-blocking CLI presence probe (`--version` + Octos profiles) without claiming auth readiness.
 pub fn probe_runtime(kind: RuntimeKind) -> ProviderProbe {
     let bin = kind.default_binary();
     let path = which_binary(bin);
@@ -25,11 +27,302 @@ pub fn probe_runtime(kind: RuntimeKind) -> ProviderProbe {
         binary_path: path.map(|p| p.to_string_lossy().into_owned()),
         version,
         discovered_profiles,
+        auth_verified: false,
+        account_label: None,
+        auth_detail: None,
+        live_models: Vec::new(),
     }
 }
 
 pub fn probe_all_runtimes() -> Vec<ProviderProbe> {
     RuntimeKind::ALL.into_iter().map(probe_runtime).collect()
+}
+
+/// Runs real Hagency-style native account & model qualification without touching raw secrets.
+pub fn qualify_runtime(kind: RuntimeKind, cwd: &Path) -> ProviderProbe {
+    let mut probe = probe_runtime(kind);
+    let Some(bin_str) = probe.binary_path.clone() else {
+        probe.auth_detail = Some(format!(
+            "`{}` CLI not found on PATH. Install it locally, then click Re-check.",
+            kind.default_binary()
+        ));
+        return probe;
+    };
+    let bin = PathBuf::from(bin_str);
+    match kind {
+        RuntimeKind::Codex => match codex::qualify_codex_native(&bin, cwd) {
+            Ok((verified, label, detail, models)) => {
+                probe.auth_verified = verified;
+                probe.account_label = label;
+                probe.auth_detail = detail;
+                probe.live_models = models;
+            }
+            Err(err) => {
+                probe.auth_verified = false;
+                probe.auth_detail = Some(format!("Codex native handshake failed: {err}"));
+            }
+        },
+        RuntimeKind::ClaudeCode => {
+            let mut cmd = Command::new(&bin);
+            cmd.args(["auth", "status"]);
+            apply_sanitized_env(&mut cmd, None);
+            if let Ok(out) = cmd.output() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
+                    let logged_in = val
+                        .get("loggedIn")
+                        .or_else(|| val.get("logged_in"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    if logged_in {
+                        probe.auth_verified = true;
+                        let email = val.get("email").and_then(serde_json::Value::as_str);
+                        let sub = val
+                            .get("subscriptionType")
+                            .or_else(|| val.get("authMethod"))
+                            .and_then(serde_json::Value::as_str);
+                        probe.account_label = Some(match (email, sub) {
+                            (Some(e), Some(s)) if !e.is_empty() && !s.is_empty() => {
+                                format!("{e} ({s})")
+                            }
+                            (Some(e), _) if !e.is_empty() => e.to_owned(),
+                            (_, Some(s)) if !s.is_empty() => format!("Claude · {s}"),
+                            _ => "Claude account".into(),
+                        });
+                        probe.auth_detail = Some("Verified via native `claude auth status`".into());
+                    } else {
+                        probe.auth_verified = false;
+                        probe.auth_detail = Some(
+                            "Claude Code is installed but not signed in — click Sign in on provider's page."
+                                .into(),
+                        );
+                    }
+                } else {
+                    let text = format!("{stdout}\n{stderr}");
+                    let lower = text.to_lowercase();
+                    if out.status.success()
+                        && (lower.contains("logged in") || lower.contains("authenticated"))
+                    {
+                        probe.auth_verified = true;
+                        probe.account_label = Some("Claude account".into());
+                        probe.auth_detail = Some("Verified via native `claude auth status`".into());
+                    } else {
+                        probe.auth_verified = false;
+                        probe.auth_detail = Some(
+                            "Claude Code is installed but not signed in — click Sign in on provider's page."
+                                .into(),
+                        );
+                    }
+                }
+            } else {
+                probe.auth_detail = Some("Unable to run `claude auth status`.".into());
+            }
+        }
+        RuntimeKind::Octos => {
+            if !probe.discovered_profiles.is_empty() {
+                probe.auth_verified = true;
+                probe.account_label = Some(format!(
+                    "{} local profile(s)",
+                    probe.discovered_profiles.len()
+                ));
+                probe.auth_detail =
+                    Some("Verified local Octos profiles (~/.octos) for native OUP stdio.".into());
+                probe.live_models = probe
+                    .discovered_profiles
+                    .iter()
+                    .map(|p| (p.clone(), format!("{p} (local Octos profile)")))
+                    .collect();
+            } else {
+                probe.auth_verified = false;
+                probe.auth_detail = Some(
+                    "No local Octos profile found in ~/.octos — run `octos init` to configure a provider."
+                        .into(),
+                );
+            }
+        }
+    }
+    probe
+}
+
+/// Launches the provider's native sign-in flow (browser OAuth) without storing credentials in Studio.
+pub fn start_provider_login(kind: RuntimeKind, cwd: &Path) -> Result<String, AgentError> {
+    let bin = which_binary(kind.default_binary()).ok_or_else(|| {
+        AgentError::ProcessFailed(format!("`{}` not found on PATH", kind.default_binary()))
+    })?;
+    match kind {
+        RuntimeKind::Codex => {
+            // Try native `codex login` (opens browser OAuth cleanly in Codex's own keyring/store).
+            let mut cmd = Command::new(&bin);
+            cmd.arg("login")
+                .current_dir(cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            apply_sanitized_env(&mut cmd, None);
+            cmd.spawn()
+                .map_err(|e| AgentError::ProcessFailed(format!("launch `codex login`: {e}")))?;
+            Ok("Opened Codex sign-in in your browser. Finish login there, then click Check login.".into())
+        }
+        RuntimeKind::ClaudeCode => {
+            let mut cmd = Command::new(&bin);
+            cmd.args(["auth", "login"])
+                .current_dir(cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            apply_sanitized_env(&mut cmd, None);
+            cmd.spawn()
+                .map_err(|e| AgentError::ProcessFailed(format!("launch `claude auth login`: {e}")))?;
+            Ok("Opened Claude Code sign-in in your browser. Finish login there, then click Check login.".into())
+        }
+        RuntimeKind::Octos => Ok(
+            "Configure Octos locally with `octos init` in your terminal, then click Check login."
+                .into(),
+        ),
+    }
+}
+
+/// Executes one live turn over the connected native stdio bridge (`codex app-server`,
+/// `claude -p --output-format stream-json`, or `octos serve --stdio`) WITHOUT MCP,
+/// streaming `BridgeEvent`s to `tx` and returning the accumulated assistant reply text.
+pub fn run_native_turn<F>(
+    profile: &LocalAgentProfile,
+    prompt: &str,
+    cwd: &Path,
+    turn_id: &str,
+    tx: &mpsc::Sender<BridgeEvent>,
+    on_signal: F,
+) -> Result<String, AgentError>
+where
+    F: Fn(),
+{
+    let bin = which_binary(profile.runtime.default_binary()).ok_or_else(|| {
+        AgentError::ProcessFailed(format!(
+            "`{}` CLI not found on PATH",
+            profile.runtime.default_binary()
+        ))
+    })?;
+    let model = (!profile.model_or_profile.trim().is_empty())
+        .then(|| profile.model_or_profile.clone());
+
+    match profile.runtime {
+        RuntimeKind::Codex => {
+            let cfg = codex::CodexLaunchConfig::native(
+                bin,
+                cwd.to_path_buf(),
+                model.clone(),
+                codex::CodexSandbox::ReadOnly,
+            );
+            let mut session = codex::CodexAppServerSession::spawn(&cfg, None)?;
+            session.initialize()?;
+            let thread_id = session.thread_start(cwd, codex::CodexSandbox::ReadOnly)?;
+            let _ = tx.send(BridgeEvent::SessionReady {
+                runtime: RuntimeKind::Codex,
+                protocol: "codex app-server --listen stdio://".into(),
+                session_id: Some(thread_id.clone()),
+            });
+            on_signal();
+            session.turn_start_with_options(
+                &thread_id,
+                prompt,
+                codex::CodexSandbox::ReadOnly,
+                model.as_deref(),
+                (!profile.reasoning_effort.trim().is_empty())
+                    .then_some(profile.reasoning_effort.as_str()),
+            )?;
+
+            let mut reply = String::new();
+            let mut final_msg: Option<String> = None;
+            loop {
+                match session.next_event(Duration::from_secs(90), |_method, _params| false)? {
+                    Some(ev) => {
+                        let done = matches!(ev, BridgeEvent::TurnCompleted { .. });
+                        match &ev {
+                            BridgeEvent::AssistantDelta { text, .. } => reply.push_str(text),
+                            BridgeEvent::AssistantMessage { text, .. } => {
+                                final_msg = Some(text.clone());
+                            }
+                            _ => {}
+                        }
+                        let _ = tx.send(ev);
+                        on_signal();
+                        if done {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            session.interrupt_and_kill();
+            Ok(final_msg.unwrap_or(reply))
+        }
+        RuntimeKind::ClaudeCode => {
+            let cfg = claude::ClaudeLaunchConfig::native(bin, cwd.to_path_buf(), model);
+            let mut runner = claude::ClaudeTurnRunner::start(&cfg, prompt, None)?;
+            let mut reply = String::new();
+            let mut final_msg: Option<String> = None;
+            while let Some(ev) = runner.next_event()? {
+                let done = matches!(ev, BridgeEvent::TurnCompleted { .. });
+                match &ev {
+                    BridgeEvent::AssistantDelta { text, .. } => reply.push_str(text),
+                    BridgeEvent::AssistantMessage { text, .. } => final_msg = Some(text.clone()),
+                    _ => {}
+                }
+                let _ = tx.send(ev);
+                on_signal();
+                if done {
+                    break;
+                }
+            }
+            runner.interrupt_and_kill();
+            Ok(final_msg.unwrap_or(reply))
+        }
+        RuntimeKind::Octos => {
+            let profile_name = model
+                .clone()
+                .filter(|s| octos::is_valid_profile_id(s))
+                .unwrap_or_else(|| "default".into());
+            let cfg = octos::OctosLaunchConfig {
+                binary: bin,
+                mode: octos::OctosMode::OupStdio,
+                cwd: cwd.to_path_buf(),
+                instance_data_dir: None,
+                provider: None,
+                model: None,
+                ack_timeout_ms: 45_000,
+            };
+            let mut session = octos::OctosStdioSession::spawn(&cfg, None)?;
+            session.handshake()?;
+            let session_id = session.open_session(&profile_name, cwd)?;
+            let _ = tx.send(BridgeEvent::SessionReady {
+                runtime: RuntimeKind::Octos,
+                protocol: octos::OUP_PROTOCOL.into(),
+                session_id: Some(session_id.clone()),
+            });
+            on_signal();
+            let _ = turn_id;
+            session.send_turn(&session_id, prompt)?;
+            let mut reply = String::new();
+            let mut final_msg: Option<String> = None;
+            while let Some(ev) = session.next_event(Duration::from_secs(90))? {
+                let done = matches!(ev, BridgeEvent::TurnCompleted { .. });
+                match &ev {
+                    BridgeEvent::AssistantDelta { text, .. } => reply.push_str(text),
+                    BridgeEvent::AssistantMessage { text, .. } => final_msg = Some(text.clone()),
+                    _ => {}
+                }
+                let _ = tx.send(ev);
+                on_signal();
+                if done {
+                    break;
+                }
+            }
+            session.interrupt_and_kill();
+            let _ = TurnOutcome::Completed;
+            Ok(final_msg.unwrap_or(reply))
+        }
+    }
 }
 
 pub fn which_binary(name: &str) -> Option<PathBuf> {

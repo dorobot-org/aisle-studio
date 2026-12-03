@@ -29,8 +29,8 @@ script_mod! {
     mod.widgets.AgentOnboardingBase = #(AgentOnboardingPane::register_widget(vm))
 
     let ObChoice = DropDownFlat{
-        width: Fill height: 36
-        padding: Inset{left: 11 right: 28 top: 4 bottom: 4}
+        width: Fill height: 32
+        padding: Inset{left: 11 right: 28 top: 3 bottom: 3}
         margin: 0.0
         popup_menu: PopupMenu{
             width: Fit{max: FitBound.Rel{base: Base.Full factor: 0.94}}
@@ -128,7 +128,7 @@ script_mod! {
 
         // Row 2 ground-blended sub-header matching mockup.
         ob_subbar := View{
-            width: Fill height: 44 flow: Right align: Align{y: 0.5}
+            width: Fill height: 40 flow: Right align: Align{y: 0.5}
             padding: Inset{left: 16 right: 16 top: 0 bottom: 0}
             spacing: 10
             show_bg: true
@@ -151,7 +151,7 @@ script_mod! {
                 chip_text +: {text: "✓ Codex · gpt-5.4" draw_text +: {tone: 1.0}}
             }
             btn_back_ws := mod.widgets.ux.PrimaryButton{
-                height: 32 min_height: 32
+                height: 30 min_height: 30
                 padding: Inset{left: 14 right: 14 top: 0 bottom: 0}
                 text: "← Back to Workspace"
             }
@@ -159,17 +159,17 @@ script_mod! {
 
         ob_scroll := ScrollYView{
             width: Fill height: Fill flow: Down
-            padding: Inset{left: 24 right: 24 top: 10 bottom: 14}
+            padding: Inset{left: 24 right: 24 top: 8 bottom: 10}
             align: Align{x: 0.5}
 
             ob_wrap := View{
-                width: 740 height: Fit flow: Down spacing: 9
+                width: 760 height: Fit flow: Down spacing: 8
 
                 // Top Banner Card (blue/teal soft gradient border)
                 ob_banner := View{
                     width: Fill height: Fit flow: Right align: Align{y: 0.0}
-                    padding: Inset{left: 16 right: 16 top: 11 bottom: 11}
-                    spacing: 14
+                    padding: Inset{left: 14 right: 14 top: 9 bottom: 9}
+                    spacing: 12
                     show_bg: true
                     draw_bg +: {
                         light: instance(0.0)
@@ -184,12 +184,12 @@ script_mod! {
                         }
                     }
                     View{
-                        width: Fill height: Fit flow: Down spacing: 5
+                        width: Fill height: Fit flow: Down spacing: 4
                         banner_title := Label{
                             width: Fill max_lines: 2 text: "Connect a Local Agent on This Device"
                             draw_text +: {
                                 light: instance(0.0)
-                                text_style: mod.widgets.ux.FONT_BOLD{font_size: 15.5}
+                                text_style: mod.widgets.ux.FONT_BOLD{font_size: 15.0}
                                 get_color: fn() { return mix(#xEEF0F4, #x1C1E23, self.light) }
                             }
                         }
@@ -205,14 +205,14 @@ script_mod! {
 
                 // Card 1: 1. Local Agent Runtime & Account
                 card_runtime := mod.widgets.ux.Card{
-                    width: Fill height: Fit flow: Down padding: 13 spacing: 9
+                    width: Fill height: Fit flow: Down padding: 11 spacing: 7
                     View{
                         width: Fill height: Fit flow: Right align: Align{y: 0.5} spacing: 8
                         rt_card_title := ObCardTitle{text: "1. Local Agent Runtime & Account"}
                         rt_card_hint := ObMuted{width: Fit max_lines: 1 text: "Uses your local sign-in"}
                     }
                     View{
-                        width: Fill height: Fit flow: Down spacing: 5
+                        width: Fill height: Fit flow: Down spacing: 4
                         rt_lbl := ObFieldLabel{text: "Local agent runtime"}
                         ob_runtime := ObChoice{
                             labels: [
@@ -224,7 +224,7 @@ script_mod! {
                     }
                     account_box := View{
                         width: Fill height: Fit flow: Right align: Align{y: 0.5} spacing: 12
-                        padding: Inset{left: 14 right: 14 top: 12 bottom: 12}
+                        padding: Inset{left: 12 right: 12 top: 9 bottom: 9}
                         show_bg: true
                         draw_bg +: {
                             light: instance(0.0)
@@ -242,7 +242,7 @@ script_mod! {
                             }
                         }
                         View{
-                            width: Fill height: Fit flow: Down spacing: 3
+                            width: Fill height: Fit flow: Down spacing: 2
                             account_status := Label{
                                 width: Fill max_lines: 2 text: ""
                                 draw_text +: {
@@ -259,12 +259,12 @@ script_mod! {
                             account_sub := ObMuted{text: ""}
                         }
                         btn_connect := mod.widgets.ux.PrimaryButton{
-                            visible: false height: 32 min_height: 32
+                            visible: false height: 30 min_height: 30
                             padding: Inset{left: 12 right: 12 top: 0 bottom: 0}
                             text: "Connect my local account"
                         }
                         btn_check := mod.widgets.ux.ToolButton{
-                            height: 32 min_height: 32
+                            height: 30 min_height: 30
                             padding: Inset{left: 12 right: 12 top: 0 bottom: 0}
                             text: "Check local account"
                         }
@@ -273,12 +273,12 @@ script_mod! {
 
                 // Card 2: 2. Model, Reasoning Effort & Safety Policy
                 card_policy := mod.widgets.ux.Card{
-                    width: Fill height: Fit flow: Down padding: 13 spacing: 9
+                    width: Fill height: Fit flow: Down padding: 11 spacing: 7
                     View{
                         width: Fill height: Fit flow: Right align: Align{y: 0.5} spacing: 8
                         pol_card_title := ObCardTitle{text: "2. Model, Reasoning Effort & Safety Policy"}
                         btn_refresh_models := mod.widgets.ux.ToolButton{
-                            height: 28 min_height: 28
+                            height: 26 min_height: 26
                             padding: Inset{left: 10 right: 10 top: 0 bottom: 0}
                             text: "Refresh available models"
                         }
@@ -286,18 +286,18 @@ script_mod! {
                     View{
                         width: Fill height: Fit flow: Right spacing: 12
                         View{
-                            width: Fill height: Fit flow: Down spacing: 5
+                            width: Fill height: Fit flow: Down spacing: 4
                             model_lbl := ObFieldLabel{text: "Local model or Octos profile"}
                             ob_model := ObChoice{labels: ["gpt-5.4 (Default)" "gpt-5.3-codex" "gpt-5.4-mini"]}
                         }
                         View{
-                            width: Fill height: Fit flow: Down spacing: 5
+                            width: Fill height: Fit flow: Down spacing: 4
                             effort_lbl := ObFieldLabel{text: "Reasoning effort"}
                             ob_effort := ObChoice{labels: ["Low" "Medium (default)" "High" "Xhigh"]}
                         }
                     }
                     View{
-                        width: Fill height: Fit flow: Down spacing: 5
+                        width: Fill height: Fit flow: Down spacing: 4
                         policy_lbl := ObFieldLabel{text: "Tool mutation & approval policy"}
                         ob_policy := ObChoice{
                             labels: [
@@ -310,7 +310,7 @@ script_mod! {
 
                     // Collapsible Advanced Settings
                     btn_adv_toggle := mod.widgets.ux.QuietButton{
-                        width: Fit height: 28 min_height: 28
+                        width: Fit height: 24 min_height: 24
                         padding: Inset{left: 4 right: 8 top: 0 bottom: 0}
                         text: "▸ Advanced settings"
                     }
@@ -364,10 +364,10 @@ script_mod! {
                     // Footer Row
                     ob_footer := View{
                         width: Fill height: Fit flow: Right align: Align{y: 0.5} spacing: 8
-                        padding: Inset{top: 10}
+                        padding: Inset{top: 6}
                         footer_hint := ObMuted{text: "Saved profile is used automatically in the Studio Agent panel."}
-                        btn_cancel := mod.widgets.ux.ToolButton{height: 34 min_height: 34 text: "Cancel"}
-                        btn_save := mod.widgets.ux.PrimaryButton{height: 34 min_height: 34 padding: Inset{left: 14 right: 14} text: "Save local agent profile"}
+                        btn_cancel := mod.widgets.ux.ToolButton{height: 32 min_height: 32 text: "Cancel"}
+                        btn_save := mod.widgets.ux.PrimaryButton{height: 32 min_height: 32 padding: Inset{left: 14 right: 14} text: "Save local agent profile"}
                     }
                 }
             }
@@ -515,6 +515,11 @@ impl Widget for AgentOnboardingPane {
 }
 
 pub fn runtime_models(runtime: RuntimeKind, probes: &[ProviderProbe]) -> Vec<(String, String)> {
+    if let Some(probe) = probes.iter().find(|p| p.runtime == runtime) {
+        if !probe.live_models.is_empty() {
+            return probe.live_models.clone();
+        }
+    }
     match runtime {
         RuntimeKind::Codex => vec![
             ("gpt-5.4".into(), "gpt-5.4 (Default)".into()),
@@ -644,19 +649,52 @@ impl AgentOnboardingPaneRef {
             .trim_start_matches("codex ")
             .trim_start_matches("claude ")
             .trim_start_matches("octos ");
-        let status_line = if connected {
+        let auth_verified = probe.is_some_and(|p| p.auth_verified);
+        let acct_label = probe.and_then(|p| p.account_label.as_deref());
+        let status_line = if connected && auth_verified {
+            match acct_label {
+                Some(acct) => format!(
+                    "✓ {} {} · {}",
+                    profile.runtime.display_name(),
+                    clean_ver,
+                    acct
+                ),
+                None => format!(
+                    "✓ {} CLI {} · {}",
+                    profile.runtime.display_name(),
+                    clean_ver,
+                    i18n::tr("Signed in locally")
+                ),
+            }
+        } else if connected {
             format!(
                 "✓ {} CLI {} · {}",
                 profile.runtime.display_name(),
                 clean_ver,
-                i18n::tr("Signed in locally")
+                i18n::tr("Verifying local account via native bridge…")
             )
+        } else if auth_verified {
+            match acct_label {
+                Some(acct) => format!(
+                    "✓ {} {} · {} ({})",
+                    profile.runtime.display_name(),
+                    clean_ver,
+                    acct,
+                    i18n::tr("Ready to connect")
+                ),
+                None => format!(
+                    "✓ {} CLI {} · {}",
+                    profile.runtime.display_name(),
+                    clean_ver,
+                    i18n::tr("Account verified · Ready to connect")
+                ),
+            }
         } else if probe.is_some_and(|p| p.installed) {
             format!(
                 "{} CLI {} · {}",
                 profile.runtime.display_name(),
                 clean_ver,
-                i18n::tr("Not connected yet (Studio works offline)")
+                i18n::tr("Sign-in not verified yet")
             )
         } else {
             format!(
@@ -665,17 +703,25 @@ impl AgentOnboardingPaneRef {
                 i18n::tr("CLI not found in PATH")
             )
         };
-        let sub_line = if connected {
-            i18n::tr("Ready to assist across Robot, Scene, Task, Run, and Evidence.")
+        let sub_line = if let Some(detail) = probe.and_then(|p| p.auth_detail.as_deref()) {
+            detail.to_owned()
+        } else if connected {
+            i18n::tr("Connected via native stdio bridge (no MCP required). Ready across Robot, Scene, Task, Run, Evidence, and the AISLE loop.")
         } else {
             match profile.runtime {
-                RuntimeKind::Codex => i18n::tr("Run `codex login` in Terminal if needed, then click Check local account."),
-                RuntimeKind::ClaudeCode => i18n::tr("Sign in via `claude` CLI on this device, then click Check local account."),
-                RuntimeKind::Octos => i18n::tr("Configure a local Octos profile, then click Check local account."),
+                RuntimeKind::Codex => i18n::tr("Sign in on OpenAI's page (`codex login`), then click Check local account."),
+                RuntimeKind::ClaudeCode => i18n::tr("Sign in via Claude Code (`claude auth login`), then click Check local account."),
+                RuntimeKind::Octos => i18n::tr("Configure a local Octos profile (`octos init`), then click Check local account."),
             }
         };
         inner.view.label(cx, ids!(account_status)).set_text(cx, &status_line);
         inner.view.label(cx, ids!(account_sub)).set_text(cx, &sub_line);
+        let connect_btn_lbl = if auth_verified {
+            i18n::tr("Connect verified account")
+        } else {
+            i18n::tr("Sign in on provider's page")
+        };
+        inner.view.button(cx, ids!(btn_connect)).set_text(cx, &connect_btn_lbl);
         inner.view.widget(cx, ids!(btn_connect)).set_visible(cx, !connected);
 
         // Models dropdown
@@ -742,10 +788,7 @@ impl AgentOnboardingPaneRef {
         inner.view.label(cx, ids!(adv_transport.val)).set_text(cx, transport_str);
         inner.view.label(cx, ids!(adv_bridge.val)).set_text(
             cx,
-            &format!(
-                "aisle-mcp-bridge ({})",
-                i18n::tr("capability token in spawn env only")
-            ),
+            &i18n::tr("Native Rust stdio bridge (no MCP required · zero credentials stored)"),
         );
         frame::set_button_enabled(cx, &inner.view.widget(cx, ids!(btn_save)), connected);
     }

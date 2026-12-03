@@ -20,7 +20,9 @@ pub use security::{
     ENV_AGENT_CAPABILITY, ENV_CONTROL_SOCK, ENV_FENCE_GEN, ENV_SESSION_ID,
     INHERITED_RUNNER_ENV_KEYS,
 };
-pub use transports::{probe_all_runtimes, probe_runtime};
+pub use transports::{
+    probe_all_runtimes, probe_runtime, qualify_runtime, run_native_turn, start_provider_login,
+};
 pub use types::{
     AgentCommand, AgentControllable, AgentError, AgentOrigin, AgentPolicy, ApplyMode,
     ApprovalState, BridgeEvent, ChatItem, ChatModel, CommandResult, LocalAgentProfile,

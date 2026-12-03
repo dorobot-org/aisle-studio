@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = [".", "crates/dorobot-ux", "crates/dorobot-types", "crates/dorobot-studio-core", "crates/dorobot-studio-plugin", "crates/dorobot-agent-bridge", "plugins/aisle"]
+members = [".", "crates/dorobot-ux", "crates/dorobot-types", "crates/dorobot-studio-core", "crates/dorobot-studio-plugin", "crates/dorobot-agent-bridge", "crates/dorobot-nexus-native", "plugins/aisle"]
 default-members = ["."]
 
 [package]

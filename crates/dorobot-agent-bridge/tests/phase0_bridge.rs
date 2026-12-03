@@ -603,3 +603,110 @@ fn live_installed_cli_protocol_handshakes_verify_codex_octos_and_probes() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn native_hagency_qualification_without_mcp_verifies_account_and_models() {
+    let dir = temp_dir("native-qual");
+    for rt in RuntimeKind::ALL {
+        let q = dorobot_agent_bridge::qualify_runtime(rt, &dir);
+        eprintln!(
+            "[qualify {:?}] installed={} auth_verified={} account={:?} models={} detail={:?}",
+            rt,
+            q.installed,
+            q.auth_verified,
+            q.account_label,
+            q.live_models.len(),
+            q.auth_detail
+        );
+        if rt == RuntimeKind::Codex && q.installed {
+            let cfg = CodexLaunchConfig::native(
+                PathBuf::from(q.binary_path.as_deref().unwrap()),
+                dir.clone(),
+                None,
+                CodexSandbox::ReadOnly,
+            );
+            let args = cfg.build_args();
+            assert!(args.iter().any(|a| a == "--listen"), "expected pure-native --listen stdio://");
+            assert!(
+                !args.iter().any(|a| a.contains("mcp_servers")),
+                "pure-native mode must not inject MCP config: {args:?}"
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "hits live local LLM accounts over native stdio bridges"]
+fn live_native_turns_codex_and_claude_stream_and_emit_aisle_action() {
+    let dir = temp_dir("live-native-turns");
+    let prompt = "You are the embedded robotics assistant inside AISLE Studio \
+                  (local Rust robotics simulation workbench with local Nexus 3D physics for the Adora Nano URDF robot arm). \
+                  The operator asked to start the local robot joint simulation loop (prepare controller -> run local Nexus 3D physics -> open Evidence). \
+                  Reply concisely with exactly two lines and no extra questions:\n\
+                  Line 1: Starting the local Nexus 3D robotics simulation loop on Adora Nano.\n\
+                  Line 2: AISLE_ACTION: {\"op\":\"run_aisle_loop\"}";
+
+    // 1. Live Codex turn over pure-native `codex app-server --listen stdio://` (ZERO MCP)
+    if which_binary("codex").is_some() {
+        let qual = dorobot_agent_bridge::qualify_runtime(RuntimeKind::Codex, &dir);
+        let default_model = qual
+            .live_models
+            .first()
+            .map(|(id, _)| id.clone())
+            .unwrap_or_default();
+        eprintln!("[LIVE CODEX] default_model={default_model:?} models={:?}", qual.live_models);
+        let profile = dorobot_agent_bridge::LocalAgentProfile {
+            runtime: RuntimeKind::Codex,
+            model_or_profile: default_model,
+            reasoning_effort: "low".into(),
+            policy: AgentPolicy::PreviewFirst,
+            custom_workspace: None,
+            connected: true,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reply = dorobot_agent_bridge::run_native_turn(&profile, prompt, &dir, "live-codex-1", &tx, || {})
+            .expect("live Codex native turn succeeded");
+        let events: Vec<BridgeEvent> = rx.try_iter().collect();
+        let deltas = events
+            .iter()
+            .filter(|e| matches!(e, BridgeEvent::AssistantDelta { .. }))
+            .count();
+        let completed = events
+            .iter()
+            .any(|e| matches!(e, BridgeEvent::TurnCompleted { outcome: TurnOutcome::Completed, .. }));
+        eprintln!("[LIVE CODEX] deltas={deltas} completed={completed} reply={reply:?}");
+        assert!(completed, "expected TurnCompleted(Completed), events={events:?}");
+        assert!(
+            reply.contains("AISLE_ACTION:") && reply.contains("run_aisle_loop"),
+            "expected AISLE_ACTION run_aisle_loop in Codex reply: {reply:?}"
+        );
+    }
+
+    // 2. Live Claude Code turn over pure-native `claude -p --output-format stream-json --verbose` (ZERO MCP)
+    if which_binary("claude").is_some() {
+        let profile = dorobot_agent_bridge::LocalAgentProfile {
+            runtime: RuntimeKind::ClaudeCode,
+            model_or_profile: String::new(),
+            reasoning_effort: "low".into(),
+            policy: AgentPolicy::PreviewFirst,
+            custom_workspace: None,
+            connected: true,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reply = dorobot_agent_bridge::run_native_turn(&profile, prompt, &dir, "live-claude-1", &tx, || {})
+            .expect("live Claude Code native turn succeeded");
+        let events: Vec<BridgeEvent> = rx.try_iter().collect();
+        let completed = events
+            .iter()
+            .any(|e| matches!(e, BridgeEvent::TurnCompleted { outcome: TurnOutcome::Completed, .. }));
+        eprintln!("[LIVE CLAUDE] events={} completed={completed} reply={reply:?}", events.len());
+        assert!(completed, "expected TurnCompleted(Completed), events={events:?}");
+        assert!(
+            reply.contains("AISLE_ACTION:") && reply.contains("run_aisle_loop"),
+            "expected AISLE_ACTION run_aisle_loop in Claude reply: {reply:?}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

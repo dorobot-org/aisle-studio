@@ -8,6 +8,7 @@ description = "DoRobot Studio with Flex Layout Shell"
 # Workspace dependencies
 dorobot-types = { workspace = true }
 dorobot-agent-bridge = { path = "../dorobot-agent-bridge" }
+dorobot-nexus-native = { path = "../dorobot-nexus-native" }
 
 # Makepad
 makepad-widgets = { workspace = true }
