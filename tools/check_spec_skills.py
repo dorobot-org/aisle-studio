@@ -106,7 +106,7 @@ def main():
     with app.launch():
         if args.robot == "G1":
             app.click("tabs.plugin_tab_aisle_robot")
-            app.click("aisle_robot.g1")
+            app.select_robot("g1")
             app.click("tabs.plugin_tab_aisle_task")
         library()
         app.wait(

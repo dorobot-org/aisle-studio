@@ -259,10 +259,6 @@ impl Panel {
         ] {
             frame::sync_nav_button(cx, &self.root.widget(cx, id), self.robot_mode == mode, light);
         }
-        for (id, robot) in [(ids!(nano) as &[LiveId], Robot::Nano), (ids!(g1), Robot::G1)] {
-            frame::sync_nav_button(cx, &self.root.widget(cx, id), w.robot == robot, light);
-            self.root.button(cx, id).set_enabled(cx, !w.busy());
-        }
         let robot_choice = self.root.drop_down(cx, ids!(robot_choice));
         let robot_idx = match w.robot {
             Robot::Nano => 0,

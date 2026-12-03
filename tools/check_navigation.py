@@ -110,7 +110,7 @@ def main():
     results = []
     with app.launch():
         wait_page(app, "robot")
-        app.control("aisle_robot.nano")
+        app.control("aisle_robot.robot_choice")
         app.click(tab("robot"))
         for width, height in SIZES:
             app.act("resize", "window=0", f"w={width}", f"h={height}")
@@ -146,7 +146,7 @@ def main():
                         r = app.control("aisle_task." + name)["rect"]
                         assert within(r, width, height) and min(r[2:]) >= 44, (name, r)
                 if page == "robot":
-                    for name in ("nano", "g1", "next_scene", "joint_mode", "cameras_mode", "hardware_mode"):
+                    for name in ("robot_choice", "next_scene", "joint_mode", "cameras_mode", "hardware_mode"):
                         hit = app.control("aisle_robot." + name)["rect"]
                         assert within(hit, width, height) and min(hit[2:]) >= 44, (name, hit)
                 if page == "scene":
@@ -203,7 +203,7 @@ def main():
         app.click("aisle_scene.next_task")
         wait_page(app, "task")
         app.click(tab("robot"))
-        app.click("aisle_robot.g1")
+        app.select_robot("g1")
         app.click("aisle_robot.joint_mode")
         app.wait(lambda s: " of " in s["controls"]["aisle_robot.joint_count"]["text"], "G1 URDF joints")
         app.click("aisle_robot.hardware_mode")
@@ -214,7 +214,7 @@ def main():
             lambda s: not s["controls"]["aisle_task.onboard"]["visible"], "G1 profile"
         )
         app.click(tab("robot"))
-        app.click("aisle_robot.nano")
+        app.select_robot("nano")
         app.click("aisle_robot.cameras_mode")
         fixture = Path(__file__).resolve().parents[1] / "docs/product/aisle-studio/validation/room-survey/nano-camera-survey.zip"
         with ZipFile(fixture) as archive:

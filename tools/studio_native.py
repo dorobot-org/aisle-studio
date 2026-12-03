@@ -136,6 +136,18 @@ class NativeStudio:
         self.act("click", "w=0", f"x={x+72}", f"y={y+11}", "wait=1")
         self.wait(lambda state: state["controls"][pane + "selected_name"]["text"] == name, name)
 
+    def select_robot(self, robot):
+        idx = 1 if robot.lower() == "g1" else 0
+        expected = "G1" if idx == 1 else "Nano"
+        self.click("aisle_robot.robot_choice")
+        for code in ["Home", *(["ArrowDown"] * idx), "ReturnKey"]:
+            self.act("key", "w=0", "c=" + code, "wait=1")
+        self.wait(
+            lambda s: expected
+            in (s["controls"].get("aisle_robot.robot_choice", {}).get("selected_label") or ""),
+            f"selected robot {expected}",
+        )
+
     def click(self, key, command="click", *fields):
         if key.startswith("tabs.plugin_tab_"):
             state = self.wait(lambda s: key in s["controls"])

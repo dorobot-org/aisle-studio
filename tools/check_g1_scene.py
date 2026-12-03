@@ -50,7 +50,7 @@ def main():
 
     with app.launch():
         app.click("tabs.plugin_tab_aisle_robot")
-        app.click("aisle_robot.g1")
+        app.select_robot("g1")
         app.click("tabs.plugin_tab_aisle_task")
         app.click("aisle_task.select_scene")
         show(p + "selection", "foot support")
@@ -136,7 +136,7 @@ def main():
     )
     with app.launch():
         app.click("tabs.plugin_tab_aisle_robot")
-        app.click("aisle_robot.g1")
+        app.select_robot("g1")
         app.click("tabs.plugin_tab_aisle_run")
         app.click("aisle_run.experiment_mode")
         ep = "aisle_run.experiment_pane.exp_"
@@ -188,14 +188,14 @@ def main():
         )
     with app.launch():
         app.click("tabs.plugin_tab_aisle_robot")
-        app.click("aisle_robot.g1")
+        app.select_robot("g1")
         app.click("tabs.plugin_tab_aisle_task")
         app.click("aisle_task.select_scene")
         show(p + "selection", "foot support")
         show(p + "g1_mass", "0.23")
         app.click("aisle_task.task_controller")
         app.click("tabs.plugin_tab_aisle_robot")
-        app.click("aisle_robot.nano")
+        app.select_robot("nano")
         app.click("tabs.plugin_tab_aisle_task")
         app.click("aisle_task.select_scene")
         show(p + "result", "Multiple graspable")

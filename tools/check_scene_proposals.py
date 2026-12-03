@@ -126,7 +126,7 @@ def main():
         click("cancel")
         show("header", "Saved")
         app.click("tabs.plugin_tab_aisle_robot")
-        app.click("aisle_robot.g1")
+        app.select_robot("g1")
         app.click("tabs.plugin_tab_aisle_task")
         app.click("aisle_task.select_scene")
         app.click("aisle_task.project_task.activate")

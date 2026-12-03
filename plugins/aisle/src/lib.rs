@@ -207,27 +207,6 @@ script_mod! {
     let FormButton=mod.widgets.ux.ToolButton{
         height:44 draw_text +:{text_style:mod.widgets.ux.TEXT_NAV{}}
     }
-    let Segment=FormButton{
-        width:Fill
-        draw_bg +:{pixel:fn(){
-            let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-            sdf.box(1.0,1.0,self.rect_size.x-2.0,self.rect_size.y-2.0,4.0)
-            let idle=mix(#x1A1C21,#xEEF0F4,self.light)
-            let hov=mix(#x262932,#xE5E9EF,self.light)
-            let sel=mix(#x2F3440,#xFFFFFF,self.light)
-            let edge_idle=mix(#x1A1C21,#xEEF0F4,self.light)
-            let edge_sel=mix(#x454B58,#xD0D5DC,self.light)
-            let accent=mix(#x0A84FF,#x007AFF,self.light)
-            sdf.fill_keep(mix(mix(idle,hov,self.hover),sel,self.on))
-            sdf.stroke(mix(mix(edge_idle,edge_sel,self.on),accent,self.focus),1.0)
-            return sdf.result
-        }}
-        draw_text +:{get_color:fn(){
-            let idle=mix(#xA8AFBC,#x555D6A,self.light)
-            let active=mix(#x64B5FF,#x0066CC,self.light)
-            return mix(idle,active,self.on)
-        }}
-    }
     let ModeBar=View{width:Fit height:44 flow:Right spacing:4 align:Align{y:0.5}}
     let Mode=FormButton{width:Fit height:44 padding:Inset{left:12 right:12}
         draw_text +:{get_color:fn(){
@@ -331,19 +310,6 @@ script_mod! {
                 let edge0=mix(#x3A3E48,#xC7CCD4,self.light)
                 let accent=mix(#x0A84FF,#x007AFF,self.light)
                 sdf.fill_keep(fill) sdf.stroke(mix(edge0,accent,self.focus),1.3)
-                return sdf.result
-            }
-        }
-    }
-    let RobotTrackBase=View{
-        width:Fill height:48 flow:Right padding:2 show_bg:true
-        draw_bg +:{
-            light:instance(0.0)
-            pixel:fn(){
-                let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-                sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,5.0)
-                sdf.fill_keep(mix(#x1A1C21,#xEEF0F4,self.light))
-                sdf.stroke(mix(#x323640,#xDDE1E8,self.light),1.0)
                 return sdf.result
             }
         }
@@ -470,9 +436,7 @@ script_mod! {
             inspector := Card{width:340 height:Fill padding:0
                 fixture_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:16 spacing:10
                     FormTitle{text:"Robot setup"}
-                    robot_choice := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["Adora Nano · Dual-Arm (17 DOF)" "Unitree G1 · Humanoid (29 DOF)"]}
-                    robot_switch := RobotTrackBase{draw_bg +:{light:mod.widgets.ux.LIGHT}
-                        nano := Segment{text:"Adora Nano"} g1 := Segment{text:"Unitree G1"}}
+                    robot_choice := AisleChoice{width:Fill height:44 draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["Adora Nano · Dual-Arm (17 DOF)" "Unitree G1 · Humanoid (29 DOF)"]}
                     fixture_controls := View{width:Fill height:Fit flow:Down spacing:8
                         Section{text:"Simulation fixture"} fixture_kind := Body{}
                         fixed_fixtures := Bar{standard := FormButton{text:"Standard"} compliant := FormButton{text:"Compliant"}}
@@ -902,7 +866,6 @@ impl PluginPanel for Panel {
                     (ids!(binding_stale), Themed::Bg),
                     (ids!(instruction), Themed::Bg),
                     (ids!(robot_choice), Themed::Bg),
-                    (ids!(robot_switch), Themed::Bg),
                     (ids!(urdf_ok_chip), Themed::Bg),
                     (ids!(urdf_ok_chip.chip_text), Themed::Text),
                     (ids!(urdf_fk_chip), Themed::Bg),
@@ -1234,9 +1197,7 @@ impl PluginPanel for Panel {
             return true;
         }
         for (id, act) in [
-            (ids!(nano) as &[LiveId], Action::Select(Robot::Nano)),
-            (ids!(g1), Action::Select(Robot::G1)),
-            (ids!(inspect), Action::Inspect),
+            (ids!(inspect) as &[LiveId], Action::Inspect),
             (ids!(layout0), Action::Layout(0)),
             (ids!(layout1), Action::Layout(1)),
             (ids!(layout2), Action::Layout(2)),
