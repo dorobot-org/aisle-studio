@@ -367,7 +367,10 @@ impl Survey {
     }
 
     pub fn save_asset(&self, draft: &Asset) -> Result<Asset> {
-        self.persist_asset(draft, None)
+        self.persist_asset(draft, false, None)
+    }
+    pub fn save_asset_as(&self, draft: &Asset) -> Result<Asset> {
+        self.persist_asset(draft, true, None)
     }
     /// A retried room import reuses the same immutable first revision of each named component.
     pub fn import_mesh_asset(&self, draft: &Asset) -> Result<Asset> {
@@ -377,29 +380,22 @@ impl Survey {
             "Expected a new mesh"
         );
         let key = format!("import-{:x}", Sha256::digest(serde_json::to_vec(draft)?));
-        self.persist_asset(draft, Some(&key))
+        self.persist_asset(draft, false, Some(&key))
     }
     pub fn unique_asset_name(&self, desired: &str) -> String {
-        let base = desired.trim();
-        let base = if base.is_empty() { "Object" } else { base };
-        let existing: Vec<String> = self
-            .assets()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|a| a.name.trim().to_lowercase())
-            .collect();
-        if !existing.iter().any(|n| n == &base.to_lowercase()) {
-            return base.to_owned();
-        }
-        for idx in 2..=999 {
-            let cand = format!("{base} ({idx})");
-            if !existing.iter().any(|n| n == &cand.to_lowercase()) {
-                return cand;
-            }
-        }
-        format!("{base} ({})", std::process::id())
+        let assets = self.assets().unwrap_or_default();
+        super::disambiguate_unique_name(
+            desired,
+            "Object",
+            assets.iter().map(|a| a.name.as_str()),
+        )
     }
-    fn persist_asset(&self, draft: &Asset, import_key: Option<&str>) -> Result<Asset> {
+    fn persist_asset(
+        &self,
+        draft: &Asset,
+        save_as: bool,
+        import_key: Option<&str>,
+    ) -> Result<Asset> {
         ensure!(
             !draft.name.trim().is_empty(),
             "Name the asset before saving"
@@ -454,12 +450,18 @@ impl Survey {
         }
         let mut saved = draft.clone();
         saved.name = saved.name.trim().into();
-        if saved.revision == 0 && import_key.is_none() {
+        if save_as {
+            saved.id.clear();
+            saved.revision = 0;
+        }
+        if import_key.is_none() {
+            let existing_id = if save_as { "" } else { saved.id.as_str() };
             if let Ok(existing) = self.assets() {
-                if existing
-                    .iter()
-                    .any(|a| a.id != saved.id && a.name.trim().eq_ignore_ascii_case(&saved.name))
-                {
+                if super::has_duplicate_name(
+                    &saved.name,
+                    existing_id,
+                    existing.iter().map(|a| (a.id.as_str(), a.name.as_str())),
+                ) {
                     bail!(
                         "An asset named '{}' already exists. Choose a unique name or update the existing asset.",
                         saved.name
@@ -766,6 +768,19 @@ mod tests {
             saved.geometry.colliders.is_empty() && saved.dimensions.iter().all(Option::is_none)
         );
         assert_eq!(saved.physics.mass_kg.provenance, Origin::Operator);
+        // Save As forbids duplicate names and unique_asset_name auto-numbers cleanly.
+        assert!(survey.save_asset_as(&saved).is_err());
+        let mut copy = saved.clone();
+        copy.name = survey.unique_asset_name(&saved.name);
+        assert_eq!(copy.name, "Cube (2)");
+        let saved_copy = survey.save_asset_as(&copy)?;
+        assert_ne!(saved_copy.id, saved.id);
+        assert_eq!(saved_copy.revision, 1);
+        assert_eq!(survey.unique_asset_name(&saved_copy.name), "Cube (3)");
+        // Renaming an existing asset to another existing asset's name on Save is also rejected.
+        let mut rename_conflict = saved_copy.clone();
+        rename_conflict.name = "Cube".into();
+        assert!(survey.save_asset(&rename_conflict).is_err());
         Ok(())
     }
 }

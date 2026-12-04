@@ -620,13 +620,47 @@ impl Widget for TaskBinding {
             if click(ids!(save_task)) || click(ids!(save_task_as)) {
                 let save_as = click(ids!(save_task_as));
                 let p = project();
-                let draft = self.collect_draft_from_form(cx);
-                let saved = p.save_task_doc(&draft, save_as).map_err(|e| e.to_string())?;
+                let mut draft = self.collect_draft_from_form(cx);
+                let mut auto_numbered = false;
+                if save_as {
+                    let desired = draft.name.trim().to_owned();
+                    let unique = p.unique_task_name(&desired);
+                    if unique != desired {
+                        auto_numbered = true;
+                    }
+                    draft.name = unique;
+                }
+                let saved = p.save_task_doc(&draft, save_as).map_err(|e| {
+                    let raw = e.to_string();
+                    if raw.contains("already exists")
+                        && dorobot_studio_core::i18n::language()
+                            == dorobot_studio_core::i18n::Language::Chinese
+                    {
+                        format!(
+                            "已存在同名任务「{}」，禁止重名。请修改名称后再保存，或点「另存为」自动编号。",
+                            draft.name.trim()
+                        )
+                    } else {
+                        raw
+                    }
+                })?;
                 self.saved_tasks = p.saved_tasks().map_err(|e| e.to_string())?;
                 let msg = if dorobot_studio_core::i18n::language()
                     == dorobot_studio_core::i18n::Language::Chinese
                 {
-                    format!("已保存任务「{}」· v{}", saved.name, saved.revision)
+                    if auto_numbered {
+                        format!(
+                            "已另存为任务「{}」（原名已存在，已自动编号）· v{}",
+                            saved.name, saved.revision
+                        )
+                    } else {
+                        format!("已保存任务「{}」· v{}", saved.name, saved.revision)
+                    }
+                } else if auto_numbered {
+                    format!(
+                        "Saved task copy '{}' (auto-numbered) · v{}",
+                        saved.name, saved.revision
+                    )
                 } else {
                     format!("Saved task '{}' · v{}", saved.name, saved.revision)
                 };
@@ -732,7 +766,20 @@ impl Widget for TaskBinding {
                     return Err("Enter a task instruction".into());
                 }
                 // Persist task revision in Task Library alongside binding it (never silently ignore uniqueness/validation errors!).
-                let saved_doc = p.save_task_doc(&draft, false).map_err(|e| e.to_string())?;
+                let saved_doc = p.save_task_doc(&draft, false).map_err(|e| {
+                    let raw = e.to_string();
+                    if raw.contains("already exists")
+                        && dorobot_studio_core::i18n::language()
+                            == dorobot_studio_core::i18n::Language::Chinese
+                    {
+                        format!(
+                            "已存在同名任务「{}」，禁止重名。请修改名称后再保存或使用。",
+                            draft.name.trim()
+                        )
+                    } else {
+                        raw
+                    }
+                })?;
                 self.saved_tasks = p.saved_tasks().unwrap_or_default();
                 self.load_task_into_form(cx, saved_doc);
                 self.sync_task_library_dropdown(cx);

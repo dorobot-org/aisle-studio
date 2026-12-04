@@ -95,7 +95,7 @@ script_mod! {
                     Line{preview_physics := Tool{text:"Preview changes"} rotate_geometry := Tool{text:"Rotate"}}
                 }
                 }
-                Line{save_asset := mod.widgets.ux.PrimaryButton{text:"Save asset revision"} discard_edits := Tool{text:"Discard edits"}}
+                Line{save_asset := mod.widgets.ux.PrimaryButton{text:"Save"} save_asset_as := Tool{text:"Save As"} discard_edits := Tool{text:"Discard edits"}}
                 asset_feedback := Caption{}
             }
         }

@@ -992,6 +992,7 @@ impl SceneEditorPane {
         {
             asset.id.clear();
             asset.revision = 0;
+            asset.name = project().unique_asset_name(&asset.name);
         }
         let saved = project().save_asset(&asset).map_err(|e| e.to_string())?;
         let pin = Revision {
@@ -1379,7 +1380,7 @@ impl SceneEditorPane {
                     Draft::new(
                         Mesh::primitive(i),
                         Asset {
-                            name: NAMES[i].into(),
+                            name: project().unique_asset_name(NAMES[i]),
                             ..Default::default()
                         },
                         None,

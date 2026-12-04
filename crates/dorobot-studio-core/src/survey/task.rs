@@ -340,24 +340,12 @@ impl Survey {
     }
 
     pub fn unique_task_name(&self, desired: &str) -> String {
-        let base = desired.trim();
-        let base = if base.is_empty() { "Untitled task" } else { base };
-        let existing: Vec<String> = self
-            .saved_tasks()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|t| t.name.trim().to_lowercase())
-            .collect();
-        if !existing.iter().any(|n| n == &base.to_lowercase()) {
-            return base.to_owned();
-        }
-        for idx in 2..=999 {
-            let cand = format!("{base} ({idx})");
-            if !existing.iter().any(|n| n == &cand.to_lowercase()) {
-                return cand;
-            }
-        }
-        format!("{base} ({})", std::process::id())
+        let tasks = self.saved_tasks().unwrap_or_default();
+        super::disambiguate_unique_name(
+            desired,
+            "Untitled task",
+            tasks.iter().map(|t| t.name.as_str()),
+        )
     }
 
     pub fn save_task_doc(&self, draft: &SavedTask, save_as: bool) -> Result<SavedTask> {
@@ -368,9 +356,11 @@ impl Survey {
         ensure!(!saved.instruction.is_empty(), "Enter a task instruction before saving");
         let existing_id = if save_as { "" } else { draft.id.as_str() };
         if let Ok(existing) = self.saved_tasks() {
-            if existing.iter().any(|t| {
-                t.id != existing_id && t.name.trim().eq_ignore_ascii_case(&saved.name)
-            }) {
+            if super::has_duplicate_name(
+                &saved.name,
+                existing_id,
+                existing.iter().map(|t| (t.id.as_str(), t.name.as_str())),
+            ) {
                 anyhow::bail!(
                     "A task named '{}' already exists. Choose a unique name or reopen it to save a new revision.",
                     saved.name
@@ -588,6 +578,14 @@ mod tests {
         let v_copy = survey.save_task_doc(&copy, true)?;
         assert_ne!(v_copy.id, v2.id);
         assert_eq!(survey.saved_tasks()?.len(), 2);
+        // Sequential auto-numbering does not nest suffixes, and save rename collisions are rejected.
+        assert_eq!(
+            survey.unique_task_name(&v_copy.name),
+            "Obstacle avoidance reach (3)"
+        );
+        let mut rename_conflict = v_copy.clone();
+        rename_conflict.name = v2.name.clone();
+        assert!(survey.save_task_doc(&rename_conflict, false).is_err());
 
         survey.delete_task_doc(&v_copy.id)?;
         assert_eq!(survey.saved_tasks()?.len(), 1);

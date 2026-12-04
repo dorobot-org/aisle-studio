@@ -420,9 +420,11 @@ impl Survey {
         ensure!(!saved.name.is_empty(), "Name the scene before saving");
         let existing_id = if save_as { "" } else { draft.id.as_str() };
         if let Ok(existing) = self.scenes() {
-            if existing.iter().any(|s| {
-                s.id != existing_id && s.name.trim().eq_ignore_ascii_case(&saved.name)
-            }) {
+            if super::has_duplicate_name(
+                &saved.name,
+                existing_id,
+                existing.iter().map(|s| (s.id.as_str(), s.name.as_str())),
+            ) {
                 bail!(
                     "A scene named '{}' already exists. Choose a unique name or reopen it to save a new revision.",
                     saved.name
@@ -468,24 +470,12 @@ impl Survey {
     }
 
     pub fn unique_scene_name(&self, desired: &str) -> String {
-        let base = desired.trim();
-        let base = if base.is_empty() { "Workspace room" } else { base };
-        let existing: Vec<String> = self
-            .scenes()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|s| s.name.trim().to_lowercase())
-            .collect();
-        if !existing.iter().any(|n| n == &base.to_lowercase()) {
-            return base.to_owned();
-        }
-        for idx in 2..=999 {
-            let cand = format!("{base} ({idx})");
-            if !existing.iter().any(|n| n == &cand.to_lowercase()) {
-                return cand;
-            }
-        }
-        format!("{base} ({})", std::process::id())
+        let scenes = self.scenes().unwrap_or_default();
+        super::disambiguate_unique_name(
+            desired,
+            "Workspace room",
+            scenes.iter().map(|s| s.name.as_str()),
+        )
     }
 
     pub fn delete_scene(&self, scene_id: &str) -> Result<()> {
@@ -660,10 +650,22 @@ mod tests {
             ..chair.clone()
         })?;
         assert_eq!(lib.asset_revision(&variant.instances[0].asset)?, chair);
-        // Duplicate scene names across distinct IDs are rejected; delete_scene cleans up.
-        let dup = lib.save_scene(&editor.scene, true);
-        assert!(dup.is_err(), "duplicate scene name must be rejected");
+        // Duplicate scene names across distinct IDs are rejected on BOTH Save and Save As.
+        let dup_save_as = lib.save_scene(&editor.scene, true);
+        assert!(dup_save_as.is_err(), "duplicate scene name on save_as must be rejected");
+        let mut rename_conflict = later.clone();
+        rename_conflict.name = "One chair".into();
+        assert!(
+            lib.save_scene(&rename_conflict, false).is_err(),
+            "renaming an existing scene to another scene's name must be rejected on save"
+        );
         assert_eq!(lib.unique_scene_name("One chair"), "One chair (2)");
+        let mut numbered = variant.clone();
+        numbered.name = lib.unique_scene_name(&variant.name);
+        let variant2 = lib.save_scene(&numbered, true)?;
+        assert_eq!(variant2.name, "One chair (2)");
+        assert_eq!(lib.unique_scene_name(&variant2.name), "One chair (3)");
+        lib.delete_scene(&variant2.id)?;
         lib.delete_scene(&variant.id)?;
         assert_eq!(lib.scenes()?.len(), 1);
         Ok(())

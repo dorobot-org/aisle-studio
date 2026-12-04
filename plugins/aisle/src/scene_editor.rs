@@ -331,9 +331,9 @@ script_mod! {
             draw_label +:{color:#(theme_rgb(0xE5E7EC, 0x1C1C1E)) color_active:#(theme_rgb(0xFFFFFF, 0x0055B8)) color_match:#(theme_rgb(0x64B5FF, 0x007AFF))}
             draw_row +:{color_active:#(theme_rgb(0x19334D, 0xE5F0FF)) color_hover:#(theme_rgb(0x2D313A, 0xF0F4FA))}
             draw_heading.color:#(theme_rgb(0xA8B2C1, 0x5B6270)) draw_meta.color:#(theme_rgb(0x98A0AD, 0x6E7480))}
-        library_bar := Row{padding:Inset{left:8 right:8 top:4 bottom:4} library := Choice{width:240} open_scene := Tool{text:"Open"}
+        library_bar := Row{padding:Inset{left:8 right:8 top:4 bottom:4} library := Choice{width:210} open_scene := Tool{text:"Open"}
             new_scene := Tool{text:"New"} scene_name := Field{empty_text:"Scene name"}
-             save_as := Tool{text:"Save As"} delete_scene := Tool{text:"Delete"}}
+            save_scene_btn := Tool{text:"Save"} save_as := Tool{text:"Save As"} delete_scene := Tool{text:"Delete"}}
 
         room_photo_panel := Panel{visible:false width:Fill height:Fill flow:Down spacing:1 draw_bg.color:#(theme_rgb(0x18191D, 0xF2F2F7))
             Strip{height:40 padding:Inset{left:14 right:14} draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9))
@@ -826,17 +826,65 @@ fn project() -> Survey {
 
 impl SceneEditorPane {
     fn save_scene(&mut self, cx: &mut Cx, save_as: bool) -> Result<(), String> {
+        let store = project();
         let mut scene = self.editor.scene.clone();
-        scene.name = self.text(cx, ids!(scene_name));
-        let snapshot = project()
-            .save_scene(&scene, save_as)
-            .map_err(|e| e.to_string())?;
+        let typed = self.text(cx, ids!(scene_name));
+        let desired = if typed.is_empty() {
+            scene.name.trim().to_owned()
+        } else {
+            typed
+        };
+        let mut auto_numbered = false;
+        scene.name = if save_as {
+            let unique = store.unique_scene_name(&desired);
+            if unique != desired {
+                auto_numbered = true;
+            }
+            unique
+        } else {
+            desired
+        };
+        let snapshot = match store.save_scene(&scene, save_as) {
+            Ok(s) => s,
+            Err(e) => {
+                let raw = e.to_string();
+                if raw.contains("already exists") {
+                    self.library_open = true;
+                    self.sync(cx);
+                    let msg = if i18n::language() == i18n::Language::Chinese {
+                        format!(
+                            "已存在同名场景「{}」，禁止重名。请修改名称后再保存，或点「另存为」自动编号。",
+                            scene.name
+                        )
+                    } else {
+                        format!(
+                            "A scene named '{}' already exists. Rename it before saving, or click Save As for an auto-numbered copy.",
+                            scene.name
+                        )
+                    };
+                    return Err(msg);
+                }
+                return Err(raw);
+            }
+        };
         self.editor.change(scene);
         self.editor.scene = snapshot.clone();
-        self.baseline = snapshot;
+        self.baseline = snapshot.clone();
         self.refresh(cx)?;
         self.sync(cx);
-        self.note(cx, "Scene revision saved");
+        if auto_numbered {
+            let msg = if i18n::language() == i18n::Language::Chinese {
+                format!("已另存为「{}」（原名已存在，已自动编号）", snapshot.name)
+            } else {
+                format!(
+                    "Saved copy as '{}' (auto-numbered to avoid duplicate)",
+                    snapshot.name
+                )
+            };
+            self.note(cx, &msg);
+        } else {
+            self.note(cx, "Scene revision saved");
+        }
         Ok(())
     }
     fn note(&self, cx: &mut Cx, text: &str) {
@@ -1388,6 +1436,7 @@ impl SceneEditorPane {
         for id in [
             ids!(new_scene) as &[LiveId],
             ids!(save),
+            ids!(save_scene_btn),
             ids!(save_as),
             ids!(undo),
             ids!(redo),
@@ -1982,7 +2031,13 @@ impl SceneEditorPane {
             self.library_open = if save_as_requested { true } else { !self.library_open };
             self.sync(cx);
             if save_as_requested {
-                self.note(cx, "Edit the scene name above and choose Save As");
+                cx.set_key_focus(self.view.widget(cx, ids!(scene_name)).area());
+                let msg = if i18n::language() == i18n::Language::Chinese {
+                    "可修改上方名称后点「另存为」，或直接点「另存为」自动编号保存副本"
+                } else {
+                    "Edit the scene name above and choose Save As (or click Save As to auto-number a copy)"
+                };
+                self.note(cx, msg);
             }
             return Ok(());
         }
@@ -2170,7 +2225,9 @@ impl SceneEditorPane {
             let had_unsaved = !click(ids!(discard)) && self.editor.scene != self.baseline;
             let prev_name = self.editor.scene.name.clone();
             let scene = if click(ids!(new_scene)) {
-                Scene::default()
+                let mut fresh = Scene::default();
+                fresh.name = project().unique_scene_name(&fresh.name);
+                fresh
             } else {
                 match self.baseline.reference() {
                     Some(pin) => project().scene_revision(&pin).map_err(|e| e.to_string())?,
@@ -2190,7 +2247,7 @@ impl SceneEditorPane {
             }
             return Ok(());
         }
-        if click(ids!(save)) || click(ids!(save_as)) {
+        if click(ids!(save)) || click(ids!(save_scene_btn)) || click(ids!(save_as)) {
             self.save_scene(cx, click(ids!(save_as)))?;
             return Ok(());
         }

@@ -299,9 +299,25 @@ impl SurveyPane {
         }
         Ok(p)
     }
-    fn save_revision(&mut self, cx: &mut Cx) {
+    fn save_revision(&mut self, cx: &mut Cx, save_as: bool) {
+        let store = project();
         let mut a = self.editor.asset.clone();
-        let name = self.field(cx, ids!(asset_name));
+        let typed = self.field(cx, ids!(asset_name));
+        let mut auto_numbered = false;
+        let name = if save_as {
+            let desired = if typed.is_empty() {
+                a.name.trim().to_owned()
+            } else {
+                typed
+            };
+            let unique = store.unique_asset_name(&desired);
+            if unique != desired {
+                auto_numbered = true;
+            }
+            unique
+        } else {
+            typed
+        };
         if name != a.name {
             a.name_origin = Some(Origin::Operator);
         }
@@ -317,12 +333,45 @@ impl SurveyPane {
         if let Some(p) = self.photos.get(self.index) {
             a.photos.entry(p.id.clone()).or_default();
         }
-        match project().save_asset(&a) {
+        let result = if save_as {
+            store.save_asset_as(&a)
+        } else {
+            store.save_asset(&a)
+        };
+        match result {
             Ok(saved) => {
+                let saved_name = saved.name.clone();
                 self.load_asset(cx, saved);
-                self.note(cx, "Saved asset revision");
+                if auto_numbered {
+                    let msg = if dorobot_studio_core::i18n::language()
+                        == dorobot_studio_core::i18n::Language::Chinese
+                    {
+                        format!("已另存为资产「{saved_name}」（原名已存在，已自动编号）")
+                    } else {
+                        format!(
+                            "Saved asset copy '{saved_name}' (auto-numbered to avoid duplicate)"
+                        )
+                    };
+                    self.note(cx, &msg);
+                } else {
+                    self.note(cx, "Saved asset revision");
+                }
             }
-            Err(err) => self.note(cx, &err.to_string()),
+            Err(err) => {
+                let raw = err.to_string();
+                let msg = if raw.contains("already exists")
+                    && dorobot_studio_core::i18n::language()
+                        == dorobot_studio_core::i18n::Language::Chinese
+                {
+                    format!(
+                        "已存在同名资产「{}」，禁止重名。请修改名称后再保存，或点「另存为」自动编号。",
+                        a.name
+                    )
+                } else {
+                    raw
+                };
+                self.note(cx, &msg);
+            }
         }
     }
 
@@ -371,7 +420,11 @@ impl SurveyPane {
             return;
         }
         if clicked(ids!(save_asset)) {
-            self.save_revision(cx);
+            self.save_revision(cx, false);
+            return;
+        }
+        if clicked(ids!(save_asset_as)) {
+            self.save_revision(cx, true);
             return;
         }
         if clicked(ids!(edit_marks))
