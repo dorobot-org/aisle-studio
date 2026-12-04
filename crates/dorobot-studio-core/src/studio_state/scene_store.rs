@@ -150,7 +150,11 @@ impl SceneStore {
         }
         let changed = self.editor.scene != scene || self.selected_id != selected_id;
         if changed {
-            self.editor.change(scene);
+            if self.editor.scene.id != scene.id {
+                self.editor.open(scene);
+            } else {
+                self.editor.change(scene);
+            }
             self.pinned.extend(pinned);
             self.catalog = catalog;
             self.selected_id = selected_id;

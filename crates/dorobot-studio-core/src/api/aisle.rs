@@ -1,5 +1,6 @@
 //! Local simulation jobs shared by the four AISLE Studio panels.
 mod room_pair;
+pub use dorobot_nexus_native::{LiveCadenceBasis, LiveViewControl, LiveViewMode, SimViewWindow};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
@@ -9,6 +10,7 @@ use std::{
     io::BufRead,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -51,7 +53,7 @@ pub fn python_command(studio: &Path) -> io::Result<Command> {
     Ok(cmd)
 }
 
-pub const REFERENCE: &str = "Inspect the left shoulder with a small positive joint movement.";
+pub const REFERENCE: &str = "Move the robot arm smoothly to the target workspace pose within joint limits.";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Robot {
     Nano,
@@ -180,6 +182,32 @@ pub enum Action {
     ReviewController,
     TrainReach,
     TrainGrasp,
+    SetRecordVideo(bool),
+    SetRecordVideoFps(u32),
+    CycleRecordVideoFps,
+    SetLiveViewMode(LiveViewMode),
+    SetLiveViewWindow(SimViewWindow),
+    ToggleLiveCadenceBasis,
+    CycleLiveCadenceRate,
+    SneakViewNow,
+}
+impl Action {
+    /// Settings a running job does not own. The live viewport controls are atomics the Nexus
+    /// thread reads on every physics step, and the video-trace switches only describe the next
+    /// run, so neither has to wait for the job to finish.
+    fn adjustable_while_busy(&self) -> bool {
+        matches!(
+            self,
+            Self::SetLiveViewMode(_)
+                | Self::SetLiveViewWindow(_)
+                | Self::ToggleLiveCadenceBasis
+                | Self::CycleLiveCadenceRate
+                | Self::SneakViewNow
+                | Self::SetRecordVideo(_)
+                | Self::SetRecordVideoFps(_)
+                | Self::CycleRecordVideoFps
+        )
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObservationClock {
@@ -685,6 +713,9 @@ pub struct Workbench {
     exports: std::collections::BTreeMap<PathBuf, PathBuf>,
     pub background_period_s: f32,
     pub observation_clock: ObservationClock,
+    pub record_video: bool,
+    pub record_video_fps: u32,
+    pub live_view: Arc<LiveViewControl>,
     pub worker_sample: Option<PathBuf>,
     pub workers_open: bool,
     pub fleet: Value,
@@ -763,6 +794,9 @@ impl Workbench {
             exports: Default::default(),
             background_period_s: 1.0,
             observation_clock: ObservationClock::Simulation,
+            record_video: true,
+            record_video_fps: 20,
+            live_view: Arc::new(LiveViewControl::default()),
             worker_sample: None,
             workers_open: false,
             fleet: read(&root, "worker-selection.json").unwrap_or_default(),
@@ -892,9 +926,26 @@ impl Workbench {
         Ok(())
     }
     fn setup_file(&self) -> String { format!("{}-setup.json", self.robot.name()) }
+    fn setup_json(&self) -> Value {
+        serde_json::json!({
+            "compliant": self.compliant,
+            "impact": self.impact,
+            "compact_visuals": self.compact_visuals,
+            "onboard_context": self.onboard_context,
+            "record_video": self.record_video,
+            "record_video_fps": self.record_video_fps,
+            "live_view_mode": self.live_view.mode() as u8,
+            "live_view_window": self.live_view.window() as u8,
+            "live_cadence_basis": self.live_view.cadence_basis() as u8,
+            "live_target_fps": self.live_view.target_fps(),
+            "live_step_stride": self.live_view.sim_step_stride() as u32,
+        })
+    }
+    fn persist_setup(&self) -> io::Result<()> {
+        save_selection(&self.root, &self.setup_file(), &self.setup_json())
+    }
     fn store_setup(&mut self, key: &str, value: bool) -> io::Result<()> {
-        let mut setup = serde_json::json!({"compliant": self.compliant, "impact": self.impact,
-            "compact_visuals": self.compact_visuals, "onboard_context": self.onboard_context});
+        let mut setup = self.setup_json();
         setup[key] = Value::Bool(value);
         save_selection(&self.root, &self.setup_file(), &setup)?;
         self.apply_setup(&setup);
@@ -905,6 +956,27 @@ impl Workbench {
         self.impact = setup["impact"].as_bool().unwrap_or(false);
         self.compact_visuals = setup["compact_visuals"].as_bool().unwrap_or(false);
         self.onboard_context = setup["onboard_context"].as_bool().unwrap_or(false);
+        self.record_video = setup["record_video"].as_bool().unwrap_or(true);
+        self.record_video_fps = setup["record_video_fps"]
+            .as_u64()
+            .map(|v| (v as u32).clamp(1, 60))
+            .unwrap_or(20);
+        if let Some(m) = setup["live_view_mode"].as_u64() {
+            self.live_view.set_mode(LiveViewMode::from_u8(m as u8));
+        }
+        if let Some(w) = setup["live_view_window"].as_u64() {
+            self.live_view.set_window(SimViewWindow::from_u8(w as u8));
+        }
+        if let Some(b) = setup["live_cadence_basis"].as_u64() {
+            self.live_view
+                .set_cadence_basis(LiveCadenceBasis::from_u8(b as u8));
+        }
+        if let Some(fps) = setup["live_target_fps"].as_u64() {
+            self.live_view.set_target_fps(fps as u32);
+        }
+        if let Some(stride) = setup["live_step_stride"].as_u64() {
+            self.live_view.set_sim_step_stride(stride as u32);
+        }
     }
     fn restore_profile(&mut self) {
         let setup = read(&self.root, &self.setup_file()).unwrap_or_default();
@@ -1278,12 +1350,25 @@ impl Workbench {
                 let robot_cal = self.robot_calibration.clone();
                 let studio_root = crate::runtime::root();
                 let profile_path = crate::runtime::user_data().join("agent_profile.json");
+                let active_bound_sha = crate::survey::Survey::new(self.root.join("survey"))
+                    .active_task_for(self.robot.name())
+                    .ok()
+                    .flatten()
+                    .map(|(sha, _)| sha);
                 let attach_camera_profile = move |dir: &Path| {
-                    if robot_cal.is_object() {
-                        let ctrl_path = dir.join("controller.json");
-                        if let Ok(raw) = fs::read_to_string(&ctrl_path) {
-                            if let Ok(mut doc) = serde_json::from_str::<Value>(&raw) {
+                    let ctrl_path = dir.join("controller.json");
+                    if let Ok(raw) = fs::read_to_string(&ctrl_path) {
+                        if let Ok(mut doc) = serde_json::from_str::<Value>(&raw) {
+                            let mut dirty = false;
+                            if robot_cal.is_object() {
                                 doc["robot_camera_profile"] = robot_cal.clone();
+                                dirty = true;
+                            }
+                            if let Some(sha) = &active_bound_sha {
+                                doc["bound_task_sha256"] = Value::String(sha.clone());
+                                dirty = true;
+                            }
+                            if dirty {
                                 if let Ok(bytes) = serde_json::to_vec_pretty(&doc) {
                                     let _ = fs::write(&ctrl_path, bytes);
                                 }
@@ -1337,18 +1422,24 @@ impl Workbench {
                             })
                             .unwrap_or_else(|| "none (first synthesis)".into());
                         let repair_guidance = if feedback.is_some() {
-                            "CRITICAL REPAIR MODE: The prior trial FAILED. IGNORE any intentionally weak/low gain or stress-test constraint in the original Task text that caused the failure. Keep the same joint and requested delta_rad, and output REPAIRED gains — specifically, for compliant fixtures (which scale effective Kp by 0.72 with lower motor damping), use high stiffness kp between 34.0 and 40.0 and low kd between 0.15 and 0.35 (for standard fixtures use kp 22.0-30.0, kd 0.3-0.5) so the joint settles within 0.015 rad tolerance in 121 steps!"
+                            "REPAIR MODE: The prior trial failed. Keep the requested joint and target displacement, and tune kp/kd using the recorded tracking error and fixture stiffness so the joint settles accurately within tolerance."
                         } else {
                             "Honor any explicit kp, kd, joint, or delta_rad requested in the Task verbatim when valid."
+                        };
+                        let joint_guidance = if robot.eq_ignore_ascii_case("G1") {
+                            "Joint selection rule: for arm manipulation tasks, prefer an articulated arm joint (e.g. left_shoulder_pitch_joint) unless another joint is explicitly requested."
+                        } else {
+                            "Joint selection rule: for arm manipulation tasks, prefer an articulated arm joint (e.g. left_j2_pitch) rather than camera or wheel joints unless explicitly requested."
                         };
                         let prompt = format!(
                             "You are the AISLE robotics controller synthesizer for {robot}.\n\
                              Task: {task}\n\
                              Available URDF joints: {joints_csv}\n\
+                             {joint_guidance}\n\
                              Prior trial feedback:\n{feedback_summary}\n\
                              {repair_guidance}\n\
                              Respond with ONLY a single JSON object (no markdown): \
-                             {{\"joint\":\"<joint_name>\",\"delta_rad\":0.10,\"kp\":14.0,\"kd\":0.45,\"rationale\":\"<1 sentence>\"}}"
+                             {{\"joint\":\"<joint_name>\",\"delta_rad\":0.10,\"kp\":22.0,\"kd\":0.45,\"rationale\":\"<1 sentence>\"}}"
                         );
                         let (tx, _rx) = std::sync::mpsc::channel();
                         let reply = dorobot_agent_bridge::run_native_turn(
@@ -1438,6 +1529,10 @@ impl Workbench {
                 } else {
                     "standard".to_owned()
                 };
+                let env_path = {
+                    let p = self.root.join("nexus-env.json");
+                    p.is_file().then_some(p)
+                };
                 let req = dorobot_nexus_native::NativeSimRequest {
                     robot,
                     urdf_path,
@@ -1445,6 +1540,10 @@ impl Workbench {
                     fixture,
                     out_dir: out_dir.clone(),
                     bound_scene_path,
+                    env_path,
+                    record_video: self.record_video,
+                    record_fps: self.record_video_fps,
+                    live_view: Some(self.live_view.clone()),
                 };
                 let handle = std::thread::Builder::new()
                     .name("aisle-native-nexus-run".into())
@@ -1706,7 +1805,7 @@ impl Workbench {
             }
             cmd.arg("--bound-task").arg(path).arg("--bound-task-sha256").arg(sha);
         }else if (op=="run"||submitting) && self.plan["bound_task_sha256"].is_string(){
-            return Err(io::Error::other("Select this controller’s scene task or prepare a controller for the built-in scene"));
+            return Err(io::Error::other("Select this controller’s bound task or prepare a new controller for the active scene"));
         }
         if active_bound.is_none() && (op == "room" || ((op == "run" || submitting) && mobile) || capture_onboard) {
             if let Some(path) = &self.room_path {
@@ -1849,10 +1948,13 @@ impl Workbench {
             }
             return;
         }
-        if self.busy() {
+        let busy = self.busy();
+        if busy && !action.adjustable_while_busy() {
             return;
         }
-        self.error = None;
+        if !busy {
+            self.error = None;
+        }
         let result = match action {
             Action::Select(r) if self.robot != r => {
                 save_selection(&self.root, "task-robot.json", &Value::from(r.name())).map(|()| {
@@ -2088,11 +2190,102 @@ impl Workbench {
                     Ok(())
                 }
             }
+            Action::SetRecordVideo(on) => {
+                self.record_video = on;
+                self.note_setting(if on {
+                    format!("Video trace enabled ({} fps) for next run", self.record_video_fps)
+                } else {
+                    "Video trace disabled (curve-only fast recording)".into()
+                });
+                self.persist_setup()
+            }
+            Action::SetRecordVideoFps(fps) => {
+                self.record_video_fps = fps.clamp(1, 60);
+                self.note_setting(format!("Video trace rate set to {} fps", self.record_video_fps));
+                self.persist_setup()
+            }
+            Action::CycleRecordVideoFps => {
+                self.record_video_fps = match self.record_video_fps {
+                    5 => 10,
+                    10 => 20,
+                    20 => 30,
+                    _ => 5,
+                };
+                self.note_setting(format!("Video trace rate set to {} fps", self.record_video_fps));
+                self.persist_setup()
+            }
+            Action::SetLiveViewMode(mode) => {
+                self.live_view.set_mode(mode);
+                if mode == LiveViewMode::Sneak {
+                    self.live_view.request_sneak();
+                }
+                self.note_setting(self.live_view.summary());
+                self.persist_setup()
+            }
+            Action::SetLiveViewWindow(win) => {
+                self.live_view.set_window(win);
+                self.note_setting(self.live_view.summary());
+                self.persist_setup()
+            }
+            Action::ToggleLiveCadenceBasis => {
+                let next = match self.live_view.cadence_basis() {
+                    LiveCadenceBasis::Fps => LiveCadenceBasis::SimSteps,
+                    LiveCadenceBasis::SimSteps => LiveCadenceBasis::Fps,
+                };
+                self.live_view.set_cadence_basis(next);
+                self.note_setting(self.live_view.summary());
+                self.persist_setup()
+            }
+            Action::CycleLiveCadenceRate => {
+                match self.live_view.cadence_basis() {
+                    LiveCadenceBasis::Fps => {
+                        let next = match self.live_view.target_fps() {
+                            5 => 10,
+                            10 => 20,
+                            20 => 30,
+                            30 => 60,
+                            _ => 5,
+                        };
+                        self.live_view.set_target_fps(next);
+                    }
+                    LiveCadenceBasis::SimSteps => {
+                        let next = match self.live_view.sim_step_stride() {
+                            1 => 2,
+                            2 => 5,
+                            5 => 10,
+                            10 => 20,
+                            _ => 1,
+                        };
+                        self.live_view.set_sim_step_stride(next);
+                    }
+                }
+                self.note_setting(self.live_view.summary());
+                self.persist_setup()
+            }
+            Action::SneakViewNow => {
+                if self.live_view.mode() == LiveViewMode::Off {
+                    self.live_view.set_mode(LiveViewMode::Sneak);
+                }
+                self.live_view.request_sneak();
+                self.note_setting(format!(
+                    "Sneak peek requested · {}",
+                    self.live_view.window().label()
+                ));
+                Ok(())
+            }
             Action::Stop => unreachable!(),
         };
-        if let Err(e) = result {
+        // A setting changed mid-job is already in effect; failing to save it for the next launch
+        // must not be reported as the running job's error.
+        if let (Err(e), false) = (result, busy) {
             self.status = e.to_string();
             self.error = Some(self.status.clone());
+        }
+    }
+    /// Report a settings change in the status line unless a running job owns that line.
+    fn note_setting(&mut self, text: String) {
+        if !self.busy() {
+            self.status = text;
         }
     }
     fn stop_watch(&mut self) {
@@ -2373,12 +2566,17 @@ fn export_native_lerobot_dataset(trial: &Path, out_dir: &Path) -> io::Result<()>
         Vec::new()
     };
 
+    let video_fps = result["video_fps"]
+        .as_u64()
+        .or_else(|| recording["fps"].as_u64())
+        .map(|v| (v as u32).clamp(1, 60))
+        .unwrap_or(20);
     let dataset_dir = out_dir.join("dataset");
     let mut writer = DatasetWriter::create(
         &dataset_dir,
         DatasetSpec {
             robot_type: robot_type.to_owned(),
-            fps: 20.0,
+            fps: video_fps as f64,
             camera_keys: camera_keys.clone(),
             joint_names: joints,
         },
@@ -2394,11 +2592,12 @@ fn export_native_lerobot_dataset(trial: &Path, out_dir: &Path) -> io::Result<()>
         if let Some(p) = video_dst.parent() {
             fs::create_dir_all(p)?;
         }
+        let fps_arg = video_fps.to_string();
         let status = Command::new("ffmpeg")
             .args([
                 "-y",
                 "-framerate",
-                "20",
+                &fps_arg,
                 "-i",
                 &cam_dir.join("%06d.png").to_string_lossy(),
                 "-c:v",
@@ -3014,6 +3213,69 @@ mod tests {
         assert_eq!(w.prepared.as_ref(), Some(&plan));
         assert_eq!(w.revision_index(), Some(0));
         assert_eq!(w.plan["joint"], "left_j2_pitch");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn live_view_and_trace_settings_apply_while_a_run_is_in_flight() {
+        let dir = fixture("live-settings");
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || -> io::Result<()> {
+            let _ = gate.recv();
+            Ok(())
+        });
+        let mut w = Workbench::with_root(dir.clone());
+        w.status = "Running · Nano · run".into();
+        w.job = Some(Job {
+            runner: JobRunner::Native(Some(worker)),
+            dir: dir.clone(),
+            op: "run",
+            last: Instant::now(),
+        });
+        assert!(w.busy());
+        // What the running Nexus thread holds.
+        let shared = w.live_view.clone();
+
+        w.dispatch(Action::SetLiveViewWindow(SimViewWindow::TopDown));
+        w.dispatch(Action::ToggleLiveCadenceBasis);
+        w.dispatch(Action::CycleLiveCadenceRate);
+        assert_eq!(shared.window(), SimViewWindow::TopDown);
+        assert_eq!(shared.cadence_basis(), LiveCadenceBasis::SimSteps);
+        assert_eq!(shared.sim_step_stride(), 10);
+
+        w.dispatch(Action::SetLiveViewMode(LiveViewMode::Sneak));
+        assert_eq!(shared.mode(), LiveViewMode::Sneak);
+        assert!(shared.take_sneak_request(), "switching to Sneak view mid-run shows a frame");
+        w.dispatch(Action::SneakViewNow);
+        assert!(shared.take_sneak_request(), "Sneak peek reaches the running simulation");
+        w.dispatch(Action::SetLiveViewMode(LiveViewMode::Off));
+        assert_eq!(shared.mode(), LiveViewMode::Off);
+
+        // The video-trace switches describe the next run, so a task picked mid-run still lands.
+        w.dispatch(Action::SetRecordVideo(false));
+        w.dispatch(Action::SetRecordVideoFps(10));
+        assert!(!w.record_video);
+        assert_eq!(w.record_video_fps, 10);
+
+        // The job keeps the status line, the changes are saved, and other actions still wait.
+        assert_eq!(w.status, "Running · Nano · run");
+        assert!(w.error.is_none());
+        let saved = read(&dir, "Nano-setup.json").expect("setup saved mid-run");
+        assert_eq!(saved["live_view_mode"], LiveViewMode::Off as u8);
+        assert_eq!(saved["live_view_window"], SimViewWindow::TopDown as u8);
+        assert_eq!(saved["record_video"], false);
+        assert_eq!(saved["record_video_fps"], 10);
+        w.dispatch(Action::Select(Robot::G1));
+        assert_eq!(w.robot, Robot::Nano);
+
+        release.send(()).unwrap();
+        if let Some(Job {
+            runner: JobRunner::Native(Some(handle)),
+            ..
+        }) = w.job.take()
+        {
+            handle.join().unwrap().unwrap();
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

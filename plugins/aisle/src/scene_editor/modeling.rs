@@ -362,6 +362,8 @@ impl Draft {
 }
 const IMPORT: LiveId = live_id!(aisle_mesh_open);
 const EXPORT: LiveId = live_id!(aisle_mesh_export);
+pub(super) const SCENE_SAVE_AS: LiveId = live_id!(aisle_scene_save_as);
+pub(super) const SCENE_OPEN_FILE: LiveId = live_id!(aisle_scene_open_file);
 const NAMES: [&str; 4] = ["Cube", "Plane", "Cylinder", "Sphere"];
 pub(super) fn collider_mesh(asset: &Asset) -> Mesh {
     let linear: [f64; 3] = match asset.physics.appearance.value.as_str() {
@@ -421,11 +423,11 @@ impl SceneEditorPane {
             .set_visible(cx, !on && self.library_open);
         self.view
             .widget(cx, ids!(agent_bar))
-            .set_visible(cx, !on && (self.agent_open || self.review_active()));
+            .set_visible(cx, false);
         self.view
             .widget(cx, ids!(ai_drawer_btn))
             .set_visible(cx, !on);
-        self.highlight(cx, ids!(ai_drawer_btn), self.agent_open || self.review_active());
+        self.highlight(cx, ids!(ai_drawer_btn), self.review_active());
         if on {
             for id in [
                 ids!(reference_row) as &[LiveId],
@@ -835,6 +837,18 @@ impl SceneEditorPane {
                             self.note(cx, &format!("Exported {}", path.display()));
                         }
                     }
+                    Some(FileDialogAction::SaveFileSelected { id, path })
+                        if *id == SCENE_SAVE_AS =>
+                    {
+                        self.save_scene_to_file(cx, path)?;
+                    }
+                    Some(FileDialogAction::FileSelected { id, paths })
+                        if *id == SCENE_OPEN_FILE =>
+                    {
+                        if let Some(path) = paths.first() {
+                            self.open_scene_from_file(cx, path)?;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -992,6 +1006,7 @@ impl SceneEditorPane {
         {
             asset.id.clear();
             asset.revision = 0;
+            asset.name = project().unique_asset_name(&asset.name);
         }
         let saved = project().save_asset(&asset).map_err(|e| e.to_string())?;
         let pin = Revision {
@@ -1379,7 +1394,7 @@ impl SceneEditorPane {
                     Draft::new(
                         Mesh::primitive(i),
                         Asset {
-                            name: NAMES[i].into(),
+                            name: project().unique_asset_name(NAMES[i]),
                             ..Default::default()
                         },
                         None,

@@ -8,9 +8,6 @@ use std::path::Path;
 pub(crate) struct RobotCapabilities {
     pub supports_onboard_rgb: bool,
     pub supports_camera_calibration: bool,
-    pub supports_turned_stance: bool,
-    pub supports_grasp_training: bool,
-    pub supports_reach_training: bool,
     pub calibration_note: &'static str,
     pub camera_mounts: &'static [(&'static str, &'static str)],
 }
@@ -27,19 +24,13 @@ impl RobotCapabilities {
             Robot::Nano => Self {
                 supports_onboard_rgb: true,
                 supports_camera_calibration: true,
-                supports_turned_stance: false,
-                supports_grasp_training: true,
-                supports_reach_training: false,
                 calibration_note: "",
                 camera_mounts: NANO_CAMERAS,
             },
             Robot::G1 => Self {
                 supports_onboard_rgb: false,
                 supports_camera_calibration: false,
-                supports_turned_stance: true,
-                supports_grasp_training: false,
-                supports_reach_training: true,
-                calibration_note: "Standing reach uses joint encoders and the IMU. Check telemetry in Hardware preflight.",
+                calibration_note: "Uses joint encoders and IMU telemetry. Check adapters in Hardware preflight.",
                 camera_mounts: &[],
             },
         }
@@ -71,24 +62,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nano_capabilities_enable_cameras_and_grasp_training() {
+    fn nano_capabilities_enable_cameras() {
         let caps = RobotCapabilities::for_robot(Robot::Nano);
         assert!(caps.supports_onboard_rgb);
         assert!(caps.supports_camera_calibration);
-        assert!(caps.supports_grasp_training);
-        assert!(!caps.supports_turned_stance);
-        assert!(!caps.supports_reach_training);
         assert_eq!(caps.camera_mounts.len(), 3);
     }
 
     #[test]
-    fn g1_capabilities_enable_stance_and_reach_training() {
+    fn g1_capabilities_report_encoder_telemetry() {
         let caps = RobotCapabilities::for_robot(Robot::G1);
         assert!(!caps.supports_onboard_rgb);
         assert!(!caps.supports_camera_calibration);
-        assert!(!caps.supports_grasp_training);
-        assert!(caps.supports_turned_stance);
-        assert!(caps.supports_reach_training);
         assert!(caps.camera_mounts.is_empty());
         assert!(!caps.calibration_note.is_empty());
     }

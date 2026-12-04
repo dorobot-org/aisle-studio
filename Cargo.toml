@@ -86,3 +86,8 @@ opt-level = 2
 
 [profile.dev.package.stl_io]
 opt-level = 2
+
+# Nexus3D CPU shader graph-coloring uses wrapping bit-shifts (valid on Metal/WGSL) and runs 10x faster optimized.
+[profile.dev.package.nexus_rbd_shaders3d]
+opt-level = 2
+overflow-checks = false

@@ -64,7 +64,7 @@ script_mod! {
                     suggest_instruction := Field{empty_text:"Describe the target in the selected photo"}
                     suggest_scale := Field{empty_text:"Coplanar ruler length (m), optional"}
                     suggest_axis := Caption{}
-                    Line{suggest_codex := Tool{text:"Ask Codex"} suggest_octos := Tool{text:"Ask DeepSeek"}}
+                    Line{suggest_codex := Tool{width:Fill text:"Ask Studio Agent"}}
                     suggest_groups := AisleChoice{width:Fill}
                     suggest_source := Caption{}
                     Line{suggest_photo := Tool{text:"Show source photo"} suggest_outline := Tool{text:"Edit outline"}}
@@ -95,7 +95,7 @@ script_mod! {
                     Line{preview_physics := Tool{text:"Preview changes"} rotate_geometry := Tool{text:"Rotate"}}
                 }
                 }
-                Line{save_asset := mod.widgets.ux.PrimaryButton{text:"Save asset revision"} discard_edits := Tool{text:"Discard edits"}}
+                Line{save_asset := mod.widgets.ux.PrimaryButton{text:"Save"} save_asset_as := Tool{text:"Save As"} discard_edits := Tool{text:"Discard edits"}}
                 asset_feedback := Caption{}
             }
         }
