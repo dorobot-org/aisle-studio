@@ -676,6 +676,13 @@ fn select_nexus_backend() -> &'static (GpuBackend, &'static str) {
 /// Runs a real closed-loop multibody simulation directly in `nexus3d` (Metal GPU or CPU),
 /// recording live joint angles, tracking error, operator preview frames, and full AISLE evidence.
 pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutcome> {
+    // A Sneak peek asked for before this run existed (picking Sneak view or another window, or
+    // pressing Sneak peek, while idle) has no moment in this run to show. Left pending it would
+    // fire on the first step and stand in for the end-of-run frame, pinning the viewport to the
+    // start pose. Peeks count from here on.
+    if let Some(lv) = &req.live_view {
+        let _ = lv.take_sneak_request();
+    }
     fs::create_dir_all(&req.out_dir)?;
     let cam_dir = req.out_dir.join("camera");
     if req.record_video {
@@ -2102,7 +2109,7 @@ mod tests {
         let run_sneak = out_dir.join("run_sneak");
         let res_sneak = run_native_simulation(&NativeSimRequest {
             robot: "Nano".into(),
-            urdf_path: urdf,
+            urdf_path: urdf.clone(),
             controller_path: prep_dir.join("controller.json"),
             fixture: "standard".into(),
             out_dir: run_sneak.clone(),
@@ -2110,12 +2117,41 @@ mod tests {
             env_path: None,
             record_video: false,
             record_fps: 10,
-            live_view: Some(lv_sneak),
+            live_view: Some(lv_sneak.clone()),
         })
         .expect("sneak run");
         assert!(res_sneak.task_success);
         assert!(!run_sneak.join("camera").exists());
         assert!(run_sneak.join("preview.rgb").is_file());
+        assert!(!lv_sneak.take_sneak_request());
+
+        // 3. The peek above was asked for before the run started. It must not pin the viewport to
+        //    the first step: the run ends on the same single frame as a Sneak run nobody peeked at.
+        let lv_quiet = Arc::new(LiveViewControl::default());
+        lv_quiet.set_mode(LiveViewMode::Sneak);
+        lv_quiet.set_window(SimViewWindow::TopDown);
+        assert!(lv_quiet.take_sneak_request());
+        let run_quiet = out_dir.join("run_quiet");
+        run_native_simulation(&NativeSimRequest {
+            robot: "Nano".into(),
+            urdf_path: urdf,
+            controller_path: prep_dir.join("controller.json"),
+            fixture: "standard".into(),
+            out_dir: run_quiet.clone(),
+            bound_scene_path: None,
+            env_path: None,
+            record_video: false,
+            record_fps: 10,
+            live_view: Some(lv_quiet),
+        })
+        .expect("quiet sneak run");
+        let stale = fs::read(run_sneak.join("preview.rgb")).expect("stale-peek preview");
+        let quiet = fs::read(run_quiet.join("preview.rgb")).expect("quiet preview");
+        assert_eq!(&stale[..4], &1u32.to_be_bytes(), "one preview frame per Sneak run");
+        assert!(
+            stale == quiet,
+            "a peek pending from before the run replaced the end-of-run frame"
+        );
         let _ = fs::remove_dir_all(&out_dir);
     }
 }

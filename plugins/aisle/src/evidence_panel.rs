@@ -36,6 +36,20 @@ fn map_timeline_index(index: usize, timeline_len: usize, target_len: usize) -> u
     ((index * (target_len - 1) + (timeline_len - 1) / 2) / (timeline_len - 1)).min(target_len - 1)
 }
 
+/// Milliseconds per timeline step so that an episode with a video trace replays in simulated
+/// real time. The timeline has one entry per curve sample or video frame, whichever is finer,
+/// and spans `physics_steps` ticks of 10 ms, so its pace must not depend on the rate the trace
+/// was recorded at: a 10 fps trace of 1.2 s of motion still takes 1.2 s. Without a finished
+/// run to measure against, fall back to one step per recorded frame.
+fn replay_step_ms(timeline_len: usize, physics_steps: Option<f64>, video_fps: u32) -> u64 {
+    match physics_steps {
+        Some(steps) if steps > 1.0 && timeline_len > 1 => {
+            (((steps - 1.0) * 10.0) / (timeline_len - 1) as f64).round().max(1.0) as u64
+        }
+        _ => (1000 / u64::from(video_fps.max(1))).max(16),
+    }
+}
+
 impl Panel {
     pub(crate) fn sync_evidence(
         &mut self,
@@ -642,7 +656,8 @@ impl Panel {
             self.run_replay_key = Some(replay_key);
         } else {
             self.run_replay.set_len(timeline_len);
-            let step_ms = (1000 / video_fps as u64).max(16);
+            let physics_steps = has_video.then(|| w.evidence["steps"].as_f64()).flatten();
+            let step_ms = replay_step_ms(timeline_len, physics_steps, video_fps);
             self.run_replay.advance(now, step_ms);
         }
         let has_timeline = timeline_len > 0;
@@ -1032,5 +1047,31 @@ impl Panel {
             })
             .unwrap_or_default();
         self.label(cx, ids!(failure_detail), &failure);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replay_step_ms;
+
+    #[test]
+    fn a_video_trace_replays_in_simulated_time_at_any_recorded_rate() {
+        // 121 physics steps of 10 ms: 1.2 s from the first sample to the last.
+        let total = |timeline_len: usize, fps: u32| {
+            replay_step_ms(timeline_len, Some(121.0), fps) * (timeline_len as u64 - 1)
+        };
+        assert_eq!(total(25, 5), 1200); // 7 frames, timeline follows the 25 curve samples
+        assert_eq!(total(25, 10), 1200); // 13 frames
+        assert_eq!(total(25, 20), 1200); // 25 frames
+        assert_eq!(total(41, 30), 1200); // 41 frames
+        assert_eq!(total(121, 60), 1200); // a frame per step: 10 ms, below one display frame
+    }
+
+    #[test]
+    fn without_a_finished_run_the_pace_follows_the_recorded_rate() {
+        assert_eq!(replay_step_ms(14, None, 20), 50);
+        assert_eq!(replay_step_ms(14, None, 10), 100);
+        assert_eq!(replay_step_ms(14, None, 60), 16);
+        assert_eq!(replay_step_ms(1, Some(121.0), 20), 50);
     }
 }

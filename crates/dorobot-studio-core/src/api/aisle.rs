@@ -191,6 +191,24 @@ pub enum Action {
     CycleLiveCadenceRate,
     SneakViewNow,
 }
+impl Action {
+    /// Settings a running job does not own. The live viewport controls are atomics the Nexus
+    /// thread reads on every physics step, and the video-trace switches only describe the next
+    /// run, so neither has to wait for the job to finish.
+    fn adjustable_while_busy(&self) -> bool {
+        matches!(
+            self,
+            Self::SetLiveViewMode(_)
+                | Self::SetLiveViewWindow(_)
+                | Self::ToggleLiveCadenceBasis
+                | Self::CycleLiveCadenceRate
+                | Self::SneakViewNow
+                | Self::SetRecordVideo(_)
+                | Self::SetRecordVideoFps(_)
+                | Self::CycleRecordVideoFps
+        )
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObservationClock {
     Simulation,
@@ -1930,10 +1948,13 @@ impl Workbench {
             }
             return;
         }
-        if self.busy() {
+        let busy = self.busy();
+        if busy && !action.adjustable_while_busy() {
             return;
         }
-        self.error = None;
+        if !busy {
+            self.error = None;
+        }
         let result = match action {
             Action::Select(r) if self.robot != r => {
                 save_selection(&self.root, "task-robot.json", &Value::from(r.name())).map(|()| {
@@ -2171,16 +2192,16 @@ impl Workbench {
             }
             Action::SetRecordVideo(on) => {
                 self.record_video = on;
-                self.status = if on {
+                self.note_setting(if on {
                     format!("Video trace enabled ({} fps) for next run", self.record_video_fps)
                 } else {
                     "Video trace disabled (curve-only fast recording)".into()
-                };
+                });
                 self.persist_setup()
             }
             Action::SetRecordVideoFps(fps) => {
                 self.record_video_fps = fps.clamp(1, 60);
-                self.status = format!("Video trace rate set to {} fps", self.record_video_fps);
+                self.note_setting(format!("Video trace rate set to {} fps", self.record_video_fps));
                 self.persist_setup()
             }
             Action::CycleRecordVideoFps => {
@@ -2190,7 +2211,7 @@ impl Workbench {
                     20 => 30,
                     _ => 5,
                 };
-                self.status = format!("Video trace rate set to {} fps", self.record_video_fps);
+                self.note_setting(format!("Video trace rate set to {} fps", self.record_video_fps));
                 self.persist_setup()
             }
             Action::SetLiveViewMode(mode) => {
@@ -2198,12 +2219,12 @@ impl Workbench {
                 if mode == LiveViewMode::Sneak {
                     self.live_view.request_sneak();
                 }
-                self.status = self.live_view.summary();
+                self.note_setting(self.live_view.summary());
                 self.persist_setup()
             }
             Action::SetLiveViewWindow(win) => {
                 self.live_view.set_window(win);
-                self.status = self.live_view.summary();
+                self.note_setting(self.live_view.summary());
                 self.persist_setup()
             }
             Action::ToggleLiveCadenceBasis => {
@@ -2212,7 +2233,7 @@ impl Workbench {
                     LiveCadenceBasis::SimSteps => LiveCadenceBasis::Fps,
                 };
                 self.live_view.set_cadence_basis(next);
-                self.status = self.live_view.summary();
+                self.note_setting(self.live_view.summary());
                 self.persist_setup()
             }
             Action::CycleLiveCadenceRate => {
@@ -2238,7 +2259,7 @@ impl Workbench {
                         self.live_view.set_sim_step_stride(next);
                     }
                 }
-                self.status = self.live_view.summary();
+                self.note_setting(self.live_view.summary());
                 self.persist_setup()
             }
             Action::SneakViewNow => {
@@ -2246,17 +2267,25 @@ impl Workbench {
                     self.live_view.set_mode(LiveViewMode::Sneak);
                 }
                 self.live_view.request_sneak();
-                self.status = format!(
+                self.note_setting(format!(
                     "Sneak peek requested · {}",
                     self.live_view.window().label()
-                );
+                ));
                 Ok(())
             }
             Action::Stop => unreachable!(),
         };
-        if let Err(e) = result {
+        // A setting changed mid-job is already in effect; failing to save it for the next launch
+        // must not be reported as the running job's error.
+        if let (Err(e), false) = (result, busy) {
             self.status = e.to_string();
             self.error = Some(self.status.clone());
+        }
+    }
+    /// Report a settings change in the status line unless a running job owns that line.
+    fn note_setting(&mut self, text: String) {
+        if !self.busy() {
+            self.status = text;
         }
     }
     fn stop_watch(&mut self) {
@@ -3184,6 +3213,69 @@ mod tests {
         assert_eq!(w.prepared.as_ref(), Some(&plan));
         assert_eq!(w.revision_index(), Some(0));
         assert_eq!(w.plan["joint"], "left_j2_pitch");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn live_view_and_trace_settings_apply_while_a_run_is_in_flight() {
+        let dir = fixture("live-settings");
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || -> io::Result<()> {
+            let _ = gate.recv();
+            Ok(())
+        });
+        let mut w = Workbench::with_root(dir.clone());
+        w.status = "Running · Nano · run".into();
+        w.job = Some(Job {
+            runner: JobRunner::Native(Some(worker)),
+            dir: dir.clone(),
+            op: "run",
+            last: Instant::now(),
+        });
+        assert!(w.busy());
+        // What the running Nexus thread holds.
+        let shared = w.live_view.clone();
+
+        w.dispatch(Action::SetLiveViewWindow(SimViewWindow::TopDown));
+        w.dispatch(Action::ToggleLiveCadenceBasis);
+        w.dispatch(Action::CycleLiveCadenceRate);
+        assert_eq!(shared.window(), SimViewWindow::TopDown);
+        assert_eq!(shared.cadence_basis(), LiveCadenceBasis::SimSteps);
+        assert_eq!(shared.sim_step_stride(), 10);
+
+        w.dispatch(Action::SetLiveViewMode(LiveViewMode::Sneak));
+        assert_eq!(shared.mode(), LiveViewMode::Sneak);
+        assert!(shared.take_sneak_request(), "switching to Sneak view mid-run shows a frame");
+        w.dispatch(Action::SneakViewNow);
+        assert!(shared.take_sneak_request(), "Sneak peek reaches the running simulation");
+        w.dispatch(Action::SetLiveViewMode(LiveViewMode::Off));
+        assert_eq!(shared.mode(), LiveViewMode::Off);
+
+        // The video-trace switches describe the next run, so a task picked mid-run still lands.
+        w.dispatch(Action::SetRecordVideo(false));
+        w.dispatch(Action::SetRecordVideoFps(10));
+        assert!(!w.record_video);
+        assert_eq!(w.record_video_fps, 10);
+
+        // The job keeps the status line, the changes are saved, and other actions still wait.
+        assert_eq!(w.status, "Running · Nano · run");
+        assert!(w.error.is_none());
+        let saved = read(&dir, "Nano-setup.json").expect("setup saved mid-run");
+        assert_eq!(saved["live_view_mode"], LiveViewMode::Off as u8);
+        assert_eq!(saved["live_view_window"], SimViewWindow::TopDown as u8);
+        assert_eq!(saved["record_video"], false);
+        assert_eq!(saved["record_video_fps"], 10);
+        w.dispatch(Action::Select(Robot::G1));
+        assert_eq!(w.robot, Robot::Nano);
+
+        release.send(()).unwrap();
+        if let Some(Job {
+            runner: JobRunner::Native(Some(handle)),
+            ..
+        }) = w.job.take()
+        {
+            handle.join().unwrap().unwrap();
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

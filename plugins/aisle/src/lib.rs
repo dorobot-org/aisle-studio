@@ -1128,6 +1128,15 @@ impl PluginPanel for Panel {
                                 b.dispatch(Intent::Aisle(Action::SetRecordVideoFps(
                                     imported.video_fps,
                                 )));
+                                // The opened task does not become the one in the Scene-binding
+                                // form, so that form must not take these settings as its own.
+                                if let Some((on, fps)) =
+                                    b.aisle().map(|w| (w.record_video, w.record_video_fps))
+                                {
+                                    self.root
+                                        .task_binding(cx, ids!(project_task))
+                                        .acknowledge_video_trace(on, fps);
+                                }
                                 self.label(
                                     cx,
                                     ids!(status),

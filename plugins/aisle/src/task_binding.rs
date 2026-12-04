@@ -119,10 +119,23 @@ pub struct TaskBinding {
     task_file_path: Option<PathBuf>,
     #[rust]
     pending_video_sync: Option<(bool, u32)>,
+    /// The workbench's video-trace setting as this form last saw it, and the robot it was for,
+    /// to tell a switch flipped on the Run inspector or the Controller tab from a value that
+    /// was simply already there.
+    #[rust]
+    seen_workbench_video: Option<(Robot, bool, u32)>,
 }
 
 fn project() -> Survey {
     Survey::new(runtime::user_data().join("aisle/survey"))
+}
+
+/// Whether the workbench's video-trace setting, seen as `now`, was switched by the operator
+/// since it was last seen as `before`. A first look is not a switch, and neither is another
+/// robot: selecting a robot brings in that robot's own saved setup, which nobody chose for the
+/// task shown in the form.
+fn video_trace_switched(before: Option<(Robot, bool, u32)>, now: (Robot, bool, u32)) -> bool {
+    before.is_some_and(|seen| seen.0 == now.0 && seen != now)
 }
 
 /// Disambiguate colliding scene names (e.g. legacy duplicates on disk) so dropdown items
@@ -286,6 +299,79 @@ impl TaskBinding {
             .set_text(cx, &task.success_criteria.join("\n"));
         self.current_task = task;
         self.sync_video_controls(cx);
+    }
+
+    /// Save, or Save As, the task in the form. The Save buttons and Cmd/Ctrl+S share this path.
+    fn save_task_or_dialog(&mut self, cx: &mut Cx, save_as: bool) -> Result<(), String> {
+        let interactive = std::env::var_os("DOROBOT_UX_REPORT").is_none();
+        let mut draft = self.collect_draft_from_form(cx);
+        let is_untitled_new = draft.revision == 0
+            && self.task_file_path.is_none()
+            && (draft.name.is_empty()
+                || draft.name.starts_with("Untitled task")
+                || draft.name.starts_with("New task"));
+        if interactive && (save_as || is_untitled_new) {
+            self.open_save_task_dialog(cx);
+            return Ok(());
+        }
+        let p = project();
+        let mut auto_numbered = false;
+        if save_as {
+            let desired = draft.name.trim().to_owned();
+            let unique = p.unique_task_name(&desired);
+            if unique != desired {
+                auto_numbered = true;
+            }
+            draft.name = unique;
+        }
+        let saved = p.save_task_doc(&draft, save_as).map_err(|e| {
+            let raw = e.to_string();
+            if raw.contains("already exists")
+                && dorobot_studio_core::i18n::language()
+                    == dorobot_studio_core::i18n::Language::Chinese
+            {
+                format!(
+                    "已存在同名任务「{}」，禁止重名。请修改名称后再保存，或点「另存为」自动编号。",
+                    draft.name.trim()
+                )
+            } else {
+                raw
+            }
+        })?;
+        if save_as {
+            self.task_file_path = None;
+        } else if let Some(path) = self.task_file_path.clone() {
+            let _ = p.export_task_file(&saved, &path);
+        }
+        self.saved_tasks = p.saved_tasks().map_err(|e| e.to_string())?;
+        self.pending_video_sync = Some((saved.record_video, saved.video_fps));
+        let msg = if dorobot_studio_core::i18n::language()
+            == dorobot_studio_core::i18n::Language::Chinese
+        {
+            if auto_numbered {
+                format!(
+                    "已另存为任务「{}」（原名已存在，已自动编号）· v{}",
+                    saved.name, saved.revision
+                )
+            } else if let Some(path) = &self.task_file_path {
+                format!("已保存任务「{}」· v{} ({})", saved.name, saved.revision, path.display())
+            } else {
+                format!("已保存任务「{}」· v{}", saved.name, saved.revision)
+            }
+        } else if auto_numbered {
+            format!(
+                "Saved task copy '{}' (auto-numbered) · v{}",
+                saved.name, saved.revision
+            )
+        } else if let Some(path) = &self.task_file_path {
+            format!("Saved task '{}' · v{} ({})", saved.name, saved.revision, path.display())
+        } else {
+            format!("Saved task '{}' · v{}", saved.name, saved.revision)
+        };
+        self.load_task_into_form(cx, saved);
+        self.sync_task_library_dropdown(cx);
+        self.note(cx, &msg);
+        Ok(())
     }
 
     fn save_task_to_file(&mut self, cx: &mut Cx, path: &std::path::Path) -> Result<(), String> {
@@ -758,6 +844,38 @@ impl TaskBindingRef {
     pub fn take_video_sync(&self) -> Option<(bool, u32)> {
         self.borrow_mut().and_then(|mut w| w.pending_video_sync.take())
     }
+
+    /// The workbench holds the video-trace setting the next run will use, and the Run inspector
+    /// and the Controller tab switch it there directly. When it is switched from outside this
+    /// form, adopt it, so the task shows (and saves) the value the run will use. A change made
+    /// in this form goes out through `take_video_sync` first and is never overwritten from
+    /// here, and a value that was merely there is left alone: the task the form opens on is not
+    /// necessarily the one the operator last ran, and selecting another robot brings in that
+    /// robot's own saved setup, which nobody chose for the task shown here.
+    pub fn reflect_video_trace(&self, cx: &mut Cx, robot: Robot, on: bool, fps: u32) {
+        let Some(mut w) = self.borrow_mut() else { return };
+        if !w.loaded || w.pending_video_sync.is_some() {
+            return;
+        }
+        let before = w.seen_workbench_video.replace((robot, on, fps));
+        let changed_outside = video_trace_switched(before, (robot, on, fps));
+        if changed_outside && (w.current_task.record_video, w.current_task.video_fps) != (on, fps) {
+            w.current_task.record_video = on;
+            w.current_task.video_fps = fps;
+            w.sync_video_controls(cx);
+        }
+    }
+
+    /// Note a workbench video-trace change that belongs to another task (a task file opened from
+    /// the Controller tab, which does not become the task in this form), so that
+    /// `reflect_video_trace` does not hand that task's setting to the one shown here.
+    pub fn acknowledge_video_trace(&self, on: bool, fps: u32) {
+        if let Some(mut w) = self.borrow_mut() {
+            if let Some((robot, ..)) = w.seen_workbench_video {
+                w.seen_workbench_video = Some((robot, on, fps));
+            }
+        }
+    }
 }
 
 impl Widget for TaskBinding {
@@ -792,12 +910,14 @@ impl Widget for TaskBinding {
             if k.key_code == KeyCode::KeyS && (k.modifiers.logo || k.modifiers.control) {
                 let focus = cx.key_focus().rect(cx);
                 if focus.size.x > 0. && self.view.area().clipped_rect(cx).contains(focus.center()) {
-                    if std::env::var_os("DOROBOT_UX_REPORT").is_none()
-                        && (k.modifiers.shift || self.current_task.revision == 0)
-                    {
-                        self.open_save_task_dialog(cx);
-                        return;
+                    // Plain Cmd/Ctrl+S stores a task that already has a revision too; Shift is
+                    // Save As. A held key must not write a revision per repeat.
+                    if !k.is_repeat {
+                        if let Err(e) = self.save_task_or_dialog(cx, k.modifiers.shift) {
+                            self.note(cx, &e);
+                        }
                     }
+                    return;
                 }
             }
         }
@@ -839,6 +959,7 @@ impl Widget for TaskBinding {
                 self.task_file_path = None;
                 self.pickup = None;
                 self.placement = None;
+                self.pending_video_sync = Some((draft.record_video, draft.video_fps));
                 self.load_task_into_form(cx, draft);
                 self.sync_task_library_dropdown(cx);
                 self.sync(cx);
@@ -850,75 +971,7 @@ impl Widget for TaskBinding {
             }
             if click(ids!(save_task)) || click(ids!(save_task_as)) {
                 let save_as = click(ids!(save_task_as));
-                let interactive = std::env::var_os("DOROBOT_UX_REPORT").is_none();
-                let mut draft = self.collect_draft_from_form(cx);
-                let is_untitled_new = draft.revision == 0
-                    && self.task_file_path.is_none()
-                    && (draft.name.is_empty()
-                        || draft.name.starts_with("Untitled task")
-                        || draft.name.starts_with("New task"));
-                if interactive && (save_as || is_untitled_new) {
-                    self.open_save_task_dialog(cx);
-                    return Ok(());
-                }
-                let p = project();
-                let mut auto_numbered = false;
-                if save_as {
-                    let desired = draft.name.trim().to_owned();
-                    let unique = p.unique_task_name(&desired);
-                    if unique != desired {
-                        auto_numbered = true;
-                    }
-                    draft.name = unique;
-                }
-                let saved = p.save_task_doc(&draft, save_as).map_err(|e| {
-                    let raw = e.to_string();
-                    if raw.contains("already exists")
-                        && dorobot_studio_core::i18n::language()
-                            == dorobot_studio_core::i18n::Language::Chinese
-                    {
-                        format!(
-                            "已存在同名任务「{}」，禁止重名。请修改名称后再保存，或点「另存为」自动编号。",
-                            draft.name.trim()
-                        )
-                    } else {
-                        raw
-                    }
-                })?;
-                if save_as {
-                    self.task_file_path = None;
-                } else if let Some(path) = self.task_file_path.clone() {
-                    let _ = p.export_task_file(&saved, &path);
-                }
-                self.saved_tasks = p.saved_tasks().map_err(|e| e.to_string())?;
-                self.pending_video_sync = Some((saved.record_video, saved.video_fps));
-                let msg = if dorobot_studio_core::i18n::language()
-                    == dorobot_studio_core::i18n::Language::Chinese
-                {
-                    if auto_numbered {
-                        format!(
-                            "已另存为任务「{}」（原名已存在，已自动编号）· v{}",
-                            saved.name, saved.revision
-                        )
-                    } else if let Some(path) = &self.task_file_path {
-                        format!("已保存任务「{}」· v{} ({})", saved.name, saved.revision, path.display())
-                    } else {
-                        format!("已保存任务「{}」· v{}", saved.name, saved.revision)
-                    }
-                } else if auto_numbered {
-                    format!(
-                        "Saved task copy '{}' (auto-numbered) · v{}",
-                        saved.name, saved.revision
-                    )
-                } else if let Some(path) = &self.task_file_path {
-                    format!("Saved task '{}' · v{} ({})", saved.name, saved.revision, path.display())
-                } else {
-                    format!("Saved task '{}' · v{}", saved.name, saved.revision)
-                };
-                self.load_task_into_form(cx, saved);
-                self.sync_task_library_dropdown(cx);
-                self.note(cx, &msg);
-                return Ok(());
+                return self.save_task_or_dialog(cx, save_as);
             }
             if click(ids!(delete_task)) {
                 if !self.current_task.id.is_empty() {
@@ -950,6 +1003,8 @@ impl Widget for TaskBinding {
                         draft.name = p.unique_task_name("New task");
                         self.load_task_into_form(cx, draft);
                     }
+                    self.pending_video_sync =
+                        Some((self.current_task.record_video, self.current_task.video_fps));
                     self.sync_task_library_dropdown(cx);
                     let msg = if dorobot_studio_core::i18n::language()
                         == dorobot_studio_core::i18n::Language::Chinese
@@ -1088,5 +1143,25 @@ impl Widget for TaskBinding {
             }
         }
         self.view.draw_walk(cx, scope, walk)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{video_trace_switched, Robot};
+
+    #[test]
+    fn only_a_switch_flipped_for_the_same_robot_reaches_the_task_form() {
+        let nano_off = (Robot::Nano, false, 10);
+        // The Run inspector or the Controller tab flipped the switch, or changed the rate.
+        assert!(video_trace_switched(Some(nano_off), (Robot::Nano, true, 10)));
+        assert!(video_trace_switched(Some(nano_off), (Robot::Nano, false, 20)));
+        // Nothing changed, or the form is looking for the first time.
+        assert!(!video_trace_switched(Some(nano_off), nano_off));
+        assert!(!video_trace_switched(None, nano_off));
+        // Another robot's saved setup is not a choice made for the task in the form, in
+        // either direction.
+        assert!(!video_trace_switched(Some(nano_off), (Robot::G1, true, 20)));
+        assert!(!video_trace_switched(Some((Robot::G1, true, 20)), nano_off));
     }
 }

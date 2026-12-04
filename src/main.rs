@@ -3190,6 +3190,18 @@ impl App {
     }
 
     fn sync(&mut self, cx: &mut Cx) {
+        // The task form queues its video-trace setting for the workbench. Hand it over on every
+        // sync, so it cannot wait behind input that never reaches the Task page's own action
+        // handler (Save, Delete, Use this task, Cmd+S, the Cmd+1…5 tab shortcuts) and then undo
+        // a newer choice made on the Run inspector.
+        if let Some((on, fps)) = self
+            .ui
+            .task_binding(cx, ids!(aisle_task.project_task))
+            .take_video_sync()
+        {
+            self.backend.dispatch(Intent::Aisle(AisleAction::SetRecordVideo(on)));
+            self.backend.dispatch(Intent::Aisle(AisleAction::SetRecordVideoFps(fps)));
+        }
         self.ui
             .widget(cx, ids!(pages))
             .set_visible(cx, !self.replay && !self.onboarding_open);

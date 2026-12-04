@@ -26,6 +26,11 @@ impl Panel {
         }
         self.skill_sync(cx, w);
         frame::sync_nav_button(cx, &self.root.widget(cx, ids!(onboard)), w.onboard_context, light);
+        // One video-trace setting, three switches: keep the task's own switch (Scene binding)
+        // in step with the one below and the one on the Run inspector.
+        self.root
+            .task_binding(cx, ids!(project_task))
+            .reflect_video_trace(cx, w.robot, w.record_video, w.record_video_fps);
         frame::sync_nav_button(
             cx,
             &self.root.widget(cx, ids!(task_record_toggle)),
