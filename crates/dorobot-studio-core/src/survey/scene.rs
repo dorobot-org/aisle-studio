@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs,
     io::Write,
+    path::Path,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -334,6 +335,36 @@ impl SceneEditor {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SceneFileBundle {
+    pub schema: String,
+    pub scene: Scene,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<Asset>,
+}
+
+pub fn scene_name_from_path(path: &Path) -> String {
+    let raw = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .trim();
+    let without_json = raw
+        .strip_suffix(".json")
+        .or_else(|| raw.strip_suffix(".JSON"))
+        .unwrap_or(raw);
+    let without_scene = without_json
+        .strip_suffix(".scene")
+        .or_else(|| without_json.strip_suffix(".SCENE"))
+        .unwrap_or(without_json)
+        .trim();
+    if without_scene.is_empty() {
+        "Imported scene".into()
+    } else {
+        without_scene.to_owned()
+    }
+}
+
 impl Survey {
     pub fn asset_revision(&self, pin: &Revision) -> Result<Asset> {
         pin.check()?;
@@ -577,6 +608,115 @@ impl Survey {
 
         Ok(vec![open_lab, tabletop])
     }
+
+    /// Exports a self-contained `.scene.json` bundle (scene + pinned assets) to any user-chosen path.
+    pub fn export_scene_file(&self, scene: &Scene, dest: &Path) -> Result<()> {
+        scene.check()?;
+        let mut pinned = Vec::new();
+        let mut seen = HashSet::new();
+        for inst in &scene.instances {
+            if seen.insert(inst.asset.clone()) {
+                pinned.push(self.asset_revision(&inst.asset)?);
+            }
+        }
+        pinned.sort_by(|a, b| (&a.id, a.revision).cmp(&(&b.id, b.revision)));
+        let bundle = SceneFileBundle {
+            schema: "aisle-studio-scene-file-v1".into(),
+            scene: scene.clone(),
+            assets: pinned,
+        };
+        if let Some(parent) = dest.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let body = serde_json::to_vec_pretty(&bundle)?;
+        if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+            tmp.write_all(&body)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(dest).map_err(|e| e.error)?;
+        } else {
+            fs::write(dest, &body)?;
+        }
+        Ok(())
+    }
+
+    /// Imports a `.scene.json` file (bundle or raw `Scene`) into the local Scene Library,
+    /// installing any missing pinned asset revisions from the bundle.
+    pub fn import_scene_file(&self, path: &Path) -> Result<Scene> {
+        let bytes = fs::read(path)
+            .with_context(|| format!("Unable to read scene file {}", path.display()))?;
+        let (mut scene, embedded_assets) =
+            if let Ok(bundle) = serde_json::from_slice::<SceneFileBundle>(&bytes) {
+                (bundle.scene, bundle.assets)
+            } else {
+                let raw_scene: Scene = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("Invalid scene file {}", path.display()))?;
+                (raw_scene, Vec::new())
+            };
+
+        for asset in embedded_assets {
+            let pin = Revision {
+                id: asset.id.clone(),
+                revision: asset.revision,
+            };
+            pin.check()?;
+            if self.asset_revision(&pin).is_err() {
+                let dir = self.root.join("assets").join(&pin.id);
+                fs::create_dir_all(&dir)?;
+                let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+                tmp.write_all(&serde_json::to_vec_pretty(&asset)?)?;
+                tmp.as_file().sync_all()?;
+                let dst = dir.join(format!("{}.json", pin.revision));
+                if let Err(e) = tmp.persist_noclobber(&dst) {
+                    if e.error.kind() != std::io::ErrorKind::AlreadyExists {
+                        return Err(e.error.into());
+                    }
+                }
+            }
+        }
+
+        if scene.name.trim().is_empty() || scene.name.trim().eq_ignore_ascii_case("Untitled room") {
+            scene.name = scene_name_from_path(path);
+        } else {
+            scene.name = scene.name.trim().to_owned();
+        }
+        scene.check()?;
+
+        let existing = self.scenes()?;
+        if !scene.id.is_empty() {
+            if let Some(current) = existing.iter().find(|s| s.id == scene.id) {
+                // If identical to latest library revision, return it without bumping revision.
+                let mut normalized = scene.clone();
+                normalized.revision = current.revision;
+                normalized.parent = current.parent.clone();
+                if &normalized == current {
+                    return Ok(current.clone());
+                }
+                if super::has_duplicate_name(
+                    &normalized.name,
+                    &current.id,
+                    existing.iter().map(|s| (s.id.as_str(), s.name.as_str())),
+                ) {
+                    normalized.name = self.unique_scene_name(&normalized.name);
+                }
+                return self.save_scene(&normalized, false);
+            }
+        }
+
+        scene.id.clear();
+        scene.revision = 0;
+        scene.parent = None;
+        if super::has_duplicate_name(
+            &scene.name,
+            "",
+            existing.iter().map(|s| (s.id.as_str(), s.name.as_str())),
+        ) {
+            scene.name = self.unique_scene_name(&scene.name);
+        }
+        self.save_scene(&scene, false)
+    }
 }
 
 #[cfg(test)]
@@ -668,6 +808,42 @@ mod tests {
         lib.delete_scene(&variant2.id)?;
         lib.delete_scene(&variant.id)?;
         assert_eq!(lib.scenes()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn scene_file_bundle_export_and_import_round_trip() -> Result<()> {
+        let src_dir = tempfile::tempdir()?;
+        let dst_dir = tempfile::tempdir()?;
+        let export_dir = tempfile::tempdir()?;
+        let src = Survey::new(src_dir.path().into());
+        let dst = Survey::new(dst_dir.path().into());
+
+        let chair = src.save_asset(&Asset {
+            name: "Studio Chair".into(),
+            ..Default::default()
+        })?;
+        let mut draft = Scene::default();
+        draft.name = "Kitchen Bench".into();
+        draft.room_m = [5.0, 4.0];
+        draft.place(&chair, [0.5, -0.3, 0.0])?;
+        let saved = src.save_scene(&draft, false)?;
+
+        let file_path = export_dir.path().join("Kitchen Bench.scene.json");
+        src.export_scene_file(&saved, &file_path)?;
+        assert!(file_path.is_file());
+        assert_eq!(scene_name_from_path(&file_path), "Kitchen Bench");
+
+        // Import into a brand-new survey with no pre-existing assets.
+        let imported = dst.import_scene_file(&file_path)?;
+        assert_eq!(imported.name, "Kitchen Bench");
+        assert_eq!(imported.instances.len(), 1);
+        assert_eq!(dst.asset_revision(&imported.instances[0].asset)?.name, "Studio Chair");
+
+        // Re-importing the same file into the source survey is idempotent (no revision bump).
+        let reopened = src.import_scene_file(&file_path)?;
+        assert_eq!(reopened.id, saved.id);
+        assert_eq!(reopened.revision, saved.revision);
         Ok(())
     }
 }

@@ -13,6 +13,9 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JointLimitSummary {
@@ -115,6 +118,180 @@ impl Default for NexusEnvironment {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum LiveViewMode {
+    Off = 0,
+    Sneak = 1,
+    Live = 2,
+}
+
+impl LiveViewMode {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Off,
+            1 => Self::Sneak,
+            _ => Self::Live,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Headless (Off)",
+            Self::Sneak => "Sneak view",
+            Self::Live => "Live view",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum SimViewWindow {
+    Operator = 0,
+    TopDown = 1,
+    SideProfile = 2,
+    RobotHead = 3,
+}
+
+impl SimViewWindow {
+    pub const ALL: [Self; 4] = [
+        Self::Operator,
+        Self::TopDown,
+        Self::SideProfile,
+        Self::RobotHead,
+    ];
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::TopDown,
+            2 => Self::SideProfile,
+            3 => Self::RobotHead,
+            _ => Self::Operator,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Operator => "Operator 3/4",
+            Self::TopDown => "Top-down",
+            Self::SideProfile => "Side profile",
+            Self::RobotHead => "Robot head",
+        }
+    }
+    pub fn hud_tag(self) -> &'static str {
+        match self {
+            Self::Operator => "OP 3/4",
+            Self::TopDown => "TOP-DOWN",
+            Self::SideProfile => "SIDE",
+            Self::RobotHead => "HEAD CAM",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum LiveCadenceBasis {
+    Fps = 0,
+    SimSteps = 1,
+}
+
+impl LiveCadenceBasis {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::SimSteps,
+            _ => Self::Fps,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fps => "By FPS",
+            Self::SimSteps => "By sim steps",
+        }
+    }
+}
+
+/// Thread-safe live simulation viewport controls shared between the UI and running Nexus thread.
+/// Any change takes effect immediately on the next physics step without restarting the run.
+#[derive(Debug)]
+pub struct LiveViewControl {
+    mode: AtomicU8,
+    window: AtomicU8,
+    cadence_basis: AtomicU8,
+    target_fps: AtomicU32,
+    sim_step_stride: AtomicU32,
+    sneak_requested: AtomicBool,
+}
+
+impl Default for LiveViewControl {
+    fn default() -> Self {
+        Self {
+            mode: AtomicU8::new(LiveViewMode::Live as u8),
+            window: AtomicU8::new(SimViewWindow::Operator as u8),
+            cadence_basis: AtomicU8::new(LiveCadenceBasis::Fps as u8),
+            target_fps: AtomicU32::new(20),
+            sim_step_stride: AtomicU32::new(5),
+            sneak_requested: AtomicBool::new(false),
+        }
+    }
+}
+
+impl LiveViewControl {
+    pub fn mode(&self) -> LiveViewMode {
+        LiveViewMode::from_u8(self.mode.load(Ordering::Relaxed))
+    }
+    pub fn set_mode(&self, mode: LiveViewMode) {
+        self.mode.store(mode as u8, Ordering::Relaxed);
+    }
+    pub fn window(&self) -> SimViewWindow {
+        SimViewWindow::from_u8(self.window.load(Ordering::Relaxed))
+    }
+    pub fn set_window(&self, window: SimViewWindow) {
+        self.window.store(window as u8, Ordering::Relaxed);
+        if self.mode() == LiveViewMode::Sneak {
+            self.sneak_requested.store(true, Ordering::Release);
+        }
+    }
+    pub fn cadence_basis(&self) -> LiveCadenceBasis {
+        LiveCadenceBasis::from_u8(self.cadence_basis.load(Ordering::Relaxed))
+    }
+    pub fn set_cadence_basis(&self, basis: LiveCadenceBasis) {
+        self.cadence_basis.store(basis as u8, Ordering::Relaxed);
+    }
+    pub fn target_fps(&self) -> u32 {
+        self.target_fps.load(Ordering::Relaxed).clamp(1, 60)
+    }
+    pub fn set_target_fps(&self, fps: u32) {
+        self.target_fps.store(fps.clamp(1, 60), Ordering::Relaxed);
+    }
+    pub fn sim_step_stride(&self) -> usize {
+        self.sim_step_stride.load(Ordering::Relaxed).clamp(1, 100) as usize
+    }
+    pub fn set_sim_step_stride(&self, stride: u32) {
+        self.sim_step_stride.store(stride.clamp(1, 100), Ordering::Relaxed);
+    }
+    pub fn request_sneak(&self) {
+        self.sneak_requested.store(true, Ordering::Release);
+    }
+    pub fn take_sneak_request(&self) -> bool {
+        self.sneak_requested.swap(false, Ordering::AcqRel)
+    }
+    pub fn summary(&self) -> String {
+        let win = self.window().label();
+        match self.mode() {
+            LiveViewMode::Off => "Headless (live view off)".into(),
+            LiveViewMode::Sneak => format!("Sneak view · {win}"),
+            LiveViewMode::Live => match self.cadence_basis() {
+                LiveCadenceBasis::Fps => format!("Live view · {win} · {} fps", self.target_fps()),
+                LiveCadenceBasis::SimSteps => {
+                    let s = self.sim_step_stride();
+                    if s == 1 {
+                        format!("Live view · {win} · every step")
+                    } else {
+                        format!("Live view · {win} · every {s} steps")
+                    }
+                }
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NativeSimRequest {
     pub robot: String,
@@ -124,6 +301,12 @@ pub struct NativeSimRequest {
     pub out_dir: PathBuf,
     pub bound_scene_path: Option<PathBuf>,
     pub env_path: Option<PathBuf>,
+    /// Whether to write PNG video-trace frames (`camera/000000.png`…) for Evidence replay.
+    pub record_video: bool,
+    /// Target frame rate (1..=60 fps, relative to `dt = 0.01s`) for recorded video trace frames.
+    pub record_fps: u32,
+    /// Optional live-preview controller for interactive runs (Live / Sneak / Off, window, cadence).
+    pub live_view: Option<Arc<LiveViewControl>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -150,6 +333,16 @@ pub fn default_joint_for_robot(robot: &str) -> &'static str {
 pub fn sha256_file(path: &Path) -> io::Result<String> {
     let bytes = fs::read(path)?;
     Ok(hex_lower(&Sha256::digest(&bytes)))
+}
+
+/// Decodes a recorded PNG/JPEG simulation camera frame into tightly packed RGB24 bytes
+/// for inline `VideoPlayer::set_frame` playback (works without optional ffmpeg `video` feature).
+pub fn load_rgb_frame(path: &Path) -> io::Result<(usize, usize, Vec<u8>)> {
+    let img = image::open(path)
+        .map_err(|e| io::Error::other(format!("decode {}: {e}", path.display())))?
+        .to_rgb8();
+    let (w, h) = img.dimensions();
+    Ok((w as usize, h as usize, img.into_raw()))
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -485,7 +678,11 @@ fn select_nexus_backend() -> &'static (GpuBackend, &'static str) {
 pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutcome> {
     fs::create_dir_all(&req.out_dir)?;
     let cam_dir = req.out_dir.join("camera");
-    fs::create_dir_all(&cam_dir)?;
+    if req.record_video {
+        fs::create_dir_all(&cam_dir)?;
+    } else if cam_dir.exists() {
+        let _ = fs::remove_dir_all(&cam_dir);
+    }
 
     let scene = inspect_urdf(&req.robot, &req.urdf_path, &req.out_dir)?;
     let ctrl_bytes = fs::read(&req.controller_path)?;
@@ -698,8 +895,14 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         .position(|n| n == &ctrl.joint)
         .unwrap_or(0);
 
+    let record_fps = req.record_fps.clamp(1, 60);
+    let record_stride = ((1.0 / dt).round() as usize / record_fps as usize).max(1);
+    let pace_allowed = std::env::var_os("DOROBOT_UX_REPORT").is_none()
+        && std::env::var_os("DOROBOT_NEXUS_NO_PACE").is_none();
+
     let ndofs_total = global_dof_idx.max(1);
-    let (trajectory, samples, measured_final, within_limits, env_contacts) = pollster::block_on(async {
+    let (trajectory, samples, measured_final, within_limits, env_contacts, video_frames) =
+        pollster::block_on(async {
         state
             .finalize(backend)
             .await
@@ -719,7 +922,10 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         let mut q_dofs = vec![0.0f32; ndofs_total];
         let mut v_dofs = vec![0.0f32; ndofs_total];
         let mut within_limits = true;
-        let mut frame_idx = 0usize;
+        let mut video_frame_idx = 0usize;
+        let mut preview_tick = 0u32;
+        let mut sneak_rendered = 0usize;
+        let mut last_live_frame_at: Option<Instant> = None;
         let mut last_measured = 0.0f32;
         let mut env_contacts: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
@@ -758,8 +964,80 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                 cmd_vel,
             );
 
-            // Record every 5th step (25 synchronized observations: step 1, 6, ..., 121).
-            if (step - 1) % 5 == 0 || step == total_steps {
+            let is_sample_step = (step - 1) % 5 == 0 || step == total_steps;
+            let need_record_frame =
+                req.record_video && ((step - 1) % record_stride == 0 || step == total_steps);
+
+            // Evaluate live/sneak preview cadence dynamically on every step so operator toggles
+            // (Off / Sneak / Live, view window, FPS vs sim-step stride) apply immediately mid-run.
+            let (need_live_preview, live_window, pace_interval_ms) =
+                if let Some(lv) = &req.live_view {
+                    let win = lv.window();
+                    match lv.mode() {
+                        LiveViewMode::Off => (false, win, 0u64),
+                        LiveViewMode::Sneak => {
+                            let asked = lv.take_sneak_request();
+                            let capture = asked || (step == total_steps && sneak_rendered == 0);
+                            (capture, win, 0u64)
+                        }
+                        LiveViewMode::Live => match lv.cadence_basis() {
+                            LiveCadenceBasis::SimSteps => {
+                                let stride = lv.sim_step_stride().max(1);
+                                let hit = (step - 1) % stride == 0 || step == total_steps;
+                                (hit, win, 0u64)
+                            }
+                            LiveCadenceBasis::Fps => {
+                                let fps = lv.target_fps().clamp(1, 60);
+                                let stride = ((1.0 / dt).round() as usize / fps as usize).max(1);
+                                let hit = (step - 1) % stride == 0 || step == total_steps;
+                                let ms = (1000 / fps as u64).max(16);
+                                (hit, win, if pace_allowed && hit { ms } else { 0 })
+                            }
+                        },
+                    }
+                } else {
+                    (need_record_frame, SimViewWindow::Operator, 0u64)
+                };
+
+            let need_contact_check = is_sample_step && !nexus_env.objects.is_empty();
+            let need_poses = need_contact_check || need_record_frame || need_live_preview;
+
+            let body_poses = if need_poses {
+                if let Some(rbd) = state.rbd.as_ref() {
+                    backend
+                        .slow_read_vec(rbd.body_poses().buffer())
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+
+            let mut frame_contacted: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            if !nexus_env.objects.is_empty() && body_poses.len() > env_body_count {
+                for pose in body_poses.iter().skip(env_body_count) {
+                    let p = pose.translation;
+                    if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
+                        continue;
+                    }
+                    for obj in &nexus_env.objects {
+                        if point_contacts_env_obj([p.x, p.y, p.z], obj, 0.045) {
+                            frame_contacted.insert(obj.name.clone());
+                        }
+                    }
+                }
+                if need_contact_check {
+                    for name in &frame_contacted {
+                        *env_contacts.entry(name.clone()).or_insert(0) += 1;
+                    }
+                }
+            }
+
+            // Record every 5th step (25 synchronized trajectory & joint observations for 121 steps).
+            if is_sample_step {
                 traj.push(json!({
                     "step": step,
                     "target_rad": target_rel as f64,
@@ -783,35 +1061,32 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                     "state": j_state,
                     "action": j_action,
                 }));
+                let _ = atomic_write_json(
+                    &req.out_dir.join("progress.json"),
+                    &json!({
+                        "step": step,
+                        "total_steps": total_steps,
+                        "target_rad": target_rel as f64,
+                        "measured_rad": q_rel as f64,
+                        "env_objects": nexus_env.objects.len(),
+                        "env_contacts": env_contacts.len(),
+                        "video_trace": req.record_video,
+                        "video_frames": video_frame_idx,
+                        "live_window": live_window.label(),
+                    }),
+                );
+            }
 
-                // Read live 3D body poses from Nexus GPU and check robot-to-environment contacts!
-                let body_poses = if let Some(rbd) = state.rbd.as_ref() {
-                    backend
-                        .slow_read_vec(rbd.body_poses().buffer())
-                        .await
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                let mut frame_contacted: std::collections::HashSet<String> =
-                    std::collections::HashSet::new();
-                if !nexus_env.objects.is_empty() && body_poses.len() > env_body_count {
-                    for pose in body_poses.iter().skip(env_body_count) {
-                        let p = pose.translation;
-                        if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
-                            continue;
-                        }
-                        for obj in &nexus_env.objects {
-                            if point_contacts_env_obj([p.x, p.y, p.z], obj, 0.045) {
-                                frame_contacted.insert(obj.name.clone());
-                            }
-                        }
-                    }
-                    for name in &frame_contacted {
-                        *env_contacts.entry(name.clone()).or_insert(0) += 1;
-                    }
+            // Render recorded operator video trace and/or live preview window (sharing 1 render if same view).
+            let preview_path = req.out_dir.join("preview.rgb");
+            let latest_path = req.out_dir.join("frame.png");
+            if need_record_frame && need_live_preview && live_window == SimViewWindow::Operator {
+                preview_tick = preview_tick.saturating_add(1);
+                if req.live_view.as_ref().is_some_and(|l| l.mode() == LiveViewMode::Sneak) {
+                    sneak_rendered += 1;
                 }
-                render_operator_frame(
+                let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
+                render_sim_frame(
                     &body_poses,
                     &body_edges,
                     &nexus_env,
@@ -820,22 +1095,82 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                     target_rel,
                     &req.robot,
                     backend_name,
-                    frame_idx,
-                    &cam_dir.join(format!("{frame_idx:06}.png")),
-                    &req.out_dir.join("frame.png"),
-                    &req.out_dir.join("preview.rgb"),
+                    step,
+                    video_frame_idx,
+                    preview_tick,
+                    SimViewWindow::Operator,
+                    Some(&cam_png),
+                    Some(&latest_path),
+                    Some(&preview_path),
                 );
-                let _ = atomic_write_json(
-                    &req.out_dir.join("progress.json"),
-                    &json!({
-                        "step": step,
-                        "target_rad": target_rel as f64,
-                        "measured_rad": q_rel as f64,
-                        "env_objects": nexus_env.objects.len(),
-                        "env_contacts": env_contacts.len(),
-                    }),
-                );
-                frame_idx += 1;
+                video_frame_idx += 1;
+            } else {
+                if need_record_frame {
+                    let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
+                    render_sim_frame(
+                        &body_poses,
+                        &body_edges,
+                        &nexus_env,
+                        &frame_contacted,
+                        q_rel,
+                        target_rel,
+                        &req.robot,
+                        backend_name,
+                        step,
+                        video_frame_idx,
+                        preview_tick,
+                        SimViewWindow::Operator,
+                        Some(&cam_png),
+                        Some(&latest_path),
+                        None,
+                    );
+                    video_frame_idx += 1;
+                }
+                if need_live_preview {
+                    preview_tick = preview_tick.saturating_add(1);
+                    if req.live_view.as_ref().is_some_and(|l| l.mode() == LiveViewMode::Sneak) {
+                        sneak_rendered += 1;
+                    }
+                    render_sim_frame(
+                        &body_poses,
+                        &body_edges,
+                        &nexus_env,
+                        &frame_contacted,
+                        q_rel,
+                        target_rel,
+                        &req.robot,
+                        backend_name,
+                        step,
+                        video_frame_idx.saturating_sub(1),
+                        preview_tick,
+                        live_window,
+                        None,
+                        None,
+                        Some(&preview_path),
+                    );
+                }
+            }
+
+            if pace_interval_ms > 0 && step < total_steps {
+                let target = Duration::from_millis(pace_interval_ms.min(250));
+                if let Some(prev) = last_live_frame_at {
+                    let elapsed = prev.elapsed();
+                    if elapsed < target {
+                        let mut rem = target - elapsed;
+                        while rem > Duration::ZERO {
+                            if req.live_view.as_ref().is_some_and(|lv| {
+                                lv.mode() != LiveViewMode::Live
+                                    || lv.cadence_basis() != LiveCadenceBasis::Fps
+                            }) {
+                                break;
+                            }
+                            let chunk = rem.min(Duration::from_millis(12));
+                            std::thread::sleep(chunk);
+                            rem = rem.saturating_sub(chunk);
+                        }
+                    }
+                }
+                last_live_frame_at = Some(Instant::now());
             }
 
             // Advance real Nexus GPU/CPU multibody dynamics + constraints by 1 step (dt = 0.01s).
@@ -862,7 +1197,14 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                 }
             }
         }
-        Ok::<_, io::Error>((traj, samples, last_measured as f64, within_limits, env_contacts))
+        Ok::<_, io::Error>((
+            traj,
+            samples,
+            last_measured as f64,
+            within_limits,
+            env_contacts,
+            video_frame_idx,
+        ))
     })?;
 
     let tolerance = 0.015f64;
@@ -874,6 +1216,9 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     atomic_write_json(
         &req.out_dir.join("recording.json"),
         &json!({
+            "fps": record_fps,
+            "video_trace": req.record_video,
+            "video_frames": video_frames,
             "joints": scene_joint_names,
             "samples": samples,
         }),
@@ -888,6 +1233,8 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
             "gravity_z": nexus_env.gravity_z,
             "friction": nexus_env.friction,
             "environment_objects": nexus_env.objects.len(),
+            "video_trace": req.record_video,
+            "video_fps": record_fps,
             "nexus": "0.4.0-native-rust",
             "fixture": format!("fixed-base Nexus3D (g={:.2} m/s^2, {} env objects)", nexus_env.gravity_z, nexus_env.objects.len())
         }),
@@ -915,6 +1262,9 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     let mut result_json = json!({
         "robot": req.robot,
         "recording": true,
+        "video_trace": req.record_video,
+        "video_fps": record_fps,
+        "video_frames": video_frames,
         "task_success": task_success,
         "tolerance_rad": tolerance,
         "frames": frames,
@@ -951,11 +1301,10 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     })
 }
 
-/// Renders a crisp 640x400 operator camera preview directly from live Nexus 3D body poses (pure Rust),
-/// drawing the articulated parent-child URDF kinematic skeleton, chassis silhouette, active actuator
-/// sweep arc, and bottom telemetry strip.
+/// Renders a crisp 640x400 simulation window frame directly from live Nexus 3D body poses
+/// (pure Rust) for any selected camera window (`Operator`, `TopDown`, `SideProfile`, `RobotHead`).
 #[allow(clippy::too_many_arguments)]
-fn render_operator_frame(
+fn render_sim_frame(
     poses: &[nexus3d::rbd::math::Pose],
     edges: &[(usize, usize, bool)],
     env: &NexusEnvironment,
@@ -964,10 +1313,13 @@ fn render_operator_frame(
     target_rel: f32,
     robot: &str,
     backend_name: &str,
+    step: usize,
     frame_idx: usize,
-    cam_png: &Path,
-    latest_png: &Path,
-    preview_rgb: &Path,
+    preview_tick: u32,
+    view: SimViewWindow,
+    cam_png: Option<&Path>,
+    latest_png: Option<&Path>,
+    preview_rgb: Option<&Path>,
 ) {
     let w: u32 = 640;
     let h: u32 = 400;
@@ -976,9 +1328,14 @@ fn render_operator_frame(
     // Deep studio gradient backdrop matching AISLE Studio viewport
     for y in 0..h {
         let t = y as f32 / h as f32;
-        let r = (24.0 + t * 14.0) as u8;
-        let g = (29.0 + t * 16.0) as u8;
-        let b = (40.0 + t * 22.0) as u8;
+        let (r0, g0, b0) = match view {
+            SimViewWindow::TopDown => (20.0, 26.0, 34.0),
+            SimViewWindow::RobotHead => (18.0, 24.0, 32.0),
+            _ => (24.0, 29.0, 40.0),
+        };
+        let r = (r0 + t * 14.0) as u8;
+        let g = (g0 + t * 16.0) as u8;
+        let b = (b0 + t * 22.0) as u8;
         for x in 0..w {
             let idx = ((y * w + x) * 3) as usize;
             rgb[idx] = r;
@@ -989,20 +1346,45 @@ fn render_operator_frame(
 
     let is_g1 = robot.eq_ignore_ascii_case("G1");
     let floor_z = if is_g1 { -0.78f32 } else { 0.0f32 };
-    let z_center = if is_g1 { -0.05f32 } else { 0.38f32 };
-    let cam_dist = if is_g1 { 2.55f32 } else { 2.05f32 };
+    let (yaw, pitch, cam_dist, z_center, focal) = match view {
+        SimViewWindow::Operator => (
+            if is_g1 { -2.35f32 } else { 0.68f32 },
+            0.34f32,
+            if is_g1 { 2.55f32 } else { 2.05f32 },
+            if is_g1 { -0.05f32 } else { 0.38f32 },
+            390.0f32,
+        ),
+        SimViewWindow::TopDown => (
+            0.0f32,
+            1.48f32,
+            if is_g1 { 2.85f32 } else { 2.45f32 },
+            floor_z + 0.15f32,
+            370.0f32,
+        ),
+        SimViewWindow::SideProfile => (
+            if is_g1 { -1.57f32 } else { 0.0f32 },
+            0.08f32,
+            if is_g1 { 2.55f32 } else { 2.10f32 },
+            if is_g1 { -0.05f32 } else { 0.38f32 },
+            395.0f32,
+        ),
+        SimViewWindow::RobotHead => (
+            if is_g1 { -2.85f32 } else { 1.15f32 },
+            0.22f32,
+            if is_g1 { 1.48f32 } else { 1.30f32 },
+            if is_g1 { 0.24f32 } else { 0.54f32 },
+            430.0f32,
+        ),
+    };
 
     let project = |px: f32, py: f32, pz: f32| -> (i32, i32, f32) {
-        // 3/4 isometric studio view facing the robot front (+X/+Y)
-        let yaw = if is_g1 { -2.35f32 } else { 0.68f32 };
-        let pitch = 0.34f32;
         let rx = px * yaw.cos() - py * yaw.sin();
         let ry = px * yaw.sin() + py * yaw.cos();
         let rz = pz - z_center;
         let cx = rx;
         let cy = ry * pitch.sin() + rz * pitch.cos();
         let depth = ry * pitch.cos() - rz * pitch.sin() + cam_dist;
-        let scale = 390.0 / depth.max(0.4);
+        let scale = focal / depth.max(0.35);
         let sx = (w as f32 * 0.50 + cx * scale) as i32;
         let sy = (h as f32 * 0.52 - cy * scale) as i32;
         (sx, sy, depth)
@@ -1177,6 +1559,30 @@ fn render_operator_frame(
     draw_disc(&mut rgb, w, h, joint_pt.0, joint_pt.1, 7, [255, 255, 255]);
     draw_disc(&mut rgb, w, h, cur_end.0, cur_end.1, 8, [56, 224, 236]);
 
+    if view == SimViewWindow::RobotHead {
+        // Subtle onboard head-camera reticle overlay
+        let cx = (w / 2) as i32;
+        let cy = (h / 2) as i32;
+        let rc = [90, 210, 235];
+        draw_line(&mut rgb, w, h, (cx - 14, cy, 1.0), (cx - 5, cy, 1.0), rc);
+        draw_line(&mut rgb, w, h, (cx + 5, cy, 1.0), (cx + 14, cy, 1.0), rc);
+        draw_line(&mut rgb, w, h, (cx, cy - 14, 1.0), (cx, cy - 5, 1.0), rc);
+        draw_line(&mut rgb, w, h, (cx, cy + 5, 1.0), (cx, cy + 14, 1.0), rc);
+    }
+
+    // Top-left window badge showing which simulation camera window is rendered
+    let tag = view.hud_tag();
+    let badge_w = (tag.len() as u32 * 7 + 16).min(w);
+    for y in 10..28 {
+        for x in 10..(10 + badge_w).min(w) {
+            let idx = ((y * w + x) * 3) as usize;
+            rgb[idx] = ((rgb[idx] as u16 * 35) / 100) as u8;
+            rgb[idx + 1] = ((rgb[idx + 1] as u16 * 40) / 100) as u8;
+            rgb[idx + 2] = ((rgb[idx + 2] as u16 * 50) / 100) as u8;
+        }
+    }
+    draw_hud_text(&mut rgb, w, h, 18, 16, tag, [156, 224, 245]);
+
     // Clean translucent bottom telemetry HUD strip (rendered in dark slate)
     let hud_y0 = h.saturating_sub(30);
     for y in hud_y0..h {
@@ -1203,43 +1609,56 @@ fn render_operator_frame(
     draw_disc(&mut rgb, w, h, 16, (hud_y0 + 15) as i32, 4, dot_col);
     let hud_text = if !contacted.is_empty() {
         format!(
-            "NEXUS3D {}  {}  Q {:+.3}  OBJ {}  CONTACT",
+            "NEXUS3D {}  {}  S{:03}  Q {:+.3}  OBJ {}  CONTACT",
             backend_name.to_uppercase(),
             robot.to_uppercase(),
+            step,
             q_rel,
             env.objects.len()
         )
     } else if !env.objects.is_empty() || env.gravity_z.abs() > 0.05 {
         format!(
-            "NEXUS3D {}  {}  Q {:+.3}  OBJ {}  G {:.1}",
+            "NEXUS3D {}  {}  S{:03}  Q {:+.3}  OBJ {}  G {:.1}",
             backend_name.to_uppercase(),
             robot.to_uppercase(),
+            step,
             q_rel,
             env.objects.len(),
             env.gravity_z
         )
     } else {
         format!(
-            "NEXUS3D {}  {}  Q {:+.4} RAD  F{:02}",
+            "NEXUS3D {}  {}  S{:03}  Q {:+.4} RAD  F{:02}",
             backend_name.to_uppercase(),
             robot.to_uppercase(),
+            step,
             q_rel,
             frame_idx + 1
         )
     };
     draw_hud_text(&mut rgb, w, h, 28, hud_y0 + 11, &hud_text, [218, 226, 238]);
 
-    // Encode PNGs + raw RGB preview (4-byte big-endian frame tick + RGB24 matching show_camera format)
-    if let Some(img) = image::RgbImage::from_raw(w, h, rgb.clone()) {
-        let _ = img.save(cam_png);
-        let _ = img.save(latest_png);
+    // Encode PNGs only when video trace recording is enabled for this frame.
+    if cam_png.is_some() || latest_png.is_some() {
+        if let Some(img) = image::RgbImage::from_raw(w, h, rgb.clone()) {
+            if let Some(p) = cam_png {
+                let _ = img.save(p);
+            }
+            if let Some(p) = latest_png {
+                let _ = img.save(p);
+            }
+        }
     }
-    let mut raw = Vec::with_capacity(4 + rgb.len());
-    raw.extend_from_slice(&((frame_idx + 1) as u32).to_be_bytes());
-    raw.extend_from_slice(&rgb);
-    let tmp = preview_rgb.with_extension("rgb.tmp");
-    if fs::write(&tmp, &raw).is_ok() {
-        let _ = fs::rename(&tmp, preview_rgb);
+    // Write raw RGB preview (4-byte big-endian monotonic tick + RGB24) only when live/sneak preview is active.
+    if let Some(preview_rgb) = preview_rgb {
+        let tick = preview_tick.max(1);
+        let mut raw = Vec::with_capacity(4 + rgb.len());
+        raw.extend_from_slice(&tick.to_be_bytes());
+        raw.extend_from_slice(&rgb);
+        let tmp = preview_rgb.with_extension("rgb.tmp");
+        if fs::write(&tmp, &raw).is_ok() {
+            let _ = fs::rename(&tmp, preview_rgb);
+        }
     }
 }
 
@@ -1308,6 +1727,8 @@ fn hud_glyph(c: char) -> [u8; 7] {
         '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
         '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
         '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
+        ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
         _ => [0; 7],
     }
 }
@@ -1410,6 +1831,9 @@ mod tests {
             out_dir: run_dir.clone(),
             bound_scene_path: None,
             env_path: None,
+            record_video: true,
+            record_fps: 20,
+            live_view: None,
         })
         .expect("run_native_simulation succeeded");
 
@@ -1471,6 +1895,9 @@ mod tests {
             out_dir: run_dir.clone(),
             bound_scene_path: None,
             env_path: None,
+            record_video: true,
+            record_fps: 20,
+            live_view: None,
         })
         .expect("run_native_simulation G1 succeeded");
 
@@ -1546,6 +1973,9 @@ mod tests {
             out_dir: run_blocked,
             bound_scene_path: None,
             env_path: Some(env_file.clone()),
+            record_video: true,
+            record_fps: 20,
+            live_view: None,
         })
         .expect("blocked run succeeded");
 
@@ -1592,6 +2022,9 @@ mod tests {
             out_dir: run_clear,
             bound_scene_path: None,
             env_path: Some(env_file),
+            record_video: true,
+            record_fps: 20,
+            live_view: None,
         })
         .expect("clear run succeeded");
 
@@ -1611,6 +2044,78 @@ mod tests {
                 .as_object()
                 .is_some_and(|m| m.is_empty())
         );
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn video_trace_toggle_and_live_sneak_view_modes_work() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let urdf = root.join("data/adora_nano/adora_nano.urdf");
+        let out_dir = std::env::temp_dir().join(format!(
+            "dorobot-nexus-video-live-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&out_dir);
+        let prep_dir = out_dir.join("prepare");
+        prepare_controller(
+            "Nano",
+            &urdf,
+            "Move left_j2_pitch cleanly without video recording.",
+            "reference",
+            &prep_dir,
+            None,
+            Some(0.1),
+            None,
+            None,
+            None,
+        )
+        .expect("prepare_controller");
+
+        // 1. Video trace OFF + LiveViewMode::Off -> 0 camera PNGs and 0 preview.rgb, still passes!
+        let lv_off = Arc::new(LiveViewControl::default());
+        lv_off.set_mode(LiveViewMode::Off);
+        let run_off = out_dir.join("run_off");
+        let res_off = run_native_simulation(&NativeSimRequest {
+            robot: "Nano".into(),
+            urdf_path: urdf.clone(),
+            controller_path: prep_dir.join("controller.json"),
+            fixture: "standard".into(),
+            out_dir: run_off.clone(),
+            bound_scene_path: None,
+            env_path: None,
+            record_video: false,
+            record_fps: 20,
+            live_view: Some(lv_off),
+        })
+        .expect("headless run_off");
+        assert!(res_off.task_success);
+        assert_eq!(res_off.result_json["video_trace"], json!(false));
+        assert_eq!(res_off.result_json["video_frames"], json!(0));
+        assert!(!run_off.join("camera").exists());
+        assert!(!run_off.join("preview.rgb").exists());
+
+        // 2. Video trace OFF + LiveViewMode::Sneak on TopDown window -> writes sneak preview.rgb, 0 camera PNGs!
+        let lv_sneak = Arc::new(LiveViewControl::default());
+        lv_sneak.set_mode(LiveViewMode::Sneak);
+        lv_sneak.set_window(SimViewWindow::TopDown);
+        lv_sneak.request_sneak();
+        let run_sneak = out_dir.join("run_sneak");
+        let res_sneak = run_native_simulation(&NativeSimRequest {
+            robot: "Nano".into(),
+            urdf_path: urdf,
+            controller_path: prep_dir.join("controller.json"),
+            fixture: "standard".into(),
+            out_dir: run_sneak.clone(),
+            bound_scene_path: None,
+            env_path: None,
+            record_video: false,
+            record_fps: 10,
+            live_view: Some(lv_sneak),
+        })
+        .expect("sneak run");
+        assert!(res_sneak.task_success);
+        assert!(!run_sneak.join("camera").exists());
+        assert!(run_sneak.join("preview.rgb").is_file());
         let _ = fs::remove_dir_all(&out_dir);
     }
 }

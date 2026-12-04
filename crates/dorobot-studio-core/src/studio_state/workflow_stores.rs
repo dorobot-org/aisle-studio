@@ -858,6 +858,17 @@ impl AgentControllable for TaskStore {
                     target_objects: str_list("target_objects"),
                     target_surfaces: str_list("target_surfaces"),
                     success_criteria: str_list("criteria"),
+                    record_video: cmd
+                        .args
+                        .get("record_video")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                    video_fps: cmd
+                        .args
+                        .get("video_fps")
+                        .and_then(Value::as_u64)
+                        .map(|v| (v as u32).clamp(1, 60))
+                        .unwrap_or(20),
                 };
                 let saved = self
                     .survey

@@ -1064,6 +1064,9 @@ impl ExperimentPane {
                             let p = root().join("nexus-env.json");
                             p.is_file().then_some(p)
                         };
+                        let record_video = doc["configuration"]["record_cameras"]
+                            .as_bool()
+                            .unwrap_or(true);
                         let req = dorobot_nexus_native::NativeSimRequest {
                             robot,
                             urdf_path,
@@ -1072,6 +1075,9 @@ impl ExperimentPane {
                             out_dir,
                             bound_scene_path,
                             env_path,
+                            record_video,
+                            record_fps: 20,
+                            live_view: None,
                         };
                         let sim = dorobot_nexus_native::run_native_simulation(&req);
                         let Ok(mut doc) = json_file(&batch_file) else {

@@ -1,5 +1,6 @@
 //! Local simulation jobs shared by the four AISLE Studio panels.
 mod room_pair;
+pub use dorobot_nexus_native::{LiveCadenceBasis, LiveViewControl, LiveViewMode, SimViewWindow};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
@@ -9,6 +10,7 @@ use std::{
     io::BufRead,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -180,6 +182,14 @@ pub enum Action {
     ReviewController,
     TrainReach,
     TrainGrasp,
+    SetRecordVideo(bool),
+    SetRecordVideoFps(u32),
+    CycleRecordVideoFps,
+    SetLiveViewMode(LiveViewMode),
+    SetLiveViewWindow(SimViewWindow),
+    ToggleLiveCadenceBasis,
+    CycleLiveCadenceRate,
+    SneakViewNow,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObservationClock {
@@ -685,6 +695,9 @@ pub struct Workbench {
     exports: std::collections::BTreeMap<PathBuf, PathBuf>,
     pub background_period_s: f32,
     pub observation_clock: ObservationClock,
+    pub record_video: bool,
+    pub record_video_fps: u32,
+    pub live_view: Arc<LiveViewControl>,
     pub worker_sample: Option<PathBuf>,
     pub workers_open: bool,
     pub fleet: Value,
@@ -763,6 +776,9 @@ impl Workbench {
             exports: Default::default(),
             background_period_s: 1.0,
             observation_clock: ObservationClock::Simulation,
+            record_video: true,
+            record_video_fps: 20,
+            live_view: Arc::new(LiveViewControl::default()),
             worker_sample: None,
             workers_open: false,
             fleet: read(&root, "worker-selection.json").unwrap_or_default(),
@@ -892,9 +908,26 @@ impl Workbench {
         Ok(())
     }
     fn setup_file(&self) -> String { format!("{}-setup.json", self.robot.name()) }
+    fn setup_json(&self) -> Value {
+        serde_json::json!({
+            "compliant": self.compliant,
+            "impact": self.impact,
+            "compact_visuals": self.compact_visuals,
+            "onboard_context": self.onboard_context,
+            "record_video": self.record_video,
+            "record_video_fps": self.record_video_fps,
+            "live_view_mode": self.live_view.mode() as u8,
+            "live_view_window": self.live_view.window() as u8,
+            "live_cadence_basis": self.live_view.cadence_basis() as u8,
+            "live_target_fps": self.live_view.target_fps(),
+            "live_step_stride": self.live_view.sim_step_stride() as u32,
+        })
+    }
+    fn persist_setup(&self) -> io::Result<()> {
+        save_selection(&self.root, &self.setup_file(), &self.setup_json())
+    }
     fn store_setup(&mut self, key: &str, value: bool) -> io::Result<()> {
-        let mut setup = serde_json::json!({"compliant": self.compliant, "impact": self.impact,
-            "compact_visuals": self.compact_visuals, "onboard_context": self.onboard_context});
+        let mut setup = self.setup_json();
         setup[key] = Value::Bool(value);
         save_selection(&self.root, &self.setup_file(), &setup)?;
         self.apply_setup(&setup);
@@ -905,6 +938,27 @@ impl Workbench {
         self.impact = setup["impact"].as_bool().unwrap_or(false);
         self.compact_visuals = setup["compact_visuals"].as_bool().unwrap_or(false);
         self.onboard_context = setup["onboard_context"].as_bool().unwrap_or(false);
+        self.record_video = setup["record_video"].as_bool().unwrap_or(true);
+        self.record_video_fps = setup["record_video_fps"]
+            .as_u64()
+            .map(|v| (v as u32).clamp(1, 60))
+            .unwrap_or(20);
+        if let Some(m) = setup["live_view_mode"].as_u64() {
+            self.live_view.set_mode(LiveViewMode::from_u8(m as u8));
+        }
+        if let Some(w) = setup["live_view_window"].as_u64() {
+            self.live_view.set_window(SimViewWindow::from_u8(w as u8));
+        }
+        if let Some(b) = setup["live_cadence_basis"].as_u64() {
+            self.live_view
+                .set_cadence_basis(LiveCadenceBasis::from_u8(b as u8));
+        }
+        if let Some(fps) = setup["live_target_fps"].as_u64() {
+            self.live_view.set_target_fps(fps as u32);
+        }
+        if let Some(stride) = setup["live_step_stride"].as_u64() {
+            self.live_view.set_sim_step_stride(stride as u32);
+        }
     }
     fn restore_profile(&mut self) {
         let setup = read(&self.root, &self.setup_file()).unwrap_or_default();
@@ -1469,6 +1523,9 @@ impl Workbench {
                     out_dir: out_dir.clone(),
                     bound_scene_path,
                     env_path,
+                    record_video: self.record_video,
+                    record_fps: self.record_video_fps,
+                    live_view: Some(self.live_view.clone()),
                 };
                 let handle = std::thread::Builder::new()
                     .name("aisle-native-nexus-run".into())
@@ -2112,6 +2169,89 @@ impl Workbench {
                     Ok(())
                 }
             }
+            Action::SetRecordVideo(on) => {
+                self.record_video = on;
+                self.status = if on {
+                    format!("Video trace enabled ({} fps) for next run", self.record_video_fps)
+                } else {
+                    "Video trace disabled (curve-only fast recording)".into()
+                };
+                self.persist_setup()
+            }
+            Action::SetRecordVideoFps(fps) => {
+                self.record_video_fps = fps.clamp(1, 60);
+                self.status = format!("Video trace rate set to {} fps", self.record_video_fps);
+                self.persist_setup()
+            }
+            Action::CycleRecordVideoFps => {
+                self.record_video_fps = match self.record_video_fps {
+                    5 => 10,
+                    10 => 20,
+                    20 => 30,
+                    _ => 5,
+                };
+                self.status = format!("Video trace rate set to {} fps", self.record_video_fps);
+                self.persist_setup()
+            }
+            Action::SetLiveViewMode(mode) => {
+                self.live_view.set_mode(mode);
+                if mode == LiveViewMode::Sneak {
+                    self.live_view.request_sneak();
+                }
+                self.status = self.live_view.summary();
+                self.persist_setup()
+            }
+            Action::SetLiveViewWindow(win) => {
+                self.live_view.set_window(win);
+                self.status = self.live_view.summary();
+                self.persist_setup()
+            }
+            Action::ToggleLiveCadenceBasis => {
+                let next = match self.live_view.cadence_basis() {
+                    LiveCadenceBasis::Fps => LiveCadenceBasis::SimSteps,
+                    LiveCadenceBasis::SimSteps => LiveCadenceBasis::Fps,
+                };
+                self.live_view.set_cadence_basis(next);
+                self.status = self.live_view.summary();
+                self.persist_setup()
+            }
+            Action::CycleLiveCadenceRate => {
+                match self.live_view.cadence_basis() {
+                    LiveCadenceBasis::Fps => {
+                        let next = match self.live_view.target_fps() {
+                            5 => 10,
+                            10 => 20,
+                            20 => 30,
+                            30 => 60,
+                            _ => 5,
+                        };
+                        self.live_view.set_target_fps(next);
+                    }
+                    LiveCadenceBasis::SimSteps => {
+                        let next = match self.live_view.sim_step_stride() {
+                            1 => 2,
+                            2 => 5,
+                            5 => 10,
+                            10 => 20,
+                            _ => 1,
+                        };
+                        self.live_view.set_sim_step_stride(next);
+                    }
+                }
+                self.status = self.live_view.summary();
+                self.persist_setup()
+            }
+            Action::SneakViewNow => {
+                if self.live_view.mode() == LiveViewMode::Off {
+                    self.live_view.set_mode(LiveViewMode::Sneak);
+                }
+                self.live_view.request_sneak();
+                self.status = format!(
+                    "Sneak peek requested · {}",
+                    self.live_view.window().label()
+                );
+                Ok(())
+            }
             Action::Stop => unreachable!(),
         };
         if let Err(e) = result {
@@ -2397,12 +2537,17 @@ fn export_native_lerobot_dataset(trial: &Path, out_dir: &Path) -> io::Result<()>
         Vec::new()
     };
 
+    let video_fps = result["video_fps"]
+        .as_u64()
+        .or_else(|| recording["fps"].as_u64())
+        .map(|v| (v as u32).clamp(1, 60))
+        .unwrap_or(20);
     let dataset_dir = out_dir.join("dataset");
     let mut writer = DatasetWriter::create(
         &dataset_dir,
         DatasetSpec {
             robot_type: robot_type.to_owned(),
-            fps: 20.0,
+            fps: video_fps as f64,
             camera_keys: camera_keys.clone(),
             joint_names: joints,
         },
@@ -2418,11 +2563,12 @@ fn export_native_lerobot_dataset(trial: &Path, out_dir: &Path) -> io::Result<()>
         if let Some(p) = video_dst.parent() {
             fs::create_dir_all(p)?;
         }
+        let fps_arg = video_fps.to_string();
         let status = Command::new("ffmpeg")
             .args([
                 "-y",
                 "-framerate",
-                "20",
+                &fps_arg,
                 "-i",
                 &cam_dir.join("%06d.png").to_string_lossy(),
                 "-c:v",

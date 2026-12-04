@@ -8,13 +8,19 @@ use dorobot_studio_core::{
             viewport::{Camera, Viewport, HEIGHT, WIDTH},
             Revision, Scene,
         },
-        task::{BoundTask, SavedTask, SceneGoal},
+        task::{task_name_from_path, BoundTask, SavedTask, SceneGoal},
         Survey,
     },
     widgets::video_player::VideoPlayerWidgetRefExt,
 };
-use dorobot_studio_plugin::*;
-use std::collections::HashMap;
+use dorobot_studio_plugin::{
+    makepad_platform::file_dialogs::{FileDialog, FileDialogAction},
+    *,
+};
+use std::{collections::HashMap, path::PathBuf};
+
+const TASK_SAVE_AS: LiveId = live_id!(aisle_task_save_as);
+const TASK_OPEN_FILE: LiveId = live_id!(aisle_task_open_file);
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -25,12 +31,13 @@ script_mod! {
     let Tool = mod.widgets.ux.ToolButton{}
     mod.widgets.TaskBinding = set_type_default() do mod.widgets.TaskBindingBase{
         width:Fill height:Fill flow:Down spacing:9
-        // First-class Task Library bar (New / Save / Save As / Delete parity with Scene Library)
+        // First-class Task Library bar (Open / New / Save / Save As / Delete parity with Scene Library)
         Row{
             task_library := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
+            open_task_file := Tool{text:"Open…"}
             new_task := Tool{text:"New"}
             save_task := Tool{text:"Save"}
-            save_task_as := Tool{text:"Save As"}
+            save_task_as := Tool{text:"Save As…"}
             delete_task := Tool{text:"Delete"}
         }
         // Scene Library selector bar (disambiguated names, version navigation)
@@ -63,6 +70,11 @@ script_mod! {
                     pickup := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
                     LabelLine{text:"Target surface (optional)"}
                     placement := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
+                }
+                LabelLine{text:"Evidence video trace"}
+                Row{
+                    task_record_video := Tool{width:Fill text:"Video trace · On"}
+                    task_video_fps := Tool{width:Fit text:"20 fps"}
                 }
                 selection := LabelLine{}
             }
@@ -103,6 +115,10 @@ pub struct TaskBinding {
     robot: Option<Robot>,
     #[rust]
     applied_lang_rev: u64,
+    #[rust]
+    task_file_path: Option<PathBuf>,
+    #[rust]
+    pending_video_sync: Option<(bool, u32)>,
 }
 
 fn project() -> Survey {
@@ -180,6 +196,84 @@ impl TaskBinding {
         self.view.label(cx, ids!(result)).set_text(cx, m);
     }
 
+    fn sanitize_filename(raw: &str, fallback: &str) -> String {
+        let cleaned: String = raw
+            .trim()
+            .chars()
+            .map(|c| match c {
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+                c if c.is_control() => ' ',
+                c => c,
+            })
+            .collect();
+        let trimmed = cleaned.trim().trim_matches('.');
+        if trimmed.is_empty() {
+            fallback.to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    }
+
+    fn open_save_task_dialog(&self, cx: &mut Cx) {
+        let typed = self.view.text_input(cx, ids!(task_name)).text();
+        let base = if typed.trim().is_empty() {
+            self.current_task.name.as_str()
+        } else {
+            typed.trim()
+        };
+        let stem = Self::sanitize_filename(base, "Untitled task");
+        let filename = if stem.ends_with(".task.json") || stem.ends_with(".json") {
+            stem
+        } else {
+            format!("{stem}.task.json")
+        };
+        cx.open_save_file_dialog(
+            FileDialog::new()
+                .set_id(TASK_SAVE_AS)
+                .set_title("Save task as".into())
+                .set_filename(filename)
+                .add_filter("AISLE Task".into(), vec!["json".into()]),
+        );
+    }
+
+    fn open_task_file_dialog(&self, cx: &mut Cx) {
+        cx.open_select_file_dialog(
+            FileDialog::new()
+                .set_id(TASK_OPEN_FILE)
+                .set_title("Open task file".into())
+                .add_filter("AISLE Task".into(), vec!["json".into()]),
+        );
+    }
+
+    fn sync_video_controls(&self, cx: &mut Cx) {
+        let zh = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
+        let on = self.current_task.record_video;
+        let fps = self.current_task.video_fps.clamp(1, 60);
+        let toggle_label = match (zh, on) {
+            (true, true) => "视频轨迹 · 开启",
+            (true, false) => "视频轨迹 · 关闭",
+            (false, true) => "Video trace · On",
+            (false, false) => "Video trace · Off",
+        };
+        self.view
+            .button(cx, ids!(task_record_video))
+            .set_text(cx, toggle_label);
+        dorobot_studio_core::ui::frame::sync_nav_button(
+            cx,
+            &self.view.widget(cx, ids!(task_record_video)),
+            on,
+            dorobot_studio_core::ui::frame::light_mode(),
+        );
+        self.view
+            .button(cx, ids!(task_video_fps))
+            .set_text(cx, &format!("{fps} fps"));
+        dorobot_studio_core::ui::frame::set_button_enabled(
+            cx,
+            &self.view.widget(cx, ids!(task_video_fps)),
+            on,
+        );
+    }
+
     fn load_task_into_form(&mut self, cx: &mut Cx, task: SavedTask) {
         self.view
             .text_input(cx, ids!(task_name))
@@ -191,6 +285,77 @@ impl TaskBinding {
             .text_input(cx, ids!(bound_criteria))
             .set_text(cx, &task.success_criteria.join("\n"));
         self.current_task = task;
+        self.sync_video_controls(cx);
+    }
+
+    fn save_task_to_file(&mut self, cx: &mut Cx, path: &std::path::Path) -> Result<(), String> {
+        let p = project();
+        let mut draft = self.collect_draft_from_form(cx);
+        let derived = task_name_from_path(path);
+        draft.name = derived;
+        if draft.instruction.is_empty() {
+            return Err("Enter a task instruction before saving".into());
+        }
+        let same_doc = !draft.id.is_empty()
+            && self
+                .saved_tasks
+                .iter()
+                .any(|t| t.id == draft.id && t.name.eq_ignore_ascii_case(&draft.name));
+        let save_as = !same_doc && draft.revision > 0;
+        let existing_id = if save_as { "" } else { draft.id.as_str() };
+        let existing = p.saved_tasks().unwrap_or_default();
+        if existing
+            .iter()
+            .any(|t| t.id != existing_id && t.name.eq_ignore_ascii_case(&draft.name))
+        {
+            draft.name = p.unique_task_name(&draft.name);
+        }
+        let saved = p
+            .save_task_doc(&draft, save_as)
+            .map_err(|e| e.to_string())?;
+        p.export_task_file(&saved, path)
+            .map_err(|e| e.to_string())?;
+        self.task_file_path = Some(path.to_path_buf());
+        self.saved_tasks = p.saved_tasks().map_err(|e| e.to_string())?;
+        self.pending_video_sync = Some((saved.record_video, saved.video_fps));
+        let msg = if dorobot_studio_core::i18n::language()
+            == dorobot_studio_core::i18n::Language::Chinese
+        {
+            format!("已保存任务「{}」至 {}", saved.name, path.display())
+        } else {
+            format!("Saved task '{}' to {}", saved.name, path.display())
+        };
+        self.load_task_into_form(cx, saved);
+        self.sync_task_library_dropdown(cx);
+        self.note(cx, &msg);
+        Ok(())
+    }
+
+    fn open_task_from_file(&mut self, cx: &mut Cx, path: &std::path::Path) -> Result<(), String> {
+        let p = project();
+        let imported = p.import_task_file(path).map_err(|e| e.to_string())?;
+        self.saved_tasks = p.saved_tasks().map_err(|e| e.to_string())?;
+        self.task_file_path = Some(path.to_path_buf());
+        self.pending_video_sync = Some((imported.record_video, imported.video_fps));
+        let scene_pin = imported.scene.clone();
+        self.pickup = None;
+        self.placement = None;
+        let msg = if dorobot_studio_core::i18n::language()
+            == dorobot_studio_core::i18n::Language::Chinese
+        {
+            format!("已打开任务「{}」（{}）", imported.name, path.display())
+        } else {
+            format!("Opened task '{}' from {}", imported.name, path.display())
+        };
+        self.load_task_into_form(cx, imported);
+        self.sync_task_library_dropdown(cx);
+        if let Some(pin) = scene_pin {
+            let _ = self.open(cx, &pin);
+        } else {
+            self.sync(cx);
+        }
+        self.note(cx, &msg);
+        Ok(())
     }
 
     fn sync_task_library_dropdown(&self, cx: &mut Cx) {
@@ -561,6 +726,8 @@ impl TaskBinding {
             target_objects,
             target_surfaces,
             success_criteria: criteria,
+            record_video: self.current_task.record_video,
+            video_fps: self.current_task.video_fps.clamp(1, 60),
         }
     }
 }
@@ -587,6 +754,10 @@ impl TaskBindingRef {
                 .set_text(cx, text);
         }
     }
+
+    pub fn take_video_sync(&self) -> Option<(bool, u32)> {
+        self.borrow_mut().and_then(|mut w| w.pending_video_sync.take())
+    }
 }
 
 impl Widget for TaskBinding {
@@ -594,11 +765,70 @@ impl Widget for TaskBinding {
         if !self.view.visible {
             return;
         }
+        if let Event::Actions(ev_actions) = event {
+            for a in ev_actions {
+                match a.downcast_ref::<FileDialogAction>() {
+                    Some(FileDialogAction::SaveFileSelected { id, path })
+                        if *id == TASK_SAVE_AS =>
+                    {
+                        if let Err(e) = self.save_task_to_file(cx, path) {
+                            self.note(cx, &e);
+                        }
+                    }
+                    Some(FileDialogAction::FileSelected { id, paths })
+                        if *id == TASK_OPEN_FILE =>
+                    {
+                        if let Some(path) = paths.first() {
+                            if let Err(e) = self.open_task_from_file(cx, path) {
+                                self.note(cx, &e);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Event::KeyDown(k) = event {
+            if k.key_code == KeyCode::KeyS && (k.modifiers.logo || k.modifiers.control) {
+                let focus = cx.key_focus().rect(cx);
+                if focus.size.x > 0. && self.view.area().clipped_rect(cx).contains(focus.center()) {
+                    if std::env::var_os("DOROBOT_UX_REPORT").is_none()
+                        && (k.modifiers.shift || self.current_task.revision == 0)
+                    {
+                        self.open_save_task_dialog(cx);
+                        return;
+                    }
+                }
+            }
+        }
         let actions = cx.capture_actions(|cx| self.view.handle_event(cx, event, scope));
         let result = (|| -> Result<(), String> {
             let click = |id: &[LiveId]| self.view.button(cx, id).clicked(&actions);
             if click(ids!(reload_library)) {
                 return self.refresh(cx, None);
+            }
+            if click(ids!(open_task_file)) {
+                self.open_task_file_dialog(cx);
+                return Ok(());
+            }
+            if click(ids!(task_record_video)) {
+                self.current_task.record_video = !self.current_task.record_video;
+                self.sync_video_controls(cx);
+                self.pending_video_sync =
+                    Some((self.current_task.record_video, self.current_task.video_fps));
+                return Ok(());
+            }
+            if click(ids!(task_video_fps)) {
+                self.current_task.video_fps = match self.current_task.video_fps {
+                    5 => 10,
+                    10 => 20,
+                    20 => 30,
+                    _ => 5,
+                };
+                self.sync_video_controls(cx);
+                self.pending_video_sync =
+                    Some((self.current_task.record_video, self.current_task.video_fps));
+                return Ok(());
             }
             if click(ids!(new_task)) {
                 let p = project();
@@ -606,6 +836,7 @@ impl Widget for TaskBinding {
                 draft.name = p.unique_task_name("New task");
                 draft.robot = self.robot.unwrap_or(Robot::Nano).name().to_owned();
                 draft.scene = self.scene.as_ref().and_then(Scene::reference);
+                self.task_file_path = None;
                 self.pickup = None;
                 self.placement = None;
                 self.load_task_into_form(cx, draft);
@@ -619,8 +850,18 @@ impl Widget for TaskBinding {
             }
             if click(ids!(save_task)) || click(ids!(save_task_as)) {
                 let save_as = click(ids!(save_task_as));
-                let p = project();
+                let interactive = std::env::var_os("DOROBOT_UX_REPORT").is_none();
                 let mut draft = self.collect_draft_from_form(cx);
+                let is_untitled_new = draft.revision == 0
+                    && self.task_file_path.is_none()
+                    && (draft.name.is_empty()
+                        || draft.name.starts_with("Untitled task")
+                        || draft.name.starts_with("New task"));
+                if interactive && (save_as || is_untitled_new) {
+                    self.open_save_task_dialog(cx);
+                    return Ok(());
+                }
+                let p = project();
                 let mut auto_numbered = false;
                 if save_as {
                     let desired = draft.name.trim().to_owned();
@@ -644,7 +885,13 @@ impl Widget for TaskBinding {
                         raw
                     }
                 })?;
+                if save_as {
+                    self.task_file_path = None;
+                } else if let Some(path) = self.task_file_path.clone() {
+                    let _ = p.export_task_file(&saved, &path);
+                }
                 self.saved_tasks = p.saved_tasks().map_err(|e| e.to_string())?;
+                self.pending_video_sync = Some((saved.record_video, saved.video_fps));
                 let msg = if dorobot_studio_core::i18n::language()
                     == dorobot_studio_core::i18n::Language::Chinese
                 {
@@ -653,6 +900,8 @@ impl Widget for TaskBinding {
                             "已另存为任务「{}」（原名已存在，已自动编号）· v{}",
                             saved.name, saved.revision
                         )
+                    } else if let Some(path) = &self.task_file_path {
+                        format!("已保存任务「{}」· v{} ({})", saved.name, saved.revision, path.display())
                     } else {
                         format!("已保存任务「{}」· v{}", saved.name, saved.revision)
                     }
@@ -661,6 +910,8 @@ impl Widget for TaskBinding {
                         "Saved task copy '{}' (auto-numbered) · v{}",
                         saved.name, saved.revision
                     )
+                } else if let Some(path) = &self.task_file_path {
+                    format!("Saved task '{}' · v{} ({})", saved.name, saved.revision, path.display())
                 } else {
                     format!("Saved task '{}' · v{}", saved.name, saved.revision)
                 };
@@ -714,8 +965,10 @@ impl Widget for TaskBinding {
             if let Some(i) = self.view.drop_down(cx, ids!(task_library)).selected(&actions) {
                 if let Some(chosen) = self.saved_tasks.get(i).cloned() {
                     let scene_pin = chosen.scene.clone();
+                    self.task_file_path = None;
                     self.pickup = None;
                     self.placement = None;
+                    self.pending_video_sync = Some((chosen.record_video, chosen.video_fps));
                     self.load_task_into_form(cx, chosen);
                     self.sync_task_library_dropdown(cx);
                     if let Some(pin) = scene_pin {
@@ -781,10 +1034,13 @@ impl Widget for TaskBinding {
                     }
                 })?;
                 self.saved_tasks = p.saved_tasks().unwrap_or_default();
+                let record_video = saved_doc.record_video;
+                let video_fps = saved_doc.video_fps;
+                self.pending_video_sync = Some((record_video, video_fps));
                 self.load_task_into_form(cx, saved_doc);
                 self.sync_task_library_dropdown(cx);
                 let robot_name = self.robot.unwrap_or(Robot::Nano).name();
-                let bound = p
+                let mut bound = p
                     .bind_general_task(
                         &pin,
                         robot_name,
@@ -794,6 +1050,8 @@ impl Widget for TaskBinding {
                         draft.success_criteria.clone(),
                     )
                     .map_err(|e| e.to_string())?;
+                bound.record_video = record_video;
+                bound.video_fps = video_fps;
                 let sha = p.activate_task(&bound).map_err(|e| e.to_string())?;
                 self.view
                     .widget(cx, ids!(continue_controller))
@@ -824,6 +1082,7 @@ impl Widget for TaskBinding {
             self.applied_lang_rev = lang_rev;
             if self.loaded {
                 self.sync_task_library_dropdown(cx);
+                self.sync_video_controls(cx);
                 self.sync_scene_label(cx);
                 self.sync(cx);
             }

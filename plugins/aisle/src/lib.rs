@@ -1,8 +1,8 @@
 use dorobot_studio_core::{
     api::{
         aisle::{
-            Action, Planner, RevisionSide, Robot, Workbench, WorkerAction,
-            REFERENCE,
+            Action, LiveCadenceBasis, LiveViewMode, Planner, RevisionSide, Robot, SimViewWindow,
+            Workbench, WorkerAction, REFERENCE,
         },
         Backend, Intent,
     },
@@ -35,6 +35,7 @@ use replay_scrubber::{ReplayCursor, ReplayScrubberAction, ReplayScrubberWidgetRe
 use trial_evidence::TrialEvidenceWidgetRefExt;
 use experiment::ExperimentPaneWidgetRefExt;
 use scene_editor::SceneEditorPaneWidgetRefExt;
+use task_binding::TaskBindingWidgetRefExt;
 
 pub struct AislePlugin;
 const PAGES: &[PanelDescriptor] = &[
@@ -116,6 +117,12 @@ impl StudioPlugin for AislePlugin {
             trial_catalog_open:false,
             run_replay: ReplayCursor::default(),
             run_replay_key: None,
+            ev_view_mode: EvidenceViewMode::Both,
+            run_video_dir: None,
+            run_video_frames: Vec::new(),
+            run_video_shown: None,
+            run_video_scan_at: None,
+            live_labels_lang_rev: u64::MAX,
             skills:Default::default(),
             qualification:Default::default(),
         }))
@@ -356,6 +363,14 @@ script_mod! {
                         draw_bg +:{light:mod.widgets.ux.LIGHT}
                         empty_text:"Describe the robot task"}
                     onboard := SwitchRow{text:"Onboard RGB off"}
+                    task_video_bar := Bar{
+                        task_record_toggle := SwitchRow{width:Fill text:"Video trace · On"}
+                        task_video_fps_btn := FormButton{width:Fit height:44 text:"20 fps"}
+                    }
+                    task_file_bar := Bar{
+                        task_open_file_btn := mod.widgets.ux.ToolButton{width:Fill text:"Open task…"}
+                        task_save_file_btn := mod.widgets.ux.ToolButton{width:Fill text:"Save task as…"}
+                    }
                     author_hint := Section{visible:false text:""}
                     codex := FormButton{width:Fill height:44 text:"Ask Codex"
                         draw_bg +:{promote:instance(1.0) pixel:fn(){
@@ -568,7 +583,18 @@ script_mod! {
         }
         readiness := Bar{check_robot := FormButton{text:"Review robot"} check_scene := FormButton{text:"Review scene"}}
         row := View{width:Fill height:Fill flow:Right spacing:12.0
-            viewport := Card{width:Fill height:Fill camera_label := Section{} camera := VideoPlayer{width:Fill height:Fill}}
+            viewport := Card{width:Fill height:Fill spacing:8
+                live_view_bar := Bar{
+                    camera_label := Section{width:Fill max_lines:1 text_overflow:Ellipsis}
+                    live_mode_choice := AisleChoice{width:138 height:30 draw_text +:{max_lines:1 text_overflow:Ellipsis}
+                        labels:["Live view" "Sneak view" "Headless (Off)"]}
+                    live_window_choice := AisleChoice{width:132 height:30 draw_text +:{max_lines:1 text_overflow:Ellipsis}
+                        labels:["Operator 3/4" "Top-down" "Side profile" "Robot head"]}
+                    sneak_btn := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Sneak peek"}
+                }
+                live_off_hint := Body{visible:false max_lines:3 text:""}
+                camera := VideoPlayer{width:Fill height:Fill}
+            }
             fleet_controls := Card{width:310 height:Fill padding:0
                 fleet_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:12 spacing:6
                     Section{text:"Registered worker"}
@@ -584,8 +610,21 @@ script_mod! {
                     Bar{cancel_job := mod.widgets.ux.StopButton{text:"Cancel job"} fetch_job := mod.widgets.ux.ToolButton{text:"Fetch evidence"}}
                 }
             }
-            inspector := Card{width:285 height:Fill measure_label := Section{} detail := Body{max_lines:14}
-                Bar{start_run := mod.widgets.ux.ToolButton{text:"Start run"
+            inspector := Card{width:308 height:Fill padding:0
+                run_inspector_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:14 spacing:8
+                    measure_label := Section{}
+                    detail := Body{max_lines:14}
+                    Section{text:"Live view cadence"}
+                    Bar{
+                        live_cadence_basis := mod.widgets.ux.ToolButton{width:Fill height:32 min_height:32 text:"By FPS"}
+                        live_cadence_rate := mod.widgets.ux.ToolButton{width:Fit height:32 min_height:32 text:"20 fps"}
+                    }
+                    Section{text:"Evidence video trace"}
+                    Bar{
+                        run_record_video := mod.widgets.ux.ToolButton{width:Fill height:32 min_height:32 text:"Video trace · On"}
+                        run_record_fps := mod.widgets.ux.ToolButton{width:Fit height:32 min_height:32 text:"20 fps"}
+                    }
+                    Bar{start_run := mod.widgets.ux.ToolButton{text:"Start run"
                     draw_bg +:{promote:instance(1.0) pixel:fn(){
                         let sdf=Sdf2d.viewport(self.pos*self.rect_size)
                         sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
@@ -607,7 +646,8 @@ script_mod! {
                         return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
                     }}
                 } stop_run := mod.widgets.ux.StopButton{text:"Stop"}}
-                open_evidence := mod.widgets.ux.PrimaryButton{visible:false width:Fill text:"Open Evidence →"}
+                    open_evidence := mod.widgets.ux.PrimaryButton{visible:false width:Fill text:"Open Evidence →"}
+                }
             }
         }
         status := Body{visible:false}
@@ -678,8 +718,24 @@ script_mod! {
         }
         summary := Card{width:Fill height:Fit summary_title := Section{text:"Task outcome"} verdict := Title{} detail := Body{}
             Bar{prepare_evidence := mod.widgets.ux.PrimaryButton{visible:false height:44 text:"Open Task"}}}
-        plot := Card{width:Fill height:Fill trace_label := Section{} trace := Spark{width:Fill height:Fill}
-            Bar{scale_start := Section{width:Fill text:""} scale_end := Section{width:Fit text:""}}
+        plot := Card{width:Fill height:Fill spacing:8
+            ev_view_bar := Bar{
+                ev_view_both := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Video + Curve"}
+                ev_view_video := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Video trace"}
+                ev_view_curve := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Curve"}
+                ev_video_status := Section{width:Fill max_lines:1 text_overflow:Ellipsis text:""}
+            }
+            ev_media_row := View{width:Fill height:Fill flow:Right spacing:10
+                ev_video_box := View{width:Fill height:Fill flow:Down spacing:4
+                    ev_video_label := Section{text:"Recorded video trace"}
+                    ev_video := VideoPlayer{width:Fill height:Fill}
+                }
+                ev_curve_box := View{width:Fill height:Fill flow:Down spacing:4
+                    trace_label := Section{}
+                    trace := Spark{width:Fill height:Fill}
+                    Bar{scale_start := Section{width:Fill text:""} scale_end := Section{width:Fit text:""}}
+                }
+            }
             run_scrubber := ReplayScrubber{visible:false}}
         decision_card := Card{width:Fill height:Fill
             decision_title := Title{}
@@ -725,6 +781,13 @@ script_mod! {
 #[derive(Clone, Copy, PartialEq)]
 enum RobotMode { Model, Joints, Cameras, Hardware }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EvidenceViewMode {
+    Both,
+    Video,
+    Curve,
+}
+
 struct Panel {
     root: WidgetRef,
     page: String,
@@ -748,6 +811,12 @@ struct Panel {
     trial_catalog_open:bool,
     run_replay: ReplayCursor,
     run_replay_key: Option<(Option<PathBuf>, usize)>,
+    ev_view_mode: EvidenceViewMode,
+    run_video_dir: Option<PathBuf>,
+    run_video_frames: Vec<PathBuf>,
+    run_video_shown: Option<(PathBuf, usize)>,
+    run_video_scan_at: Option<std::time::Instant>,
+    live_labels_lang_rev: u64,
     skills:skills::Skills,
     qualification:qualification::Qualification,
 }
@@ -762,6 +831,8 @@ fn has_cli(name: &str) -> bool {
 const DIALOG_CALIBRATION: LiveId = live_id!(aisle_pick_calibration);
 const DIALOG_ARCHIVE: LiveId = live_id!(aisle_pick_archive);
 const DIALOG_BASELINE: LiveId = live_id!(aisle_pick_baseline);
+const DIALOG_TASK_OPEN: LiveId = live_id!(aisle_task_ctrl_open);
+const DIALOG_TASK_SAVE_AS: LiveId = live_id!(aisle_task_ctrl_save_as);
 
 impl Panel {
     fn label(&self, cx: &mut Cx, id: &[LiveId], s: &str) {
@@ -913,6 +984,20 @@ impl PluginPanel for Panel {
                     (ids!(reference), Themed::Both),
                     (ids!(codex), Themed::Both),
                     (ids!(onboard), Themed::Both),
+                    (ids!(task_record_toggle), Themed::Both),
+                    (ids!(task_video_fps_btn), Themed::Both),
+                    (ids!(task_open_file_btn), Themed::Both),
+                    (ids!(task_save_file_btn), Themed::Both),
+                    (ids!(live_mode_choice), Themed::Bg),
+                    (ids!(live_window_choice), Themed::Bg),
+                    (ids!(sneak_btn), Themed::Both),
+                    (ids!(live_cadence_basis), Themed::Both),
+                    (ids!(live_cadence_rate), Themed::Both),
+                    (ids!(run_record_video), Themed::Both),
+                    (ids!(run_record_fps), Themed::Both),
+                    (ids!(ev_view_both), Themed::Both),
+                    (ids!(ev_view_video), Themed::Both),
+                    (ids!(ev_view_curve), Themed::Both),
                     (ids!(inspector), Themed::Bg),
                     (ids!(model_card), Themed::Bg),
                     (ids!(viewport), Themed::Bg),
@@ -1003,21 +1088,158 @@ impl PluginPanel for Panel {
         }
     }
     fn handle_actions(&mut self, cx: &mut Cx, actions: &Actions, b: &mut dyn Backend) -> bool {
+        if self.page == "aisle_task" {
+            if let Some((record_video, video_fps)) = self
+                .root
+                .task_binding(cx, ids!(project_task))
+                .take_video_sync()
+            {
+                b.dispatch(Intent::Aisle(Action::SetRecordVideo(record_video)));
+                b.dispatch(Intent::Aisle(Action::SetRecordVideoFps(video_fps)));
+            }
+        }
         for action in actions {
-            if let Some(FileDialogAction::FileSelected { id, paths }) = action.downcast_ref() {
-                let Some(path) = paths.first() else { continue };
-                let text = path.to_string_lossy().into_owned();
-                if *id == DIALOG_CALIBRATION && self.page == "aisle_robot" {
-                    self.root.text_input(cx, ids!(calibration_path)).set_text(cx, &text);
-                    b.dispatch(Intent::Aisle(Action::ImportCalibration(path.clone())));
-                    return true;
-                } else if *id == DIALOG_ARCHIVE && self.page == "aisle_evidence" {
-                    self.root.text_input(cx, ids!(archive_path)).set_text(cx, &text);
-                    return true;
-                } else if *id == DIALOG_BASELINE && self.page == "aisle_evidence" {
-                    self.root.text_input(cx, ids!(baseline_path)).set_text(cx, &text);
+            match action.downcast_ref::<FileDialogAction>() {
+                Some(FileDialogAction::FileSelected { id, paths }) => {
+                    let Some(path) = paths.first() else { continue };
+                    let text = path.to_string_lossy().into_owned();
+                    if *id == DIALOG_CALIBRATION && self.page == "aisle_robot" {
+                        self.root.text_input(cx, ids!(calibration_path)).set_text(cx, &text);
+                        b.dispatch(Intent::Aisle(Action::ImportCalibration(path.clone())));
+                        return true;
+                    } else if *id == DIALOG_ARCHIVE && self.page == "aisle_evidence" {
+                        self.root.text_input(cx, ids!(archive_path)).set_text(cx, &text);
+                        return true;
+                    } else if *id == DIALOG_BASELINE && self.page == "aisle_evidence" {
+                        self.root.text_input(cx, ids!(baseline_path)).set_text(cx, &text);
+                        return true;
+                    } else if *id == DIALOG_TASK_OPEN && self.page == "aisle_task" {
+                        let store = dorobot_studio_core::survey::Survey::new(
+                            dorobot_studio_core::runtime::user_data().join("aisle/survey"),
+                        );
+                        match store.import_task_file(path) {
+                            Ok(imported) => {
+                                self.root
+                                    .text_input(cx, ids!(instruction))
+                                    .set_text(cx, &imported.instruction);
+                                b.dispatch(Intent::Aisle(Action::SetRecordVideo(
+                                    imported.record_video,
+                                )));
+                                b.dispatch(Intent::Aisle(Action::SetRecordVideoFps(
+                                    imported.video_fps,
+                                )));
+                                self.label(
+                                    cx,
+                                    ids!(status),
+                                    &format!("Opened task '{}' from {}", imported.name, path.display()),
+                                );
+                            }
+                            Err(e) => self.label(cx, ids!(status), &e.to_string()),
+                        }
+                        return true;
+                    }
+                }
+                Some(FileDialogAction::SaveFileSelected { id, path })
+                    if *id == DIALOG_TASK_SAVE_AS && self.page == "aisle_task" =>
+                {
+                    let store = dorobot_studio_core::survey::Survey::new(
+                        dorobot_studio_core::runtime::user_data().join("aisle/survey"),
+                    );
+                    let instruction = self
+                        .root
+                        .text_input(cx, ids!(instruction))
+                        .text()
+                        .trim()
+                        .to_owned();
+                    let instruction = if instruction.is_empty() {
+                        REFERENCE.to_owned()
+                    } else {
+                        instruction
+                    };
+                    let (robot_name, record_video, video_fps) = b
+                        .aisle()
+                        .map(|w| (w.robot.name().to_owned(), w.record_video, w.record_video_fps))
+                        .unwrap_or_else(|| ("Nano".into(), true, 20));
+                    let mut draft = dorobot_studio_core::survey::task::SavedTask {
+                        name: dorobot_studio_core::survey::task::task_name_from_path(path),
+                        robot: robot_name,
+                        instruction,
+                        record_video,
+                        video_fps,
+                        ..Default::default()
+                    };
+                    if let Ok(existing) = store.saved_tasks() {
+                        if existing
+                            .iter()
+                            .any(|t| t.name.eq_ignore_ascii_case(&draft.name))
+                        {
+                            draft.name = store.unique_task_name(&draft.name);
+                        }
+                    }
+                    match store
+                        .save_task_doc(&draft, false)
+                        .and_then(|saved| {
+                            store.export_task_file(&saved, path)?;
+                            Ok(saved)
+                        }) {
+                        Ok(saved) => {
+                            self.label(
+                                cx,
+                                ids!(status),
+                                &format!("Saved task '{}' to {}", saved.name, path.display()),
+                            );
+                        }
+                        Err(e) => self.label(cx, ids!(status), &e.to_string()),
+                    }
                     return true;
                 }
+                _ => {}
+            }
+        }
+        if self.page == "aisle_task" {
+            if self
+                .root
+                .button(cx, ids!(task_open_file_btn))
+                .clicked(actions)
+            {
+                cx.open_select_file_dialog(
+                    FileDialog::new()
+                        .set_id(DIALOG_TASK_OPEN)
+                        .set_title("Open task file".into())
+                        .add_filter("AISLE Task".into(), vec!["json".into()]),
+                );
+                return true;
+            }
+            if self
+                .root
+                .button(cx, ids!(task_save_file_btn))
+                .clicked(actions)
+            {
+                cx.open_save_file_dialog(
+                    FileDialog::new()
+                        .set_id(DIALOG_TASK_SAVE_AS)
+                        .set_title("Save task as".into())
+                        .set_filename("robot-task.task.json".into())
+                        .add_filter("AISLE Task".into(), vec!["json".into()]),
+                );
+                return true;
+            }
+            if self
+                .root
+                .button(cx, ids!(task_record_toggle))
+                .clicked(actions)
+            {
+                let next = b.aisle().is_some_and(|w| !w.record_video);
+                b.dispatch(Intent::Aisle(Action::SetRecordVideo(next)));
+                return true;
+            }
+            if self
+                .root
+                .button(cx, ids!(task_video_fps_btn))
+                .clicked(actions)
+            {
+                b.dispatch(Intent::Aisle(Action::CycleRecordVideoFps));
+                return true;
             }
         }
         if self.page == "aisle_robot" && self.root.button(cx, ids!(browse_calibration)).clicked(actions) {
@@ -1084,8 +1306,55 @@ impl PluginPanel for Panel {
                     return true;
                 }
             }
+            if let Some(idx) = self.root.drop_down(cx, ids!(live_mode_choice)).selected(actions) {
+                let mode = match idx {
+                    0 => LiveViewMode::Live,
+                    1 => LiveViewMode::Sneak,
+                    _ => LiveViewMode::Off,
+                };
+                b.dispatch(Intent::Aisle(Action::SetLiveViewMode(mode)));
+                return true;
+            }
+            if let Some(idx) = self.root.drop_down(cx, ids!(live_window_choice)).selected(actions) {
+                let win = SimViewWindow::from_u8(idx as u8);
+                b.dispatch(Intent::Aisle(Action::SetLiveViewWindow(win)));
+                return true;
+            }
+            if self.root.button(cx, ids!(sneak_btn)).clicked(actions) {
+                b.dispatch(Intent::Aisle(Action::SneakViewNow));
+                return true;
+            }
+            if self.root.button(cx, ids!(live_cadence_basis)).clicked(actions) {
+                b.dispatch(Intent::Aisle(Action::ToggleLiveCadenceBasis));
+                return true;
+            }
+            if self.root.button(cx, ids!(live_cadence_rate)).clicked(actions) {
+                b.dispatch(Intent::Aisle(Action::CycleLiveCadenceRate));
+                return true;
+            }
+            if self.root.button(cx, ids!(run_record_video)).clicked(actions) {
+                let next = b.aisle().is_some_and(|w| !w.record_video);
+                b.dispatch(Intent::Aisle(Action::SetRecordVideo(next)));
+                return true;
+            }
+            if self.root.button(cx, ids!(run_record_fps)).clicked(actions) {
+                b.dispatch(Intent::Aisle(Action::CycleRecordVideoFps));
+                return true;
+            }
         }
         if self.page == "aisle_evidence" {
+            if self.root.button(cx, ids!(ev_view_both)).clicked(actions) {
+                self.ev_view_mode = EvidenceViewMode::Both;
+                return true;
+            }
+            if self.root.button(cx, ids!(ev_view_video)).clicked(actions) {
+                self.ev_view_mode = EvidenceViewMode::Video;
+                return true;
+            }
+            if self.root.button(cx, ids!(ev_view_curve)).clicked(actions) {
+                self.ev_view_mode = EvidenceViewMode::Curve;
+                return true;
+            }
             match self.root.replay_scrubber(cx, ids!(run_scrubber)).action(actions) {
                 ReplayScrubberAction::Seek(v) => {
                     self.run_replay.pause();

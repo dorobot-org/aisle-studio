@@ -452,8 +452,17 @@ impl App {
             "aisle_run.ready_scene",
             "aisle_run.ready_task",
             "aisle_run.detail",
+            "aisle_run.camera_label",
+            "aisle_run.live_off_hint",
+            "aisle_run.live_cadence_basis",
+            "aisle_run.live_cadence_rate",
+            "aisle_run.run_record_video",
+            "aisle_run.run_record_fps",
+            "aisle_run.sneak_btn",
             "aisle_task.binding_status",
             "aisle_task.detail",
+            "aisle_task.task_record_toggle",
+            "aisle_task.task_video_fps_btn",
             "aisle_task.codex",
             "aisle_task.reference",
             "aisle_task.revise_codex",
@@ -463,11 +472,14 @@ impl App {
             "aisle_task.project_task.task_name",
             "aisle_task.project_task.bound_instruction",
             "aisle_task.project_task.bound_criteria",
+            "aisle_task.project_task.task_record_video",
+            "aisle_task.project_task.task_video_fps",
             "aisle_task.skill_contract",
             "aisle_task.skill_status",
             "aisle_task.skill_applied",
             "aisle_task.controller_changes",
             "aisle_evidence.detail",
+            "aisle_evidence.ev_video_status",
             "aisle_evidence.scale_start",
             "aisle_evidence.scale_end",
             "aisle_evidence.run_scrubber.clock",
@@ -1794,6 +1806,8 @@ impl App {
             target_objects: target_objects.clone(),
             target_surfaces: target_surfaces.clone(),
             success_criteria: criteria.clone(),
+            record_video: existing.map(|t| t.record_video).unwrap_or(true),
+            video_fps: existing.map(|t| t.video_fps).unwrap_or(20),
         };
         let saved_doc = survey.save_task_doc(&task_doc, false).map_err(|e| e.to_string())?;
 
@@ -1911,6 +1925,8 @@ impl App {
             target_objects,
             target_surfaces,
             success_criteria: criteria,
+            record_video: existing.map(|t| t.record_video).unwrap_or(true),
+            video_fps: existing.map(|t| t.video_fps).unwrap_or(20),
         };
         let saved = survey.save_task_doc(&doc, false).map_err(|e| e.to_string())?;
         self.ui

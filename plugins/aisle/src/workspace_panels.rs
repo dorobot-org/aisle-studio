@@ -26,6 +26,37 @@ impl Panel {
         }
         self.skill_sync(cx, w);
         frame::sync_nav_button(cx, &self.root.widget(cx, ids!(onboard)), w.onboard_context, light);
+        frame::sync_nav_button(
+            cx,
+            &self.root.widget(cx, ids!(task_record_toggle)),
+            w.record_video,
+            light,
+        );
+        let zh = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
+        self.root.button(cx, ids!(task_record_toggle)).set_text(
+            cx,
+            match (zh, w.record_video) {
+                (true, true) => "视频轨迹 · 开启",
+                (true, false) => "视频轨迹 · 关闭",
+                (false, true) => "Video trace · On",
+                (false, false) => "Video trace · Off",
+            },
+        );
+        self.root
+            .button(cx, ids!(task_record_toggle))
+            .set_enabled(cx, !w.busy());
+        self.root
+            .button(cx, ids!(task_video_fps_btn))
+            .set_text(cx, &format!("{} fps", w.record_video_fps));
+        self.root
+            .button(cx, ids!(task_video_fps_btn))
+            .set_enabled(cx, w.record_video && !w.busy());
+        self.root
+            .button(cx, ids!(task_open_file_btn))
+            .set_enabled(cx, !w.busy());
+        self.root
+            .button(cx, ids!(task_save_file_btn))
+            .set_enabled(cx, !w.busy());
         self.root.widget(cx, ids!(controller_section)).set_visible(cx, w.prepared.is_some());
         self.root.widget(cx, ids!(revision_history)).set_visible(cx, w.revisions.len() > 1);
 

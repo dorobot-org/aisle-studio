@@ -183,6 +183,17 @@ impl Panel {
         self.root
             .widget(cx, ids!(inspector))
             .set_visible(cx, !w.workers_open);
+        for id in [
+            ids!(live_mode_choice) as &[LiveId],
+            ids!(live_window_choice),
+        ] {
+            self.root.widget(cx, id).set_visible(cx, !w.workers_open);
+        }
+        if w.workers_open {
+            self.root.widget(cx, ids!(sneak_btn)).set_visible(cx, false);
+            self.root.widget(cx, ids!(live_off_hint)).set_visible(cx, false);
+            self.root.widget(cx, ids!(camera)).set_visible(cx, true);
+        }
         let needs_controller = !w.workers_open && w.prepared.is_none() && !w.busy() && w.progress.is_null();
         self.root.widget(cx, ids!(row)).set_visible(cx, !needs_controller);
         self.root.widget(cx, ids!(empty_run)).set_visible(cx, needs_controller);
@@ -196,16 +207,218 @@ impl Panel {
         let standing = w.progress["kind"] == "standing-inspection";
         let transfer = w.progress["kind"] == "table-transfer";
         let mobile = transfer || w.progress["kind"] == "visual-approach";
-        self.show_camera(cx, w.live.as_ref(), false);
-        self.camera_title(
-            cx,
-            if mobile {
-                "Onboard head camera · RGB"
+
+        let lang = dorobot_studio_core::i18n::language();
+        let zh = lang == dorobot_studio_core::i18n::Language::Chinese;
+        let lang_rev = dorobot_studio_core::i18n::language_revision();
+        if self.live_labels_lang_rev != lang_rev {
+            self.live_labels_lang_rev = lang_rev;
+            let mode_labels = if zh {
+                vec!["实时视图".into(), "抽帧偷看".into(), "无头 (关闭)".into()]
             } else {
-                "External operator camera"
+                vec![
+                    "Live view".into(),
+                    "Sneak view".into(),
+                    "Headless (Off)".into(),
+                ]
+            };
+            let win_labels = if zh {
+                vec![
+                    "操作员 3/4".into(),
+                    "俯视图".into(),
+                    "侧视图".into(),
+                    "头部相机".into(),
+                ]
+            } else {
+                vec![
+                    "Operator 3/4".into(),
+                    "Top-down".into(),
+                    "Side profile".into(),
+                    "Robot head".into(),
+                ]
+            };
+            self.root
+                .drop_down(cx, ids!(live_mode_choice))
+                .set_labels(cx, mode_labels);
+            self.root
+                .drop_down(cx, ids!(live_window_choice))
+                .set_labels(cx, win_labels);
+        }
+
+        let lv = &w.live_view;
+        let mode = lv.mode();
+        let win = lv.window();
+        let basis = lv.cadence_basis();
+        let mode_idx = match mode {
+            LiveViewMode::Live => 0,
+            LiveViewMode::Sneak => 1,
+            LiveViewMode::Off => 2,
+        };
+        let win_idx = win as usize;
+        let mode_dd = self.root.drop_down(cx, ids!(live_mode_choice));
+        if mode_dd.selected_item() != mode_idx {
+            mode_dd.set_selected_item(cx, mode_idx);
+        }
+        let win_dd = self.root.drop_down(cx, ids!(live_window_choice));
+        if win_dd.selected_item() != win_idx {
+            win_dd.set_selected_item(cx, win_idx);
+        }
+        win_dd.set_disabled(cx, mode == LiveViewMode::Off);
+        self.root
+            .widget(cx, ids!(sneak_btn))
+            .set_visible(cx, mode == LiveViewMode::Sneak);
+        self.root
+            .button(cx, ids!(sneak_btn))
+            .set_text(cx, if zh { "偷看一帧" } else { "Sneak peek" });
+        self.root
+            .button(cx, ids!(sneak_btn))
+            .set_enabled(cx, mode == LiveViewMode::Sneak);
+
+        // Cadence controls: choose between wall-clock FPS vs simulation physics-step stride.
+        let basis_btn = self.root.button(cx, ids!(live_cadence_basis));
+        basis_btn.set_text(
+            cx,
+            match (zh, basis) {
+                (true, LiveCadenceBasis::Fps) => "按帧率 (FPS)",
+                (true, LiveCadenceBasis::SimSteps) => "按仿真步长",
+                (false, LiveCadenceBasis::Fps) => "By FPS",
+                (false, LiveCadenceBasis::SimSteps) => "By sim steps",
             },
-            w.running_local_trial(),
         );
+        frame::set_button_enabled(
+            cx,
+            &self.root.widget(cx, ids!(live_cadence_basis)),
+            mode == LiveViewMode::Live,
+        );
+        let rate_text = match basis {
+            LiveCadenceBasis::Fps => format!("{} fps", lv.target_fps()),
+            LiveCadenceBasis::SimSteps => {
+                let s = lv.sim_step_stride();
+                if zh {
+                    format!("每 {s} 步")
+                } else if s == 1 {
+                    "Every step".into()
+                } else {
+                    format!("Every {s} steps")
+                }
+            }
+        };
+        self.root
+            .button(cx, ids!(live_cadence_rate))
+            .set_text(cx, &rate_text);
+        frame::set_button_enabled(
+            cx,
+            &self.root.widget(cx, ids!(live_cadence_rate)),
+            mode == LiveViewMode::Live,
+        );
+
+        // Per-task Evidence video trace toggle & FPS right on the Run inspector too.
+        self.root.button(cx, ids!(run_record_video)).set_text(
+            cx,
+            match (zh, w.record_video) {
+                (true, true) => "视频轨迹 · 开启",
+                (true, false) => "视频轨迹 · 关闭",
+                (false, true) => "Video trace · On",
+                (false, false) => "Video trace · Off",
+            },
+        );
+        frame::sync_nav_button(
+            cx,
+            &self.root.widget(cx, ids!(run_record_video)),
+            w.record_video,
+            frame::light_mode(),
+        );
+        frame::set_button_enabled(
+            cx,
+            &self.root.widget(cx, ids!(run_record_video)),
+            !w.busy(),
+        );
+        self.root
+            .button(cx, ids!(run_record_fps))
+            .set_text(cx, &format!("{} fps", w.record_video_fps));
+        frame::set_button_enabled(
+            cx,
+            &self.root.widget(cx, ids!(run_record_fps)),
+            w.record_video && !w.busy(),
+        );
+
+        let camera_title_text = if mobile {
+            "Onboard head camera · RGB".to_owned()
+        } else {
+            let win_name = match (zh, win) {
+                (true, SimViewWindow::Operator) => "操作员 3/4 视角",
+                (true, SimViewWindow::TopDown) => "俯视平面视角",
+                (true, SimViewWindow::SideProfile) => "侧面轮廓视角",
+                (true, SimViewWindow::RobotHead) => "机器人头部相机",
+                (false, _) => win.label(),
+            };
+            match mode {
+                LiveViewMode::Off => {
+                    if zh {
+                        "无头仿真（实时画面已关闭）".into()
+                    } else {
+                        "Headless simulation (live view off)".into()
+                    }
+                }
+                LiveViewMode::Sneak => {
+                    if zh {
+                        format!("抽帧偷看 · {win_name}")
+                    } else {
+                        format!("Sneak view · {win_name}")
+                    }
+                }
+                LiveViewMode::Live => {
+                    if zh {
+                        format!("实时窗口 · {win_name} · {rate_text}")
+                    } else {
+                        format!("Live window · {win_name} · {rate_text}")
+                    }
+                }
+            }
+        };
+
+        if mode == LiveViewMode::Off {
+            if self.frame.is_some() {
+                self.root.video_player(cx, ids!(camera)).clear(cx);
+                self.frame = None;
+            }
+            self.root.widget(cx, ids!(camera)).set_visible(cx, false);
+            self.root.widget(cx, ids!(live_off_hint)).set_visible(cx, true);
+            self.label(
+                cx,
+                ids!(live_off_hint),
+                if zh {
+                    "实时视图已关闭 — 物理引擎以最高速度无头运行。可随时在上方切换到“实时视图”或“抽帧偷看”并选择仿真窗口。"
+                } else {
+                    "Live view is off — physics runs headless at maximum speed. Switch to Live view or Sneak view above to inspect any simulation window."
+                },
+            );
+            self.camera_title(cx, &camera_title_text, false);
+        } else {
+            self.show_camera(cx, w.live.as_ref(), false);
+            let has_preview = self.frame.is_some();
+            self.root.widget(cx, ids!(camera)).set_visible(cx, true);
+            let show_sneak_hint = mode == LiveViewMode::Sneak && !has_preview;
+            self.root
+                .widget(cx, ids!(live_off_hint))
+                .set_visible(cx, show_sneak_hint);
+            if show_sneak_hint {
+                self.label(
+                    cx,
+                    ids!(live_off_hint),
+                    if zh {
+                        "抽帧偷看模式 — 仿真全速运行；点击上方“偷看一帧”按需截取当前仿真窗口画面。"
+                    } else {
+                        "Sneak view — simulation runs unpaced; click Sneak peek anytime to sample a live frame from the chosen window."
+                    },
+                );
+            }
+            self.camera_title(
+                cx,
+                &camera_title_text,
+                w.running_local_trial() && mode == LiveViewMode::Live,
+            );
+        }
         self.label(
             cx,
             ids!(measure_label),

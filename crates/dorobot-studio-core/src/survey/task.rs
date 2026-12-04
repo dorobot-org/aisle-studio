@@ -11,8 +11,16 @@ use std::{
     collections::HashMap,
     fs,
     io::{ErrorKind, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
+
+fn default_record_video() -> bool {
+    true
+}
+
+fn default_video_fps() -> u32 {
+    20
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BoundTask {
@@ -25,6 +33,10 @@ pub struct BoundTask {
     pub goal: SceneGoal,
     pub observations: Vec<String>,
     pub success_criteria: Vec<String>,
+    #[serde(default = "default_record_video")]
+    pub record_video: bool,
+    #[serde(default = "default_video_fps")]
+    pub video_fps: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -64,6 +76,40 @@ pub struct SavedTask {
     pub target_surfaces: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub success_criteria: Vec<String>,
+    #[serde(default = "default_record_video")]
+    pub record_video: bool,
+    #[serde(default = "default_video_fps")]
+    pub video_fps: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskFileBundle {
+    pub schema: String,
+    pub task: SavedTask,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_name: Option<String>,
+}
+
+pub fn task_name_from_path(path: &Path) -> String {
+    let raw = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .trim();
+    let without_json = raw
+        .strip_suffix(".json")
+        .or_else(|| raw.strip_suffix(".JSON"))
+        .unwrap_or(raw);
+    let without_task = without_json
+        .strip_suffix(".task")
+        .or_else(|| without_json.strip_suffix(".TASK"))
+        .unwrap_or(without_json)
+        .trim();
+    if without_task.is_empty() {
+        "Imported task".into()
+    } else {
+        without_task.to_owned()
+    }
 }
 
 fn default_robot_name() -> String {
@@ -85,6 +131,8 @@ impl Default for SavedTask {
             success_criteria: vec![
                 "Track the target trajectory within tolerance with zero obstacle contacts.".into(),
             ],
+            record_video: true,
+            video_fps: 20,
         }
     }
 }
@@ -212,6 +260,8 @@ impl Survey {
             success_criteria:["Opposing fingers carry the selected object clear of support for at least 20 physics steps",
                 "Release on the selected surface with 100 consecutive loaded contact steps and less than 3 mm settling motion",
                 "Wheel support throughout with no prohibited collisions, joint excursions over 0.005 radians or rejected motor writes"].map(String::from).to_vec(),
+            record_video: true,
+            video_fps: 20,
         })
     }
 
@@ -247,7 +297,9 @@ impl Survey {
         assets.sort_by(|a, b| (&a.id, a.revision).cmp(&(&b.id, b.revision)));
         Ok(BoundTask{schema:"aisle-studio-g1-standing-v1".into(),robot:"G1".into(),instruction:instruction.trim().into(),scene,assets,goal:SceneGoal::Standing{standing:reach},
             observations:vec!["joint encoders".into(),"IMU orientation".into()],
-            success_criteria:vec!["Both feet loaded throughout the scored reach and no contact with furniture".into(),"Wrist within 10 mm during the final 100 steps, impact on torso and stable recovery within two seconds".into(),"Pelvis drift below 0.10 m, peak tilt below 12 degrees and joint excursion at most 0.005 rad".into()]})
+            success_criteria:vec!["Both feet loaded throughout the scored reach and no contact with furniture".into(),"Wrist within 10 mm during the final 100 steps, impact on torso and stable recovery within two seconds".into(),"Pelvis drift below 0.10 m, peak tilt below 12 degrees and joint excursion at most 0.005 rad".into()],
+            record_video: true,
+            video_fps: 20})
     }
 
     /// General-purpose scene task binding that works for ANY robot and ANY saved scene
@@ -287,6 +339,8 @@ impl Survey {
             },
             observations: vec!["joint encoders".into(), "scene rigid bodies".into()],
             success_criteria: criteria,
+            record_video: true,
+            video_fps: 20,
         })
     }
 
@@ -417,6 +471,121 @@ impl Survey {
         ensure!(dir.is_dir(), "Task not found");
         fs::remove_dir_all(&dir)?;
         Ok(())
+    }
+
+    /// Exports a `.task.json` bundle to any user-chosen path on disk.
+    pub fn export_task_file(&self, task: &SavedTask, dest: &Path) -> Result<()> {
+        let mut normalized = task.clone();
+        normalized.name = normalized.name.trim().to_owned();
+        normalized.instruction = normalized.instruction.trim().to_owned();
+        ensure!(!normalized.name.is_empty(), "Name the task before saving");
+        ensure!(
+            !normalized.instruction.is_empty(),
+            "Enter a task instruction before saving"
+        );
+        normalized.video_fps = normalized.video_fps.clamp(1, 60);
+        let scene_name = normalized
+            .scene
+            .as_ref()
+            .and_then(|pin| self.scene_revision(pin).ok())
+            .map(|s| s.name);
+        let bundle = TaskFileBundle {
+            schema: "aisle-studio-task-file-v1".into(),
+            task: normalized,
+            scene_name,
+        };
+        if let Some(parent) = dest.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let body = serde_json::to_vec_pretty(&bundle)?;
+        if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+            tmp.write_all(&body)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(dest).map_err(|e| e.error)?;
+        } else {
+            fs::write(dest, &body)?;
+        }
+        Ok(())
+    }
+
+    /// Imports a `.task.json` file (bundle or raw `SavedTask`) into the local Task Library.
+    pub fn import_task_file(&self, path: &Path) -> Result<SavedTask> {
+        let bytes = fs::read(path)
+            .with_context(|| format!("Unable to read task file {}", path.display()))?;
+        let (mut task, scene_name) =
+            if let Ok(bundle) = serde_json::from_slice::<TaskFileBundle>(&bytes) {
+                (bundle.task, bundle.scene_name)
+            } else {
+                let raw_task: SavedTask = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("Invalid task file {}", path.display()))?;
+                (raw_task, None)
+            };
+
+        if task.name.trim().is_empty() || task.name.trim().eq_ignore_ascii_case("Untitled task") {
+            task.name = task_name_from_path(path);
+        } else {
+            task.name = task.name.trim().to_owned();
+        }
+        task.instruction = task.instruction.trim().to_owned();
+        task.video_fps = task.video_fps.clamp(1, 60);
+        ensure!(!task.instruction.is_empty(), "Task file has an empty instruction");
+
+        // Resolve linked scene revision locally or fall back by scene name.
+        if let Some(pin) = &task.scene {
+            if self.scene_revision(pin).is_err() {
+                task.scene = scene_name.as_deref().and_then(|wanted| {
+                    self.scenes()
+                        .ok()?
+                        .into_iter()
+                        .find(|s| s.name.eq_ignore_ascii_case(wanted))
+                        .and_then(|s| s.reference())
+                });
+            }
+        } else if let Some(wanted) = scene_name.as_deref() {
+            task.scene = self
+                .scenes()
+                .ok()
+                .and_then(|all| {
+                    all.into_iter()
+                        .find(|s| s.name.eq_ignore_ascii_case(wanted))
+                        .and_then(|s| s.reference())
+                });
+        }
+
+        let existing = self.saved_tasks()?;
+        if !task.id.is_empty() {
+            if let Some(current) = existing.iter().find(|t| t.id == task.id) {
+                let mut normalized = task.clone();
+                normalized.revision = current.revision;
+                normalized.parent = current.parent.clone();
+                if &normalized == current {
+                    return Ok(current.clone());
+                }
+                if super::has_duplicate_name(
+                    &normalized.name,
+                    &current.id,
+                    existing.iter().map(|t| (t.id.as_str(), t.name.as_str())),
+                ) {
+                    normalized.name = self.unique_task_name(&normalized.name);
+                }
+                return self.save_task_doc(&normalized, false);
+            }
+        }
+
+        task.id.clear();
+        task.revision = 0;
+        task.parent = None;
+        if super::has_duplicate_name(
+            &task.name,
+            "",
+            existing.iter().map(|t| (t.id.as_str(), t.name.as_str())),
+        ) {
+            task.name = self.unique_task_name(&task.name);
+        }
+        self.save_task_doc(&task, false)
     }
 
     /// Seeds editable starter tasks linked to the default scenes when the Task Library is empty.
@@ -589,6 +758,46 @@ mod tests {
 
         survey.delete_task_doc(&v_copy.id)?;
         assert_eq!(survey.saved_tasks()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn task_file_bundle_export_import_and_video_trace_settings() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dst_tmp = tempfile::tempdir()?;
+        let file_dir = tempfile::tempdir()?;
+        let src = Survey::new(tmp.path().into());
+        let dst = Survey::new(dst_tmp.path().into());
+        let scenes = src.ensure_default_scenes()?;
+        let _ = dst.ensure_default_scenes()?;
+
+        let draft = SavedTask {
+            name: "Fast headless reach".into(),
+            robot: "Nano".into(),
+            scene: scenes[0].reference(),
+            instruction: "Move left_j2_pitch by +0.10 rad without recording video.".into(),
+            record_video: false,
+            video_fps: 10,
+            ..Default::default()
+        };
+        let saved = src.save_task_doc(&draft, false)?;
+        assert!(!saved.record_video);
+        assert_eq!(saved.video_fps, 10);
+
+        let task_path = file_dir.path().join("Fast headless reach.task.json");
+        src.export_task_file(&saved, &task_path)?;
+        assert_eq!(task_name_from_path(&task_path), "Fast headless reach");
+
+        let imported = dst.import_task_file(&task_path)?;
+        assert_eq!(imported.name, "Fast headless reach");
+        assert!(!imported.record_video);
+        assert_eq!(imported.video_fps, 10);
+        assert!(imported.scene.is_some(), "should match scene by name in destination survey");
+
+        // Idempotent re-import into source survey
+        let reopened = src.import_task_file(&task_path)?;
+        assert_eq!(reopened.id, saved.id);
+        assert_eq!(reopened.revision, saved.revision);
         Ok(())
     }
 }
