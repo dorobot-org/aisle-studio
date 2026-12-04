@@ -901,16 +901,69 @@ impl SceneEditorPane {
         );
         Ok(())
     }
+    fn doc_menu_scene_indices(&self) -> Vec<usize> {
+        let current = self.visible_scene();
+        let dirty = self.editor.scene != self.baseline;
+        self.saved
+            .iter()
+            .enumerate()
+            .filter(|(_, scene)| {
+                dirty || scene.id != current.id || scene.revision != current.revision
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     fn sync_document_menu(&self, cx: &mut Cx) {
         let doc = self.view.drop_down(cx, ids!(doc_name));
         let mut labels = vec![self.visible_scene().name.clone()];
-        labels.extend(crate::task_binding::disambiguated_scene_labels(&self.saved));
+        let disambiguated = crate::task_binding::disambiguated_scene_labels(&self.saved);
+        for i in self.doc_menu_scene_indices() {
+            if let Some(label) = disambiguated.get(i) {
+                labels.push(label.clone());
+            }
+        }
         doc.set_labels(cx, labels);
         doc.set_selected_item(cx, 0);
         doc.set_disabled(
             cx,
             self.model.is_some() || self.review_active() || self.saved.is_empty(),
         );
+        dorobot_studio_core::ui::frame::set_button_enabled(
+            cx,
+            &self.view.widget(cx, ids!(delete_scene)),
+            !self.editor.scene.id.is_empty() && self.editor.scene.revision > 0,
+        );
+    }
+
+    fn open_saved_scene_index(&mut self, cx: &mut Cx, index: usize) -> Result<(), String> {
+        let target = self
+            .saved
+            .get(index)
+            .ok_or("No saved scene selected")?
+            .clone();
+        let scene = match target.reference() {
+            Some(pin) => project().scene_revision(&pin).unwrap_or(target),
+            None => target,
+        };
+        let had_unsaved = self.editor.scene != self.baseline;
+        let prev_name = self.editor.scene.name.clone();
+        let opened_name = scene.name.clone();
+        self.open(cx, scene);
+        if let Some(i) = self.saved.iter().position(|s| s.id == self.editor.scene.id) {
+            self.view.drop_down(cx, ids!(library)).set_selected_item(cx, i);
+        }
+        if had_unsaved {
+            let msg = if i18n::language() == i18n::Language::Chinese {
+                format!("已打开「{opened_name}」（已放弃「{prev_name}」的未保存修改）")
+            } else {
+                format!("Opened '{opened_name}' (unsaved edits in '{prev_name}' discarded)")
+            };
+            self.note(cx, &msg);
+        } else {
+            self.note(cx, "Layout opened");
+        }
+        Ok(())
     }
 
     fn cutaway_from_view(&mut self) {
@@ -1010,6 +1063,9 @@ impl SceneEditorPane {
         self.candidate = None;
         self.review = Default::default();
         self.drag = None;
+        if let Some(i) = self.saved.iter().position(|s| s.id == self.editor.scene.id) {
+            self.view.drop_down(cx, ids!(library)).set_selected_item(cx, i);
+        }
         self.sync(cx);
     }
     fn visible_scene(&self) -> &Scene {
@@ -1765,7 +1821,15 @@ impl SceneEditorPane {
         let Some(drag) = &mut self.drag else { return };
         let dx = x - drag.start[0];
         let dy = y - drag.start[1];
-        if !drag.moved && dx.hypot(dy) < 3. {
+        let deadzone = if !drag.modal
+            && drag.tool == ActiveTool::Select
+            && matches!(drag.handle, gpu::GizmoPart::Plane(_))
+        {
+            8.
+        } else {
+            3.
+        };
+        if !drag.moved && dx.hypot(dy) < deadzone {
             return;
         }
         drag.moved = true;
@@ -1894,11 +1958,20 @@ impl SceneEditorPane {
                 .drop_down(cx, ids!(doc_name))
                 .set_selected_item(cx, 0);
             if index > 0 && self.model.is_none() && !self.review_active() {
-                self.view
-                    .drop_down(cx, ids!(library))
-                    .set_selected_item(cx, index - 1);
-                self.workspace.command = Some(id!(open_scene));
+                if let Some(saved_idx) = self.doc_menu_scene_indices().get(index - 1).copied() {
+                    self.view
+                        .drop_down(cx, ids!(library))
+                        .set_selected_item(cx, saved_idx);
+                    self.open_saved_scene_index(cx, saved_idx)?;
+                }
             }
+            return Ok(());
+        }
+        if let Some(index) = self.view.drop_down(cx, ids!(library)).selected(a) {
+            if self.model.is_none() && !self.review_active() {
+                self.open_saved_scene_index(cx, index)?;
+            }
+            return Ok(());
         }
         if self.workspace_actions(cx, a)? {
             return Ok(());
@@ -2088,25 +2161,33 @@ impl SceneEditorPane {
                     .command
                     .is_some_and(|c| Some(&c) == id.last())
         };
-        if click(ids!(new_scene)) || click(ids!(open_scene)) || click(ids!(discard)) {
-            if !click(ids!(discard)) && self.editor.scene != self.baseline {
-                return Err("Save changes or reopen the saved layout first".into());
-            }
+        if click(ids!(open_scene)) {
+            let index = self.view.drop_down(cx, ids!(library)).selected_item();
+            self.open_saved_scene_index(cx, index)?;
+            return Ok(());
+        }
+        if click(ids!(new_scene)) || click(ids!(discard)) {
+            let had_unsaved = !click(ids!(discard)) && self.editor.scene != self.baseline;
+            let prev_name = self.editor.scene.name.clone();
             let scene = if click(ids!(new_scene)) {
                 Scene::default()
-            } else if click(ids!(discard)) {
+            } else {
                 match self.baseline.reference() {
                     Some(pin) => project().scene_revision(&pin).map_err(|e| e.to_string())?,
                     None => Scene::default(),
                 }
-            } else {
-                self.saved
-                    .get(self.view.drop_down(cx, ids!(library)).selected_item())
-                    .ok_or("No saved scene selected")?
-                    .clone()
             };
             self.open(cx, scene);
-            self.note(cx, "Layout opened");
+            if had_unsaved {
+                let msg = if i18n::language() == i18n::Language::Chinese {
+                    format!("已新建空白场景（已放弃「{prev_name}」的未保存修改）")
+                } else {
+                    format!("Opened new room (unsaved edits in '{prev_name}' discarded)")
+                };
+                self.note(cx, &msg);
+            } else {
+                self.note(cx, "Layout opened");
+            }
             return Ok(());
         }
         if click(ids!(save)) || click(ids!(save_as)) {
@@ -2373,10 +2454,14 @@ impl Widget for SceneEditorPane {
             cx.extend_actions(a);
             return;
         }
+        let dropdown_selected = a
+            .iter()
+            .filter_map(|action| action.as_widget_action())
+            .any(|action| matches!(action.cast::<DropDownAction>(), DropDownAction::Select(_)));
         if let Err(e) = self.actions(cx, &a) {
             self.note(cx, &e);
         }
-        if self.review_active() {
+        if self.review_active() || dropdown_selected {
             return;
         }
         let frame = self.view.widget(cx, ids!(canvas)).area();
