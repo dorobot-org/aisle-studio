@@ -51,7 +51,7 @@ script_mod! {
                 viewport := VideoPlayer{width:Fill height:Fill}
             }
             binding_inspector := ScrollYView{width:340 height:Fill flow:Down spacing:5 padding:Inset{right:8 bottom:8}
-                scroll_bar +:{bar_size:8.0 bar_side_margin:2.0}
+                scroll_bars +:{scroll_bar_y +:{bar_size:8.0 bar_side_margin:2.0}}
                 LabelLine{text:"Task name"}
                 task_name := TextInput{width:Fill height:32 padding:Inset{left:8 right:8 top:4 bottom:4}}
                 instruction_label := LabelLine{text:"Task instruction"}
