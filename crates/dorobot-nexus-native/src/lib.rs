@@ -1730,10 +1730,10 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         }
         // A robot pushed into an obstacle can blow the solver up; that run fails on the contact
         // it recorded. With no contact to explain it, a lost robot state says nothing about the
-        // controller: a joint that "did not move" must not be scored as a failed task. The CPU
-        // backend currently loses the state in every run (see the profile note in the root
-        // Cargo.toml for `nexus_rbd_shaders3d`), so nothing it measures after that is scored.
-        if let Some(first) = first_invalid_step.filter(|_| env_contacts.is_empty() || backend_name == "cpu") {
+        // controller: a joint that "did not move" must not be scored as a failed task. (An
+        // optimized build of `nexus_rbd_shaders3d` loses the state on the CPU backend in every
+        // run: see the profile note in the root Cargo.toml.)
+        if let Some(first) = first_invalid_step.filter(|_| env_contacts.is_empty()) {
             return Err(io::Error::other(format!(
                 "The {backend_name} physics backend returned invalid joint velocities from step {first} on ({invalid_steps} of {total_steps} steps). The run was not scored."
             )));
