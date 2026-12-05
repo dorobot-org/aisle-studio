@@ -604,3 +604,45 @@ fn phase3_cross_page_orchestration_security_audit_and_unix_socket() {
         assert_eq!(wf["mission_recipe"]["controller_ready"], true);
     }
 }
+
+#[test]
+fn saving_an_open_scene_under_a_new_name_leaves_the_original_alone() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bus = Arc::new(StudioControlBus::new(tmp.path().join("aisle")));
+    let dispatcher = StudioControlBus::build_dispatcher(Arc::clone(&bus), AgentPolicy::PreviewFirst);
+    let save = |args: Value| {
+        let rev = dispatcher.handler.current_state_rev("scene");
+        let mut args = args;
+        args["expected_state_rev"] = json!(rev);
+        dispatcher
+            .dispatch_tool("scene.save_revision", &args, Some(rev), None)
+            .expect("scene.save_revision")
+            .0
+    };
+
+    let first = save(json!({ "name": "Lab" }));
+    assert_eq!(first["revision"], 1);
+    let lab_id = first["scene_id"].as_str().unwrap().to_owned();
+
+    // The same name again: a new revision of the same scene.
+    let again = save(json!({ "name": "Lab" }));
+    assert_eq!(again["scene_id"], lab_id.as_str());
+    assert_eq!(again["revision"], 2);
+
+    // A new name: a new scene; "Lab" keeps its name and its two revisions.
+    let copy = save(json!({ "name": "Lab with shelf" }));
+    let copy_id = copy["scene_id"].as_str().unwrap().to_owned();
+    assert_ne!(copy_id, lab_id, "a new name must not rewrite the open scene");
+    assert_eq!(copy["revision"], 1);
+    let lab_dir = tmp.path().join("aisle").join("survey").join("scenes").join(&lab_id);
+    let lab_revisions = fs::read_dir(&lab_dir).unwrap().count();
+    assert_eq!(lab_revisions, 2, "the original scene has no new revision");
+    let lab_latest: Value = serde_json::from_slice(&fs::read(lab_dir.join("2.json")).unwrap()).unwrap();
+    assert_eq!(lab_latest["name"], "Lab");
+
+    // Renaming is still there for a caller that asks for it.
+    let renamed = save(json!({ "name": "Lab with two shelves", "save_as": false }));
+    assert_eq!(renamed["scene_id"], copy_id.as_str());
+    assert_eq!(renamed["revision"], 2);
+    assert_eq!(renamed["name"], "Lab with two shelves");
+}

@@ -559,7 +559,7 @@ impl Survey {
         let mut open_lab = Scene::default();
         open_lab.name = "Open Calibration Lab".into();
         open_lab.room_m = [4.0, 4.0];
-        let open_lab = self.save_scene(&open_lab, false)?;
+        let open_lab = self.seed_scene(&open_lab, "Workspace reach check")?;
 
         // 2. Tabletop Workspace (workbench table + 3 graspable cubes)
         let mut table_phys = PhysicalAsset::default();
@@ -569,8 +569,8 @@ impl Survey {
         table_phys.appearance.edit("wood".into());
         table_phys.friction.edit(0.7);
         table_phys.surface_name.edit("tabletop".into());
-        let table_asset = self.save_asset(&Asset {
-            name: self.unique_asset_name("Workbench table"),
+        let table_asset = self.seed_asset(Asset {
+            name: "Workbench table".into(),
             category: "Furniture".into(),
             dimensions: [make_dim(1.0), make_dim(0.6), make_dim(0.45)],
             physics: table_phys,
@@ -585,8 +585,8 @@ impl Survey {
             phys.mass_kg.edit(Some(0.18));
             phys.friction.edit(0.75);
             phys.appearance.edit(color.into());
-            self.save_asset(&Asset {
-                name: self.unique_asset_name(label),
+            self.seed_asset(Asset {
+                name: label.into(),
                 category: "Manipulable".into(),
                 dimensions: [make_dim(0.06), make_dim(0.06), make_dim(0.06)],
                 physics: phys,
@@ -604,9 +604,71 @@ impl Survey {
         let _ = tabletop.place(&red_cube, [0.42, 0.22, 0.0])?;
         let _ = tabletop.place(&green_cube, [0.46, 0.0, 0.0])?;
         let _ = tabletop.place(&blue_cube, [0.42, -0.22, 0.0])?;
-        let tabletop = self.save_scene(&tabletop, false)?;
+        let tabletop = self.seed_scene(&tabletop, "Tabletop object transfer")?;
 
         Ok(vec![open_lab, tabletop])
+    }
+
+    /// A built-in asset that is still in the library is pinned again at its first revision, which
+    /// never changes; only a missing one is added (numbered when its name is taken meanwhile).
+    fn seed_asset(&self, draft: Asset) -> Result<Asset> {
+        for latest in self.assets().unwrap_or_default() {
+            let first = self.asset_revision(&Revision {
+                id: latest.id,
+                revision: 1,
+            });
+            if let Ok(first) = first {
+                if first.mesh.is_none()
+                    && first.name == draft.name
+                    && first.category == draft.category
+                    && first.dimensions == draft.dimensions
+                    && first.physics == draft.physics
+                {
+                    return Ok(first);
+                }
+            }
+        }
+        self.save_asset(&Asset {
+            name: self.unique_asset_name(&draft.name),
+            ..draft
+        })
+    }
+
+    /// A built-in scene of a refilled library comes back under the identity that the first
+    /// revision of its starter task pins, so that task finds its scene revision again.
+    fn seed_scene(&self, draft: &Scene, starter_task: &str) -> Result<Scene> {
+        let pin = self
+            .saved_tasks()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|task| {
+                self.saved_task_revision(&Revision {
+                    id: task.id,
+                    revision: 1,
+                })
+                .ok()
+            })
+            .find(|first| first.name == starter_task)
+            .and_then(|first| first.scene)
+            .filter(|pin| pin.revision == 1 && pin.check().is_ok());
+        let Some(pin) = pin else {
+            return self.save_scene(draft, false);
+        };
+        let dir = self.root.join("scenes").join(&pin.id);
+        if dir.exists() {
+            return self.save_scene(draft, false);
+        }
+        draft.check()?;
+        let mut saved = draft.clone();
+        saved.id = pin.id;
+        saved.revision = 1;
+        fs::create_dir_all(&dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        file.write_all(&serde_json::to_vec_pretty(&saved)?)?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(dir.join("1.json"))
+            .map_err(|e| e.error)?;
+        Ok(saved)
     }
 
     /// Exports a self-contained `.scene.json` bundle (scene + pinned assets) to any user-chosen path.
@@ -844,6 +906,50 @@ mod tests {
         let reopened = src.import_scene_file(&file_path)?;
         assert_eq!(reopened.id, saved.id);
         assert_eq!(reopened.revision, saved.revision);
+        Ok(())
+    }
+
+    #[test]
+    fn refilled_default_scenes_reuse_built_in_assets_and_keep_starter_tasks_bound() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let lib = Survey::new(tmp.path().into());
+        let tasks = lib.ensure_default_tasks()?;
+        let first = lib.scenes()?;
+        let assets = lib.assets()?;
+        assert_eq!((first.len(), assets.len()), (2, 4));
+        // An edited built-in asset is still the built-in one: its first revision is pinned again.
+        let cube = assets.iter().find(|a| a.name == "Red cube").unwrap();
+        lib.save_asset(&Asset {
+            name: "Crimson cube".into(),
+            ..cube.clone()
+        })?;
+        for scene in &first {
+            lib.delete_scene(&scene.id)?;
+        }
+        for task in &tasks {
+            assert!(lib.scene_revision(task.scene.as_ref().unwrap()).is_err());
+        }
+        let again = lib.ensure_default_scenes()?;
+        assert_eq!(lib.assets()?.len(), 4);
+        for task in &tasks {
+            lib.scene_revision(task.scene.as_ref().unwrap())?;
+        }
+        let ids = |scenes: &[Scene]| scenes.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&again), ids(&first));
+        let tabletop = again.iter().find(|s| s.name == "Tabletop Workspace").unwrap();
+        let names: Vec<_> = tabletop.instances.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["Workbench table", "Red cube", "Green cube", "Blue cube"]);
+        assert!(tabletop.instances.iter().all(|i| i.asset.revision == 1));
+        // The refilled scene is an ordinary scene: it saves its next revision.
+        assert_eq!(lib.save_scene(tabletop, false)?.revision, 2);
+        // Without the starter tasks and assets a refill adds fresh scenes and assets as before.
+        let bare = Survey::new(tmp.path().join("bare"));
+        let seeded = bare.ensure_default_scenes()?;
+        bare.delete_scene(&seeded[0].id)?;
+        bare.delete_scene(&seeded[1].id)?;
+        let reseeded = bare.ensure_default_scenes()?;
+        assert!(reseeded.iter().all(|s| !ids(&seeded).contains(&s.id)));
+        assert_eq!(bare.assets()?.len(), 4);
         Ok(())
     }
 }

@@ -371,6 +371,7 @@ script_mod! {
                         task_open_file_btn := mod.widgets.ux.ToolButton{width:Fill text:"Open task…"}
                         task_save_file_btn := mod.widgets.ux.ToolButton{width:Fill text:"Save task as…"}
                     }
+                    task_file_note := Body{visible:false max_lines:4}
                     author_hint := Section{visible:false text:""}
                     codex := FormButton{width:Fill height:44 text:"Ask Codex"
                         draw_bg +:{promote:instance(1.0) pixel:fn(){
@@ -709,8 +710,8 @@ script_mod! {
             device_folder := mod.widgets.ux.ToolButton{text:"Open preflight folder"}
         }
         cohort := Card{width:Fill height:Fill
-            Bar{Section{width:90 text:"Evaluation"} archive_path := TextInput{width:Fill height:36 empty_text:"Candidate ZIP beside its suite.json"} browse_archive := mod.widgets.ux.ToolButton{height:36 text:"Browse…"}}
-            Bar{Section{width:90 text:"Baseline"} baseline_path := TextInput{width:Fill height:36 empty_text:"Optional ZIP to compare against the candidate"} browse_baseline := mod.widgets.ux.ToolButton{height:36 text:"Browse…"}}
+            Bar{Section{width:90 text:"Evaluation"} archive_path := TextInput{width:Fill height:36 empty_text:"Candidate batch folder or its batch.json"} browse_archive := mod.widgets.ux.ToolButton{height:36 text:"Browse…"}}
+            Bar{Section{width:90 text:"Baseline"} baseline_path := TextInput{width:Fill height:36 empty_text:"Optional baseline batch folder or its batch.json"} browse_baseline := mod.widgets.ux.ToolButton{height:36 text:"Browse…"}}
             Bar{verify_archive := mod.widgets.ux.PrimaryButton{text:"Verify evaluation"} compare_archives := mod.widgets.ux.ToolButton{text:"Compare with baseline"}}
             cohort_verdict := Title{} cohort_detail := Body{}
             failure_bar := Bar{earlier_failure := mod.widgets.ux.ToolButton{text:"Previous failure"} later_failure := mod.widgets.ux.ToolButton{text:"Next failure"}}
@@ -837,6 +838,13 @@ const DIALOG_TASK_SAVE_AS: LiveId = live_id!(aisle_task_ctrl_save_as);
 impl Panel {
     fn label(&self, cx: &mut Cx, id: &[LiveId], s: &str) {
         self.root.label(cx, id).set_text(cx, s);
+    }
+    /// What the last "Open task…" / "Save task as…" on the Controller view did, shown under those
+    /// buttons (English source; the shell localizes it from the catalog). Empty hides the line:
+    /// a dialog was just opened, so a cancelled one leaves nothing behind.
+    fn task_file_note(&self, cx: &mut Cx, s: &str) {
+        self.label(cx, ids!(task_file_note), s);
+        self.root.widget(cx, ids!(task_file_note)).set_visible(cx, !s.is_empty());
     }
     fn show_camera(&mut self, cx: &mut Cx, dir: Option<&PathBuf>, buffered: bool) {
         use std::io::Read;
@@ -1137,13 +1145,12 @@ impl PluginPanel for Panel {
                                         .task_binding(cx, ids!(project_task))
                                         .acknowledge_video_trace(on, fps);
                                 }
-                                self.label(
+                                self.task_file_note(
                                     cx,
-                                    ids!(status),
                                     &format!("Opened task '{}' from {}", imported.name, path.display()),
                                 );
                             }
-                            Err(e) => self.label(cx, ids!(status), &e.to_string()),
+                            Err(e) => self.task_file_note(cx, &format!("{e:#}")),
                         }
                         return true;
                     }
@@ -1192,13 +1199,12 @@ impl PluginPanel for Panel {
                             Ok(saved)
                         }) {
                         Ok(saved) => {
-                            self.label(
+                            self.task_file_note(
                                 cx,
-                                ids!(status),
                                 &format!("Saved task '{}' to {}", saved.name, path.display()),
                             );
                         }
-                        Err(e) => self.label(cx, ids!(status), &e.to_string()),
+                        Err(e) => self.task_file_note(cx, &format!("{e:#}")),
                     }
                     return true;
                 }
@@ -1211,6 +1217,7 @@ impl PluginPanel for Panel {
                 .button(cx, ids!(task_open_file_btn))
                 .clicked(actions)
             {
+                self.task_file_note(cx, "");
                 cx.open_select_file_dialog(
                     FileDialog::new()
                         .set_id(DIALOG_TASK_OPEN)
@@ -1224,6 +1231,7 @@ impl PluginPanel for Panel {
                 .button(cx, ids!(task_save_file_btn))
                 .clicked(actions)
             {
+                self.task_file_note(cx, "");
                 cx.open_save_file_dialog(
                     FileDialog::new()
                         .set_id(DIALOG_TASK_SAVE_AS)
@@ -1266,11 +1274,18 @@ impl PluginPanel for Panel {
                 (ids!(browse_baseline), DIALOG_BASELINE, "Choose baseline evaluation archive"),
             ] {
                 if self.root.button(cx, btn).clicked(actions) {
+                    // Offer what Verify can read: the local evaluation reads a batch through its
+                    // batch.json; only the Python worker reads ZIP archives.
+                    let (kind, extension) = if std::env::var_os("DOROBOT_USE_PYTHON_WORKER").is_some() {
+                        ("Evaluation ZIP", "zip")
+                    } else {
+                        ("Experiment batch (batch.json)", "json")
+                    };
                     cx.open_select_file_dialog(
                         FileDialog::new()
                             .set_id(dialog)
                             .set_title(title.into())
-                            .add_filter("Evaluation ZIP".into(), vec!["zip".into()]),
+                            .add_filter(kind.into(), vec![extension.into()]),
                     );
                     return true;
                 }

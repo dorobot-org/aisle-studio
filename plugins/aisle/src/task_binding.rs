@@ -717,30 +717,7 @@ impl TaskBinding {
         };
         self.view.label(cx, ids!(selection)).set_text(cx, &sel_text);
 
-        // Any saved scene can bind ANY natural-language task — never blocked on missing graspable cubes!
-        let has_instruction = !self
-            .view
-            .text_input(cx, ids!(bound_instruction))
-            .text()
-            .trim()
-            .is_empty();
-        dorobot_studio_core::ui::frame::set_button_enabled(
-            cx,
-            &self.view.widget(cx, ids!(activate)),
-            has_instruction,
-        );
-        let hint = if !has_instruction {
-            dorobot_studio_core::i18n::tr("Enter a task instruction to bind this scene.")
-        } else if pick.is_some() || place.is_some() {
-            dorobot_studio_core::i18n::tr(
-                "Target highlights shown in 3D. Click Use this task to bind and prepare a controller.",
-            )
-        } else {
-            dorobot_studio_core::i18n::tr(
-                "Scene ready. Describe any robot task and click Use this task.",
-            )
-        };
-        self.note(cx, &hint);
+        self.sync_activate(cx);
 
         let cam = if self.pickup.is_some() || self.placement.is_some() {
             Camera::task_view(
@@ -765,6 +742,47 @@ impl TaskBinding {
             HEIGHT as usize,
             frame.image.as_raw(),
         );
+    }
+
+    fn has_instruction(&self, cx: &mut Cx) -> bool {
+        !self
+            .view
+            .text_input(cx, ids!(bound_instruction))
+            .text()
+            .trim()
+            .is_empty()
+    }
+
+    /// "Use this task" needs an instruction, and the hint line names the next step. Runs with
+    /// every `sync` and when typing fills or empties the instruction box.
+    fn sync_activate(&self, cx: &mut Cx) {
+        // Any saved scene can bind ANY natural-language task — never blocked on missing graspable cubes!
+        let has_instruction = self.has_instruction(cx);
+        dorobot_studio_core::ui::frame::set_button_enabled(
+            cx,
+            &self.view.widget(cx, ids!(activate)),
+            has_instruction,
+        );
+        let targeted = self
+            .pickup_choices
+            .iter()
+            .any(|(_, id)| Some(id) == self.pickup.as_ref())
+            || self
+                .supports
+                .iter()
+                .any(|(_, link)| Some(link) == self.placement.as_ref());
+        let hint = if !has_instruction {
+            dorobot_studio_core::i18n::tr("Enter a task instruction to bind this scene.")
+        } else if targeted {
+            dorobot_studio_core::i18n::tr(
+                "Target highlights shown in 3D. Click Use this task to bind and prepare a controller.",
+            )
+        } else {
+            dorobot_studio_core::i18n::tr(
+                "Scene ready. Describe any robot task and click Use this task.",
+            )
+        };
+        self.note(cx, &hint);
     }
 
     fn collect_draft_from_form(&self, cx: &mut Cx) -> SavedTask {
@@ -835,9 +853,13 @@ impl TaskBindingRef {
 
     pub fn set_instruction(&self, cx: &mut Cx, text: &str) {
         if let Some(w) = self.borrow_mut() {
+            let had = w.has_instruction(cx);
             w.view
                 .text_input(cx, ids!(bound_instruction))
                 .set_text(cx, text);
+            if w.scene.is_some() && had != w.has_instruction(cx) {
+                w.sync_activate(cx);
+            }
         }
     }
 
@@ -921,7 +943,20 @@ impl Widget for TaskBinding {
                 }
             }
         }
+        let had_instruction = self.has_instruction(cx);
         let actions = cx.capture_actions(|cx| self.view.handle_event(cx, event, scope));
+        // Typing the first character, or deleting the last one, decides whether the task can be
+        // used. The hint is left alone otherwise, so a "Saved task…" note survives further typing.
+        if self.scene.is_some()
+            && self
+                .view
+                .text_input(cx, ids!(bound_instruction))
+                .changed(&actions)
+                .is_some()
+            && had_instruction != self.has_instruction(cx)
+        {
+            self.sync_activate(cx);
+        }
         let result = (|| -> Result<(), String> {
             let click = |id: &[LiveId]| self.view.button(cx, id).clicked(&actions);
             if click(ids!(reload_library)) {
@@ -977,19 +1012,15 @@ impl Widget for TaskBinding {
                 if !self.current_task.id.is_empty() {
                     let p = project();
                     let removed_name = self.current_task.name.clone();
-                    let removed_instr = self.current_task.instruction.clone();
-                    p.delete_task_doc(&self.current_task.id)
-                        .map_err(|e| e.to_string())?;
-                    // Clear active binding if it matched the deleted task's instruction.
+                    let removed_id = self.current_task.id.clone();
+                    p.delete_task_doc(&removed_id).map_err(|e| e.to_string())?;
+                    // The binding goes only when it was made from this very task. A copy with
+                    // the same instruction is another task and leaves the binding alone.
                     let robot_name = self.robot.unwrap_or(Robot::Nano).name();
-                    if let Ok(Some((_, path))) = p.active_task_for(robot_name) {
-                        if let Ok(raw) = std::fs::read(&path) {
-                            if let Ok(bound) = serde_json::from_slice::<BoundTask>(&raw) {
-                                if bound.instruction.trim() == removed_instr.trim() {
-                                    let _ = p.clear_active_task_for(robot_name);
-                                }
-                            }
-                        }
+                    if p.active_task_source_for(robot_name).ok().flatten().as_deref()
+                        == Some(removed_id.as_str())
+                    {
+                        let _ = p.clear_active_task_for(robot_name);
                     }
                     self.saved_tasks = p.saved_tasks().map_err(|e| e.to_string())?;
                     if let Some(next) = self.saved_tasks.first().cloned() {
@@ -1091,6 +1122,7 @@ impl Widget for TaskBinding {
                 self.saved_tasks = p.saved_tasks().unwrap_or_default();
                 let record_video = saved_doc.record_video;
                 let video_fps = saved_doc.video_fps;
+                let task_id = saved_doc.id.clone();
                 self.pending_video_sync = Some((record_video, video_fps));
                 self.load_task_into_form(cx, saved_doc);
                 self.sync_task_library_dropdown(cx);
@@ -1107,7 +1139,9 @@ impl Widget for TaskBinding {
                     .map_err(|e| e.to_string())?;
                 bound.record_video = record_video;
                 bound.video_fps = video_fps;
-                let sha = p.activate_task(&bound).map_err(|e| e.to_string())?;
+                let sha = p
+                    .activate_task_from(&bound, &task_id)
+                    .map_err(|e| e.to_string())?;
                 self.view
                     .widget(cx, ids!(continue_controller))
                     .set_visible(cx, true);

@@ -810,10 +810,11 @@ impl SceneEditorPane {
         }
         let parts = import_mesh(path).map_err(|e| e.to_string())?;
         let (name, mesh) = parts.first().ok_or("File contains no meshes")?;
+        // Files often repeat a name (every exported .glb holds "Mesh"): number it like Save As does.
         let mut draft = Draft::new(
             mesh.clone(),
             Asset {
-                name: name.clone(),
+                name: project().unique_asset_name(name),
                 ..Default::default()
             },
             None,
@@ -999,14 +1000,19 @@ impl SceneEditorPane {
             }
         }
         // An older pinned revision can be edited independently of a newer library revision.
-        if self
+        if let Some(latest) = self
             .catalog
             .iter()
-            .any(|a| a.id == asset.id && a.revision > asset.revision)
+            .find(|a| a.id == asset.id && a.revision > asset.revision)
         {
-            asset.id.clear();
-            asset.revision = 0;
-            asset.name = project().unique_asset_name(&asset.name);
+            if latest.same_content(&d.source) {
+                // Undo or Redo put this revision back under a newer number: the edit continues it.
+                asset.revision = latest.revision;
+            } else {
+                asset.id.clear();
+                asset.revision = 0;
+                asset.name = project().unique_asset_name(&asset.name);
+            }
         }
         let saved = project().save_asset(&asset).map_err(|e| e.to_string())?;
         let pin = Revision {
@@ -1097,8 +1103,11 @@ impl SceneEditorPane {
         let mut pins = Vec::with_capacity(count);
         let room_m = scene.room_m;
         for (asset, origin) in assets {
-            let saved = store.import_mesh_asset(&asset).map_err(|e| e.to_string())?;
+            let mut saved = store.import_mesh_asset(&asset).map_err(|e| e.to_string())?;
+            // The library may have numbered the asset's name; the placed object keeps the part's own name.
+            let library_name = std::mem::replace(&mut saved.name, asset.name.trim().to_owned());
             let id = scene.place(&saved, origin).map_err(|e| e.to_string())?;
+            saved.name = library_name;
             let placed = scene.instances.last_mut().unwrap();
             placed.assembly = Some(assembly.get_or_insert_with(|| id.clone()).clone());
             if count > 2 {
@@ -1370,6 +1379,8 @@ impl SceneEditorPane {
             if click(ids!(grid_lock)) {
                 self.grid = !self.grid;
                 self.highlight(cx, ids!(grid_lock), self.grid);
+                // The View menu names the state ("Turn off grid snapping"): rebuild it with the toggle.
+                self.sync(cx);
                 return Ok(true);
             }
             if click(ids!(photo_import)) {

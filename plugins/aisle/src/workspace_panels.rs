@@ -314,7 +314,9 @@ impl Panel {
             for id in [ids!(calibration_path) as &[LiveId], ids!(browse_calibration), ids!(import_calibration)] {
                 self.root.widget(cx, id).set_visible(cx, has_cal);
             }
+            // An import cannot start while a job runs, so neither button offers one then.
             self.root.button(cx, ids!(import_calibration)).set_enabled(cx, !w.busy());
+            self.root.button(cx, ids!(browse_calibration)).set_enabled(cx, !w.busy());
             self.root
                 .widget(cx, ids!(clear_calibration))
                 .set_visible(cx, has_cal && !w.robot_calibration.is_null());
@@ -340,12 +342,14 @@ impl Panel {
                         Some(error) => {
                             format!("{label} · {error:.2} px max on {} check points", check["check_points"])
                         }
-                        None => match name {
-                            "head" => format!("{label} · 640×480 RGB-D · FOV 69° · head_tilt"),
-                            "left_wrist" => format!("{label} · 640×480 RGB · FOV 64° · left_wrist_cam"),
-                            "right_wrist" => format!("{label} · 640×480 RGB · FOV 64° · right_wrist_cam"),
-                            _ => format!("{label} · 640×480 RGB · URDF default mount"),
-                        },
+                        // A surveyed camera is described by the survey, not by the defaults.
+                        None => capabilities::surveyed_camera_line(label, &profile["cameras"][name])
+                            .unwrap_or_else(|| match name {
+                                "head" => format!("{label} · 640×480 RGB-D · FOV 69° · head_tilt"),
+                                "left_wrist" => format!("{label} · 640×480 RGB · FOV 64° · left_wrist_cam"),
+                                "right_wrist" => format!("{label} · 640×480 RGB · FOV 64° · right_wrist_cam"),
+                                _ => format!("{label} · 640×480 RGB · URDF default mount"),
+                            }),
                     });
                 }
                 if w.robot_calibration.is_null() && profile["cameras"].is_object() {

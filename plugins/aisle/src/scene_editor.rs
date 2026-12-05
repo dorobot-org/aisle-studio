@@ -786,6 +786,12 @@ pub struct SceneEditorPane {
     asset_placement: Option<AssetPlacement>,
     #[rust]
     applied_lang_rev: u64,
+    /// The issue "Inspect issue" showed last, with its place in the issue list.
+    #[rust]
+    inspected_issue: Option<(usize, dorobot_studio_core::survey::scene::validation::Issue)>,
+    /// The status bar shows a refusal (see `reject`).
+    #[rust]
+    feedback_rejected: std::cell::Cell<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1043,11 +1049,18 @@ impl SceneEditorPane {
         Ok(())
     }
     fn note(&self, cx: &mut Cx, text: &str) {
+        self.feedback_rejected.set(false);
         self.view.widget(cx, ids!(shortcuts)).set_visible(cx, false);
         self.view.widget(cx, ids!(feedback)).set_visible(cx, true);
         self.view.label(cx, ids!(feedback)).set_text(cx, &i18n::tr(text));
     }
+    /// A refusal. It is shown like any note, and the next accepted edit takes it away again.
+    fn reject(&self, cx: &mut Cx, text: &str) {
+        self.note(cx, text);
+        self.feedback_rejected.set(true);
+    }
     fn show_shortcuts(&self, cx: &mut Cx) {
+        self.feedback_rejected.set(false);
         self.view.label(cx, ids!(feedback)).set_text(cx, "");
         self.view.widget(cx, ids!(feedback)).set_visible(cx, false);
         self.view.widget(cx, ids!(shortcuts)).set_visible(cx, true);
@@ -1675,6 +1688,45 @@ impl SceneEditorPane {
         self.candidate = None;
         self.editor.change(layout);
         self.sync(cx);
+        // The message of an earlier, refused input must not stand next to an accepted one.
+        if self.feedback_rejected.get() {
+            self.show_shortcuts(cx);
+        }
+    }
+    /// Undo or Redo. A step that gave an object a new revision of its library asset (scale, tilt,
+    /// Apply mesh) also changed what later placements use; that goes back and forth with the object.
+    fn step_history(&mut self, cx: &mut Cx, redo: bool) -> Result<(), String> {
+        let left = self.editor.scene.clone();
+        if redo {
+            self.editor.redo();
+        } else {
+            self.editor.undo();
+        }
+        let mut followed = Ok(None);
+        for now in &self.editor.scene.instances {
+            if let Some(was) = left.instances.iter().find(|i| i.id == now.id) {
+                match project().follow_asset_history(&was.asset, &now.asset) {
+                    Ok(None) => {}
+                    other => followed = other.map_err(|e| e.to_string()),
+                }
+            }
+        }
+        if matches!(followed, Ok(Some(_))) {
+            if let Err(e) = self.refresh(cx) {
+                followed = Err(e);
+            }
+        }
+        self.sync(cx);
+        if let Some(asset) = followed? {
+            self.note(
+                cx,
+                &format!(
+                    "Library asset {} put back as well · library revision {}",
+                    asset.name, asset.revision
+                ),
+            );
+        }
+        Ok(())
     }
     fn place(&mut self, cx: &mut Cx, position: [f64; 3], support: Option<Support>) -> Result<(), String> {
         let index = self.view.drop_down(cx, ids!(palette)).selected_item();
@@ -2321,6 +2373,20 @@ impl SceneEditorPane {
         if self.review_active() && self.candidate.is_none() {
             return Ok(());
         }
+        let name_field = self.view.text_input(cx, ids!(selected_name));
+        if name_field.escaped(a) {
+            // Escape abandons the rename. A later position or yaw edit reads this field, so it
+            // must show the object's real name again.
+            let name = self
+                .visible_scene()
+                .instances
+                .iter()
+                .find(|o| Some(&o.id) == self.selected.as_ref())
+                .map(|o| o.name.clone())
+                .unwrap_or_default();
+            name_field.set_text(cx, &name);
+            return Ok(());
+        }
         let pose = [ids!(x), ids!(y), ids!(z), ids!(yaw)].map(|id| self.view.value_input(cx, id));
         let pose_ended = pose.iter().any(|input| input.ended(a).is_some());
         let position = [pose[0].value(), pose[1].value(), pose[2].value()];
@@ -2488,25 +2554,32 @@ impl SceneEditorPane {
         }
         if click(ids!(next_issue)) {
             let issues = self.editor.scene.issues(&self.pinned);
-            let i = issues
-                .iter()
-                .position(|v| Some(&v.instance) == self.selected.as_ref())
+            // Step on from the issue shown last while its object is still selected, so that an
+            // object with two issues does not stop the round at its second one.
+            let i = self
+                .inspected_issue
+                .as_ref()
+                .filter(|(n, v)| {
+                    Some(&v.instance) == self.selected.as_ref() && issues.get(*n) == Some(v)
+                })
+                .map(|(n, _)| *n)
+                .or_else(|| {
+                    issues
+                        .iter()
+                        .position(|v| Some(&v.instance) == self.selected.as_ref())
+                })
                 .map_or(0, |n| (n + 1) % issues.len().max(1));
             if let Some(issue) = issues.get(i) {
                 self.selected = Some(issue.instance.clone());
+                self.inspected_issue = Some((i, issue.clone()));
                 self.sync(cx);
                 self.note(cx, &issue.message);
             }
             return Ok(());
         }
         if click(ids!(undo)) || click(ids!(redo)) {
-            if click(ids!(undo)) {
-                self.editor.undo()
-            } else {
-                self.editor.redo()
-            };
-            self.sync(cx);
-            return Ok(());
+            let redo = !click(ids!(undo));
+            return self.step_history(cx, redo);
         }
         if click(ids!(add)) {
             let index = self.view.drop_down(cx, ids!(palette)).selected_item();
@@ -2628,7 +2701,7 @@ impl Widget for SceneEditorPane {
         if palette.is_open() {
             let actions = cx.capture_actions(|cx| self.view.widget(cx, ids!(tool_search)).handle_event(cx, event, scope));
             if let Err(error) = self.actions(cx, &actions) {
-                self.note(cx, &error);
+                self.reject(cx, &error);
             }
             return;
         }
@@ -2641,7 +2714,7 @@ impl Widget for SceneEditorPane {
                     } else if self.review_active() {
                         self.note(cx, "Finish reviewing the proposed changes to save the scene");
                     } else if let Err(error) = self.save_scene_or_dialog(cx, k.modifiers.shift) {
-                        self.note(cx, &error);
+                        self.reject(cx, &error);
                     }
                     return;
                 }
@@ -2668,7 +2741,7 @@ impl Widget for SceneEditorPane {
             }
         }
         if let Err(e) = self.model_files(cx, event) {
-            self.note(cx, &e);
+            self.reject(cx, &e);
         }
 
         let tile = self.view.widget(cx, ids!(palette_tile));
@@ -2694,7 +2767,7 @@ impl Widget for SceneEditorPane {
             .filter_map(|action| action.as_widget_action())
             .any(|action| matches!(action.cast::<DropDownAction>(), DropDownAction::Select(_)));
         if let Err(e) = self.actions(cx, &a) {
-            self.note(cx, &e);
+            self.reject(cx, &e);
         }
         if self.review_active() || dropdown_selected {
             return;
@@ -2892,16 +2965,17 @@ impl Widget for SceneEditorPane {
                     self.editor.scene = self.drag.take().unwrap().before;
                     self.sync(cx);
                 } else if k.key_code == KeyCode::KeyZ && (k.modifiers.logo || k.modifiers.control) {
-                    if k.modifiers.shift {
-                        self.editor.redo();
-                    } else {
-                        self.editor.undo();
+                    if let Err(e) = self.step_history(cx, k.modifiers.shift) {
+                        self.reject(cx, &e);
                     }
-                    self.sync(cx);
                 } else if matches!(k.key_code, KeyCode::Delete | KeyCode::Backspace) {
                     let mut next = self.editor.scene.clone();
                     next.instances
                         .retain(|i| Some(&i.id) != self.selected.as_ref());
+                    // As with the Delete button, the object's experiment ranges go with it.
+                    if let Some(id) = &self.selected {
+                        next.rules.retain(|r| r.instance.as_ref() != Some(id));
+                    }
                     self.commit(cx, next);
                 } else if matches!(k.key_code, KeyCode::ArrowLeft | KeyCode::ArrowRight) {
                     let items = &self.editor.scene.instances;

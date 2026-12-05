@@ -192,6 +192,13 @@ fn active_marker(robot: &str) -> Result<String> {
     }
 }
 
+/// Beside the active-task marker: the binding's hash and the id of the library task it was made
+/// from. The bound task itself is content-addressed and read by the simulation workers, so the
+/// library identity is kept out of it.
+fn active_source_marker(robot: &str) -> Result<String> {
+    Ok(format!("{}.source", active_marker(robot)?))
+}
+
 impl Survey {
     pub fn pinned_assets(&self, scene: &Scene) -> Result<HashMap<Revision, Asset>> {
         let mut assets = HashMap::new();
@@ -656,10 +663,52 @@ impl Survey {
         let mut active = tempfile::NamedTempFile::new_in(&self.root)?;
         active.write_all(sha.as_bytes())?;
         active.as_file().sync_all()?;
+        // A binding made here has no known library task behind it; `activate_task_from` records one.
+        self.forget_active_task_source(&task.robot)?;
         active
             .persist(self.root.join(active_marker(&task.robot)?))
             .map_err(|e| e.error)?;
         Ok(sha)
+    }
+
+    /// Activates `task` and records that the binding was made from the library task `task_id`,
+    /// so that deleting that task (and only that task) can take the binding with it.
+    pub fn activate_task_from(&self, task: &BoundTask, task_id: &str) -> Result<String> {
+        let sha = self.activate_task(task)?;
+        let mut record = tempfile::NamedTempFile::new_in(&self.root)?;
+        record.write_all(format!("{sha}\n{}", task_id.trim()).as_bytes())?;
+        record.as_file().sync_all()?;
+        record
+            .persist(self.root.join(active_source_marker(&task.robot)?))
+            .map_err(|e| e.error)?;
+        Ok(sha)
+    }
+
+    /// The library task the active binding of `robot` was made from, when that is known. A record
+    /// left behind by an earlier binding (another hash) does not count.
+    pub fn active_task_source_for(&self, robot: &str) -> Result<Option<String>> {
+        let record = match fs::read_to_string(self.root.join(active_source_marker(robot)?)) {
+            Ok(v) => v,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let Some((sha, task_id)) = record.split_once('\n') else {
+            return Ok(None);
+        };
+        let active = match fs::read_to_string(self.root.join(active_marker(robot)?)) {
+            Ok(v) => v,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        Ok((sha == active.trim() && !task_id.trim().is_empty()).then(|| task_id.trim().to_owned()))
+    }
+
+    fn forget_active_task_source(&self, robot: &str) -> Result<()> {
+        match fs::remove_file(self.root.join(active_source_marker(robot)?)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub fn active_task(&self) -> Result<Option<(String, PathBuf)>> {
@@ -687,6 +736,7 @@ impl Survey {
         self.clear_active_task_for("Nano")
     }
     pub fn clear_active_task_for(&self, robot: &str) -> Result<()> {
+        self.forget_active_task_source(robot)?;
         match fs::remove_file(self.root.join(active_marker(robot)?)) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
@@ -758,6 +808,52 @@ mod tests {
 
         survey.delete_task_doc(&v_copy.id)?;
         assert_eq!(survey.saved_tasks()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_binding_remembers_the_library_task_it_was_made_from() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let survey = Survey::new(tmp.path().into());
+        let scenes = survey.ensure_default_scenes()?;
+        let pin = scenes[0].reference().unwrap();
+        let original = survey.save_task_doc(
+            &SavedTask {
+                name: "Green push".into(),
+                scene: Some(pin.clone()),
+                instruction: "Push the green cube to the wall".into(),
+                ..Default::default()
+            },
+            false,
+        )?;
+        let mut copy = original.clone();
+        copy.name = "Green push (2)".into();
+        let copy = survey.save_task_doc(&copy, true)?;
+        assert_ne!(copy.id, original.id);
+        let bind = |robot: &str| {
+            survey.bind_general_task(&pin, robot, &original.instruction, vec![], vec![], vec![])
+        };
+
+        // Same instruction in both tasks: only the task the binding was made from counts.
+        let sha = survey.activate_task_from(&bind("Nano")?, &original.id)?;
+        assert_eq!(survey.active_task_source_for("Nano")?.as_deref(), Some(original.id.as_str()));
+        assert_ne!(survey.active_task_source_for("Nano")?.as_deref(), Some(copy.id.as_str()));
+        assert_eq!(survey.active_task_source_for("G1")?, None);
+
+        // A binding made without a library task (agent tool, Scene > Create task) has no source,
+        // even when its contents and hash are the same as before.
+        assert_eq!(survey.activate_task(&bind("Nano")?)?, sha);
+        assert_eq!(survey.active_task_source_for("Nano")?, None);
+
+        // A record that belongs to an earlier binding is ignored, and clearing removes it.
+        survey.activate_task_from(&bind("Nano")?, &copy.id)?;
+        fs::write(tmp.path().join("active-task"), "0".repeat(64))?;
+        assert_eq!(survey.active_task_source_for("Nano")?, None);
+        survey.activate_task_from(&bind("Nano")?, &copy.id)?;
+        survey.clear_active_task_for("Nano")?;
+        assert_eq!(survey.active_task_for("Nano")?, None);
+        assert_eq!(survey.active_task_source_for("Nano")?, None);
+        assert!(!tmp.path().join("active-task.source").exists());
         Ok(())
     }
 

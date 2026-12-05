@@ -3,6 +3,27 @@ use dorobot_studio_core::survey::asset::{Asset, Markup, Origin, Pixel, Shape, Un
 
 const AXES: [&str; 3] = ["Width", "Depth", "Height"];
 
+/// A stored length as the editor shows it. The size of a mesh asset is computed from its mesh, so it
+/// is rounded to the millimetre (to 0.01 in for inches); a typed length is shown as it was typed.
+/// The stored value is never changed.
+fn shown_length(value: f64, unit: Unit, computed: bool) -> String {
+    if !computed {
+        return value.to_string();
+    }
+    let decimals = match unit {
+        Unit::M => 3,
+        Unit::Cm => 1,
+        Unit::Mm => 0,
+        Unit::In => 2,
+    };
+    let text = format!("{value:.decimals$}");
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        text
+    }
+}
+
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 enum Tool {
     #[default]
@@ -87,11 +108,12 @@ impl SurveyPane {
     }
     fn axis_fields(&mut self, cx: &mut Cx) {
         let dim = &self.editor.asset.dimensions[self.editor.axis];
+        let computed = self.editor.asset.mesh.is_some();
         self.editor.unit = dim.as_ref().map(|d| d.unit).unwrap_or_default();
         self.view.text_input(cx, ids!(length_value)).set_text(
             cx,
             &dim.as_ref()
-                .map(|d| d.value.to_string())
+                .map(|d| shown_length(d.value, d.unit, computed))
                 .unwrap_or_default(),
         );
         self.view
@@ -170,7 +192,7 @@ impl SurveyPane {
             .map(|(d, axis)| match d {
                 Some(d) => format!(
                     "{axis}   {} {} · {}",
-                    d.value,
+                    shown_length(d.value, d.unit, a.mesh.is_some()),
                     d.unit.label(),
                     match d.provenance {
                         Origin::Measured { .. } => "measured",
@@ -310,6 +332,11 @@ impl SurveyPane {
             } else {
                 typed
             };
+            if desired.is_empty() {
+                // Save answers the same on a draft with no name; nothing is stored under a made-up one.
+                self.note(cx, "Name the asset before saving");
+                return;
+            }
             let unique = store.unique_asset_name(&desired);
             if unique != desired {
                 auto_numbered = true;
@@ -647,5 +674,23 @@ impl SurveyPane {
         }
         self.editor.dirty = true;
         self.show_photo(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computed_sizes_are_shown_to_the_millimetre_and_typed_lengths_as_typed() {
+        assert_eq!(shown_length(0.08000000000000007, Unit::M, true), "0.08");
+        assert_eq!(shown_length(3.2999999999999994, Unit::M, true), "3.3");
+        assert_eq!(shown_length(10., Unit::M, true), "10");
+        assert_eq!(shown_length(14.4204, Unit::M, true), "14.42");
+        assert_eq!(shown_length(120.04, Unit::Cm, true), "120");
+        assert_eq!(shown_length(800.4, Unit::Mm, true), "800");
+        assert_eq!(shown_length(12.504, Unit::In, true), "12.5");
+        assert_eq!(shown_length(0.0625, Unit::M, false), "0.0625");
+        assert_eq!(shown_length(0.5, Unit::Mm, false), "0.5");
     }
 }

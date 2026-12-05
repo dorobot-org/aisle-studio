@@ -292,6 +292,47 @@ impl LiveViewControl {
     }
 }
 
+/// Lets the owner of a simulation end it early (Stop run, Cancel trial).
+///
+/// A run is either stopped or published, never both: after `cancel` has returned true the run
+/// ends within one physics step and writes no trajectory, recording or result; once the run has
+/// begun publishing its result, `cancel` returns false and the result is complete moments later.
+#[derive(Debug, Default)]
+pub struct SimCancel(AtomicU8);
+
+impl SimCancel {
+    const RUNNING: u8 = 0;
+    const CANCELLED: u8 = 1;
+    const PUBLISHING: u8 = 2;
+
+    /// Asks the run to end. Returns false when its result is already being published.
+    pub fn cancel(&self) -> bool {
+        match self.0.compare_exchange(
+            Self::RUNNING,
+            Self::CANCELLED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => true,
+            Err(now) => now == Self::CANCELLED,
+        }
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::CANCELLED
+    }
+    /// Claims the run for publication; false when it was cancelled first.
+    fn begin_publishing(&self) -> bool {
+        self.0
+            .compare_exchange(
+                Self::RUNNING,
+                Self::PUBLISHING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NativeSimRequest {
     pub robot: String,
@@ -307,6 +348,12 @@ pub struct NativeSimRequest {
     pub record_fps: u32,
     /// Optional live-preview controller for interactive runs (Live / Sneak / Off, window, cadence).
     pub live_view: Option<Arc<LiveViewControl>>,
+    /// Optional stop switch: when cancelled, the run returns `ErrorKind::Interrupted` and
+    /// publishes no result.
+    pub cancel: Option<Arc<SimCancel>>,
+    /// Whether to store `robot-trace.jsonl`: every joint position and the commanded target, one
+    /// line per physics step (the "Robot trace" recording channel of a batch trial).
+    pub robot_trace: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -454,7 +501,7 @@ pub fn prepare_controller(
         });
 
     let mut delta = custom_delta.unwrap_or_else(|| {
-        if task.to_lowercase().contains("negative") || task.contains("-") {
+        if asks_for_negative_motion(task) {
             -0.1
         } else {
             0.1
@@ -488,7 +535,62 @@ pub fn prepare_controller(
     Ok(controller)
 }
 
-fn load_environment(req: &NativeSimRequest) -> NexusEnvironment {
+/// Whether a baseline instruction asks for motion in the negative direction: the word
+/// "negative", or an explicit negative number such as "-0.1 rad" ("−0.1" with a typographic
+/// minus counts too). A hyphen that joins words ("collision-free") or the ends of a range
+/// ("0.03-0.15") is not a sign.
+fn asks_for_negative_motion(task: &str) -> bool {
+    if task.to_lowercase().contains("negative") {
+        return true;
+    }
+    let chars: Vec<char> = task.chars().collect();
+    chars.iter().enumerate().any(|(i, &c)| {
+        let digit_follows = match chars.get(i + 1) {
+            Some('.') => chars.get(i + 2).is_some_and(char::is_ascii_digit),
+            Some(next) => next.is_ascii_digit(),
+            None => false,
+        };
+        (c == '-' || c == '\u{2212}')
+            && digit_follows
+            && !(i > 0 && chars[i - 1].is_alphanumeric())
+    })
+}
+
+#[cfg(test)]
+mod baseline_direction_tests {
+    use super::asks_for_negative_motion;
+
+    #[test]
+    fn only_an_explicit_negative_request_reverses_the_baseline_motion() {
+        for task in [
+            "Move the active arm smoothly to the target workspace pose while staying collision-free.",
+            "Move the left arm to a collision-free pose",
+            "Pick-and-place the red cube - slowly",
+            "Keep the displacement within 0.03-0.15 rad",
+            "Repeat the 2026-12-04 reach on left_j2_pitch",
+            "Inspect the left shoulder with a small positive joint movement.",
+        ] {
+            assert!(!asks_for_negative_motion(task), "{task}");
+        }
+        for task in [
+            "Move left_j2_pitch by -0.1 rad",
+            "Move left_j2_pitch by -.05 rad",
+            "Move left_j2_pitch by \u{2212}0.1 rad",
+            "delta=-0.12",
+            "Inspect the left shoulder with a small negative joint movement.",
+        ] {
+            assert!(asks_for_negative_motion(task), "{task}");
+        }
+    }
+}
+
+/// Loads what one run simulates and says where its objects came from.
+///
+/// Gravity and friction are always the global settings of the environment file. The objects are
+/// the scene revision pinned by the run's bound task when there is one (`"bound_scene"`): a
+/// bound run must not depend on what happens to be open in the Scene editor. Without a bound
+/// task they are the live editor layout stored in the environment file (`"editor"`).
+fn load_environment(req: &NativeSimRequest) -> io::Result<(NexusEnvironment, &'static str)> {
     let mut env = req
         .env_path
         .as_ref()
@@ -496,84 +598,439 @@ fn load_environment(req: &NativeSimRequest) -> NexusEnvironment {
         .and_then(|raw| serde_json::from_str::<NexusEnvironment>(&raw).ok())
         .unwrap_or_default();
 
-    if env.objects.is_empty() {
-        if let Some(scene_path) = &req.bound_scene_path {
-            if let Ok(raw) = fs::read_to_string(scene_path) {
-                if let Ok(doc) = serde_json::from_str::<Value>(&raw) {
-                    // Build lookup from asset (id, revision) -> (dimensions_m, appearance, friction, movable)
-                    let mut asset_dims: std::collections::HashMap<(String, u64), ([f64; 3], Option<String>, f32, bool)> =
-                        std::collections::HashMap::new();
-                    if let Some(assets) = doc.get("assets").and_then(Value::as_array) {
-                        for a in assets {
-                            let id = a["id"].as_str().unwrap_or("").to_owned();
-                            let rev = a["revision"].as_u64().unwrap_or(1);
-                            let dims = extract_asset_dims(a).unwrap_or([0.25, 0.25, 0.25]);
-                            let col = a["appearance"]
-                                .as_str()
-                                .or_else(|| a["color"].as_str())
-                                .map(str::to_owned);
-                            let friction = a["physics"]["friction"]
-                                .as_f64()
-                                .map(|f| f as f32)
-                                .unwrap_or(env.friction);
-                            let movable = a["physics"]["movable"].as_bool().unwrap_or(false);
-                            asset_dims.insert((id, rev), (dims, col, friction, movable));
-                        }
+    let Some(scene_path) = &req.bound_scene_path else {
+        return Ok((env, "editor"));
+    };
+    let unreadable = |reason: String| {
+        io::Error::other(format!(
+            "The scene bound to this task could not be read ({}): {reason}",
+            scene_path.display()
+        ))
+    };
+    let raw = fs::read_to_string(scene_path).map_err(|e| unreadable(e.to_string()))?;
+    let doc = serde_json::from_str::<Value>(&raw).map_err(|e| unreadable(e.to_string()))?;
+    env.objects = bound_scene_objects(&doc, env.friction);
+    Ok((env, "bound_scene"))
+}
+
+/// Simulation objects of a bound task document (`scene.instances` + pinned `assets`), sized and
+/// coloured the same way the Scene editor exports its live layout to the environment file.
+fn bound_scene_objects(doc: &Value, default_friction: f32) -> Vec<NexusEnvObject> {
+    // A scalar stored either bare (`0.7`) or as a survey property (`{"value": 0.7, …}`).
+    let prop = |v: &Value| -> Value {
+        if v.is_object() {
+            v["value"].clone()
+        } else {
+            v.clone()
+        }
+    };
+    // Build lookup from asset (id, revision) -> (dimensions_m, appearance, friction, movable)
+    let mut asset_dims: std::collections::HashMap<(String, u64), ([f64; 3], Option<String>, f32, bool)> =
+        std::collections::HashMap::new();
+    if let Some(assets) = doc.get("assets").and_then(Value::as_array) {
+        for a in assets {
+            let id = a["id"].as_str().unwrap_or("").to_owned();
+            let rev = a["revision"].as_u64().unwrap_or(1);
+            let dims = extract_asset_dims(a).unwrap_or([0.25, 0.25, 0.25]);
+            let col = a["appearance"]
+                .as_str()
+                .or_else(|| a["color"].as_str())
+                .map(str::to_owned)
+                .or_else(|| {
+                    let app = prop(&a["physics"]["appearance"])
+                        .as_str()
+                        .unwrap_or("")
+                        .trim()
+                        .to_lowercase();
+                    if !app.is_empty() && app != "neutral" {
+                        return Some(app);
                     }
-                    let instances = doc
-                        .get("scene")
-                        .and_then(|s| s.get("instances"))
-                        .or_else(|| doc.get("instances"))
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    for (idx, inst) in instances.iter().enumerate() {
-                        let Some(p) = inst.get("position_m").and_then(Value::as_array) else {
-                            continue;
-                        };
-                        let px = p.first().and_then(Value::as_f64).unwrap_or(0.8);
-                        let py = p.get(1).and_then(Value::as_f64).unwrap_or(0.0);
-                        let pz = p.get(2).and_then(Value::as_f64).unwrap_or(0.0);
-                        let yaw_deg = inst["yaw_deg"].as_f64().unwrap_or(0.0);
-                        let name = inst["name"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| format!("Object {}", idx + 1));
-                        let aid = inst["asset"]["id"].as_str().unwrap_or("").to_owned();
-                        let arev = inst["asset"]["revision"].as_u64().unwrap_or(1);
-                        let (dims, color, friction, movable) =
-                            if let Some(d) = inst.get("dimensions_m").and_then(Value::as_array) {
-                                (
-                                    [
-                                        d.first().and_then(Value::as_f64).unwrap_or(0.2),
-                                        d.get(1).and_then(Value::as_f64).unwrap_or(0.2),
-                                        d.get(2).and_then(Value::as_f64).unwrap_or(0.2),
-                                    ],
-                                    inst["color"].as_str().map(str::to_owned),
-                                    env.friction,
-                                    false,
-                                )
-                            } else if let Some(found) = asset_dims.get(&(aid, arev)) {
-                                found.clone()
-                            } else {
-                                ([0.25, 0.25, 0.25], None, env.friction, false)
-                            };
-                        env.objects.push(NexusEnvObject {
-                            id: inst["id"].as_str().unwrap_or("").to_owned(),
-                            name,
-                            position_m: [px, py, pz],
-                            dimensions_m: dims,
-                            yaw_deg,
-                            movable,
-                            friction,
-                            color,
-                        });
+                    let n = a["name"].as_str().unwrap_or("").to_lowercase();
+                    if n.contains("red") || n.contains("pillar") || n.contains("obstacle") || n.contains("barrier") {
+                        Some("red".to_owned())
+                    } else if n.contains("blue") {
+                        Some("blue".to_owned())
+                    } else if n.contains("green") {
+                        Some("green".to_owned())
+                    } else if n.contains("table") || n.contains("wood") {
+                        Some("wood".to_owned())
+                    } else {
+                        None
                     }
-                }
-            }
+                });
+            let friction = prop(&a["physics"]["friction"])
+                .as_f64()
+                .map(|f| f as f32)
+                .unwrap_or(default_friction);
+            let movable = prop(&a["physics"]["movable"]).as_bool().unwrap_or(false);
+            asset_dims.insert((id, rev), (dims, col, friction, movable));
         }
     }
-    env
+    let instances = doc
+        .get("scene")
+        .and_then(|s| s.get("instances"))
+        .or_else(|| doc.get("instances"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut objects = Vec::new();
+    for (idx, inst) in instances.iter().enumerate() {
+        let Some(p) = inst.get("position_m").and_then(Value::as_array) else {
+            continue;
+        };
+        let px = p.first().and_then(Value::as_f64).unwrap_or(0.8);
+        let py = p.get(1).and_then(Value::as_f64).unwrap_or(0.0);
+        let pz = p.get(2).and_then(Value::as_f64).unwrap_or(0.0);
+        let yaw_deg = inst["yaw_deg"].as_f64().unwrap_or(0.0);
+        let name = inst["name"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Object {}", idx + 1));
+        let aid = inst["asset"]["id"].as_str().unwrap_or("").to_owned();
+        let arev = inst["asset"]["revision"].as_u64().unwrap_or(1);
+        let (dims, color, friction, movable) =
+            if let Some(d) = inst.get("dimensions_m").and_then(Value::as_array) {
+                (
+                    [
+                        d.first().and_then(Value::as_f64).unwrap_or(0.2),
+                        d.get(1).and_then(Value::as_f64).unwrap_or(0.2),
+                        d.get(2).and_then(Value::as_f64).unwrap_or(0.2),
+                    ],
+                    inst["color"].as_str().map(str::to_owned),
+                    default_friction,
+                    false,
+                )
+            } else if let Some(found) = asset_dims.get(&(aid, arev)) {
+                found.clone()
+            } else {
+                ([0.25, 0.25, 0.25], None, default_friction, false)
+            };
+        // A sampled trial layout may set the friction of one instance (`materials`).
+        let friction = inst["id"]
+            .as_str()
+            .and_then(|id| doc["materials"][id]["friction"].as_f64())
+            .map_or(friction, |f| f as f32);
+        objects.push(NexusEnvObject {
+            id: inst["id"].as_str().unwrap_or("").to_owned(),
+            name,
+            position_m: [px, py, pz],
+            dimensions_m: dims,
+            yaw_deg,
+            movable,
+            friction,
+            color,
+        });
+    }
+    objects
+}
+
+/// A reproducible number in `[0, 1)` for one named draw of one repetition seed. Every feature
+/// has its own stream, so adding an unrelated feature does not change the values of the others.
+fn seeded_unit(seed: u64, stream: &str) -> f64 {
+    let digest = Sha256::digest(format!("{seed}\u{1f}{stream}").as_bytes());
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&digest[..8]);
+    (u64::from_be_bytes(first) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Draws the value of one experiment feature for a repetition seed: a number or integer with a
+/// range is sampled uniformly from it; anything else keeps its default unless `randomize` is set.
+fn draw_feature(parameter: &Value, seed: u64) -> Result<Value, String> {
+    let name = parameter["name"].as_str().unwrap_or("").trim();
+    let default = &parameter["default"];
+    let unit = seeded_unit(seed, name);
+    match parameter["type"].as_str().unwrap_or("number") {
+        kind @ ("number" | "integer") => {
+            let integer = kind == "integer";
+            let value = default
+                .as_f64()
+                .filter(|v| v.is_finite() && (!integer || default.as_i64().is_some()))
+                .ok_or_else(|| format!("{name} needs {} default", if integer { "an integer" } else { "a finite" }))?;
+            let Some(bounds) = parameter.get("range").filter(|r| !r.is_null()) else {
+                return Ok(default.clone());
+            };
+            let (lo, hi) = match (bounds[0].as_f64(), bounds[1].as_f64()) {
+                (Some(lo), Some(hi)) if lo.is_finite() && hi.is_finite() => (lo, hi),
+                _ => return Err(format!("{name} needs a finite minimum and maximum")),
+            };
+            if !(lo <= value && value <= hi) {
+                return Err(format!("{name} default is outside its range"));
+            }
+            if integer {
+                let (Some(lo), Some(hi)) = (bounds[0].as_i64(), bounds[1].as_i64()) else {
+                    return Err(format!("{name} needs integer range endpoints"));
+                };
+                let span = (hi - lo + 1) as f64;
+                Ok(json!(lo + ((unit * span) as i64).min(hi - lo)))
+            } else {
+                Ok(json!(lo + unit * (hi - lo)))
+            }
+        }
+        "boolean" => {
+            let value = default.as_bool().ok_or_else(|| format!("{name} needs a boolean"))?;
+            Ok(json!(if parameter["randomize"] == true { unit < 0.5 } else { value }))
+        }
+        "enum" => {
+            let choices: Vec<&str> = parameter["allowed_values"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let value = default
+                .as_str()
+                .filter(|v| choices.contains(v))
+                .ok_or_else(|| format!("{name} needs an allowed value"))?;
+            if parameter["randomize"] == true {
+                let pick = ((unit * choices.len() as f64) as usize).min(choices.len() - 1);
+                Ok(json!(choices[pick]))
+            } else {
+                Ok(json!(value))
+            }
+        }
+        _ => Err(format!("Unknown parameter type for {name}")),
+    }
+}
+
+/// Realizes one batch repetition for the native simulation.
+///
+/// Every configured feature (the custom ones in `configuration.parameters` and the scene ranges
+/// named in `active_scene_rules`) is drawn from the repetition `seed`. A feature bound to an object
+/// position, a spacing between two objects, an object yaw or an object friction is written into a
+/// copy of the bound task's scene, and an enabled start area places its object inside the area.
+/// A feature this simulation has no model for (room light, camera or controller options) is only
+/// recorded, with `"applied": false`.
+///
+/// Returns the layout a trial simulates, readable as a bound scene by [`run_native_simulation`]:
+/// `{seed, scene, assets, materials, values, placements}`.
+pub fn sample_trial_layout(task: Option<&Value>, configuration: &Value, seed: u64) -> Result<Value, String> {
+    let mut scene = task.map_or(Value::Null, |t| t["scene"].clone());
+    let assets = task.map_or(Value::Null, |t| t["assets"].clone());
+    let index_of = |scene: &Value, id: &Value| -> Result<usize, String> {
+        scene["instances"]
+            .as_array()
+            .and_then(|items| items.iter().position(|i| i["id"] == *id && id.is_string()))
+            .ok_or_else(|| format!("Missing bound instance {}", id.as_str().unwrap_or("")))
+    };
+
+    // Enabled scene ranges become features with the binding their property stands for.
+    let mut parameters: Vec<(Value, bool)> = configuration["parameters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| (p.clone(), false))
+        .collect();
+    for active in configuration["active_scene_rules"].as_array().into_iter().flatten() {
+        let name = active.as_str().unwrap_or("");
+        let rule = scene["rules"]
+            .as_array()
+            .and_then(|rules| rules.iter().find(|r| r["name"].as_str() == Some(name)))
+            .ok_or_else(|| format!("Scene rule {name} is absent from this revision"))?;
+        let (lo, hi) = match (rule["range"][0].as_f64(), rule["range"][1].as_f64()) {
+            (Some(lo), Some(hi)) if lo.is_finite() && hi.is_finite() && lo <= hi => (lo, hi),
+            _ => return Err(format!("{name} needs a minimum that does not exceed its maximum")),
+        };
+        let (binding, unit) = match rule["property"].as_str().unwrap_or("") {
+            "ambient" => (json!({"kind": "ambient"}), "1"),
+            axis @ ("x" | "y" | "z") => (json!({"kind": "position", "axis": axis, "instance": rule["instance"]}), "m"),
+            "yaw" => (json!({"kind": "yaw", "instance": rule["instance"]}), "deg"),
+            "friction" => (json!({"kind": "friction", "instance": rule["instance"]}), "1"),
+            _ => return Err(format!("{name} has an unknown scene rule property")),
+        };
+        parameters.push((
+            json!({"name": name, "type": "number", "unit": unit, "default": lo / 2.0 + hi / 2.0, "range": [lo, hi], "binding": binding}),
+            true,
+        ));
+    }
+
+    let mut values = serde_json::Map::new();
+    let mut materials = serde_json::Map::new();
+    let mut claimed: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    let mut claim = |id: &Value, what: &str| -> Result<(), String> {
+        let key = (id.as_str().unwrap_or("").to_owned(), what.to_owned());
+        if claimed.contains(&key) {
+            return Err(format!("Two parameters write {} of {}", key.1, key.0));
+        }
+        claimed.insert(key);
+        Ok(())
+    };
+    for (p, from_scene) in &parameters {
+        let name = p["name"].as_str().unwrap_or("").trim().to_owned();
+        if name.is_empty() || values.contains_key(&name) {
+            return Err("Parameters need unique names".into());
+        }
+        let value = draw_feature(p, seed)?;
+        let binding = &p["binding"];
+        let unit = p["unit"].as_str().unwrap_or("");
+        let number = matches!(p["type"].as_str(), Some("number" | "integer"));
+        let axis = ["x", "y", "z"].iter().position(|a| binding["axis"].as_str() == Some(a));
+        let applied = match binding["kind"].as_str().unwrap_or("") {
+            "position" => {
+                let (true, "m", Some(v)) = (number, unit, value.as_f64()) else {
+                    return Err(format!("{name} must be a distance in metres"));
+                };
+                let axis = axis.ok_or_else(|| format!("{name} needs an X, Y or Z binding"))?;
+                let i = index_of(&scene, &binding["instance"])?;
+                claim(&binding["instance"], ["x", "y", "z"][axis])?;
+                scene["instances"][i]["position_m"][axis] = json!(v);
+                true
+            }
+            "spacing" => {
+                let (true, "m", Some(v)) = (number, unit, value.as_f64()) else {
+                    return Err(format!("{name} must be a distance in metres"));
+                };
+                let axis = axis.ok_or_else(|| format!("{name} needs an X, Y or Z binding"))?;
+                let (first, second) = (&binding["instances"][0], &binding["instances"][1]);
+                let (a, b) = (index_of(&scene, first)?, index_of(&scene, second)?);
+                if a == b || v <= 0.0 {
+                    return Err(format!("{name} requires two distinct objects and positive spacing"));
+                }
+                claim(first, ["x", "y", "z"][axis])?;
+                claim(second, ["x", "y", "z"][axis])?;
+                let pa = scene["instances"][a]["position_m"][axis].as_f64().unwrap_or(0.0);
+                let pb = scene["instances"][b]["position_m"][axis].as_f64().unwrap_or(0.0);
+                let (middle, direction) = ((pa + pb) / 2.0, if pa <= pb { 1.0 } else { -1.0 });
+                scene["instances"][a]["position_m"][axis] = json!(middle - direction * v / 2.0);
+                scene["instances"][b]["position_m"][axis] = json!(middle + direction * v / 2.0);
+                true
+            }
+            "yaw" => {
+                let (true, "deg", Some(v)) = (number, unit, value.as_f64()) else {
+                    return Err(format!("{name} needs degrees"));
+                };
+                let i = index_of(&scene, &binding["instance"])?;
+                claim(&binding["instance"], "yaw")?;
+                scene["instances"][i]["yaw_deg"] = json!(v);
+                true
+            }
+            "friction" => {
+                let Some(v) = value.as_f64().filter(|v| number && *v >= 0.0 && matches!(unit, "" | "1")) else {
+                    return Err(format!("{name} needs nonnegative dimensionless friction"));
+                };
+                index_of(&scene, &binding["instance"])?;
+                claim(&binding["instance"], "friction")?;
+                materials.insert(binding["instance"].as_str().unwrap_or("").to_owned(), json!({"friction": v}));
+                true
+            }
+            // Room light, camera profile, wrist clearance: nothing in this simulation changes.
+            _ => false,
+        };
+        let mut entry = json!({"value": value, "type": p["type"], "unit": unit, "binding": binding, "applied": applied});
+        if *from_scene {
+            entry["source"] = json!("scene_rule");
+        }
+        values.insert(name, entry);
+    }
+
+    // Enabled start areas: a uniformly drawn position that keeps the object's footprint inside
+    // the area, on the room floor or on the named surface of its support.
+    let rotate = |v: [f64; 2], yaw: f64| [v[0] * yaw.cos() - v[1] * yaw.sin(), v[0] * yaw.sin() + v[1] * yaw.cos()];
+    let pair = |v: &Value| -> Option<[f64; 2]> { Some([v[0].as_f64()?, v[1].as_f64()?]) };
+    let geometry = |scene: &Value, i: usize| -> Value {
+        let pin = &scene["instances"][i]["asset"];
+        assets
+            .as_array()
+            .and_then(|all| all.iter().find(|a| a["id"] == pin["id"] && a["revision"] == pin["revision"]))
+            .map_or(Value::Null, |a| a["geometry"].clone())
+    };
+    let mut placements = serde_json::Map::new();
+    let mut pending: Vec<String> = configuration["active_start_areas"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    pending.sort();
+    pending.dedup();
+    while !pending.is_empty() {
+        let before = pending.len();
+        for id in pending.clone() {
+            let i = index_of(&scene, &json!(id))?;
+            let object = scene["instances"][i].clone();
+            let name = object["name"].as_str().unwrap_or("Object").to_owned();
+            let area = &object["start_area"];
+            if !area.is_object() {
+                return Err(format!("Missing start area for {name}"));
+            }
+            if ["x", "y", "z"].iter().any(|axis| claimed.contains(&(id.clone(), axis.to_string()))) {
+                return Err(format!("Another feature sets the position of {name}"));
+            }
+            let support = &area["support"];
+            let (mut center, mut surface_yaw) = ([0.0f64; 3], 0.0f64);
+            let mut size = pair(&scene["room_m"]).unwrap_or([0.0, 0.0]);
+            if support.is_object() {
+                let parent_id = support["instance"].as_str().unwrap_or("").to_owned();
+                if pending.contains(&parent_id) {
+                    continue; // The support is placed first.
+                }
+                let parent_index = index_of(&scene, &support["instance"])
+                    .map_err(|_| format!("Missing support instance for {name}"))?;
+                let parent = &scene["instances"][parent_index];
+                let surfaces = geometry(&scene, parent_index)["surfaces"].clone();
+                let surface = surfaces
+                    .as_array()
+                    .and_then(|all| all.iter().find(|s| s["name"] == support["surface"]))
+                    .ok_or_else(|| format!("Missing named support surface for {name}"))?;
+                size = pair(&surface["size_m"]).ok_or_else(|| format!("Missing named support surface for {name}"))?;
+                surface_yaw = parent["yaw_deg"].as_f64().unwrap_or(0.0).to_radians();
+                let local = pair(&surface["center_m"]).unwrap_or([0.0, 0.0]);
+                let offset = rotate(local, surface_yaw);
+                center = [
+                    parent["position_m"][0].as_f64().unwrap_or(0.0) + offset[0],
+                    parent["position_m"][1].as_f64().unwrap_or(0.0) + offset[1],
+                    parent["position_m"][2].as_f64().unwrap_or(0.0) + surface["center_m"][2].as_f64().unwrap_or(0.0),
+                ];
+            }
+            let (mut lo, mut hi) = match (pair(&area["bounds_m"][0]), pair(&area["bounds_m"][1])) {
+                (Some(lo), Some(hi)) => (lo, hi),
+                _ => ([-size[0] / 2.0, -size[1] / 2.0], [size[0] / 2.0, size[1] / 2.0]),
+            };
+            if (0..2).any(|k| lo[k] >= hi[k] || lo[k] < -size[k] / 2.0 - 1e-7 || hi[k] > size[k] / 2.0 + 1e-7) {
+                return Err(format!("Start area for {name} is outside the support or has invalid bounds"));
+            }
+            let yaw = object["yaw_deg"].as_f64().unwrap_or(0.0).to_radians() - surface_yaw;
+            let (c, s) = (yaw.cos().abs(), yaw.sin().abs());
+            let (mut least, mut most) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            for collider in geometry(&scene, i)["colliders"].as_array().into_iter().flatten() {
+                let local = rotate(pair(&collider["center_m"]).unwrap_or([0.0, 0.0]), yaw);
+                let half = pair(&collider["size_m"]).map(|v| [v[0] / 2.0, v[1] / 2.0]).unwrap_or([0.0, 0.0]);
+                let half = [c * half[0] + s * half[1], s * half[0] + c * half[1]];
+                for k in 0..2 {
+                    least[k] = least[k].min(local[k] - half[k]);
+                    most[k] = most[k].max(local[k] + half[k]);
+                }
+            }
+            if !least[0].is_finite() {
+                return Err(format!("Measure the geometry of {name}"));
+            }
+            for k in 0..2 {
+                lo[k] -= least[k];
+                hi[k] -= most[k];
+            }
+            if (0..2).any(|k| hi[k] < lo[k] - 1e-7) {
+                return Err(format!("Object footprint exceeds the start area for {name}"));
+            }
+            let local_xy = [0, 1].map(|k| lo[k] + seeded_unit(seed, &format!("start-area\u{1f}{id}\u{1f}{k}")) * (hi[k].max(lo[k]) - lo[k]));
+            let offset = rotate(local_xy, surface_yaw);
+            let position = json!([center[0] + offset[0], center[1] + offset[1], center[2]]);
+            scene["instances"][i]["position_m"] = position.clone();
+            scene["instances"][i]["support"] = support.clone();
+            placements.insert(id.clone(), json!({"name": name, "support": support, "local_xy_m": local_xy, "position_m": position}));
+            pending.retain(|other| *other != id);
+        }
+        if pending.len() == before {
+            return Err("Start-area supports form a cycle".into());
+        }
+    }
+
+    Ok(json!({
+        "seed": seed,
+        "scene": scene,
+        "assets": assets,
+        "materials": materials,
+        "values": values,
+        "placements": placements,
+    }))
 }
 
 fn extract_asset_dims(a: &Value) -> Option<[f64; 3]> {
@@ -613,7 +1070,31 @@ fn extract_asset_dims(a: &Value) -> Option<[f64; 3]> {
             ]);
         }
     }
-    if let Some(cols) = a.get("colliders").and_then(Value::as_array) {
+    // Survey assets store measured extents as `dimensions: [{value, unit}, …]` (width, depth, height).
+    if let Some(d) = a.get("dimensions").and_then(Value::as_array) {
+        let mut out = [0.25f64; 3];
+        let mut any = false;
+        for k in 0..3 {
+            if let Some(value) = d.get(k).and_then(|dim| dim["value"].as_f64()) {
+                let unit = match d[k]["unit"].as_str() {
+                    Some("mm") => 0.001,
+                    Some("cm") => 0.01,
+                    Some("in") => 0.0254,
+                    _ => 1.0,
+                };
+                out[k] = (value * unit).max(0.02);
+                any = true;
+            }
+        }
+        if any {
+            return Some(out);
+        }
+    }
+    if let Some(cols) = a
+        .get("colliders")
+        .or_else(|| a.get("geometry").and_then(|g| g.get("colliders")))
+        .and_then(Value::as_array)
+    {
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         for c in cols {
@@ -683,6 +1164,12 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     if let Some(lv) = &req.live_view {
         let _ = lv.take_sneak_request();
     }
+    let stop_requested = || req.cancel.as_ref().is_some_and(|c| c.is_cancelled());
+    let stopped =
+        || io::Error::new(io::ErrorKind::Interrupted, "Stopped by operator before the run finished");
+    if stop_requested() {
+        return Err(stopped());
+    }
     fs::create_dir_all(&req.out_dir)?;
     let cam_dir = req.out_dir.join("camera");
     if req.record_video {
@@ -725,7 +1212,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
 
     // Load dynamic Nexus environment (coding-agent scene objects, gravity, friction) first
     // so servo gravity-hold gains know whether Earth/custom gravity is active.
-    let nexus_env = load_environment(req);
+    let (nexus_env, environment_source) = load_environment(req)?;
     let gravity_vec = [0.0f32, 0.0f32, nexus_env.gravity_z.clamp(-25.0, 25.0)];
     let has_gravity = gravity_vec[2].abs() > 0.1;
 
@@ -908,7 +1395,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         && std::env::var_os("DOROBOT_NEXUS_NO_PACE").is_none();
 
     let ndofs_total = global_dof_idx.max(1);
-    let (trajectory, samples, measured_final, within_limits, env_contacts, video_frames) =
+    let (trajectory, samples, measured_final, within_limits, env_contacts, video_frames, robot_trace) =
         pollster::block_on(async {
         state
             .finalize(backend)
@@ -937,8 +1424,15 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         let mut env_contacts: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
         let mut integral_err = 0.0f32;
+        let mut invalid_steps = 0usize;
+        let mut first_invalid_step: Option<usize> = None;
+        let mut robot_trace: Vec<Value> = Vec::new();
 
         for step in 1..=total_steps {
+            // Stop run / Cancel trial: end here, before another step, frame or progress update.
+            if stop_requested() {
+                return Err(stopped());
+            }
             let alpha = ((step - 1) as f32 / ramp_steps).clamp(0.0, 1.0);
             // Smooth cubic ramp target trajectory
             let target_rel = requested * (3.0 * alpha * alpha - 2.0 * alpha * alpha * alpha);
@@ -970,6 +1464,28 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                 target_axis,
                 cmd_vel,
             );
+
+            if req.robot_trace {
+                let mut positions = vec![0.0f64; scene_joint_names.len()];
+                let mut commanded = vec![0.0f64; scene_joint_names.len()];
+                for (name, _, dof_off, _) in &mb_dof_by_joint {
+                    if let Some(pos) = scene_joint_names.iter().position(|n| n == name) {
+                        positions[pos] = q_dofs.get(*dof_off).copied().unwrap_or(0.0) as f64;
+                    }
+                }
+                if target_scene_idx < positions.len() {
+                    positions[target_scene_idx] = q_rel as f64;
+                    commanded[target_scene_idx] = target_rel as f64;
+                }
+                robot_trace.push(json!({
+                    "physics_step": step,
+                    "target_joint": ctrl.joint,
+                    "joints": scene_joint_names,
+                    "positions_rad": positions,
+                    "commanded": commanded,
+                    "commanded_velocity": cmd_vel as f64,
+                }));
+            }
 
             let is_sample_step = (step - 1) % 5 == 0 || step == total_steps;
             let need_record_frame =
@@ -1165,10 +1681,12 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                     if elapsed < target {
                         let mut rem = target - elapsed;
                         while rem > Duration::ZERO {
-                            if req.live_view.as_ref().is_some_and(|lv| {
-                                lv.mode() != LiveViewMode::Live
-                                    || lv.cadence_basis() != LiveCadenceBasis::Fps
-                            }) {
+                            if stop_requested()
+                                || req.live_view.as_ref().is_some_and(|lv| {
+                                    lv.mode() != LiveViewMode::Live
+                                        || lv.cadence_basis() != LiveCadenceBasis::Fps
+                                })
+                            {
                                 break;
                             }
                             let chunk = rem.min(Duration::from_millis(12));
@@ -1194,6 +1712,12 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                     .slow_read_vec::<f32>(rbd.multibodies().dof_state().buffer())
                     .await
                 {
+                    // NaN or infinite velocities mean the solver has lost the robot state. They are
+                    // skipped here and counted: see the check after the loop.
+                    if dof_state.iter().take(ndofs_total).any(|v| !v.is_finite()) {
+                        invalid_steps += 1;
+                        first_invalid_step.get_or_insert(step);
+                    }
                     for i in 0..ndofs_total.min(dof_state.len()) {
                         let v = dof_state[i];
                         if v.is_finite() {
@@ -1204,6 +1728,16 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                 }
             }
         }
+        // A robot pushed into an obstacle can blow the solver up; that run fails on the contact
+        // it recorded. With no contact to explain it, a lost robot state says nothing about the
+        // controller: a joint that "did not move" must not be scored as a failed task. The CPU
+        // backend currently loses the state in every run (see the profile note in the root
+        // Cargo.toml for `nexus_rbd_shaders3d`), so nothing it measures after that is scored.
+        if let Some(first) = first_invalid_step.filter(|_| env_contacts.is_empty() || backend_name == "cpu") {
+            return Err(io::Error::other(format!(
+                "The {backend_name} physics backend returned invalid joint velocities from step {first} on ({invalid_steps} of {total_steps} steps). The run was not scored."
+            )));
+        }
         Ok::<_, io::Error>((
             traj,
             samples,
@@ -1211,8 +1745,15 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
             within_limits,
             env_contacts,
             video_frame_idx,
+            robot_trace,
         ))
     })?;
+
+    // From here on the run is finished and its files are written as one outcome: a stop that
+    // arrives later no longer applies, a stop that arrived earlier leaves no result behind.
+    if req.cancel.as_ref().is_some_and(|c| !c.begin_publishing()) {
+        return Err(stopped());
+    }
 
     let tolerance = 0.015f64;
     let task_success =
@@ -1220,10 +1761,23 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     let frames = samples.len();
 
     atomic_write_json(&req.out_dir.join("trajectory.json"), &Value::Array(trajectory))?;
+    let trace_path = req.out_dir.join("robot-trace.jsonl");
+    if req.robot_trace {
+        let mut lines = String::new();
+        for point in &robot_trace {
+            lines.push_str(&point.to_string());
+            lines.push('\n');
+        }
+        fs::write(&trace_path, lines)?;
+    } else if trace_path.exists() {
+        let _ = fs::remove_file(&trace_path);
+    }
     atomic_write_json(
         &req.out_dir.join("recording.json"),
         &json!({
             "fps": record_fps,
+            "dt_s": (dt as f64 * 1e6).round() / 1e6,
+            "robot_trace": req.robot_trace,
             "video_trace": req.record_video,
             "video_frames": video_frames,
             "joints": scene_joint_names,
@@ -1240,6 +1794,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
             "gravity_z": nexus_env.gravity_z,
             "friction": nexus_env.friction,
             "environment_objects": nexus_env.objects.len(),
+            "environment_source": environment_source,
             "video_trace": req.record_video,
             "video_fps": record_fps,
             "nexus": "0.4.0-native-rust",
@@ -1284,6 +1839,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         "gravity_z": nexus_env.gravity_z,
         "friction": nexus_env.friction,
         "environment_objects": env_summary,
+        "environment_source": environment_source,
         "environment_contacts": env_contacts,
         "backend": backend_name,
         "engine": "nexus3d-native",
@@ -1801,6 +2357,292 @@ fn draw_thick_line(
 mod tests {
     use super::*;
 
+    fn request(out_dir: &Path) -> NativeSimRequest {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        NativeSimRequest {
+            robot: "Nano".into(),
+            urdf_path: root.join("data/adora_nano/adora_nano.urdf"),
+            controller_path: out_dir.join("prepare/controller.json"),
+            fixture: "standard".into(),
+            out_dir: out_dir.join("run"),
+            bound_scene_path: None,
+            env_path: None,
+            record_video: false,
+            record_fps: 20,
+            live_view: None,
+            cancel: None,
+            robot_trace: false,
+        }
+    }
+
+    #[test]
+    fn bound_task_scene_wins_over_the_editor_layout_and_keeps_global_physics() {
+        let dir = std::env::temp_dir().join(format!("dorobot-nexus-bound-env-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // What the Scene editor has open: one unsaved cube, plus the global gravity and friction.
+        let env_file = dir.join("nexus-env.json");
+        fs::write(
+            &env_file,
+            json!({"gravity_z": -9.81, "friction": 0.4, "objects": [{
+                "id": "draft", "name": "Draft cube", "position_m": [0.5, 0.0, 0.0],
+                "dimensions_m": [0.1, 0.1, 0.1]}]})
+            .to_string(),
+        )
+        .unwrap();
+        // The scene revision the task is bound to, in the bound-task document layout.
+        let bound = dir.join("bound-task.json");
+        fs::write(
+            &bound,
+            json!({
+                "scene": {"instances": [
+                    {"id": "o1", "name": "Workbench table", "asset": {"id": "a-table", "revision": 2},
+                     "position_m": [0.85, 0.0, 0.0], "yaw_deg": 30.0},
+                    {"id": "o2", "name": "Target cube", "asset": {"id": "a-cube", "revision": 1},
+                     "position_m": [0.85, 0.0, 0.45], "yaw_deg": 0.0},
+                    {"id": "o3", "name": "Unknown", "asset": {"id": "missing", "revision": 1},
+                     "position_m": [1.5, 1.0, 0.0]}]},
+                "assets": [
+                    {"id": "a-table", "revision": 2, "name": "Workbench table",
+                     "dimensions": [{"value": 100.0, "unit": "cm"}, {"value": 600.0, "unit": "mm"}, {"value": 0.45, "unit": "m"}],
+                     "physics": {"friction": {"value": 0.7}, "movable": {"value": false}, "appearance": {"value": "Wood"}}},
+                    {"id": "a-cube", "revision": 1, "name": "Red cube",
+                     "dimensions": [null, null, null],
+                     "physics": {"friction": {"value": 0.75}, "movable": {"value": true}, "appearance": {"value": "neutral"}},
+                     "geometry": {"colliders": [{"center_m": [0.0, 0.0, 0.03], "size_m": [0.06, 0.06, 0.06]}]}}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut req = request(&dir);
+        req.env_path = Some(env_file.clone());
+        let (editor, source) = load_environment(&req).expect("editor environment");
+        assert_eq!(source, "editor");
+        assert_eq!(editor.objects.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["Draft cube"]);
+
+        req.bound_scene_path = Some(bound);
+        let (env, source) = load_environment(&req).expect("bound environment");
+        assert_eq!(source, "bound_scene");
+        assert_eq!(
+            env.objects.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(),
+            ["Workbench table", "Target cube", "Unknown"]
+        );
+        assert_eq!((env.gravity_z, env.friction), (-9.81, 0.4), "global physics stay as set");
+        let table = &env.objects[0];
+        assert!(table.dimensions_m.iter().zip([1.0, 0.6, 0.45]).all(|(a, b)| (a - b).abs() < 1e-9), "{table:?}");
+        assert_eq!((table.yaw_deg, table.friction, table.movable, table.color.as_deref()), (30.0, 0.7, false, Some("wood")));
+        let cube = &env.objects[1];
+        assert!(cube.dimensions_m.iter().all(|d| (d - 0.06).abs() < 1e-9), "{cube:?}");
+        assert_eq!((cube.position_m, cube.movable, cube.color.as_deref()), ([0.85, 0.0, 0.45], true, Some("red")));
+        assert_eq!((env.objects[2].dimensions_m, env.objects[2].friction), ([0.25, 0.25, 0.25], 0.4));
+
+        // A bound scene that cannot be read is an error, never a silent switch to the editor layout.
+        req.bound_scene_path = Some(dir.join("missing.json"));
+        let err = load_environment(&req).expect_err("missing bound scene");
+        assert!(err.to_string().contains("could not be read"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn sweep_task() -> Value {
+        json!({
+            "scene": {
+                "room_m": [4.0, 4.0],
+                "instances": [
+                    {"id": "table", "name": "Workbench table", "asset": {"id": "a-table", "revision": 1},
+                     "position_m": [0.85, 0.0, 0.0], "yaw_deg": 90.0},
+                    {"id": "red", "name": "Red cube", "asset": {"id": "a-cube", "revision": 1},
+                     "position_m": [0.42, 0.22, 0.0], "yaw_deg": 0.0,
+                     "start_area": {"support": {"instance": "table", "surface": "tabletop"}, "bounds_m": [[-0.2, -0.1], [0.2, 0.1]]}},
+                    {"id": "blue", "name": "Blue cube", "asset": {"id": "a-cube", "revision": 1},
+                     "position_m": [0.42, -0.22, 0.0], "yaw_deg": 0.0}],
+                "rules": [
+                    {"name": "Daylight", "property": "ambient", "instance": null, "range": [0.2, 0.6]},
+                    {"name": "Blue slide", "property": "y", "instance": "blue", "range": [-0.5, -0.1]}]},
+            "assets": [
+                {"id": "a-table", "revision": 1, "name": "Workbench table",
+                 "dimensions": [{"value": 1.0, "unit": "m"}, {"value": 0.6, "unit": "m"}, {"value": 0.45, "unit": "m"}],
+                 "physics": {"friction": {"value": 0.7}},
+                 "geometry": {"colliders": [{"center_m": [0.0, 0.0, 0.4325], "size_m": [1.0, 0.6, 0.035]}],
+                              "surfaces": [{"name": "tabletop", "center_m": [0.0, 0.0, 0.45], "size_m": [1.0, 0.6]}]}},
+                {"id": "a-cube", "revision": 1, "name": "Cube",
+                 "dimensions": [{"value": 6.0, "unit": "cm"}, {"value": 6.0, "unit": "cm"}, {"value": 6.0, "unit": "cm"}],
+                 "physics": {"friction": {"value": 0.75}},
+                 "geometry": {"colliders": [{"center_m": [0.0, 0.0, 0.03], "size_m": [0.06, 0.06, 0.06]}], "surfaces": []}}]
+        })
+    }
+
+    #[test]
+    fn a_trial_layout_is_drawn_from_its_seed_and_applies_what_the_simulation_models() {
+        let task = sweep_task();
+        let config = json!({
+            "parameters": [
+                {"name": "light", "type": "number", "unit": "lux", "default": 0.5, "range": [0.2, 0.9], "binding": {"kind": "ambient"}},
+                {"name": "reach", "type": "number", "unit": "m", "default": 0.5, "range": [0.3, 0.7],
+                 "binding": {"kind": "position", "axis": "x", "instance": "blue"}},
+                {"name": "grip", "type": "number", "unit": "", "default": 0.4, "range": [0.1, 0.9],
+                 "binding": {"kind": "friction", "instance": "blue"}},
+                {"name": "turns", "type": "integer", "unit": "deg", "default": 10, "range": [0, 45],
+                 "binding": {"kind": "yaw", "instance": "blue"}},
+                {"name": "fixed", "type": "number", "unit": "", "default": 3.5, "binding": {"kind": "ambient"}}],
+            "active_scene_rules": ["Daylight", "Blue slide"],
+            "active_start_areas": ["red"],
+        });
+        let a = sample_trial_layout(Some(&task), &config, 7).expect("seed 7");
+        let again = sample_trial_layout(Some(&task), &config, 7).expect("seed 7 again");
+        let b = sample_trial_layout(Some(&task), &config, 8).expect("seed 8");
+        assert_eq!(a, again, "the same seed gives the same layout");
+        let value = |layout: &Value, name: &str| layout["values"][name]["value"].as_f64().unwrap();
+        for layout in [&a, &b] {
+            assert!((0.2..=0.9).contains(&value(layout, "light")));
+            assert!((0.3..=0.7).contains(&value(layout, "reach")));
+            assert!((0.2..=0.6).contains(&value(layout, "Daylight")));
+            assert!((-0.5..=-0.1).contains(&value(layout, "Blue slide")));
+            assert!(layout["values"]["turns"]["value"].as_i64().is_some_and(|n| (0..=45).contains(&n)));
+            assert_eq!(layout["values"]["fixed"]["value"], json!(3.5), "no range: the default is used");
+        }
+        assert_ne!(value(&a, "reach"), value(&b, "reach"), "another seed draws another value");
+        assert_ne!(value(&a, "light"), value(&a, "Daylight"), "each feature has its own stream");
+
+        // Applied where the simulation has a model, recorded only where it has none.
+        assert_eq!(a["values"]["light"]["applied"], json!(false));
+        assert_eq!(a["values"]["Daylight"]["applied"], json!(false));
+        assert_eq!(a["values"]["Daylight"]["source"], json!("scene_rule"));
+        for name in ["reach", "grip", "turns", "Blue slide"] {
+            assert_eq!(a["values"][name]["applied"], json!(true), "{name}");
+        }
+        let blue = &a["scene"]["instances"][2];
+        assert_eq!(blue["position_m"], json!([value(&a, "reach"), value(&a, "Blue slide"), 0.0]));
+        assert_eq!(blue["yaw_deg"].as_f64(), a["values"]["turns"]["value"].as_f64());
+        assert_eq!(task["scene"]["instances"][2]["position_m"], json!([0.42, -0.22, 0.0]), "the bound task is untouched");
+
+        // The simulation reads the layout as its scene: sampled pose, sampled friction.
+        let objects = bound_scene_objects(&a, 0.65);
+        assert_eq!(objects.len(), 3);
+        assert_eq!(objects[2].position_m, [value(&a, "reach"), value(&a, "Blue slide"), 0.0]);
+        assert!((objects[2].friction as f64 - value(&a, "grip")).abs() < 1e-6);
+        assert_eq!(objects[1].friction, 0.75, "an object with no sampled friction keeps its own");
+
+        // The start area puts the red cube on the table top, footprint inside the area. The table
+        // is turned 90 degrees, so the area's local X runs along world Y.
+        let placed = &a["placements"]["red"];
+        let local = [placed["local_xy_m"][0].as_f64().unwrap(), placed["local_xy_m"][1].as_f64().unwrap()];
+        assert!((-0.17..=0.17).contains(&local[0]) && (-0.07..=0.07).contains(&local[1]), "{local:?}");
+        let red = &a["scene"]["instances"][1];
+        let position: Vec<f64> = red["position_m"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert!((position[0] - (0.85 - local[1])).abs() < 1e-9 && (position[1] - local[0]).abs() < 1e-9, "{position:?}");
+        assert!((position[2] - 0.45).abs() < 1e-9);
+        assert_eq!(red["support"], json!({"instance": "table", "surface": "tabletop"}));
+        assert_ne!(a["placements"]["red"]["local_xy_m"], b["placements"]["red"]["local_xy_m"]);
+    }
+
+    #[test]
+    fn a_trial_layout_that_cannot_be_realized_says_why() {
+        let task = sweep_task();
+        let sample = |parameters: Value, extra: Value| {
+            let mut config = json!({"parameters": parameters});
+            for (k, v) in extra.as_object().into_iter().flatten() {
+                config[k] = v.clone();
+            }
+            sample_trial_layout(Some(&task), &config, 1).expect_err("must be refused")
+        };
+        let position = |name: &str, unit: &str, instance: &str| {
+            json!({"name": name, "type": "number", "unit": unit, "default": 0.5, "range": [0.3, 0.7],
+                   "binding": {"kind": "position", "axis": "x", "instance": instance}})
+        };
+        assert_eq!(sample(json!([position("reach", "cm", "blue")]), json!({})), "reach must be a distance in metres");
+        assert_eq!(sample(json!([position("reach", "m", "gone")]), json!({})), "Missing bound instance gone");
+        assert_eq!(sample(json!([position("a", "m", "blue"), position("a", "m", "red")]), json!({})), "Parameters need unique names");
+        assert!(sample(json!([position("a", "m", "blue"), position("b", "m", "blue")]), json!({})).starts_with("Two parameters write x"));
+        assert_eq!(
+            sample(json!([{"name": "n", "type": "number", "unit": "", "default": 2.0, "range": [0.0, 1.0], "binding": {"kind": "ambient"}}]), json!({})),
+            "n default is outside its range"
+        );
+        assert_eq!(sample(json!([]), json!({"active_scene_rules": ["Nightfall"]})), "Scene rule Nightfall is absent from this revision");
+        assert_eq!(sample(json!([]), json!({"active_start_areas": ["blue"]})), "Missing start area for Blue cube");
+        assert_eq!(
+            sample(json!([position("reach", "m", "red")]), json!({"active_start_areas": ["red"]})),
+            "Another feature sets the position of Red cube"
+        );
+        // Without a bound task there is no scene to place anything in; unbound features still record.
+        let free = sample_trial_layout(None, &json!({"parameters": [
+            {"name": "light", "type": "number", "unit": "lux", "default": 0.5, "range": [0.2, 0.9], "binding": {"kind": "ambient"}}]}), 3)
+            .expect("no task");
+        assert!(free["values"]["light"]["value"].is_number() && free["scene"].is_null());
+    }
+
+    #[test]
+    fn a_run_is_either_stopped_or_published_never_both() {
+        let stop = SimCancel::default();
+        assert!(!stop.is_cancelled());
+        assert!(stop.cancel() && stop.cancel() && stop.is_cancelled());
+        assert!(!stop.begin_publishing(), "a stopped run must not publish a result");
+
+        let done = SimCancel::default();
+        assert!(done.begin_publishing());
+        assert!(!done.cancel() && !done.is_cancelled(), "a published run can no longer be stopped");
+    }
+
+    #[test]
+    fn stopping_a_run_ends_it_within_a_step_and_leaves_no_result() {
+        let out_dir = std::env::temp_dir().join(format!("dorobot-nexus-stop-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        let mut req = request(&out_dir);
+        prepare_controller(
+            "Nano",
+            &req.urdf_path,
+            "Inspect the left shoulder with a small positive joint movement.",
+            "reference",
+            &out_dir.join("prepare"),
+            None,
+            Some(0.1),
+            None,
+            None,
+            None,
+        )
+        .expect("prepare_controller");
+        req.record_video = true;
+        let stop = Arc::new(SimCancel::default());
+        req.cancel = Some(stop.clone());
+        let run_dir = req.out_dir.clone();
+
+        let worker = std::thread::spawn(move || run_native_simulation(&req));
+        // Let the simulation get going, then stop it part-way.
+        let started = Instant::now();
+        let step_at_stop = loop {
+            let step = fs::read_to_string(run_dir.join("progress.json"))
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|v| v["step"].as_u64())
+                .unwrap_or(0);
+            if step >= 6 {
+                break step;
+            }
+            assert!(!worker.is_finished(), "the run ended before it could be stopped");
+            assert!(started.elapsed() < Duration::from_secs(120), "the run never started stepping");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(stop.cancel());
+        let asked = Instant::now();
+        let err = worker.join().expect("no panic").expect_err("a stopped run is not a finished run");
+        assert!(asked.elapsed() < Duration::from_secs(2), "stop took {:?}", asked.elapsed());
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted, "{err}");
+        for published in ["result.json", "recording.json", "trajectory.json", "source.json"] {
+            assert!(!run_dir.join(published).exists(), "{published} written by a stopped run");
+        }
+        let frames = fs::read_dir(run_dir.join("camera")).map(|d| d.count()).unwrap_or(0);
+        assert!(frames < 25 && step_at_stop < 121, "{frames} frames, stopped at step {step_at_stop}");
+
+        // A stop requested before the run starts ends it before anything is simulated.
+        let mut early = request(&out_dir);
+        early.out_dir = out_dir.join("never");
+        early.cancel = Some(stop);
+        let err = run_native_simulation(&early).expect_err("stopped before start");
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(!early.out_dir.exists());
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
     #[test]
     fn native_nexus3d_adora_nano_closed_loop_sim_converges_without_python() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1841,6 +2683,8 @@ mod tests {
             record_video: true,
             record_fps: 20,
             live_view: None,
+            cancel: None,
+            robot_trace: true,
         })
         .expect("run_native_simulation succeeded");
 
@@ -1862,6 +2706,22 @@ mod tests {
         assert!(run_dir.join("trajectory.json").is_file());
         assert!(run_dir.join("frame.png").is_file());
         assert!(run_dir.join("preview.rgb").is_file());
+
+        // The robot trace asked for: one line per physics step, ending at the measured angle.
+        let trace: Vec<Value> = fs::read_to_string(run_dir.join("robot-trace.jsonl"))
+            .expect("robot trace written")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("trace line"))
+            .collect();
+        assert_eq!(trace.len(), outcome.steps);
+        assert!(trace.iter().enumerate().all(|(i, point)| point["physics_step"] == json!(i + 1)));
+        let last = trace.last().unwrap();
+        let at = last["joints"].as_array().unwrap().iter().position(|j| j == "left_j2_pitch").unwrap();
+        assert_eq!(last["target_joint"], "left_j2_pitch");
+        assert!((last["positions_rad"][at].as_f64().unwrap() - outcome.measured_delta).abs() < 1e-6);
+        assert!((last["commanded"][at].as_f64().unwrap() - outcome.requested_delta).abs() < 1e-6);
+        let recording: Value = serde_json::from_slice(&fs::read(run_dir.join("recording.json")).unwrap()).unwrap();
+        assert_eq!((&recording["robot_trace"], &recording["dt_s"]), (&json!(true), &json!(0.01)));
         let _ = fs::remove_dir_all(&out_dir);
     }
 
@@ -1905,6 +2765,8 @@ mod tests {
             record_video: true,
             record_fps: 20,
             live_view: None,
+            cancel: None,
+            robot_trace: false,
         })
         .expect("run_native_simulation G1 succeeded");
 
@@ -1983,6 +2845,8 @@ mod tests {
             record_video: true,
             record_fps: 20,
             live_view: None,
+            cancel: None,
+            robot_trace: false,
         })
         .expect("blocked run succeeded");
 
@@ -2032,6 +2896,8 @@ mod tests {
             record_video: true,
             record_fps: 20,
             live_view: None,
+            cancel: None,
+            robot_trace: false,
         })
         .expect("clear run succeeded");
 
@@ -2093,6 +2959,8 @@ mod tests {
             record_video: false,
             record_fps: 20,
             live_view: Some(lv_off),
+            cancel: None,
+            robot_trace: false,
         })
         .expect("headless run_off");
         assert!(res_off.task_success);
@@ -2118,6 +2986,8 @@ mod tests {
             record_video: false,
             record_fps: 10,
             live_view: Some(lv_sneak.clone()),
+            cancel: None,
+            robot_trace: false,
         })
         .expect("sneak run");
         assert!(res_sneak.task_success);
@@ -2143,6 +3013,8 @@ mod tests {
             record_video: false,
             record_fps: 10,
             live_view: Some(lv_quiet),
+            cancel: None,
+            robot_trace: false,
         })
         .expect("quiet sneak run");
         let stale = fs::read(run_sneak.join("preview.rgb")).expect("stale-peek preview");
