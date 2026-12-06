@@ -25,6 +25,8 @@ pub enum AgentFeedItem {
         applied: bool,
     },
     Approval {
+        /// The host's id for the request, so Review can show this request and no other.
+        request_id: String,
         title: String,
         status: String,
     },
@@ -40,7 +42,8 @@ pub enum AgentPaneAction {
     OpenSetup,
     Close,
     UndoApplied,
-    ReviewApproval,
+    /// Review on the approval row at this position of the conversation.
+    ReviewApproval(usize),
 }
 
 script_mod! {
@@ -416,8 +419,8 @@ script_mod! {
                     return mix(base, edge, top)
                 }
             }
-            qchip_1 := QuickChipBtn{text: "✦ Highlight left shoulder"}
-            qchip_2 := QuickChipBtn{text: "✦ Inspect joint limits"}
+            qchip_1 := QuickChipBtn{text: "✦ Inspect URDF joints"}
+            qchip_2 := QuickChipBtn{text: "✦ Check robot setup"}
         }
 
         composer_row := View{
@@ -489,12 +492,12 @@ impl Widget for AgentPane {
 
         // Check buttons inside PortalList rows.
         let list = self.view.portal_list(cx, ids!(chat_list));
-        for (_item_id, item) in list.items_with_actions(&actions) {
+        for (item_id, item) in list.items_with_actions(&actions) {
             if item.button(cx, ids!(btn_undo)).clicked(&actions) {
                 cx.widget_action(uid, AgentPaneAction::UndoApplied);
             }
             if item.button(cx, ids!(btn_review)).clicked(&actions) {
-                cx.widget_action(uid, AgentPaneAction::ReviewApproval);
+                cx.widget_action(uid, AgentPaneAction::ReviewApproval(item_id));
             }
         }
         cx.extend_actions(actions);
@@ -596,7 +599,7 @@ impl Widget for AgentPane {
                             );
                             row.draw_all(cx, &mut Scope::empty());
                         }
-                        AgentFeedItem::Approval { title, status } => {
+                        AgentFeedItem::Approval { title, status, .. } => {
                             let row = list.item(cx, k, id!(ApprovalRow));
                             let mut card = row.widget(cx, ids!(card));
                             script_apply_eval!(cx, card, {draw_bg +: {light: #(light)}});
