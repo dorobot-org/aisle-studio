@@ -106,6 +106,111 @@ fn agent_proposal(reply: Result<String, String>) -> io::Result<AgentProposal> {
     Ok(proposal)
 }
 
+/// Pick-and-place (`table-transfer`) controller settings proposed by a coding agent.
+#[derive(Debug, Default, PartialEq)]
+struct PickupAgentProposal {
+    target_objects: Vec<String>,
+    target_surfaces: Vec<String>,
+    rationale: Option<String>,
+}
+
+fn pickup_agent_proposal(reply: Result<String, String>) -> io::Result<PickupAgentProposal> {
+    let reply = reply.map_err(|reason| {
+        io::Error::other(format!(
+            "No coding agent answered, so no controller was prepared ({reason})"
+        ))
+    })?;
+    let parsed: Option<Value> = reply
+        .find('{')
+        .and_then(|s| reply.rfind('}').filter(|e| *e > s).map(|e| &reply[s..=e]))
+        .and_then(|slice| serde_json::from_str::<Value>(slice).ok());
+    let string_list = |key: &str| -> Vec<String> {
+        parsed
+            .as_ref()
+            .and_then(|v| v[key].as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let is_transfer_kind = parsed
+        .as_ref()
+        .and_then(|v| v["kind"].as_str())
+        .is_some_and(|k| k.eq_ignore_ascii_case("table-transfer"));
+    let target_objects = string_list("target_objects");
+    let target_surfaces = string_list("target_surfaces");
+    if !is_transfer_kind && target_objects.is_empty() && target_surfaces.is_empty() {
+        return Err(io::Error::other(
+            "The coding agent answered without pickup controller settings, so no controller was prepared",
+        ));
+    }
+    let rationale = parsed
+        .as_ref()
+        .and_then(|v| v["rationale"].as_str())
+        .map(str::to_owned)
+        .or_else(|| {
+            (!reply.trim().is_empty()).then(|| reply.trim().chars().take(180).collect::<String>())
+        });
+    Ok(PickupAgentProposal {
+        target_objects,
+        target_surfaces,
+        rationale,
+    })
+}
+
+/// Extracts `(is_pickup, target_object_names, target_surface_names)` from a bound task JSON file.
+fn extract_bound_pickup_targets(path: &Path) -> (bool, Vec<String>, Vec<String>) {
+    let Ok(bytes) = fs::read(path) else {
+        return (false, Vec::new(), Vec::new());
+    };
+    let Ok(bt) = serde_json::from_slice::<crate::survey::task::BoundTask>(&bytes) else {
+        return (false, Vec::new(), Vec::new());
+    };
+    let id_to_name: std::collections::HashMap<&str, &str> = bt
+        .scene
+        .instances
+        .iter()
+        .map(|inst| (inst.id.as_str(), inst.name.as_str()))
+        .collect();
+    let resolve = |raw: &str| -> String {
+        id_to_name
+            .get(raw)
+            .copied()
+            .unwrap_or(raw)
+            .trim()
+            .to_owned()
+    };
+    match &bt.goal {
+        crate::survey::task::SceneGoal::Pickup { pickup, placement } => (
+            true,
+            vec![resolve(pickup)],
+            vec![resolve(&placement.instance)],
+        ),
+        crate::survey::task::SceneGoal::General {
+            target_objects,
+            target_surfaces,
+            ..
+        } => {
+            let objs: Vec<String> = target_objects
+                .iter()
+                .map(|s| resolve(s))
+                .filter(|s| !s.is_empty())
+                .collect();
+            let surfs: Vec<String> = target_surfaces
+                .iter()
+                .map(|s| resolve(s))
+                .filter(|s| !s.is_empty())
+                .collect();
+            let is_pickup = (!objs.is_empty() && !surfs.is_empty())
+                || dorobot_nexus_native::pickup::is_pickup_task_text(&bt.instruction);
+            (is_pickup, objs, surfs)
+        }
+        crate::survey::task::SceneGoal::Standing { .. } => (false, Vec::new(), Vec::new()),
+    }
+}
+
 /// The skill pinned for `robot` in Task > Skill library, locked the way the Python worker locks
 /// it into `spec_skill` (the installed package and the identity of the runtime that runs it), or
 /// `None` when no skill is pinned. A pinned skill that cannot be locked fails the preparation:
@@ -205,6 +310,19 @@ mod prepare_tests {
         // A partial answer is still the agent's: missing settings keep their defaults later.
         let partial = agent_proposal(Ok("{\"kp\":18}".into())).unwrap();
         assert_eq!((partial.joint, partial.kp), (None, Some(18.0)));
+    }
+
+    #[test]
+    fn pickup_agent_proposal_parses_targets_and_rejects_empty_replies() {
+        assert!(pickup_agent_proposal(Err("missing cli".into())).is_err());
+        assert!(pickup_agent_proposal(Ok("{\"note\":\"none\"}".into())).is_err());
+        let p = pickup_agent_proposal(Ok(
+            r#"{"kind":"table-transfer","target_objects":["Red floor cube","Blue floor cube"],"target_surfaces":["Workbench table"],"rationale":"Pick cubes cleanly"}"#.into(),
+        ))
+        .unwrap();
+        assert_eq!(p.target_objects, vec!["Red floor cube", "Blue floor cube"]);
+        assert_eq!(p.target_surfaces, vec!["Workbench table"]);
+        assert_eq!(p.rationale.as_deref(), Some("Pick cubes cleanly"));
     }
 
     #[test]
@@ -1516,9 +1634,10 @@ impl Workbench {
             return None;
         }
         // Preserve legacy Python recipes only when explicitly active and Python runtime is configured.
+        // Note: `table-transfer` (floating-base multi-cube pickup) now executes 100% natively in Rust!
         let legacy_kind = matches!(
             self.plan["kind"].as_str(),
-            Some("table-transfer" | "visual-approach" | "standing-inspection")
+            Some("visual-approach" | "standing-inspection")
         );
         if op == "run" && legacy_kind && std::env::var_os("DOROBOT_AISLE_PYTHON").is_some() {
             return None;
@@ -1562,11 +1681,17 @@ impl Workbench {
                 let robot_cal = self.robot_calibration.clone();
                 let studio_root = crate::runtime::root();
                 let profile_path = crate::runtime::user_data().join("agent_profile.json");
-                let active_bound_sha = crate::survey::Survey::new(self.root.join("survey"))
+                let active_bound = crate::survey::Survey::new(self.root.join("survey"))
                     .active_task_for(self.robot.name())
                     .ok()
-                    .flatten()
-                    .map(|(sha, _)| sha);
+                    .flatten();
+                let active_bound_sha = active_bound.as_ref().map(|(sha, _)| sha.clone());
+                let (bound_is_pickup, bound_objects, bound_surfaces) = active_bound
+                    .as_ref()
+                    .map(|(_, path)| extract_bound_pickup_targets(path))
+                    .unwrap_or_default();
+                let is_nano_pickup = robot.eq_ignore_ascii_case("Nano")
+                    && (bound_is_pickup || dorobot_nexus_native::pickup::is_pickup_task_text(&task));
                 let skill_state = self.root.join("spec-skills");
                 let skill_studio = studio_root.clone();
                 let skill_robot = robot.clone();
@@ -1603,10 +1728,23 @@ impl Workbench {
                         let spec_skill =
                             lock_selected_skill(&skill_studio, &skill_state, &skill_robot)?;
                         if planner == Planner::Reference {
-                            dorobot_nexus_native::prepare_controller(
-                                &robot, &urdf_path, &task, &provider, &run_dir, None, None, None,
-                                None, None,
-                            )?;
+                            if is_nano_pickup {
+                                dorobot_nexus_native::prepare_pickup_controller(
+                                    &robot,
+                                    &urdf_path,
+                                    &task,
+                                    &provider,
+                                    &run_dir,
+                                    bound_objects,
+                                    bound_surfaces,
+                                    None,
+                                )?;
+                            } else {
+                                dorobot_nexus_native::prepare_controller(
+                                    &robot, &urdf_path, &task, &provider, &run_dir, None, None, None,
+                                    None, None,
+                                )?;
+                            }
                             attach_camera_profile(&run_dir, spec_skill);
                             return Ok(());
                         }
@@ -1633,12 +1771,6 @@ impl Workbench {
                             Planner::OctosDeepSeek => dorobot_agent_bridge::RuntimeKind::Octos,
                             _ => profile.runtime,
                         };
-                        let joints_csv = inspection
-                            .joints
-                            .iter()
-                            .map(|j| j.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ");
                         let feedback_summary = feedback
                             .as_ref()
                             .map(|f| {
@@ -1649,6 +1781,61 @@ impl Workbench {
                                 format!("prior_result={res}\nprior_controller={prev_ctrl}")
                             })
                             .unwrap_or_else(|| "none (first synthesis)".into());
+                        if is_nano_pickup {
+                            let bound_objs_json = serde_json::to_string(&bound_objects)
+                                .unwrap_or_else(|_| "[]".into());
+                            let bound_surfs_json = serde_json::to_string(&bound_surfaces)
+                                .unwrap_or_else(|_| "[]".into());
+                            let prompt = format!(
+                                "You are the AISLE mobile manipulation controller synthesizer for {robot} (floating-base Nexus3D table-transfer).\n\
+                                 Task: {task}\n\
+                                 Bound scene target objects: {bound_objs_json}\n\
+                                 Bound scene target surfaces: {bound_surfs_json}\n\
+                                 Prior trial feedback:\n{feedback_summary}\n\
+                                 Select the ordered target_objects to pick up and target_surfaces to place them on.\n\
+                                 Respond with ONLY a single JSON object (no markdown): \
+                                 {{\"kind\":\"table-transfer\",\"target_objects\":[\"...\"],\"target_surfaces\":[\"...\"],\"rationale\":\"<1 sentence>\"}}"
+                            );
+                            let (tx, _rx) = std::sync::mpsc::channel();
+                            let reply = dorobot_agent_bridge::run_native_turn(
+                                &profile,
+                                &prompt,
+                                &studio_root,
+                                "aisle-prepare",
+                                &tx,
+                                || {},
+                            )
+                            .map_err(|e| e.to_string());
+                            let proposal = pickup_agent_proposal(reply)?;
+                            let objs = if proposal.target_objects.is_empty() {
+                                bound_objects
+                            } else {
+                                proposal.target_objects
+                            };
+                            let surfs = if proposal.target_surfaces.is_empty() {
+                                bound_surfaces
+                            } else {
+                                proposal.target_surfaces
+                            };
+                            dorobot_nexus_native::prepare_pickup_controller(
+                                &robot,
+                                &urdf_path,
+                                &task,
+                                profile.runtime.default_binary(),
+                                &run_dir,
+                                objs,
+                                surfs,
+                                proposal.rationale,
+                            )?;
+                            attach_camera_profile(&run_dir, spec_skill);
+                            return Ok(());
+                        }
+                        let joints_csv = inspection
+                            .joints
+                            .iter()
+                            .map(|j| j.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
                         let repair_guidance = if feedback.is_some() {
                             "REPAIR MODE: The prior trial failed. Keep the requested joint and target displacement, and tune kp/kd using the recorded tracking error and fixture stiffness so the joint settles accurately within tolerance."
                         } else {
@@ -1876,8 +2063,9 @@ impl Workbench {
         let studio = crate::runtime::root();
 
         // Pure-native Rust Nexus3D + native coding-agent + native LeRobot export path!
-        // Runs with ZERO Python and ZERO MCP unless DOROBOT_USE_PYTHON_WORKER=1 or a legacy
-        // Python-only recipe (`table-transfer`, `visual-approach`, `standing-inspection`) is active.
+        // Runs with ZERO Python and ZERO MCP (including floating-base `table-transfer` pickup)
+        // unless DOROBOT_USE_PYTHON_WORKER=1 or a legacy Python-only recipe (`visual-approach`,
+        // `standing-inspection`) is explicitly active with `DOROBOT_AISLE_PYTHON`.
         if let Some(native_res) = self.try_launch_native(op, planner, feedback.clone(), &robot_name, &dir, &running_status) {
             return native_res;
         }

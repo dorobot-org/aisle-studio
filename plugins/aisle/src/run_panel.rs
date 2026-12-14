@@ -342,7 +342,7 @@ impl Panel {
             w.record_video && !w.busy(),
         );
 
-        let camera_title_text = if mobile {
+        let camera_title_text = if mobile && w.progress["live_window"].is_null() {
             "Onboard head camera · RGB".to_owned()
         } else {
             let win_name = match (zh, win) {
@@ -431,12 +431,34 @@ impl Panel {
             },
         );
         let text = if transfer {
-            format!(
-                "{} · {}\n{:.1} s simulated",
-                w.progress["color"].as_str().unwrap_or("Target"),
-                w.progress["state"].as_str().unwrap_or("Starting"),
-                w.progress["step"].as_u64().unwrap_or(1).saturating_sub(1) as f64 * 0.01
-            )
+            let lang = dorobot_studio_core::i18n::language();
+            let zh = lang == dorobot_studio_core::i18n::Language::Chinese;
+            let step = w.progress["step"].as_u64().unwrap_or(1);
+            let sim_s = step.saturating_sub(1) as f64 * 0.01;
+            let state = w.progress["state"].as_str().unwrap_or("Starting");
+            let target = w.progress["color"].as_str().unwrap_or("Target");
+            let picked = w.progress["cubes_picked"].as_u64();
+            let placed = w.progress["cubes_placed"].as_u64();
+            let total = w.progress["cubes_total"].as_u64();
+            if let (Some(picked), Some(placed), Some(total)) = (picked, placed, total) {
+                let backend = match w.progress["backend"].as_str() {
+                    Some("metal") => "Nexus3D · Apple Metal",
+                    Some("cpu") => "Nexus3D · CPU",
+                    _ => "Nexus3D Native",
+                };
+                let contacts = w.progress["env_contacts"].as_u64().unwrap_or(0);
+                if zh {
+                    format!(
+                        "{state} · 目标 {target}\n引擎：{backend}\n已抓起：{picked}/{total} · 已放稳：{placed}/{total}\n仿真时间：{sim_s:.1} s · 障碍碰撞：{contacts}"
+                    )
+                } else {
+                    format!(
+                        "{state} · {target}\nEngine: {backend}\nLifted: {picked}/{total} · Placed: {placed}/{total}\nSimulated: {sim_s:.1} s · Obstacle contacts: {contacts}"
+                    )
+                }
+            } else {
+                format!("{target} · {state}\n{sim_s:.1} s simulated")
+            }
         } else if mobile {
             let distance = w.progress["distance_m"]
                 .as_f64()
@@ -512,6 +534,35 @@ impl Panel {
             } else {
                 format!(
                     "{status_line}\n\nEngine: {backend}\nJoint: {joint}\nTarget: {target:+.4} rad\nMeasured: {angle:+.5} rad\nError: {err:+.5} rad\nPhysics steps: {step} / {total_steps}{env_line}"
+                )
+            }
+        } else if w.plan["kind"] == "table-transfer" {
+            let lang = dorobot_studio_core::i18n::language();
+            let objs: Vec<&str> = w.plan["target_objects"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                .unwrap_or_default();
+            let surfs: Vec<&str> = w.plan["target_surfaces"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                .unwrap_or_default();
+            let objs_s = if objs.is_empty() {
+                "Auto-detected floor cubes".to_owned()
+            } else {
+                objs.join(", ")
+            };
+            let surf_s = if surfs.is_empty() {
+                "Target table".to_owned()
+            } else {
+                surfs.join(", ")
+            };
+            if lang == dorobot_studio_core::i18n::Language::Chinese {
+                format!(
+                    "就绪 · Nexus3D 纯 Rust 浮点基座抓取放桌\n抓取目标：{objs_s}\n放置桌面：{surf_s}\n点击“开始运行”执行物理底盘导航 + 机械臂抓取仿真。"
+                )
+            } else {
+                format!(
+                    "Ready · Nexus3D Native Floating-Base Pick & Place\nTargets: {objs_s}\nSurface: {surf_s}\nClick Start run to execute full-body navigation and grasp physics."
                 )
             }
         } else {
