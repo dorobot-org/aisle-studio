@@ -219,17 +219,8 @@ fn lock_selected_skill(studio: &Path, state: &Path, robot: &str) -> io::Result<O
     if !state.join(format!("selected-{robot}.json")).is_file() {
         return Ok(None);
     }
-    let reply = python_command(studio)?
-        .arg(studio.join("tools/aisle_workbench/spec_catalog.py"))
-        .arg("lock")
-        .args(["--robot", robot, "--state"])
-        .arg(state)
-        .stdin(Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .and_then(|out| serde_json::from_slice::<Value>(&out.stdout).ok());
-    skill_lock(reply.unwrap_or_default()).map(Some)
+    let reply = crate::api::spec_catalog::lock(studio, state, robot);
+    skill_lock(reply).map(Some)
 }
 
 /// The safety policy a controller-synthesis question is asked under. `Full access` belongs to
@@ -1630,16 +1621,18 @@ impl Workbench {
         if std::env::var_os("DOROBOT_USE_PYTHON_WORKER").is_some() {
             return None;
         }
-        if !matches!(op, "scene" | "prepare" | "run" | "export" | "evaluate") {
-            return None;
-        }
-        // Preserve legacy Python recipes only when explicitly active and Python runtime is configured.
-        // Note: `table-transfer` (floating-base multi-cube pickup) now executes 100% natively in Rust!
-        let legacy_kind = matches!(
-            self.plan["kind"].as_str(),
-            Some("visual-approach" | "standing-inspection")
-        );
-        if op == "run" && legacy_kind && std::env::var_os("DOROBOT_AISLE_PYTHON").is_some() {
+        if !matches!(
+            op,
+            "scene"
+                | "prepare"
+                | "run"
+                | "export"
+                | "evaluate"
+                | "calibrate"
+                | "train-grasp"
+                | "train-reach"
+                | "device-preflight"
+        ) {
             return None;
         }
 
@@ -1692,6 +1685,11 @@ impl Workbench {
                     .unwrap_or_default();
                 let is_nano_pickup = robot.eq_ignore_ascii_case("Nano")
                     && (bound_is_pickup || dorobot_nexus_native::pickup::is_pickup_task_text(&task));
+                let is_nano_visual_approach = robot.eq_ignore_ascii_case("Nano")
+                    && !is_nano_pickup
+                    && dorobot_nexus_native::is_visual_approach_task_text(&task);
+                let is_g1_standing = robot.eq_ignore_ascii_case("G1")
+                    && dorobot_nexus_native::is_standing_inspection_task_text(&task);
                 let skill_state = self.root.join("spec-skills");
                 let skill_studio = studio_root.clone();
                 let skill_robot = robot.clone();
@@ -1738,6 +1736,16 @@ impl Workbench {
                                     bound_objects,
                                     bound_surfaces,
                                     None,
+                                )?;
+                            } else if is_nano_visual_approach {
+                                dorobot_nexus_native::prepare_visual_approach_controller(
+                                    &robot, &urdf_path, &task, &provider, &run_dir, None, None,
+                                    None,
+                                )?;
+                            } else if is_g1_standing {
+                                dorobot_nexus_native::prepare_standing_inspection_controller(
+                                    &robot, &urdf_path, &task, &provider, &run_dir, None, None,
+                                    None, None, None,
                                 )?;
                             } else {
                                 dorobot_nexus_native::prepare_controller(
@@ -1826,6 +1834,94 @@ impl Workbench {
                                 objs,
                                 surfs,
                                 proposal.rationale,
+                            )?;
+                            attach_camera_profile(&run_dir, spec_skill);
+                            return Ok(());
+                        }
+                        if is_nano_visual_approach {
+                            let prompt = format!(
+                                "You are the AISLE pure-RGB visual-approach controller synthesizer for {robot}.\n\
+                                 Task: {task}\n\
+                                 Prior trial feedback:\n{feedback_summary}\n\
+                                 Choose the target cube color (red|green|blue) and standoff distance in metres (0.40..0.55).\n\
+                                 Respond with ONLY a single JSON object (no markdown): \
+                                 {{\"kind\":\"visual-approach\",\"color\":\"red\",\"standoff_m\":0.45,\"rationale\":\"<1 sentence>\"}}"
+                            );
+                            let (tx, _rx) = std::sync::mpsc::channel();
+                            let reply = dorobot_agent_bridge::run_native_turn(
+                                &profile,
+                                &prompt,
+                                &studio_root,
+                                "aisle-prepare",
+                                &tx,
+                                || {},
+                            )
+                            .map_err(|e| io::Error::other(format!("No coding agent answered, so no controller was prepared ({e})")))?;
+                            let parsed: Option<Value> = reply
+                                .find('{')
+                                .and_then(|s| reply.rfind('}').filter(|e| *e > s).map(|e| &reply[s..=e]))
+                                .and_then(|slice| serde_json::from_str::<Value>(slice).ok());
+                            let color = parsed.as_ref().and_then(|v| v["color"].as_str());
+                            let standoff = parsed.as_ref().and_then(|v| v["standoff_m"].as_f64());
+                            let rationale = parsed
+                                .as_ref()
+                                .and_then(|v| v["rationale"].as_str())
+                                .map(str::to_owned);
+                            dorobot_nexus_native::prepare_visual_approach_controller(
+                                &robot,
+                                &urdf_path,
+                                &task,
+                                profile.runtime.default_binary(),
+                                &run_dir,
+                                color,
+                                standoff,
+                                rationale,
+                            )?;
+                            attach_camera_profile(&run_dir, spec_skill);
+                            return Ok(());
+                        }
+                        if is_g1_standing {
+                            let prompt = format!(
+                                "You are the AISLE floating-base G1 standing-inspection controller synthesizer.\n\
+                                 Task: {task}\n\
+                                 Prior trial feedback:\n{feedback_summary}\n\
+                                 Choose the shoulder joint, displacement delta_rad (magnitude 0.03..0.15), and optional trunk_pitch_rad (0.0 or -0.10) / trunk_yaw_rad (0.0, 0.34906585, or 0.52359878).\n\
+                                 Respond with ONLY a single JSON object (no markdown): \
+                                 {{\"kind\":\"standing-inspection\",\"joint\":\"left_shoulder_pitch_joint\",\"delta_rad\":0.10,\"trunk_pitch_rad\":0.0,\"trunk_yaw_rad\":0.0,\"rationale\":\"<1 sentence>\"}}"
+                            );
+                            let (tx, _rx) = std::sync::mpsc::channel();
+                            let reply = dorobot_agent_bridge::run_native_turn(
+                                &profile,
+                                &prompt,
+                                &studio_root,
+                                "aisle-prepare",
+                                &tx,
+                                || {},
+                            )
+                            .map_err(|e| io::Error::other(format!("No coding agent answered, so no controller was prepared ({e})")))?;
+                            let parsed: Option<Value> = reply
+                                .find('{')
+                                .and_then(|s| reply.rfind('}').filter(|e| *e > s).map(|e| &reply[s..=e]))
+                                .and_then(|slice| serde_json::from_str::<Value>(slice).ok());
+                            let joint = parsed.as_ref().and_then(|v| v["joint"].as_str());
+                            let delta = parsed.as_ref().and_then(|v| v["delta_rad"].as_f64());
+                            let trunk_pitch = parsed.as_ref().and_then(|v| v["trunk_pitch_rad"].as_f64());
+                            let trunk_yaw = parsed.as_ref().and_then(|v| v["trunk_yaw_rad"].as_f64());
+                            let rationale = parsed
+                                .as_ref()
+                                .and_then(|v| v["rationale"].as_str())
+                                .map(str::to_owned);
+                            dorobot_nexus_native::prepare_standing_inspection_controller(
+                                &robot,
+                                &urdf_path,
+                                &task,
+                                profile.runtime.default_binary(),
+                                &run_dir,
+                                joint,
+                                delta,
+                                trunk_pitch,
+                                trunk_yaw,
+                                rationale,
                             )?;
                             attach_camera_profile(&run_dir, spec_skill);
                             return Ok(());
@@ -2036,6 +2132,141 @@ impl Workbench {
                 });
                 Some(Ok(()))
             }
+            "calibrate" => {
+                let Some(survey_path) = self.calibration_request.take() else {
+                    return Some(Err(io::Error::other("Choose a camera survey")));
+                };
+                if let Err(e) = fs::create_dir_all(&out_dir) {
+                    return Some(Err(e));
+                }
+                let run_dir = out_dir.clone();
+                let root_dir = self.root.clone();
+                let handle = std::thread::Builder::new()
+                    .name("aisle-native-calibrate".into())
+                    .spawn(move || {
+                        let inspection =
+                            dorobot_nexus_native::inspect_urdf(&robot, &urdf_path, &run_dir)?;
+                        let profile = dorobot_nexus_native::trainers::calibrate_nano_cameras(
+                            &survey_path,
+                            &inspection.model_hash,
+                            &run_dir,
+                        )?;
+                        let _ = fs::write(
+                            root_dir.join("nano-camera-profile.json"),
+                            serde_json::to_vec_pretty(&profile).unwrap_or_default(),
+                        );
+                        Ok(())
+                    });
+                let Ok(handle) = handle else {
+                    return Some(Err(io::Error::other("Failed to spawn native calibrate thread")));
+                };
+                self.status = running_status.to_owned();
+                self.job = Some(Job {
+                    runner: JobRunner::Native(Some(handle)),
+                    dir: out_dir,
+                    op,
+                    last: Instant::now(),
+                });
+                Some(Ok(()))
+            }
+            "train-grasp" | "train-reach" => {
+                let trial = match feedback.or_else(|| self.selected.clone()) {
+                    Some(t) => t,
+                    None => return Some(Err(io::Error::other("Select a recorded teacher trial"))),
+                };
+                if let Err(e) = fs::create_dir_all(&out_dir) {
+                    return Some(Err(e));
+                }
+                let run_dir = out_dir.clone();
+                let is_grasp = op == "train-grasp";
+                let handle = std::thread::Builder::new()
+                    .name("aisle-native-train".into())
+                    .spawn(move || {
+                        if is_grasp {
+                            dorobot_nexus_native::trainers::train_nano_grasp_checkpoint(
+                                &trial, None, &run_dir,
+                            )?;
+                        } else {
+                            dorobot_nexus_native::trainers::train_g1_reach_checkpoint(
+                                &trial, None, &run_dir,
+                            )?;
+                        }
+                        Ok(())
+                    });
+                let Ok(handle) = handle else {
+                    return Some(Err(io::Error::other("Failed to spawn native training thread")));
+                };
+                self.status = running_status.to_owned();
+                self.job = Some(Job {
+                    runner: JobRunner::Native(Some(handle)),
+                    dir: out_dir,
+                    op,
+                    last: Instant::now(),
+                });
+                Some(Ok(()))
+            }
+            "device-preflight" => {
+                let trial = match self.selected.clone() {
+                    Some(t) => t,
+                    None => return Some(Err(io::Error::other("Select a simulation trial first"))),
+                };
+                if let Err(e) = fs::create_dir_all(&out_dir) {
+                    return Some(Err(e));
+                }
+                let run_dir = out_dir.clone();
+                let handle = std::thread::Builder::new()
+                    .name("aisle-native-preflight".into())
+                    .spawn(move || {
+                        let inspection =
+                            dorobot_nexus_native::inspect_urdf(&robot, &urdf_path, &run_dir)?;
+                        let ctrl_path = trial.join("controller.json");
+                        let res_path = trial.join("result.json");
+                        let src_path = trial.join("source.json");
+                        let ctrl_sha = dorobot_nexus_native::sha256_file(&ctrl_path)?;
+                        let plan: Value = serde_json::from_slice(&fs::read(&ctrl_path)?)
+                            .map_err(|e| io::Error::other(format!("Invalid controller.json: {e}")))?;
+                        let res: Value = serde_json::from_slice(&fs::read(&res_path)?)
+                            .map_err(|e| io::Error::other(format!("Invalid result.json: {e}")))?;
+                        let src: Value = serde_json::from_slice(&fs::read(&src_path)?)
+                            .unwrap_or(Value::Null);
+                        let passed = res["task_success"].as_bool() == Some(true)
+                            && plan["robot"].as_str() == Some(robot.as_str())
+                            && plan["model_hash"].as_str() == Some(inspection.model_hash.as_str())
+                            && res["controller_hash"].as_str() == Some(ctrl_sha.as_str());
+                        if !passed {
+                            return Err(io::Error::other(
+                                "Select a successful simulation trial with its original controller and model",
+                            ));
+                        }
+                        let report = serde_json::json!({
+                            "ok": true,
+                            "read_only": true,
+                            "robot": robot,
+                            "model_hash": inspection.model_hash,
+                            "controller_sha256": ctrl_sha,
+                            "source_controller_sha256": src["controller_sha256"],
+                            "joint_count": inspection.joint_count,
+                            "trial": trial.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+                            "mode": "native-rust-preflight",
+                        });
+                        fs::write(
+                            run_dir.join("preflight.json"),
+                            serde_json::to_vec_pretty(&report).unwrap_or_default(),
+                        )?;
+                        Ok(())
+                    });
+                let Ok(handle) = handle else {
+                    return Some(Err(io::Error::other("Failed to spawn native preflight thread")));
+                };
+                self.status = running_status.to_owned();
+                self.job = Some(Job {
+                    runner: JobRunner::Native(Some(handle)),
+                    dir: out_dir,
+                    op,
+                    last: Instant::now(),
+                });
+                Some(Ok(()))
+            }
             _ => None,
         }
     }
@@ -2062,10 +2293,10 @@ impl Workbench {
         let dir = self.root.join(format!("{now}-{robot_name}-{op}"));
         let studio = crate::runtime::root();
 
-        // Pure-native Rust Nexus3D + native coding-agent + native LeRobot export path!
-        // Runs with ZERO Python and ZERO MCP (including floating-base `table-transfer` pickup)
-        // unless DOROBOT_USE_PYTHON_WORKER=1 or a legacy Python-only recipe (`visual-approach`,
-        // `standing-inspection`) is explicitly active with `DOROBOT_AISLE_PYTHON`.
+        // Pure-native Rust Nexus3D + native coding-agent + native LeRobot export + native
+        // trainers/calibration path! Runs with ZERO Python and ZERO MCP across all 4 simulation
+        // recipes (`joint-inspection`, `visual-approach`, `table-transfer`, `standing-inspection`)
+        // unless `DOROBOT_USE_PYTHON_WORKER=1` is explicitly set.
         if let Some(native_res) = self.try_launch_native(op, planner, feedback.clone(), &robot_name, &dir, &running_status) {
             return native_res;
         }

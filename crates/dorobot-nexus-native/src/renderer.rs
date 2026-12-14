@@ -481,6 +481,7 @@ struct Camera3D {
     focal: f32,
     cx: f32,
     cy: f32,
+    near: f32,
 }
 
 impl Camera3D {
@@ -498,6 +499,33 @@ impl Camera3D {
             focal,
             cx: FRAME_WIDTH as f32 * 0.5,
             cy: FRAME_HEIGHT as f32 * 0.48,
+            near: NEAR_PLANE,
+        }
+    }
+
+    fn pinhole(
+        w: u32,
+        h: u32,
+        eye: [f32; 3],
+        fwd: [f32; 3],
+        up_hint: [f32; 3],
+        fov_y_deg: f32,
+        near: f32,
+    ) -> Self {
+        let fwd = normalize(fwd);
+        let right = normalize(cross(fwd, up_hint));
+        let up = cross(right, fwd);
+        let focal = (h as f32 * 0.5) / (fov_y_deg.to_radians() * 0.5).tan();
+        Self {
+            eye,
+            target: add(eye, fwd),
+            right,
+            up,
+            fwd,
+            focal,
+            cx: w as f32 * 0.5,
+            cy: h as f32 * 0.5,
+            near: near.max(0.005),
         }
     }
 
@@ -592,31 +620,32 @@ impl Framebuffer {
         let c0 = cam.world_to_cam(p0);
         let c1 = cam.world_to_cam(p1);
         let c2 = cam.world_to_cam(p2);
-        if c0[2] < NEAR_PLANE && c1[2] < NEAR_PLANE && c2[2] < NEAR_PLANE {
+        let near = cam.near;
+        if c0[2] < near && c1[2] < near && c2[2] < near {
             return;
         }
 
         let shaded = shade_studio(world_n, normalize(to_eye), base_color, specular);
 
-        // Clip triangle against near plane (cz >= NEAR_PLANE)
+        // Clip triangle against near plane (cz >= near)
         let mut poly = [[0.0f32; 3]; 4];
         let mut n_poly = 0usize;
         let verts = [c0, c1, c2];
         for i in 0..3 {
             let a = verts[i];
             let b = verts[(i + 1) % 3];
-            let a_in = a[2] >= NEAR_PLANE;
-            let b_in = b[2] >= NEAR_PLANE;
+            let a_in = a[2] >= near;
+            let b_in = b[2] >= near;
             if a_in {
                 poly[n_poly] = a;
                 n_poly += 1;
             }
             if a_in != b_in {
-                let t = (NEAR_PLANE - a[2]) / (b[2] - a[2]);
+                let t = (near - a[2]) / (b[2] - a[2]);
                 poly[n_poly] = [
                     a[0] + (b[0] - a[0]) * t,
                     a[1] + (b[1] - a[1]) * t,
-                    NEAR_PLANE,
+                    near,
                 ];
                 n_poly += 1;
             }
@@ -713,15 +742,16 @@ impl Framebuffer {
     ) {
         let mut a = cam.world_to_cam(p0);
         let mut b = cam.world_to_cam(p1);
-        if a[2] < NEAR_PLANE && b[2] < NEAR_PLANE {
+        let near = cam.near;
+        if a[2] < near && b[2] < near {
             return;
         }
-        if a[2] < NEAR_PLANE {
-            let t = (NEAR_PLANE - a[2]) / (b[2] - a[2]);
-            a = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, NEAR_PLANE];
-        } else if b[2] < NEAR_PLANE {
-            let t = (NEAR_PLANE - a[2]) / (b[2] - a[2]);
-            b = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, NEAR_PLANE];
+        if a[2] < near {
+            let t = (near - a[2]) / (b[2] - a[2]);
+            a = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, near];
+        } else if b[2] < near {
+            let t = (near - a[2]) / (b[2] - a[2]);
+            b = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, near];
         }
         let (x0, y0, iz0) = cam.cam_to_screen(a);
         let (x1, y1, iz1) = cam.cam_to_screen(b);
@@ -761,7 +791,7 @@ impl Framebuffer {
     /// Soft contact shadow projected onto the floor plane beneath the robot (darkens floor pixels).
     fn draw_floor_shadow(&mut self, cam: &Camera3D, center: [f32; 3], rx: f32, ry: f32) {
         let c_cam = cam.world_to_cam(center);
-        if c_cam[2] < NEAR_PLANE {
+        if c_cam[2] < cam.near {
             return;
         }
         // Rasterize an 18-segment shaded shadow disc slightly above floor_z, darkening existing floor
@@ -780,7 +810,7 @@ impl Framebuffer {
         let c0 = cam.world_to_cam(p0);
         let c1 = cam.world_to_cam(p1);
         let c2 = cam.world_to_cam(p2);
-        if c0[2] < NEAR_PLANE || c1[2] < NEAR_PLANE || c2[2] < NEAR_PLANE {
+        if c0[2] < cam.near || c1[2] < cam.near || c2[2] < cam.near {
             return;
         }
         let (x0, y0, iz0) = cam.cam_to_screen(c0);
@@ -1322,6 +1352,248 @@ pub fn render_sim_frame(
         if fs::write(&tmp, &raw).is_ok() {
             let _ = fs::rename(&tmp, preview_rgb);
         }
+    }
+}
+
+/// Encodes an RGB24 buffer (`w * h * 3`) into an in-memory PNG byte vector.
+pub fn encode_png(w: u32, h: u32, rgb: &[u8]) -> std::io::Result<Vec<u8>> {
+    use image::codecs::png::PngEncoder;
+    use image::ImageEncoder;
+    let mut buf = Vec::with_capacity((w as usize * h as usize) / 2);
+    let encoder = PngEncoder::new(&mut buf);
+    encoder
+        .write_image(rgb, w, h, image::ExtendedColorType::Rgb8)
+        .map_err(|e| std::io::Error::other(format!("PNG encode failed: {e}")))?;
+    Ok(buf)
+}
+
+/// Renders an external monitoring view (`Operator`, `TopDown`, `SideProfile`, `RobotHead`) straight
+/// into an RGB24 buffer (`640x400`) without writing temporary files.
+#[allow(clippy::too_many_arguments)]
+pub fn render_sim_frame_rgb(
+    poses: &[nexus3d::rbd::math::Pose],
+    edges: &[(usize, usize, bool)],
+    link_bindings: &[LinkBodyBinding],
+    robot_model: &RobotRenderModel,
+    env: &NexusEnvironment,
+    dynamic_env_poses: &HashMap<String, nexus3d::rbd::math::Pose>,
+    contacted: &HashSet<String>,
+    robot: &str,
+    backend_name: &str,
+    step: usize,
+    view: SimViewWindow,
+    hud_note: Option<&str>,
+) -> Vec<u8> {
+    let w = FRAME_WIDTH;
+    let h = FRAME_HEIGHT;
+    let is_g1 = robot.eq_ignore_ascii_case("G1");
+    let floor_z = if is_g1 { -0.78f32 } else { 0.0f32 };
+    let has_non_floor = env.objects.iter().any(|o| !is_floor_support_object(o, floor_z));
+    let has_floor = env.objects.iter().any(|o| is_floor_support_object(o, floor_z));
+    let base_pose = link_bindings
+        .iter()
+        .find(|b| b.link_name == "base_link" || b.link_name == "pelvis")
+        .and_then(|b| poses.get(b.body_idx));
+    let cam = select_camera(robot, view, has_non_floor || has_floor, base_pose);
+    let mut fb = Framebuffer::new(w, h, view);
+    render_world_scene(
+        &mut fb,
+        &cam,
+        poses,
+        edges,
+        link_bindings,
+        robot_model,
+        env,
+        dynamic_env_poses,
+        contacted,
+        is_g1,
+        floor_z,
+        Some(view),
+        None,
+    );
+    draw_hud_overlay(
+        &mut fb.rgb,
+        w,
+        h,
+        view,
+        contacted,
+        env,
+        robot,
+        backend_name,
+        step,
+        0,
+        0.0,
+        hud_note,
+    );
+    fb.rgb
+}
+
+/// Renders a rectified onboard pinhole camera RGB24 buffer (`w * h * 3`) with NO HUD text overlay,
+/// culling `skip_link` (the camera's own housing STL) and using a close near plane (`0.015 m`) so
+/// wrist cameras see gripper fingers and nearby cubes cleanly.
+#[allow(clippy::too_many_arguments)]
+pub fn render_onboard_camera_rgb(
+    w: u32,
+    h: u32,
+    eye: [f32; 3],
+    fwd: [f32; 3],
+    up_hint: [f32; 3],
+    fov_y_deg: f32,
+    skip_link: Option<&str>,
+    poses: &[nexus3d::rbd::math::Pose],
+    edges: &[(usize, usize, bool)],
+    link_bindings: &[LinkBodyBinding],
+    robot_model: &RobotRenderModel,
+    env: &NexusEnvironment,
+    dynamic_env_poses: &HashMap<String, nexus3d::rbd::math::Pose>,
+) -> Vec<u8> {
+    let cam = Camera3D::pinhole(w, h, eye, fwd, up_hint, fov_y_deg, 0.015);
+    let mut fb = Framebuffer::new(w, h, SimViewWindow::RobotHead);
+    let empty_contacts = HashSet::new();
+    render_world_scene(
+        &mut fb,
+        &cam,
+        poses,
+        edges,
+        link_bindings,
+        robot_model,
+        env,
+        dynamic_env_poses,
+        &empty_contacts,
+        false,
+        0.0,
+        None,
+        skip_link,
+    );
+    fb.rgb
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_world_scene(
+    fb: &mut Framebuffer,
+    cam: &Camera3D,
+    poses: &[nexus3d::rbd::math::Pose],
+    edges: &[(usize, usize, bool)],
+    link_bindings: &[LinkBodyBinding],
+    robot_model: &RobotRenderModel,
+    env: &NexusEnvironment,
+    dynamic_env_poses: &HashMap<String, nexus3d::rbd::math::Pose>,
+    contacted: &HashSet<String>,
+    is_g1: bool,
+    floor_z: f32,
+    view: Option<SimViewWindow>,
+    skip_link: Option<&str>,
+) {
+    let has_floor_objects = env.objects.iter().any(|o| is_floor_support_object(o, floor_z));
+    if has_floor_objects {
+        for obj in &env.objects {
+            if !is_floor_support_object(obj, floor_z) {
+                continue;
+            }
+            let col = parse_env_color(obj.color.as_deref());
+            draw_env_box(fb, cam, obj, None, col, false, true);
+        }
+    } else {
+        let pad_half = 4.0f32;
+        let floor_col = [56u8, 64, 78];
+        let p0 = [-pad_half, -pad_half, floor_z];
+        let p1 = [pad_half, -pad_half, floor_z];
+        let p2 = [pad_half, pad_half, floor_z];
+        let p3 = [-pad_half, pad_half, floor_z];
+        fb.draw_world_tri(cam, p0, p1, p2, [0.0, 0.0, 1.0], floor_col, false, 0.0, 0.0);
+        fb.draw_world_tri(cam, p0, p2, p3, [0.0, 0.0, 1.0], floor_col, false, 0.0, 0.0);
+        if view.is_some() {
+            let grid_z = floor_z + 0.002;
+            for g in -10..=10 {
+                let f = g as f32 * 0.25;
+                let col = if g == 0 { [88, 102, 126] } else { [64, 74, 92] };
+                fb.draw_world_line(cam, [f, -2.5, grid_z], [f, 2.5, grid_z], col, 0.002, 0.7);
+                fb.draw_world_line(cam, [-2.5, f, grid_z], [2.5, f, grid_z], col, 0.002, 0.7);
+            }
+        }
+    }
+
+    if let Some(base_pose) = link_bindings
+        .iter()
+        .find(|b| b.link_name == "base_link" || b.link_name == "pelvis")
+        .and_then(|b| poses.get(b.body_idx))
+        .filter(|p| p.translation.x.is_finite() && p.translation.y.is_finite())
+    {
+        fb.draw_floor_shadow(
+            cam,
+            [base_pose.translation.x, base_pose.translation.y, floor_z],
+            0.34,
+            0.28,
+        );
+    }
+
+    for obj in &env.objects {
+        if is_floor_support_object(obj, floor_z) {
+            continue;
+        }
+        if view == Some(SimViewWindow::TopDown) && obj.position_m[2] as f32 >= 1.70 {
+            continue;
+        }
+        if let Some(v) = view {
+            if v != SimViewWindow::TopDown
+                && is_architectural_wall(obj)
+                && segment_intersects_env_obj(cam.eye, cam.target, obj, 0.08)
+            {
+                continue;
+            }
+        }
+        let is_hit = contacted.contains(&obj.name);
+        let col = if is_hit {
+            [236, 68, 62]
+        } else {
+            parse_env_color(obj.color.as_deref())
+        };
+        let live_pose = dynamic_env_poses.get(&obj.name);
+        draw_env_box(fb, cam, obj, live_pose, col, is_hit, false);
+    }
+
+    let mut rendered_robot_tris = 0usize;
+    if robot_model.has_any_meshes() {
+        for binding in link_bindings {
+            if skip_link.is_some_and(|s| s == binding.link_name) {
+                continue;
+            }
+            let Some(pose) = poses.get(binding.body_idx) else {
+                continue;
+            };
+            if !pose.translation.x.is_finite()
+                || !pose.translation.y.is_finite()
+                || !pose.translation.z.is_finite()
+            {
+                continue;
+            }
+            let Some(mesh) = robot_model.links_by_name.get(&binding.link_name) else {
+                continue;
+            };
+            let t = [pose.translation.x, pose.translation.y, pose.translation.z];
+            let q = [
+                pose.rotation.x,
+                pose.rotation.y,
+                pose.rotation.z,
+                pose.rotation.w,
+            ];
+            for tri in &mesh.tris {
+                let p0 = add(quat_rotate(q, tri.v0), t);
+                let p1 = add(quat_rotate(q, tri.v1), t);
+                let p2 = add(quat_rotate(q, tri.v2), t);
+                let wn = quat_rotate(q, tri.normal);
+                let color = if view.is_some() && binding.is_target_link {
+                    blend_rgb(tri.color, [56, 224, 240], 0.24)
+                } else {
+                    tri.color
+                };
+                fb.draw_world_tri(cam, p0, p1, p2, wn, color, tri.double_sided, 0.16, 0.0);
+                rendered_robot_tris += 1;
+            }
+        }
+    }
+    if rendered_robot_tris < 120 {
+        draw_solid_articulated_fallback(fb, cam, poses, edges, is_g1);
     }
 }
 

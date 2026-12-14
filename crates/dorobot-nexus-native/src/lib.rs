@@ -17,10 +17,14 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub mod g1_standing;
 pub mod kinematics;
 pub mod navigation;
 pub mod pickup;
 mod renderer;
+pub mod sim_server;
+pub mod trainers;
+pub mod vision;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JointLimitSummary {
@@ -392,6 +396,10 @@ pub fn default_joint_for_robot(robot: &str) -> &'static str {
     }
 }
 
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    hex_lower(&Sha256::digest(bytes))
+}
+
 pub fn sha256_file(path: &Path) -> io::Result<String> {
     let bytes = fs::read(path)?;
     Ok(hex_lower(&Sha256::digest(&bytes)))
@@ -586,6 +594,137 @@ pub fn prepare_pickup_controller(
     Ok(controller)
 }
 
+/// Detects whether a Nano task instruction requests pure-RGB `visual-approach` (approach a named
+/// colored cube without picking/placing it onto a table).
+pub fn is_visual_approach_task_text(task: &str) -> bool {
+    let lower = task.to_lowercase();
+    let asks_approach = lower.contains("visual-approach")
+        || lower.contains("visual approach")
+        || lower.contains("approach")
+        || lower.contains("drive to")
+        || lower.contains("standoff");
+    let mentions_cube_color = lower.contains("red") || lower.contains("green") || lower.contains("blue");
+    asks_approach && mentions_cube_color && !pickup::is_pickup_task_text(task)
+}
+
+/// Detects whether a G1 task instruction requests floating-base `standing-inspection`.
+pub fn is_standing_inspection_task_text(task: &str) -> bool {
+    let lower = task.to_lowercase();
+    lower.contains("standing-inspection")
+        || lower.contains("standing inspection")
+        || lower.contains("standing reach")
+        || lower.contains("while standing")
+        || lower.contains("free pelvis")
+        || lower.contains("on both feet")
+        || lower.contains("foot-supported")
+        || lower.contains("impact recovery")
+        || lower.contains("balance")
+}
+
+/// Prepares a pure-Rust Nano pure-RGB `visual-approach` controller.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_visual_approach_controller(
+    robot: &str,
+    urdf_path: &Path,
+    task: &str,
+    provider: &str,
+    out_dir: &Path,
+    color: Option<&str>,
+    standoff_m: Option<f64>,
+    rationale: Option<String>,
+) -> io::Result<NativeController> {
+    let scene = inspect_urdf(robot, urdf_path, out_dir)?;
+    let lower = task.to_lowercase();
+    let chosen_color = color
+        .map(str::to_lowercase)
+        .filter(|c| matches!(c.as_str(), "red" | "green" | "blue"))
+        .unwrap_or_else(|| {
+            if lower.contains("green") {
+                "green".into()
+            } else if lower.contains("blue") {
+                "blue".into()
+            } else {
+                "red".into()
+            }
+        });
+    let chosen_standoff = standoff_m.unwrap_or(0.45).clamp(0.40, 0.55);
+    let controller = NativeController {
+        kind: "visual-approach".to_owned(),
+        joint: default_joint_for_robot(robot).to_owned(),
+        delta_rad: chosen_standoff,
+        robot: robot.to_owned(),
+        task: task.to_owned(),
+        provider: provider.to_owned(),
+        model_hash: scene.model_hash,
+        kp: 18.0,
+        kd: 0.55,
+        steps: 900,
+        target_objects: vec![format!("{chosen_color} cube")],
+        target_surfaces: Vec::new(),
+        agent_rationale: rationale,
+    };
+    let mut val = serde_json::to_value(&controller).map_err(io::Error::other)?;
+    val["color"] = json!(chosen_color);
+    val["standoff_m"] = json!(chosen_standoff);
+    atomic_write_json(&out_dir.join("controller.json"), &val)?;
+    Ok(controller)
+}
+
+/// Prepares a pure-Rust floating-base G1 `standing-inspection` controller.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_standing_inspection_controller(
+    robot: &str,
+    urdf_path: &Path,
+    task: &str,
+    provider: &str,
+    out_dir: &Path,
+    custom_joint: Option<&str>,
+    custom_delta: Option<f64>,
+    trunk_pitch_rad: Option<f64>,
+    trunk_yaw_rad: Option<f64>,
+    rationale: Option<String>,
+) -> io::Result<NativeController> {
+    let scene = inspect_urdf(robot, urdf_path, out_dir)?;
+    let desired_joint = custom_joint
+        .filter(|name| scene.joints.iter().any(|j| j.name == *name))
+        .unwrap_or_else(|| default_joint_for_robot(robot));
+    let mut delta = custom_delta.unwrap_or_else(|| {
+        if asks_for_negative_motion(task) {
+            -0.10
+        } else {
+            0.10
+        }
+    });
+    if delta.abs() < 0.03 {
+        delta = if delta < 0.0 { -0.10 } else { 0.10 };
+    }
+    delta = delta.clamp(-0.15, 0.15);
+    let controller = NativeController {
+        kind: "standing-inspection".to_owned(),
+        joint: desired_joint.to_owned(),
+        delta_rad: delta,
+        robot: robot.to_owned(),
+        task: task.to_owned(),
+        provider: provider.to_owned(),
+        model_hash: scene.model_hash,
+        kp: 26.0,
+        kd: 0.45,
+        steps: 2000,
+        target_objects: Vec::new(),
+        target_surfaces: Vec::new(),
+        agent_rationale: rationale,
+    };
+    let mut val = serde_json::to_value(&controller).map_err(io::Error::other)?;
+    if let Some(p) = trunk_pitch_rad.filter(|v| v.is_finite() && *v != 0.0) {
+        val["trunk_pitch_rad"] = json!(p);
+    }
+    if let Some(y) = trunk_yaw_rad.filter(|v| v.is_finite() && *v != 0.0) {
+        val["trunk_yaw_rad"] = json!(y);
+    }
+    atomic_write_json(&out_dir.join("controller.json"), &val)?;
+    Ok(controller)
+}
+
 /// Whether a baseline instruction asks for motion in the negative direction: the word
 /// "negative", or an explicit negative number such as "-0.1 rad" ("−0.1" with a typographic
 /// minus counts too). A hyphen that joins words ("collision-free") or the ends of a range
@@ -662,6 +801,26 @@ fn load_environment(req: &NativeSimRequest) -> io::Result<(NexusEnvironment, &'s
     let doc = serde_json::from_str::<Value>(&raw).map_err(|e| unreadable(e.to_string()))?;
     env.objects = bound_scene_objects(&doc, env.friction);
     Ok((env, "bound_scene"))
+}
+
+/// Loads a `NexusEnvironment` from either a direct `nexus-env.json` file or an AISLE Studio
+/// saved scene / bound-task document.
+pub fn load_scene_environment(path: &Path) -> io::Result<NexusEnvironment> {
+    let raw = fs::read_to_string(path)?;
+    if let Ok(env) = serde_json::from_str::<NexusEnvironment>(&raw) {
+        if !env.objects.is_empty() {
+            return Ok(env);
+        }
+    }
+    let doc: Value = serde_json::from_str(&raw)
+        .map_err(|e| io::Error::other(format!("Invalid scene JSON {}: {e}", path.display())))?;
+    let mut env = NexusEnvironment {
+        gravity_z: -9.81,
+        friction: default_friction(),
+        objects: Vec::new(),
+    };
+    env.objects = bound_scene_objects(&doc, env.friction);
+    Ok(env)
 }
 
 /// Simulation objects of a bound task document (`scene.instances` + pinned `assets`), sized and
@@ -1319,6 +1478,28 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     let (nexus_env, environment_source) = load_environment(req)?;
     if ctrl.kind == "table-transfer" && req.robot.eq_ignore_ascii_case("Nano") {
         return pickup::run_pickup_simulation(
+            req,
+            &scene,
+            &ctrl,
+            &controller_hash,
+            &nexus_env,
+            environment_source,
+            &cam_dir,
+        );
+    }
+    if ctrl.kind == "visual-approach" && req.robot.eq_ignore_ascii_case("Nano") {
+        return sim_server::run_visual_approach_simulation(
+            req,
+            &scene,
+            &ctrl,
+            &controller_hash,
+            &nexus_env,
+            environment_source,
+            &cam_dir,
+        );
+    }
+    if ctrl.kind == "standing-inspection" && req.robot.eq_ignore_ascii_case("G1") {
+        return g1_standing::run_g1_standing_simulation(
             req,
             &scene,
             &ctrl,
@@ -3243,6 +3424,142 @@ mod tests {
             err.contains("0.72 m"),
             "expected 0.72 m arm reach diagnostic in error: {err}"
         );
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn native_nexus3d_visual_approach_pure_rgb() {
+        let urdf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/adora_nano/adora_nano.urdf");
+        if !urdf.is_file() {
+            return;
+        }
+        let out_dir = std::env::temp_dir().join(format!(
+            "nexus_visual_approach_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let prep_dir = out_dir.join("prepare");
+        let run_dir = out_dir.join("run");
+        fs::create_dir_all(&prep_dir).unwrap();
+        let inspection = inspect_urdf("Nano", &urdf, &prep_dir).unwrap();
+        let ctrl = json!({
+            "kind": "visual-approach",
+            "robot": "Nano",
+            "joint": "left_j2_pitch",
+            "delta_rad": 0.10,
+            "color": "red",
+            "standoff_m": 0.45,
+            "task": "Approach the red floor cube using onboard RGB and stop 0.45 m away",
+            "provider": "reference",
+            "model_hash": inspection.model_hash,
+        });
+        atomic_write_json(&prep_dir.join("controller.json"), &ctrl).unwrap();
+
+        let t0 = Instant::now();
+        let outcome = run_native_simulation(&NativeSimRequest {
+            robot: "Nano".into(),
+            urdf_path: urdf,
+            controller_path: prep_dir.join("controller.json"),
+            fixture: "standard".into(),
+            out_dir: run_dir,
+            bound_scene_path: None,
+            env_path: None,
+            record_video: false,
+            record_fps: 5,
+            live_view: None,
+            cancel: None,
+            robot_trace: false,
+        })
+        .expect("visual-approach simulation completed");
+        let wall_s = t0.elapsed().as_secs_f64();
+        println!(
+            "VISUAL_APPROACH_RESULT: passed={} wall_s={:.2} steps={} final_dist_m={:.4} err_m={:.4} contacts={}",
+            outcome.task_success,
+            wall_s,
+            outcome.steps,
+            outcome.measured_delta,
+            (outcome.measured_delta - outcome.requested_delta).abs(),
+            outcome.result_json["contacts"]
+        );
+        assert!(
+            outcome.task_success,
+            "pure-RGB visual-approach failed: {}",
+            outcome.result_json
+        );
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn native_nexus3d_g1_standing_reach() {
+        let urdf = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/g1/g1.urdf");
+        if !urdf.is_file() {
+            return;
+        }
+        let out_dir = std::env::temp_dir().join(format!(
+            "nexus_g1_standing_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let prep_dir = out_dir.join("prepare");
+        let run_dir = out_dir.join("run");
+        fs::create_dir_all(&prep_dir).unwrap();
+        let inspection = inspect_urdf("G1", &urdf, &prep_dir).unwrap();
+        let ctrl = json!({
+            "kind": "standing-inspection",
+            "robot": "G1",
+            "joint": "left_shoulder_pitch_joint",
+            "delta_rad": 0.10,
+            "trunk_pitch_rad": 0.0,
+            "trunk_yaw_rad": 0.0,
+            "task": "Stand and track left_shoulder_pitch_joint by 0.10 rad",
+            "provider": "reference",
+            "model_hash": inspection.model_hash,
+        });
+        atomic_write_json(&prep_dir.join("controller.json"), &ctrl).unwrap();
+
+        let t0 = Instant::now();
+        let outcome = run_native_simulation(&NativeSimRequest {
+            robot: "G1".into(),
+            urdf_path: urdf,
+            controller_path: prep_dir.join("controller.json"),
+            fixture: "standard".into(),
+            out_dir: run_dir.clone(),
+            bound_scene_path: None,
+            env_path: None,
+            record_video: false,
+            record_fps: 5,
+            live_view: None,
+            cancel: None,
+            robot_trace: false,
+        })
+        .expect("G1 standing-inspection completed");
+        let wall_s = t0.elapsed().as_secs_f64();
+        println!(
+            "G1_STANDING_RESULT: passed={} wall_s={:.2} steps={} tilt_deg={} feet_steps={} err_rad={}",
+            outcome.task_success,
+            wall_s,
+            outcome.steps,
+            outcome.result_json["peak_tilt_deg"],
+            outcome.result_json["both_feet_loaded_steps"],
+            outcome.result_json["final_shoulder_error_rad"]
+        );
+        assert!(
+            outcome.task_success,
+            "G1 standing-inspection failed: {}",
+            outcome.result_json
+        );
+        // Also verify pure-Rust G1 ridge trainer directly on this fresh standing trial!
+        let train_dir = out_dir.join("train_reach");
+        let trained = trainers::train_g1_reach_checkpoint(&run_dir, None, &train_dir)
+            .expect("G1 ridge trainer succeeded on live trial");
+        assert!(trained["reach_checkpoint"].is_string());
         let _ = fs::remove_dir_all(&out_dir);
     }
 }

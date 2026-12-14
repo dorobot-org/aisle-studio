@@ -21,10 +21,14 @@ pub mod live;
 pub mod mock;
 pub mod nexus;
 pub mod aisle;
+pub mod asset_suggestions;
 pub mod experiment_replay;
 pub mod scene;
+pub mod scene_composition;
+pub mod spec_catalog;
 pub mod supported;
 pub mod telemetry;
+pub mod trial_revision;
 pub mod workflow;
 
 use std::collections::BTreeMap;
