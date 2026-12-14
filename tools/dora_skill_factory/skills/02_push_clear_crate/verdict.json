@@ -1,0 +1,123 @@
+{
+  "checks": [
+    {
+      "detail": "'Yellow Crate' moved dist=0.435m (dx=+0.431, dy=-0.061; req dist>=0.32)",
+      "measured": {
+        "distance_m": 0.4352368441485742,
+        "dx_m": 0.43094950914382935,
+        "dy_m": -0.060939569026231766,
+        "final_xyz": [
+          1.0709518194198608,
+          -0.04094129055738449,
+          0.049491290003061295
+        ],
+        "initial_xyz": [
+          0.6400023102760315,
+          0.019998278468847275,
+          0.049614422023296356
+        ]
+      },
+      "name": "crate_moved_forward",
+      "passed": true,
+      "type": "object_moved_by"
+    },
+    {
+      "detail": "'Yellow Crate' xyz=[1.071,-0.041,0.049] in x=[0.98,1.70], y=[-0.38,0.38]",
+      "measured": {
+        "xyz_m": [
+          1.0709518194198608,
+          -0.04094129055738449,
+          0.049491290003061295
+        ]
+      },
+      "name": "crate_in_target_zone",
+      "passed": true,
+      "type": "object_in_zone"
+    },
+    {
+      "detail": "0 forbidden static obstacle contacts",
+      "measured": {
+        "all_contacts": {},
+        "forbidden_contacts": {}
+      },
+      "name": "zero_wall_contacts",
+      "passed": true,
+      "type": "zero_contacts"
+    },
+    {
+      "detail": "wheel_guard ok=true, tilt_deg=0.02",
+      "measured": {
+        "ok": true,
+        "supported_ticks": 585,
+        "tilt_deg": 0.01861716899227012
+      },
+      "name": "upright_supported",
+      "passed": true,
+      "type": "wheel_guard_ok"
+    }
+  ],
+  "command_calls": 106,
+  "eval": {
+    "base": {
+      "xyz_m": [
+        0.6663444638252258,
+        -0.025567326694726944,
+        0.03362049162387848
+      ],
+      "yaw_deg": 11.603676490146885,
+      "yaw_rad": 0.2025223600893225
+    },
+    "command_calls": 106,
+    "contacts": {},
+    "cubes_on_table": 0,
+    "cubes_total": 1,
+    "dynamic_objects": {
+      "Yellow Crate": {
+        "initial_xyz_m": [
+          0.6400023102760315,
+          0.019998278468847275,
+          0.049614422023296356
+        ],
+        "max_z_m": 0.07331520318984985,
+        "on_table": null,
+        "xyz_m": [
+          1.0709518194198608,
+          -0.04094129055738449,
+          0.049491290003061295
+        ]
+      }
+    },
+    "sim_time_s": 30.039999328553677,
+    "static_objects": [
+      {
+        "dimensions_m": [
+          0.95,
+          0.1,
+          0.45
+        ],
+        "name": "North Guide Wall",
+        "position_m": [
+          0.95,
+          0.58,
+          0.0
+        ],
+        "top_z_m": 0.45
+      }
+    ],
+    "tick": 3004,
+    "wheel_guard": {
+      "ok": true,
+      "supported_ticks": 585,
+      "tilt_deg": 0.01861716899227012
+    }
+  },
+  "ok": true,
+  "passed": true,
+  "sim_time_s": 30.039999328553677,
+  "task_success": true,
+  "tick": 3004,
+  "dora_rc": 0,
+  "timed_out": false,
+  "wall_time_s": 133.7,
+  "video_frames": 149
+}

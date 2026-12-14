@@ -129,6 +129,10 @@ pub enum TargetColor {
     Red,
     Green,
     Blue,
+    Yellow,
+    Orange,
+    Cyan,
+    Purple,
 }
 
 impl TargetColor {
@@ -140,6 +144,14 @@ impl TargetColor {
             Some(Self::Green)
         } else if lower.contains("blue") || lower.contains("蓝") {
             Some(Self::Blue)
+        } else if lower.contains("yellow") || lower.contains("黄") {
+            Some(Self::Yellow)
+        } else if lower.contains("orange") || lower.contains("橙") {
+            Some(Self::Orange)
+        } else if lower.contains("cyan") || lower.contains("teal") || lower.contains("青") {
+            Some(Self::Cyan)
+        } else if lower.contains("purple") || lower.contains("magenta") || lower.contains("紫") {
+            Some(Self::Purple)
         } else {
             None
         }
@@ -150,10 +162,16 @@ impl TargetColor {
             Self::Red => "red",
             Self::Green => "green",
             Self::Blue => "blue",
+            Self::Yellow => "yellow",
+            Self::Orange => "orange",
+            Self::Cyan => "cyan",
+            Self::Purple => "purple",
         }
     }
 
-    /// Channel dominance test matching `nano_rgb_policy.py::detect`.
+    /// Channel dominance test matching `nano_rgb_policy.py::detect` for RGB plus clean
+    /// separation for extended target colors (Yellow/Orange/Cyan/Purple) against oak wood tables,
+    /// slate floors, and Nano's orange covers.
     #[inline]
     pub fn matches_rgb(self, r: u8, g: u8, b: u8) -> bool {
         let (rf, gf, bf) = (r as f32, g as f32, b as f32);
@@ -161,6 +179,34 @@ impl TargetColor {
             Self::Red => rf > 75.0 && rf > gf * 1.4 + 15.0 && rf > bf * 1.4 + 15.0,
             Self::Green => gf > 75.0 && gf > rf * 1.4 + 15.0 && gf > bf * 1.4 + 15.0,
             Self::Blue => bf > 75.0 && bf > rf * 1.4 + 15.0 && bf > gf * 1.4 + 15.0,
+            // Separates vivid yellow (#F5D818) from warm oak (#C89B6E where g/b ~ 1.41) and
+            // Nano orange covers (r - g > 90).
+            Self::Yellow => {
+                rf > 115.0
+                    && gf > 105.0
+                    && (rf - gf).abs() < 55.0
+                    && rf > bf * 1.80 + 30.0
+                    && gf > bf * 1.65 + 25.0
+            }
+            Self::Orange => {
+                rf > 140.0
+                    && gf > 65.0
+                    && gf < rf * 0.78
+                    && rf > bf * 2.2 + 30.0
+                    && gf > bf * 1.5 + 15.0
+            }
+            Self::Cyan => {
+                gf > 95.0
+                    && bf > 105.0
+                    && gf > rf * 1.45 + 20.0
+                    && bf > rf * 1.55 + 20.0
+            }
+            Self::Purple => {
+                rf > 85.0
+                    && bf > 95.0
+                    && rf > gf * 1.35 + 15.0
+                    && bf > gf * 1.45 + 15.0
+            }
         }
     }
 }
@@ -428,6 +474,310 @@ pub fn fuse_cube_observations(
         centroid_px: best.centroid_px,
         area_px: best.area_px,
     })
+}
+
+/// Richer onboard RGB object observation including pixel bounding box and monocular pinhole
+/// physical width estimate (enables distinguishing graspable 4 cm cubes from non-graspable 12 cm
+/// crates purely from onboard RGB pixels + joint encoders).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ObjectObservation {
+    pub camera: String,
+    pub color: String,
+    pub base_xy_m: [f64; 2],
+    pub distance_m: f64,
+    pub bearing_rad: f64,
+    pub centroid_px: [f64; 2],
+    pub bbox_px: [u32; 4],
+    pub area_px: usize,
+    pub estimated_width_m: f64,
+}
+
+/// Detects colored objects in one onboard camera, estimating both 3D floor-plane `(x, y)` in
+/// `base_link` and apparent physical width `estimated_width_m` from pinhole geometry.
+#[allow(clippy::too_many_arguments)]
+pub fn detect_objects_in_camera(
+    cam: OnboardCameraId,
+    rgb: &[u8],
+    w: u32,
+    h: u32,
+    fov_y_deg: f64,
+    kin: &NanoKinematics,
+    encoders: &[f64],
+    color: TargetColor,
+    center_z_base: f64,
+    min_area_px: usize,
+) -> Vec<ObjectObservation> {
+    let Ok(base_from_cam) = cam.base_from_camera_gl(kin, encoders) else {
+        return Vec::new();
+    };
+    let clean_buf: Vec<u8>;
+    let src: &[u8] = if color == TargetColor::Red {
+        // Mask Nano's own orange covers from red blob detection.
+        let mut clean = rgb.to_vec();
+        for p in clean.chunks_exact_mut(3) {
+            if p[1] as f32 > 1.35 * p[2] as f32 + 4.0 {
+                p.fill(0);
+            }
+        }
+        clean_buf = clean;
+        &clean_buf
+    } else {
+        rgb
+    };
+    let f = focal_px(h, fov_y_deg);
+    let blobs = detect_color_blobs(src, w, h, color, min_area_px);
+    let mut out = Vec::new();
+    for blob in blobs {
+        if let Some(xy) = intersect_pixel_with_z_plane(
+            blob.centroid_px[0],
+            blob.centroid_px[1],
+            w,
+            h,
+            fov_y_deg,
+            &base_from_cam,
+            center_z_base,
+        ) {
+            let dist = (xy[0] * xy[0] + xy[1] * xy[1]).sqrt();
+            if dist < 0.08 || dist > 4.5 {
+                continue;
+            }
+            let obj_pt = [xy[0], xy[1], center_z_base];
+            let cam_dist = norm3_len(sub3(obj_pt, base_from_cam.pos));
+            let bbox_w_px = (blob.bbox_px[2].saturating_sub(blob.bbox_px[0]) + 1) as f64;
+            let estimated_width_m = (bbox_w_px / f) * cam_dist;
+            out.push(ObjectObservation {
+                camera: cam.name().to_owned(),
+                color: color.name().to_owned(),
+                base_xy_m: xy,
+                distance_m: dist,
+                bearing_rad: xy[1].atan2(xy[0]),
+                centroid_px: blob.centroid_px,
+                bbox_px: blob.bbox_px,
+                area_px: blob.area_px,
+                estimated_width_m,
+            });
+        }
+    }
+    out
+}
+
+/// Fuses multi-camera `ObjectObservation`s with the same consensus rules as
+/// `fuse_cube_observations`, preserving `bbox_px` and median `estimated_width_m`.
+pub fn fuse_object_observations(
+    per_camera: &[(OnboardCameraId, Vec<ObjectObservation>)],
+    wrist_agreement: bool,
+) -> Option<ObjectObservation> {
+    let wrist_unique = per_camera
+        .iter()
+        .find(|(c, obs)| *c == OnboardCameraId::LeftWrist && obs.len() == 1)
+        .map(|(_, obs)| obs[0].clone());
+
+    let mut accepted: Vec<ObjectObservation> = Vec::new();
+    for (_, obs) in per_camera {
+        if obs.is_empty() {
+            continue;
+        }
+        if obs.len() == 1 {
+            accepted.push(obs[0].clone());
+        } else if wrist_agreement {
+            if let Some(ref wref) = wrist_unique {
+                let matching: Vec<_> = obs
+                    .iter()
+                    .filter(|o| {
+                        let dx = o.base_xy_m[0] - wref.base_xy_m[0];
+                        let dy = o.base_xy_m[1] - wref.base_xy_m[1];
+                        (dx * dx + dy * dy).sqrt() <= 0.055
+                    })
+                    .cloned()
+                    .collect();
+                if matching.len() == 1 {
+                    accepted.push(matching[0].clone());
+                } else {
+                    return None;
+                }
+            } else {
+                // Fall back to largest blob in head camera when multiple distinct fragments appear
+                // (e.g., partial occlusion behind a wall edge) only if head has a clear dominant blob.
+                continue;
+            }
+        } else {
+            return None;
+        }
+    }
+
+    if accepted.is_empty() {
+        // If head saw a clear dominant blob while another camera saw noise, use head's largest blob.
+        if let Some((_, head_obs)) = per_camera.iter().find(|(c, _)| *c == OnboardCameraId::Head) {
+            if let Some(best) = head_obs.first() {
+                return Some(best.clone());
+            }
+        }
+        return None;
+    }
+
+    let mut xs: Vec<f64> = accepted.iter().map(|o| o.base_xy_m[0]).collect();
+    let mut ys: Vec<f64> = accepted.iter().map(|o| o.base_xy_m[1]).collect();
+    let mut ws: Vec<f64> = accepted.iter().map(|o| o.estimated_width_m).collect();
+    xs.sort_by(|a, b| a.total_cmp(b));
+    ys.sort_by(|a, b| a.total_cmp(b));
+    ws.sort_by(|a, b| a.total_cmp(b));
+    let mid = xs.len() / 2;
+    let mx = if xs.len() % 2 == 1 {
+        xs[mid]
+    } else {
+        0.5 * (xs[mid - 1] + xs[mid])
+    };
+    let my = if ys.len() % 2 == 1 {
+        ys[mid]
+    } else {
+        0.5 * (ys[mid - 1] + ys[mid])
+    };
+    let mw = if ws.len() % 2 == 1 {
+        ws[mid]
+    } else {
+        0.5 * (ws[mid - 1] + ws[mid])
+    };
+    let best = accepted
+        .iter()
+        .max_by_key(|o| o.area_px)
+        .cloned()
+        .unwrap();
+    Some(ObjectObservation {
+        camera: if accepted.len() > 1 {
+            "fused".to_owned()
+        } else {
+            best.camera
+        },
+        color: best.color,
+        base_xy_m: [mx, my],
+        distance_m: (mx * mx + my * my).sqrt(),
+        bearing_rad: my.atan2(mx),
+        centroid_px: best.centroid_px,
+        bbox_px: best.bbox_px,
+        area_px: best.area_px,
+        estimated_width_m: mw,
+    })
+}
+
+/// Pure onboard RGB floor-boundary obstacle clearance in one angular sector of the head camera.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ObstacleSector {
+    pub name: String,
+    pub angle_deg: f64,
+    pub min_dist_m: f64,
+    pub nearest_xy_base: Option<[f64; 2]>,
+    pub blocked_within_060m: bool,
+}
+
+#[inline]
+fn is_studio_floor_pixel(r: u8, g: u8, b: u8) -> bool {
+    let (ri, gi, bi) = (r as i32, g as i32, b as i32);
+    // Studio floor in `render_onboard_camera_rgb` is neutral dark slate [56, 64, 78] modulated by
+    // directional lighting/shadow, and light studio slabs have low saturation (max - min <= 28).
+    let max_c = ri.max(gi).max(bi);
+    let min_c = ri.min(gi).min(bi);
+    let sat = max_c - min_c;
+    (28..=98).contains(&ri)
+        && (34..=108).contains(&gi)
+        && (44..=122).contains(&bi)
+        && bi >= gi - 2
+        && gi >= ri - 2
+        && sat <= 34
+}
+
+/// Scans 5 angular sectors across the onboard head camera RGB image, back-projecting vertical
+/// columns from bottom upward onto the floor plane (`z = BASE_FLOOR_Z_OFFSET_M`) to estimate
+/// floor-plane clearance to the nearest non-floor obstacle strictly from RGB pixels + encoders.
+pub fn scan_floor_clearance_sectors(
+    rgb: &[u8],
+    w: u32,
+    h: u32,
+    fov_y_deg: f64,
+    base_from_cam: &Transform3,
+) -> Vec<ObstacleSector> {
+    let wu = w as usize;
+    let hu = h as usize;
+    if rgb.len() < wu * hu * 3 || w < 20 || h < 20 {
+        return Vec::new();
+    }
+    let sector_defs: [(&str, f64, f64, f64); 5] = [
+        ("far_left", 28.0, 0.04, 0.22),
+        ("left", 14.0, 0.22, 0.40),
+        ("center", 0.0, 0.40, 0.60),
+        ("right", -14.0, 0.60, 0.78),
+        ("far_right", -28.0, 0.78, 0.96),
+    ];
+    let mut out = Vec::with_capacity(5);
+    for (name, angle_deg, f0, f1) in sector_defs {
+        let x0 = ((w as f64 * f0) as u32).min(w - 1);
+        let x1 = ((w as f64 * f1) as u32).clamp(x0 + 1, w);
+        let mut best_dist = 3.0f64;
+        let mut best_xy: Option<[f64; 2]> = None;
+
+        // Sample every 6th column in the sector.
+        let mut x = x0;
+        while x < x1 {
+            let mut run = 0usize;
+            let mut hit_v: Option<u32> = None;
+            // Scan bottom-up, skipping the bottom 6% where chassis/arm edges can intrude.
+            let y_start = (h as f64 * 0.92) as u32;
+            let y_end = (h as f64 * 0.22) as u32;
+            for y in (y_end..=y_start).rev() {
+                let Some(xy) = intersect_pixel_with_z_plane(
+                    x as f64 + 0.5,
+                    y as f64 + 0.5,
+                    w,
+                    h,
+                    fov_y_deg,
+                    base_from_cam,
+                    BASE_FLOOR_Z_OFFSET_M,
+                ) else {
+                    continue;
+                };
+                let d = (xy[0] * xy[0] + xy[1] * xy[1]).sqrt();
+                if d < 0.38 || d > 3.0 {
+                    continue;
+                }
+                let idx = (y as usize * wu + x as usize) * 3;
+                let (r, g, b) = (rgb[idx], rgb[idx + 1], rgb[idx + 2]);
+                if is_studio_floor_pixel(r, g, b) {
+                    run = 0;
+                } else {
+                    run += 1;
+                    if run == 5 {
+                        hit_v = Some(y + 4);
+                        break;
+                    }
+                }
+            }
+            if let Some(vy) = hit_v {
+                if let Some(xy) = intersect_pixel_with_z_plane(
+                    x as f64 + 0.5,
+                    vy as f64 + 0.5,
+                    w,
+                    h,
+                    fov_y_deg,
+                    base_from_cam,
+                    BASE_FLOOR_Z_OFFSET_M,
+                ) {
+                    let d = (xy[0] * xy[0] + xy[1] * xy[1]).sqrt();
+                    if d >= 0.30 && d < best_dist {
+                        best_dist = d;
+                        best_xy = Some(xy);
+                    }
+                }
+            }
+            x += 6;
+        }
+        out.push(ObstacleSector {
+            name: name.to_owned(),
+            angle_deg,
+            min_dist_m: (best_dist * 1000.0).round() / 1000.0,
+            nearest_xy_base: best_xy,
+            blocked_within_060m: best_dist < 0.60,
+        });
+    }
+    out
 }
 
 /// OpenCV-compatible RGB24 -> HSV (`H in 0..=179`, `S in 0..=255`, `V in 0..=255`).
@@ -955,6 +1305,10 @@ fn carry_features(
                         TargetColor::Red => hue <= 7 || hue >= 173,
                         TargetColor::Green => (45..=82).contains(&hue),
                         TargetColor::Blue => (106..=132).contains(&hue),
+                        TargetColor::Yellow => (20..=38).contains(&hue),
+                        TargetColor::Orange => (8..=19).contains(&hue),
+                        TargetColor::Cyan => (83..=105).contains(&hue),
+                        TargetColor::Purple => (133..=172).contains(&hue),
                     }
             };
             if hit {
@@ -1421,5 +1775,57 @@ mod tests {
         assert_eq!(fit.tn, 20);
         assert_eq!(fit.fp, 0);
         assert_eq!(fit.fn_count, 0);
+    }
+
+    #[test]
+    fn extended_colors_separate_yellow_from_wood_and_orange_and_scan_obstacles() {
+        assert!(TargetColor::Yellow.matches_rgb(235, 210, 28));
+        assert!(!TargetColor::Yellow.matches_rgb(200, 155, 110)); // oak table
+        assert!(!TargetColor::Yellow.matches_rgb(215, 90, 12)); // Nano orange cover
+        assert!(TargetColor::Cyan.matches_rgb(20, 200, 215));
+        assert!(!TargetColor::Cyan.matches_rgb(56, 64, 78)); // slate floor
+
+        // Synthetic head camera image: slate floor at bottom, concrete obstacle across center
+        let (w, h) = (160u32, 120u32);
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let p = (y * w as usize + x) * 3;
+                if y < 65 && x > 55 && x < 105 {
+                    // Bright concrete barrier in center sector
+                    rgb[p] = 170;
+                    rgb[p + 1] = 175;
+                    rgb[p + 2] = 180;
+                } else {
+                    rgb[p] = 56;
+                    rgb[p + 1] = 64;
+                    rgb[p + 2] = 78;
+                }
+            }
+        }
+        let fwd = norm3([1.0, 0.0, -1.0]);
+        let up = norm3([0.0, 0.0, 1.0]);
+        let right = norm3(cross3(fwd, up));
+        let true_up = cross3(right, fwd);
+        let cam_tf = Transform3 {
+            pos: [0.0, 0.0, 0.50],
+            rot: [
+                [right[0], true_up[0], -fwd[0]],
+                [right[1], true_up[1], -fwd[1]],
+                [right[2], true_up[2], -fwd[2]],
+            ],
+        };
+        let sectors = scan_floor_clearance_sectors(&rgb, w, h, 70.0, &cam_tf);
+        assert_eq!(sectors.len(), 5);
+        let center = sectors.iter().find(|s| s.name == "center").unwrap();
+        let far_left = sectors.iter().find(|s| s.name == "far_left").unwrap();
+        assert!(
+            center.min_dist_m < 0.70,
+            "center should see obstacle: {center:?}"
+        );
+        assert!(
+            far_left.min_dist_m > 2.5,
+            "far_left should be clear: {far_left:?}"
+        );
     }
 }

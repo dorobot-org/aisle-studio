@@ -747,6 +747,141 @@ impl NanoKinematics {
             )))
         }
     }
+
+    /// Multi-seed 4-DoF left-arm IK for non-prehensile pushing: positions the closed wrist/finger
+    /// paddle at `goal` (`[x, y, z]` in `base_link`) angled forward-downward so the palm & closed
+    /// fingers sweep floor crates reliably without riding over them or jamming into the floor.
+    pub fn solve_left_arm_push(
+        &self,
+        goal: [f64; 3],
+        initial: &[f64],
+    ) -> io::Result<Vec<f64>> {
+        let dir_weight = 0.08f64;
+        // Forward-downward wrist -Z axis (~33 deg forward of straight down) so the solid closed
+        // fingers present a broad front face at low floor-crate heights (z = 0.03..0.14 m).
+        let target_dir = [0.55 * dir_weight, 0.0, -0.835 * dir_weight];
+        let local_axis = [0.0, 0.0, -1.0];
+        let grip_offset = [0.012, 0.003, -0.105];
+        let active = &self.left_arm_indices[..4];
+        let j5 = self.left_arm_indices[4];
+
+        let eval = |q: &[f64]| -> io::Result<[f64; 6]> {
+            let (pt, wrist) = self.left_grip_point_with_offset(q, grip_offset)?;
+            let d = wrist.rotate_vec(local_axis);
+            Ok([
+                pt[0],
+                pt[1],
+                pt[2],
+                d[0] * dir_weight,
+                d[1] * dir_weight,
+                d[2] * dir_weight,
+            ])
+        };
+
+        let target = [
+            goal[0],
+            goal[1],
+            goal[2],
+            target_dir[0],
+            target_dir[1],
+            target_dir[2],
+        ];
+        let mut best_err = f64::INFINITY;
+        let mut best_q = initial.to_vec();
+        let mut best_valid: Option<(f64, Vec<f64>)> = None;
+
+        let seeds: [[f64; 4]; 6] = [
+            [
+                initial[active[0]],
+                initial[active[1]],
+                initial[active[2]],
+                initial[active[3]],
+            ],
+            [0.05, -0.65, 1.05, -0.35],
+            [0.20, -0.95, 1.35, -0.25],
+            [-0.15, -0.75, 1.15, -0.30],
+            [0.10, -0.35, 0.85, -0.55],
+            [0.30, -1.10, 1.50, -0.15],
+        ];
+
+        for seed in seeds {
+            let mut q = initial.to_vec();
+            q[j5] = 0.0f64.clamp(self.limits[j5][0], self.limits[j5][1]);
+            for (k, &idx) in active.iter().enumerate() {
+                q[idx] = seed[k].clamp(self.limits[idx][0], self.limits[idx][1]);
+            }
+
+            for _ in 0..160 {
+                let cur = eval(&q)?;
+                let mut err = [0.0; 6];
+                for i in 0..6 {
+                    err[i] = target[i] - cur[i];
+                }
+                let pos_err = (err[0] * err[0] + err[1] * err[1] + err[2] * err[2]).sqrt();
+                let ori_err = (err[3] * err[3] + err[4] * err[4] + err[5] * err[5]).sqrt();
+                if pos_err < best_err {
+                    best_err = pos_err;
+                    best_q = q.clone();
+                }
+                if pos_err < 0.006 && ori_err < 0.035 {
+                    let j_dist: f64 = active
+                        .iter()
+                        .map(|&idx| (q[idx] - initial[idx]).powi(2))
+                        .sum();
+                    if best_valid.as_ref().is_none_or(|(bd, _)| j_dist < *bd) {
+                        best_valid = Some((j_dist, q.clone()));
+                    }
+                    break;
+                }
+
+                let mut jac = [[0.0f64; 4]; 6];
+                let eps = 1e-4;
+                for (col, &idx) in active.iter().enumerate() {
+                    let orig = q[idx];
+                    q[idx] = orig + eps;
+                    let pert = eval(&q)?;
+                    q[idx] = orig;
+                    for row in 0..6 {
+                        jac[row][col] = (pert[row] - cur[row]) / eps;
+                    }
+                }
+                let mut a = [[0.0f64; 4]; 4];
+                let mut b = [0.0f64; 4];
+                for i in 0..4 {
+                    for j in 0..4 {
+                        let mut s = 0.0;
+                        for r in 0..6 {
+                            s += jac[r][i] * jac[r][j];
+                        }
+                        a[i][j] = s + if i == j { 0.0008 } else { 0.0 };
+                    }
+                    let mut s = 0.0;
+                    for r in 0..6 {
+                        s += jac[r][i] * err[r];
+                    }
+                    b[i] = s;
+                }
+                let Some(dq) = solve_linear_4x4(a, b) else {
+                    break;
+                };
+                for (k, &idx) in active.iter().enumerate() {
+                    q[idx] = (q[idx] + dq[k].clamp(-0.18, 0.18))
+                        .clamp(self.limits[idx][0], self.limits[idx][1]);
+                }
+            }
+        }
+
+        if let Some((_, q)) = best_valid {
+            Ok(q)
+        } else if best_err < 0.025 {
+            Ok(best_q)
+        } else {
+            Err(io::Error::other(format!(
+                "Left arm push IK unreachable for local target [{:.3}, {:.3}, {:.3}] (best error {:.3} m)",
+                goal[0], goal[1], goal[2], best_err
+            )))
+        }
+    }
 }
 
 /// Gaussian elimination with partial pivoting for 4x4 linear system `A x = b`.
@@ -804,6 +939,16 @@ pub fn wheel_rates(vx: f64, vy: f64, omega: f64) -> [f64; 3] {
         .max(1e-9);
     let scale = (MAX_WHEEL_RATE / peak).min(1.0);
     [raw[0] * scale, raw[1] * scale, raw[2] * scale]
+}
+
+/// Exact inverse 3-wheel omni kinematics: recovers chassis body-frame `(vx, vy, omega)` strictly
+/// from measured wheel joint angular velocities `[w1, w2, w3]` (rad/s) for onboard odometry.
+pub fn wheel_odometry_twist(wheel_vel: [f64; 3]) -> [f64; 3] {
+    let [w0, w1, w2] = wheel_vel;
+    let omega = -(w0 + w1 + w2) / (3.0 * TURN_GAIN);
+    let vx = (w1 - w2) * WHEEL_RADIUS_M / 3.0f64.sqrt();
+    let vy = (2.0 * w0 - w1 - w2) * WHEEL_RADIUS_M / 3.0;
+    [vx, vy, omega]
 }
 
 #[cfg(test)]
@@ -1183,5 +1328,42 @@ mod tests {
             max_retract_x_below < 0.315,
             "retract back->nav clips table wall: max_x_below_table={max_retract_x_below:.3}"
         );
+    }
+
+    #[test]
+    fn wheel_odometry_inverse_recovers_body_twist() {
+        for &(vx, vy, omega) in &[
+            (0.12, 0.0, 0.0),
+            (0.0, -0.09, 0.0),
+            (0.0, 0.0, 0.45),
+            (0.08, 0.05, -0.30),
+        ] {
+            let rates = wheel_rates(vx, vy, omega);
+            let [rx, ry, rw] = wheel_odometry_twist(rates);
+            assert!((rx - vx).abs() < 1e-9, "vx mismatch: {rx} vs {vx}");
+            assert!((ry - vy).abs() < 1e-9, "vy mismatch: {ry} vs {vy}");
+            assert!((rw - omega).abs() < 1e-9, "omega mismatch: {rw} vs {omega}");
+        }
+    }
+
+    #[test]
+    fn push_ik_reaches_front_crate_posture() {
+        let urdf_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/adora_nano/adora_nano.urdf");
+        if !urdf_path.is_file() {
+            return;
+        }
+        let kin = NanoKinematics::from_urdf_path(&urdf_path).expect("parse nano urdf");
+        let seed = kin.nav_posture();
+        let goal = [0.34, 0.05, 0.06];
+        let q = kin.solve_left_arm_push(goal, &seed).expect("push ik");
+        let (pt, _) = kin
+            .left_grip_point_with_offset(&q, [0.012, 0.003, -0.105])
+            .unwrap();
+        let err = ((pt[0] - goal[0]).powi(2)
+            + (pt[1] - goal[1]).powi(2)
+            + (pt[2] - goal[2]).powi(2))
+        .sqrt();
+        assert!(err < 0.015, "push IK error too large: {err:.4} m ({pt:?})");
     }
 }
