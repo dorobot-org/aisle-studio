@@ -190,7 +190,7 @@ fn free_axis_of(joint: &rp::GenericJoint) -> rp::JointAxis {
 
 /// Computes G1's neutral foot-sole Z coordinate directly from the parsed URDF so the ground plane
 /// sits cleanly underneath the foot collision spheres (`floor_z = min_sole_z - 0.002`).
-fn compute_g1_floor_z(parsed_urdf: &urdf_rs::Robot) -> f32 {
+pub(crate) fn compute_g1_floor_z(parsed_urdf: &urdf_rs::Robot) -> f32 {
     let mut parent_of: HashMap<&str, (&str, [f64; 3], [f64; 3])> = HashMap::new();
     for j in &parsed_urdf.joints {
         parent_of.insert(
@@ -266,7 +266,25 @@ pub fn run_g1_standing_simulation(
     let trunk_pitch_rad = ctrl_doc["trunk_pitch_rad"].as_f64().unwrap_or(0.0);
     let trunk_yaw_rad = ctrl_doc["trunk_yaw_rad"].as_f64().unwrap_or(0.0);
     let reach_weights = load_reach_checkpoint_weights(&req.controller_path);
-    let impact_enabled = req.fixture.eq_ignore_ascii_case("impact") || req.bound_scene_path.is_some();
+    let impact_enabled = req.fixture.eq_ignore_ascii_case("impact")
+        || ctrl_doc["impact"] == true
+        || ctrl_doc["impact"].is_object()
+        || req.bound_scene_path.is_some();
+    let impact_mass_kg = ctrl_doc["impact"]["mass_kg"]
+        .as_f64()
+        .unwrap_or(0.25)
+        .clamp(0.15, 0.40) as f32;
+    let impact_speed_m_s = ctrl_doc["impact"]["speed_m_s"]
+        .as_f64()
+        .unwrap_or(1.20)
+        .clamp(0.60, 1.60) as f32;
+    let impact_lateral_m = ctrl_doc["impact"]["lateral_m"]
+        .as_f64()
+        .unwrap_or(0.0)
+        .clamp(-0.04, 0.04) as f32;
+    let impact_side = 0.065f32;
+    let impact_start_x = 0.42f32;
+    let impact_z = 0.195f32;
 
     let env_groups = rp::InteractionGroups::new(
         rp::Group::GROUP_1,
@@ -410,21 +428,6 @@ pub fn run_g1_standing_simulation(
         fixed_env_handles.push((obj.name.clone(), h));
     }
 
-    let impact_handle = if impact_enabled {
-        let side = 0.065f32;
-        let density = 0.25 / (side * side * side);
-        let pose = pose_z2y(rp::Pose::translation(1.0, 0.0, floor_z + side));
-        let body = rp::RigidBodyBuilder::dynamic().pose(pose).build();
-        let col = rp::ColliderBuilder::cuboid(side * 0.5, side * 0.5, side * 0.5)
-            .density(density)
-            .friction(0.6)
-            .collision_groups(env_groups)
-            .build();
-        Some(state.insert_rigid_body(body, col))
-    } else {
-        None
-    };
-
     // Replace G1's 4 offset foot spheres on each ankle_roll_link with one clean flat sole convex
     // hull anchored at `local_com` so `nexus_rbd3d 0.4.0` evaluates exact 17cm x 7cm support
     // polygon contact Jacobians (zero pin-point tipping).
@@ -484,9 +487,57 @@ pub fn run_g1_standing_simulation(
         }
     }
 
+    let impact_handle = if impact_enabled {
+        // 1-DOF prismatic striker multibody: fixed ghost anchor + 0.25 kg 65 mm orange cube
+        // sliding along world X at chest height (z = 0.195 m). Stays parked at x = 0.42 m until
+        // step WARMUP_STEPS + LAUNCH_STEP, then drives at -impact_speed_m_s into G1's chest and
+        // retracts immediately upon contact for a clean single-impulse disturbance.
+        let anchor_pose = pose_z2y(rp::Pose::translation(
+            impact_start_x,
+            impact_lateral_m,
+            impact_z,
+        ));
+        let anchor_body = rp::RigidBodyBuilder::fixed().pose(anchor_pose).build();
+        let anchor_col = rp::ColliderBuilder::ball(0.004)
+            .collision_groups(rp::InteractionGroups::none())
+            .build();
+        let anchor_h = world.bodies.insert(anchor_body);
+        world
+            .colliders
+            .insert_with_parent(anchor_col, anchor_h, &mut world.bodies);
+
+        let density = impact_mass_kg / (impact_side * impact_side * impact_side);
+        let striker_body = rp::RigidBodyBuilder::dynamic()
+            .pose(anchor_pose)
+            .gravity_scale(0.0)
+            .build();
+        let striker_col =
+            rp::ColliderBuilder::cuboid(impact_side * 0.5, impact_side * 0.5, impact_side * 0.5)
+                .density(density)
+                .friction(0.45)
+                .restitution(0.2)
+                .collision_groups(env_groups)
+                .build();
+        let striker_h = world.bodies.insert(striker_body);
+        world
+            .colliders
+            .insert_with_parent(striker_col, striker_h, &mut world.bodies);
+
+        let mut pjoint = rp::GenericJoint::new(rp::JointAxesMask::LOCKED_PRISMATIC_AXES);
+        pjoint.set_motor_model(rp::JointAxis::LinX, rp::MotorModel::ForceBased);
+        pjoint.set_motor_velocity(rp::JointAxis::LinX, 0.0, 28.0);
+        pjoint.set_motor_max_force(rp::JointAxis::LinX, 45.0);
+        world
+            .multibody_joints
+            .insert(anchor_h, striker_h, pjoint, true);
+        Some(striker_h)
+    } else {
+        None
+    };
+
     let body_index_by_handle = nexus_body_index_map(&world.colliders, &world.multibody_joints);
     let floor_body_idx = *body_index_by_handle.get(&floor_handle).unwrap_or(&0);
-    let _impact_body_idx = impact_handle.and_then(|h| body_index_by_handle.get(&h).copied());
+    let impact_body_idx = impact_handle.and_then(|h| body_index_by_handle.get(&h).copied());
     let mut fixed_env_body_names = HashMap::new();
     for (name, h) in &fixed_env_handles {
         if let Some(&idx) = body_index_by_handle.get(h) {
@@ -570,6 +621,7 @@ pub fn run_g1_standing_simulation(
         .map(|(i, n)| (n.as_str(), i))
         .collect();
     let mut joint_refs = Vec::new();
+    let mut impact_striker_link_id: Option<u32> = None;
     let mut global_link_id = 0u32;
     let mut global_dof_idx = 0usize;
     for mb in world.multibody_joints.multibodies() {
@@ -579,6 +631,9 @@ pub fn run_g1_standing_simulation(
             .map(|rb| rb.is_dynamic())
             .unwrap_or(false);
         for (link_idx, link) in mb.links().enumerate() {
+            if Some(link.rigid_body_handle()) == impact_handle {
+                impact_striker_link_id = Some(global_link_id);
+            }
             let nd = if link_idx == 0 && !root_is_dynamic {
                 0
             } else {
@@ -624,10 +679,30 @@ pub fn run_g1_standing_simulation(
     sim_params.contact_damping_ratio = 4.0;
     state.set_rbd_sim_params(0, sim_params);
 
+    let mut video_steps = Vec::new();
     let total_steps = WARMUP_STEPS + SCORED_STEPS;
-    let record_stride = ((1.0 / DT).round() as usize / req.record_fps.clamp(1, 20) as usize).max(10);
+    let record_fps = req.record_fps.clamp(1, 30);
+    let record_stride = ((1.0 / DT).round() as usize / record_fps as usize).max(10);
     let scene_joint_names: Vec<String> = scene.joints.iter().map(|j| j.name.clone()).collect();
     let shoulder_idx = *name_to_jidx.get(ctrl.joint.as_str()).unwrap_or(&0);
+
+    let mut render_env = nexus_env.clone();
+    if impact_enabled {
+        render_env.objects.push(crate::NexusEnvObject {
+            id: "disturbance_block".into(),
+            name: "disturbance_block".into(),
+            position_m: [
+                impact_start_x as f64,
+                impact_lateral_m as f64,
+                (impact_z - impact_side * 0.5) as f64,
+            ],
+            dimensions_m: [impact_side as f64; 3],
+            yaw_deg: 0.0,
+            movable: true,
+            friction: 0.45,
+            color: Some("orange".into()),
+        });
+    }
 
     let mut pipeline = NexusPipeline::default();
     let (
@@ -639,6 +714,10 @@ pub fn run_g1_standing_simulation(
         peak_tilt_deg,
         final_shoulder_err,
         positive_work_j,
+        impact_contacts,
+        impact_hit_step,
+        recovered_step,
+        robot_trace,
     ) = pollster::block_on(async {
         state
             .finalize(backend)
@@ -672,6 +751,13 @@ pub fn run_g1_standing_simulation(
         let mut positive_work_j = 0.0f64;
         let mut last_live_at: Option<Instant> = None;
         let mut last_quat_xyzw = [0.0f64, 0.0, 0.0, 1.0];
+        let mut impact_contacts: Vec<Value> = Vec::new();
+        let mut impact_hit_step: Option<usize> = None;
+        let mut last_impact_step: Option<usize> = None;
+        let mut impact_retract_until: Option<usize> = None;
+        let mut recovery_streak = 0usize;
+        let mut recovered_step: Option<usize> = None;
+        let mut robot_trace: Vec<Value> = Vec::new();
         let debug_g1 = std::env::var_os("G1_DEBUG").is_some();
 
         for step in 0..total_steps {
@@ -750,6 +836,35 @@ pub fn run_g1_standing_simulation(
             }
             q_prev.copy_from_slice(&q_meas);
 
+            if let Some(striker_lid) = impact_striker_link_id {
+                let launch_tick = WARMUP_STEPS + LAUNCH_STEP;
+                let striker_x = impact_body_idx
+                    .and_then(|bi| body_poses.get(bi))
+                    .map(|p| p.translation.x)
+                    .unwrap_or(impact_start_x);
+                let striker_vel = if step < launch_tick {
+                    0.0f32
+                } else if let Some(until) = impact_retract_until {
+                    if step < until && striker_x < impact_start_x {
+                        0.55f32
+                    } else {
+                        0.0f32
+                    }
+                } else if striker_x <= 0.125 || step >= launch_tick + 120 {
+                    impact_retract_until = Some(step + 65);
+                    0.55f32
+                } else {
+                    -impact_speed_m_s
+                };
+                let _ = state.set_multibody_motor_velocity(
+                    backend,
+                    0,
+                    striker_lid,
+                    rp::JointAxis::LinX,
+                    striker_vel,
+                );
+            }
+
             #[cfg(target_os = "macos")]
             if let Some(rbd) = state.rbd.as_ref() {
                 if let khal::backend::GpuBuffer::Metal(mb) = rbd.contacts().buffer() {
@@ -782,7 +897,10 @@ pub fn run_g1_standing_simulation(
             }
 
             let mut frame_contacted = HashSet::new();
-            if scored && step % 10 == 0 {
+            let mut both_now = false;
+            let tf = crate::kinematics::Transform3::from_pos_quat_xyzw([0.0; 3], quat_xyzw);
+            let tilt_deg = tf.rot[2][2].clamp(-1.0, 1.0).acos().to_degrees();
+            if scored {
                 let contacts = state
                     .rbd
                     .as_ref()
@@ -790,6 +908,7 @@ pub fn run_g1_standing_simulation(
                     .unwrap_or_default();
                 let mut left_hit = false;
                 let mut right_hit = false;
+                let mut struck_link = None;
                 for &(_, _, ba, bb, _) in &contacts {
                     let (a, b) = (ba as usize, bb as usize);
                     if (a == floor_body_idx && left_foot_idx == Some(b))
@@ -806,18 +925,80 @@ pub fn run_g1_standing_simulation(
                     let b_r = robot_body_ids.contains(&b);
                     if a_r != b_r {
                         let other = if a_r { b } else { a };
-                        if let Some(fname) = fixed_env_body_names.get(&other) {
+                        if impact_body_idx == Some(other) {
+                            let robot_body = if a_r { a } else { b };
+                            struck_link = struck_link.or_else(|| {
+                                link_bindings
+                                    .iter()
+                                    .find(|link| {
+                                        link.body_idx == robot_body
+                                            && link.link_name.contains("torso")
+                                    })
+                                    .map(|link| &link.link_name)
+                            });
+                            frame_contacted.insert("disturbance_block".to_owned());
+                        } else if let Some(fname) = fixed_env_body_names.get(&other) {
                             frame_contacted.insert(fname.clone());
                             *env_contacts.entry(fname.clone()).or_insert(0) += 1;
                         }
                     }
                 }
-                if left_hit && right_hit {
-                    both_feet_steps += 10;
+                both_now = left_hit && right_hit;
+                both_feet_steps += usize::from(both_now);
+                if let Some(link) = struck_link {
+                    let scored_step = step - WARMUP_STEPS + 1;
+                    impact_hit_step.get_or_insert(scored_step);
+                    last_impact_step = Some(scored_step);
+                    recovery_streak = 0;
+                    if impact_retract_until.is_none() {
+                        impact_retract_until = Some(step + 65);
+                    }
+                    impact_contacts.push(json!({
+                        "step": scored_step,
+                        "time_s": scored_step as f64 * (DT as f64),
+                        "body": "disturbance_block",
+                        "robot_link": link,
+                    }));
                 }
-                let tf = crate::kinematics::Transform3::from_pos_quat_xyzw([0.0; 3], quat_xyzw);
-                let tilt_deg = tf.rot[2][2].clamp(-1.0, 1.0).acos().to_degrees();
                 peak_tilt_deg = peak_tilt_deg.max(tilt_deg);
+
+                if let Some(last_hit) = last_impact_step {
+                    let scored_step = step - WARMUP_STEPS + 1;
+                    let init_a = controller.initial_angle.unwrap_or(before_shoulder);
+                    let sh_err = ((init_a + ctrl.delta_rad) - q_meas[shoulder_idx]).abs();
+                    if scored_step > last_hit && tilt_deg < 10.0 && both_now && sh_err < 0.035 {
+                        recovery_streak += 1;
+                        if recovery_streak >= 40 && recovered_step.is_none() {
+                            recovered_step = Some(scored_step);
+                        }
+                    } else if scored_step > last_hit {
+                        recovery_streak = 0;
+                    }
+                }
+            }
+
+            if scored && req.robot_trace {
+                let scored_step = step - WARMUP_STEPS + 1;
+                let mut pos_vec = vec![0.0f64; scene_joint_names.len()];
+                let mut cmd_vec = vec![0.0f64; scene_joint_names.len()];
+                for (i, n) in joint_names.iter().enumerate() {
+                    if let Some(p) = scene_joint_names.iter().position(|sn| sn == n) {
+                        pos_vec[p] = q_meas[i];
+                        cmd_vec[p] = targets[i];
+                    }
+                }
+                robot_trace.push(json!({
+                    "physics_step": scored_step,
+                    "sim_time_ns": scored_step as u64 * 5_000_000,
+                    "target_joint": ctrl.joint,
+                    "joints": scene_joint_names,
+                    "positions_rad": pos_vec,
+                    "commanded": cmd_vec,
+                    "both_feet_loaded": both_now,
+                    "tilt_deg": tilt_deg,
+                    "collision_count": env_contacts.values().sum::<usize>(),
+                    "phase": if impact_enabled && scored_step > LAUNCH_STEP { "recovery" } else { "reach" },
+                }));
             }
 
             if is_sample {
@@ -826,13 +1007,14 @@ pub fn run_g1_standing_simulation(
                 let init_a = controller.initial_angle.unwrap_or(before_shoulder);
                 let ref_a = init_a + ctrl.delta_rad * phase;
                 traj.push(json!({
-                    "step": scored_idx,
+                    "step": scored_idx + 1,
                     "phase": phase,
+                    "measured_rad": q_meas[shoulder_idx] - init_a,
                     "q_rad": q_meas[shoulder_idx],
                     "target_rad": targets[shoulder_idx],
                     "reference_rad": ref_a,
                     "error_rad": ref_a - q_meas[shoulder_idx],
-                    "tilt_deg": peak_tilt_deg,
+                    "tilt_deg": tilt_deg,
                 }));
                 let mut st = vec![0.0f64; scene_joint_names.len()];
                 let mut ac = vec![0.0f64; scene_joint_names.len()];
@@ -842,7 +1024,7 @@ pub fn run_g1_standing_simulation(
                         ac[p] = targets[i];
                     }
                 }
-                samples.push(json!({ "step": scored_idx, "state": st, "action": ac }));
+                samples.push(json!({ "step": scored_idx + 1, "state": st, "action": ac }));
                 let _ = atomic_write_json(
                     &req.out_dir.join("progress.json"),
                     &json!({
@@ -852,15 +1034,35 @@ pub fn run_g1_standing_simulation(
                         "joint": ctrl.joint,
                         "peak_tilt_deg": peak_tilt_deg,
                         "both_feet_loaded_steps": both_feet_steps,
+                        "video_trace": req.record_video,
+                        "video_frames": video_frame_idx,
                         "backend": backend_name,
                     }),
                 );
             }
 
+            let need_record = need_record
+                || (req.record_video
+                    && scored
+                    && impact_hit_step == Some(step.saturating_sub(WARMUP_STEPS) + 1));
             if (need_record || step + 1 == total_steps) && !body_poses.is_empty() {
-                let empty_dyn = HashMap::new();
-                let hud = if impact_enabled && step >= WARMUP_STEPS + LAUNCH_STEP {
-                    "G1 STAND · IMPACT"
+                let mut dyn_poses = HashMap::new();
+                if let Some(bi) = impact_body_idx {
+                    if let Some(&p) = body_poses.get(bi) {
+                        dyn_poses.insert("disturbance_block".to_owned(), p);
+                    }
+                }
+                let scored_tick = (step + 1).saturating_sub(WARMUP_STEPS);
+                let hud = if !scored {
+                    "G1 STAND · WARMUP"
+                } else if impact_enabled && step >= WARMUP_STEPS + LAUNCH_STEP {
+                    if recovered_step.is_some() {
+                        "G1 STAND · RECOVERED"
+                    } else if impact_hit_step.is_some() {
+                        "G1 STAND · IMPACT HIT"
+                    } else {
+                        "G1 STAND · IMPACT LAUNCH"
+                    }
                 } else {
                     "G1 STANDING REACH"
                 };
@@ -872,14 +1074,14 @@ pub fn run_g1_standing_simulation(
                         &body_edges,
                         &link_bindings,
                         &robot_render_model,
-                        nexus_env,
-                        &empty_dyn,
+                        &render_env,
+                        &dyn_poses,
                         &frame_contacted,
                         (q_meas[shoulder_idx] - controller.initial_angle.unwrap_or(0.0)) as f32,
-                        ctrl.delta_rad as f32,
+                        floor_z,
                         &req.robot,
                         backend_name,
-                        step,
+                        scored_tick,
                         video_frame_idx,
                         preview_tick,
                         SimViewWindow::Operator,
@@ -887,7 +1089,8 @@ pub fn run_g1_standing_simulation(
                         Some(&cam_png),
                         Some(&latest_path),
                         None,
-                    );
+                    )?;
+                    video_steps.push(scored_tick);
                     video_frame_idx += 1;
                 }
                 if let Some(lv) = &req.live_view {
@@ -899,14 +1102,14 @@ pub fn run_g1_standing_simulation(
                             &body_edges,
                             &link_bindings,
                             &robot_render_model,
-                            nexus_env,
-                            &empty_dyn,
+                            &render_env,
+                            &dyn_poses,
                             &frame_contacted,
                             0.0,
-                            0.0,
+                            floor_z,
                             &req.robot,
                             backend_name,
-                            step,
+                            scored_tick,
                             video_frame_idx.saturating_sub(1),
                             preview_tick,
                             lv.window(),
@@ -914,7 +1117,7 @@ pub fn run_g1_standing_simulation(
                             None,
                             None,
                             Some(&preview_path),
-                        );
+                        )?;
                         if lv.mode() == LiveViewMode::Live
                             && lv.cadence_basis() == LiveCadenceBasis::Fps
                         {
@@ -940,10 +1143,14 @@ pub fn run_g1_standing_simulation(
             samples,
             env_contacts,
             video_frame_idx,
-            both_feet_steps.min(SCORED_STEPS),
+            both_feet_steps,
             peak_tilt_deg,
             final_err,
             positive_work_j,
+            impact_contacts,
+            impact_hit_step,
+            recovered_step,
+            robot_trace,
         ))
     })?;
 
@@ -951,17 +1158,40 @@ pub fn run_g1_standing_simulation(
         return Err(stopped());
     }
 
-    let stood = peak_tilt_deg < 28.0 && both_feet_steps >= SCORED_STEPS / 2;
+    let stood = peak_tilt_deg < 20.0 && both_feet_steps >= SCORED_STEPS * 3 / 4;
     let reached = final_shoulder_err <= 0.035;
-    let passed = stood && reached && env_contacts.is_empty();
+    let impact_ok = !impact_enabled || (impact_hit_step.is_some() && recovered_step.is_some());
+    let passed = stood && reached && impact_ok && env_contacts.is_empty();
     let achieved_delta = ctrl.delta_rad - final_shoulder_err;
+    let recovery_s = impact_hit_step
+        .zip(recovered_step)
+        .map(|(h, r)| r.saturating_sub(h) as f64 * (DT as f64));
 
-    let result_json = json!({
+    if impact_enabled {
+        atomic_write_json(
+            &req.out_dir.join("impact-contacts.json"),
+            &Value::Array(impact_contacts.clone()),
+        )?;
+    }
+    if req.robot_trace {
+        let mut lines = String::new();
+        for row in &robot_trace {
+            lines.push_str(&serde_json::to_string(row).map_err(io::Error::other)?);
+            lines.push('\n');
+        }
+        let tmp = req.out_dir.join("robot-trace.jsonl.tmp");
+        fs::write(&tmp, lines)?;
+        fs::rename(&tmp, req.out_dir.join("robot-trace.jsonl"))?;
+    }
+
+    let mut result_json = json!({
         "kind": "standing-inspection",
         "robot": req.robot,
         "joint": ctrl.joint,
         "requested_delta_rad": ctrl.delta_rad,
         "achieved_delta_rad": achieved_delta,
+        "measured_delta": achieved_delta,
+        "requested_delta": ctrl.delta_rad,
         "final_shoulder_error_rad": final_shoulder_err,
         "trunk_pitch_rad": trunk_pitch_rad,
         "trunk_yaw_rad": trunk_yaw_rad,
@@ -978,8 +1208,24 @@ pub fn run_g1_standing_simulation(
         "model_hash": scene.model_hash,
         "backend": backend_name,
         "environment_source": environment_source,
+        "recording": true,
+        "frames": samples.len(),
+        "video_trace": req.record_video,
+        "video_fps": record_fps,
         "video_frames": video_frames,
     });
+    if impact_enabled {
+        result_json["disturbance"] = json!({
+            "mass_kg": impact_mass_kg,
+            "speed_m_s": impact_speed_m_s,
+            "lateral_m": impact_lateral_m,
+            "launch_step": LAUNCH_STEP + 1,
+            "hit_step": impact_hit_step,
+            "recovered_step": recovered_step,
+            "recovery_s": recovery_s,
+            "contact_ticks": impact_contacts.len(),
+        });
+    }
     let source_json = json!({
         "adapter": "dorobot_nexus_native::g1_standing",
         "backend": backend_name,
@@ -994,11 +1240,23 @@ pub fn run_g1_standing_simulation(
     atomic_write_json(&req.out_dir.join("source.json"), &source_json)?;
     atomic_write_json(
         &req.out_dir.join("trajectory.json"),
-        &json!({ "points": trajectory }),
+        &Value::Array(trajectory),
     )?;
     atomic_write_json(
         &req.out_dir.join("recording.json"),
-        &json!({ "joints": scene_joint_names, "samples": samples }),
+        &json!({
+            "robot": req.robot,
+            "robot_type": "g1",
+            "fps": record_fps,
+            "dt_s": DT,
+            "warmup_steps": WARMUP_STEPS,
+            "video_steps":video_steps,
+            "robot_trace": req.robot_trace,
+            "video_trace": req.record_video,
+            "video_frames": video_frames,
+            "joints": scene_joint_names,
+            "samples": samples,
+        }),
     )?;
 
     Ok(NativeSimOutcome {

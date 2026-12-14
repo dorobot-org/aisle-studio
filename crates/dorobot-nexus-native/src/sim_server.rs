@@ -1864,6 +1864,7 @@ pub fn run_visual_approach_simulation(
 
     let mut trajectory = Vec::new();
     let mut samples = Vec::new();
+    let mut video_steps = Vec::new();
     let mut video_frame_idx = 0usize;
     let mut preview_tick = 0u32;
     let mut settled_cycles = 0usize;
@@ -1898,17 +1899,8 @@ pub fn run_visual_approach_simulation(
             (0.0, 0.35, None, None)
         };
 
-        let _ = sim.act_wheel(speed, turn, 20, settled_cycles >= 3)?;
+        let _ = sim.act_wheel(speed, turn, 20, settled_cycles >= 6)?;
 
-        trajectory.push(json!({
-            "cycle": cycle,
-            "step": sim.tick,
-            "observed_distance_m": obs_dist,
-            "observed_bearing_rad": obs_bearing,
-            "standoff_m": standoff_m,
-            "speed_m_s": speed,
-            "turn_rad_s": turn,
-        }));
         let mut j_state = vec![0.0f64; scene_joint_names.len()];
         let mut j_act = vec![0.0f64; scene_joint_names.len()];
         for (i, n) in sim.kin.names.iter().enumerate() {
@@ -1917,6 +1909,16 @@ pub fn run_visual_approach_simulation(
                 j_act[p] = sim.q_target[i];
             }
         }
+        trajectory.push(json!({
+            "cycle": cycle,
+            "step": sim.tick,
+            "distance_m": obs_dist.unwrap_or(standoff_m),
+            "observed_distance_m": obs_dist,
+            "observed_bearing_rad": obs_bearing,
+            "standoff_m": standoff_m,
+            "speed_m_s": speed,
+            "turn_rad_s": turn,
+        }));
         samples.push(json!({ "step": sim.tick, "state": j_state, "action": j_act }));
 
         let _ = crate::atomic_write_json(
@@ -1929,6 +1931,8 @@ pub fn run_visual_approach_simulation(
                 "max_cycles": max_cycles,
                 "observed_distance_m": obs_dist,
                 "standoff_m": standoff_m,
+                "video_trace": req.record_video,
+                "video_frames": video_frame_idx,
                 "backend": backend_name,
             }),
         );
@@ -1938,7 +1942,7 @@ pub fn run_visual_approach_simulation(
                 .live_view
                 .as_ref()
                 .is_some_and(|l| l.mode() != crate::LiveViewMode::Off);
-        if should_render && (cycle % 2 == 0 || settled_cycles >= 3 || cycle + 1 == max_cycles) {
+        if should_render {
             let dyn_poses = sim.dynamic_poses_map();
             let hud = format!(
                 "APPROACH {} d={}",
@@ -1968,7 +1972,8 @@ pub fn run_visual_approach_simulation(
                     Some(&cam_png),
                     Some(&latest),
                     None,
-                );
+                )?;
+                video_steps.push(sim.tick);
                 video_frame_idx += 1;
             }
             if let Some(lv) = &req.live_view {
@@ -1995,12 +2000,12 @@ pub fn run_visual_approach_simulation(
                         None,
                         None,
                         Some(&preview_path),
-                    );
+                    )?;
                 }
             }
         }
 
-        if settled_cycles >= 3 {
+        if settled_cycles >= 6 {
             break;
         }
     }
@@ -2039,6 +2044,7 @@ pub fn run_visual_approach_simulation(
     let wheel_ok = eval["wheel_guard"]["ok"].as_bool().unwrap_or(false);
     let passed = dist_err <= 0.08 && sim.env_contacts.is_empty() && wheel_ok;
 
+    let record_fps = req.record_fps.clamp(1, 30);
     let result_json = json!({
         "kind": "visual-approach",
         "robot": req.robot,
@@ -2055,12 +2061,17 @@ pub fn run_visual_approach_simulation(
         "backend": backend_name,
         "environment_source": environment_source,
         "steps": sim.tick,
+        "frames": samples.len(),
+        "recording": true,
+        "video_trace": req.record_video,
+        "video_fps": record_fps,
         "video_frames": video_frame_idx,
     });
     let source_json = json!({
         "adapter": "dorobot_nexus_native::visual_approach",
         "backend": backend_name,
         "fixture": "floating base, onboard RGB visual servo",
+        "physics_dt_s": DT,
         "controller_sha256": controller_hash,
         "model_hash": scene.model_hash,
     });
@@ -2068,11 +2079,22 @@ pub fn run_visual_approach_simulation(
     crate::atomic_write_json(&req.out_dir.join("source.json"), &source_json)?;
     crate::atomic_write_json(
         &req.out_dir.join("trajectory.json"),
-        &json!({ "points": trajectory }),
+        &Value::Array(trajectory),
     )?;
     crate::atomic_write_json(
         &req.out_dir.join("recording.json"),
-        &json!({ "joints": scene_joint_names, "samples": samples }),
+        &json!({
+            "robot": req.robot,
+            "robot_type": "adora_nano",
+            "fps": record_fps,
+            "dt_s": DT,
+            "robot_trace": req.robot_trace,
+            "video_trace": req.record_video,
+            "video_steps":video_steps,
+            "video_frames": video_frame_idx,
+            "joints": scene_joint_names,
+            "samples": samples,
+        }),
     )?;
 
     Ok(crate::NativeSimOutcome {

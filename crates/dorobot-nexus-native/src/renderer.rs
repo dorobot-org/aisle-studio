@@ -103,17 +103,22 @@ fn build_robot_render_model(urdf_path: &Path, parsed_urdf: &urdf_rs::Robot) -> R
             .map(|v| resolve_material(v.material.as_ref()))
             .unwrap_or([182, 192, 206]);
 
-        // Estimate whether visual STLs are heavy (e.g. > 3,500 tris) and whether compact
-        // collision STLs exist on disk. Using exact multi-part collision STLs paired with
-        // the link's visual material colors keeps Nano crisp and fast (~25k tris total).
-        let visual_tri_est = estimate_visual_tris(base_dir, &link.visual);
-        let has_collision_mesh_on_disk = link.collision.iter().any(|c| match &c.geometry {
-            urdf_rs::Geometry::Mesh { filename, .. } => resolve_mesh_path(base_dir, filename).is_some(),
-            _ => false,
-        });
-
-        let mut tris: Vec<LocalTri> = Vec::new();
-        if has_collision_mesh_on_disk && visual_tri_est > 3_500 {
+        let mut tris = Vec::new();
+        for vis in &link.visual {
+            let col = resolve_material(vis.material.as_ref());
+            append_urdf_geometry(
+                base_dir,
+                &vis.geometry,
+                &vis.origin,
+                col,
+                false,
+                2_200,
+                &mut tris,
+            );
+        }
+        // Fallback to collision primitives (e.g. spheres/cylinders/boxes) if visual meshes
+        // weren't downloaded locally.
+        if tris.is_empty() {
             for col in &link.collision {
                 append_urdf_geometry(
                     base_dir,
@@ -121,37 +126,9 @@ fn build_robot_render_model(urdf_path: &Path, parsed_urdf: &urdf_rs::Robot) -> R
                     &col.origin,
                     primary_color,
                     true,
-                    2_400,
-                    &mut tris,
-                );
-            }
-        } else {
-            for vis in &link.visual {
-                let col = resolve_material(vis.material.as_ref());
-                append_urdf_geometry(
-                    base_dir,
-                    &vis.geometry,
-                    &vis.origin,
-                    col,
-                    false,
                     2_200,
                     &mut tris,
                 );
-            }
-            // Fallback to collision primitives (e.g. spheres/cylinders/boxes) if visual meshes
-            // weren't downloaded locally.
-            if tris.is_empty() {
-                for col in &link.collision {
-                    append_urdf_geometry(
-                        base_dir,
-                        &col.geometry,
-                        &col.origin,
-                        primary_color,
-                        true,
-                        2_200,
-                        &mut tris,
-                    );
-                }
             }
         }
 
@@ -200,23 +177,6 @@ fn resolve_mesh_path(base_dir: &Path, filename: &str) -> Option<PathBuf> {
         return Some(raw);
     }
     None
-}
-
-fn estimate_visual_tris(base_dir: &Path, visuals: &[urdf_rs::Visual]) -> usize {
-    let mut sum = 0usize;
-    for v in visuals {
-        if let urdf_rs::Geometry::Mesh { filename, .. } = &v.geometry {
-            if let Some(p) = resolve_mesh_path(base_dir, filename) {
-                if let Ok(meta) = fs::metadata(&p) {
-                    let len = meta.len() as usize;
-                    if len >= 84 {
-                        sum += (len - 84) / 50;
-                    }
-                }
-            }
-        }
-    }
-    sum
 }
 
 fn append_urdf_geometry(
@@ -395,10 +355,13 @@ fn decimate_vertex_cluster(
             }
         }
     }
-    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]).max(1e-4);
+    let span = (hi[0] - lo[0])
+        .max(hi[1] - lo[1])
+        .max(hi[2] - lo[2])
+        .max(1e-4);
     let mut grid_res = ((target_max_tris as f32 * 0.45).sqrt()).clamp(10.0, 44.0);
 
-    for _ in 0..3 {
+    loop {
         let inv_cell = grid_res / span;
         let key_of = |v: [f32; 3]| -> (i32, i32, i32) {
             (
@@ -446,10 +409,6 @@ fn decimate_vertex_cluster(
         }
         grid_res *= 0.72;
     }
-
-    // Final safety cap if geometry had extreme density
-    let stride = (tris.len() / target_max_tris.max(1)).max(1);
-    tris.iter().step_by(stride).copied().collect()
 }
 
 fn apply_urdf_origin(v: [f32; 3], xyz: [f32; 3], rpy: [f32; 3]) -> [f32; 3] {
@@ -1048,7 +1007,7 @@ fn select_camera(
         SimViewWindow::Operator => {
             if is_g1 {
                 Camera3D::look_at(
-                    [bx + 1.85, by - 1.45, bz + 0.62],
+                    [bx + 1.55, by + 1.20, bz + 0.47],
                     [bx + 0.05, by, bz - 0.10],
                     [0.0, 0.0, 1.0],
                     46.0,
@@ -1058,7 +1017,7 @@ fn select_camera(
                 let (ox, oy, oz) = if has_env_objects {
                     (1.32, -1.18, 1.02)
                 } else {
-                    (1.08, -0.96, 0.84)
+                    (0.86, 0.83, 0.68)
                 };
                 Camera3D::look_at(
                     [bx + ox, by + oy, bz + oz],
@@ -1129,7 +1088,7 @@ pub fn render_sim_frame(
     dynamic_env_poses: &HashMap<String, nexus3d::rbd::math::Pose>,
     contacted: &HashSet<String>,
     q_rel: f32,
-    _target_rel: f32,
+    floor_z: f32,
     robot: &str,
     backend_name: &str,
     step: usize,
@@ -1140,11 +1099,10 @@ pub fn render_sim_frame(
     cam_png: Option<&Path>,
     latest_png: Option<&Path>,
     preview_rgb: Option<&Path>,
-) {
+) -> std::io::Result<()> {
     let w = FRAME_WIDTH;
     let h = FRAME_HEIGHT;
     let is_g1 = robot.eq_ignore_ascii_case("G1");
-    let floor_z = if is_g1 { -0.78f32 } else { 0.0f32 };
 
     let has_non_floor_objects = env
         .objects
@@ -1205,25 +1163,65 @@ pub fn render_sim_frame(
             }
         }
     } else {
-        // Matte dark studio floor pad + metric grid + subtle RGB world axes
-        let pad_half = if is_g1 { 3.2f32 } else { 3.2f32 };
-        let floor_col = [52u8, 60, 74];
+        // A neutral studio floor keeps the dark G1 feet and lower legs visible.
+        let pad_half = 3.2f32;
+        let floor_col = if is_g1 { [205, 213, 224] } else { [52, 60, 74] };
         let p0 = [-pad_half, -pad_half, floor_z];
         let p1 = [pad_half, -pad_half, floor_z];
         let p2 = [pad_half, pad_half, floor_z];
         let p3 = [-pad_half, pad_half, floor_z];
-        fb.draw_world_tri(&cam, p0, p1, p2, [0.0, 0.0, 1.0], floor_col, false, 0.0, 0.0);
-        fb.draw_world_tri(&cam, p0, p2, p3, [0.0, 0.0, 1.0], floor_col, false, 0.0, 0.0);
+        fb.draw_world_tri(
+            &cam,
+            p0,
+            p1,
+            p2,
+            [0.0, 0.0, 1.0],
+            floor_col,
+            false,
+            0.0,
+            0.0,
+        );
+        fb.draw_world_tri(
+            &cam,
+            p0,
+            p2,
+            p3,
+            [0.0, 0.0, 1.0],
+            floor_col,
+            false,
+            0.0,
+            0.0,
+        );
 
         let grid_z = floor_z + 0.002;
         for g in -10..=10 {
             let f = g as f32 * 0.25;
-            let col = if g == 0 { [88, 102, 126] } else { [64, 74, 92] };
+            let col = if is_g1 {
+                [166, 175, 187]
+            } else if g == 0 {
+                [88, 102, 126]
+            } else {
+                [64, 74, 92]
+            };
             fb.draw_world_line(&cam, [f, -2.5, grid_z], [f, 2.5, grid_z], col, 0.002, 0.7);
             fb.draw_world_line(&cam, [-2.5, f, grid_z], [2.5, f, grid_z], col, 0.002, 0.7);
         }
-        fb.draw_world_line(&cam, [0.0, 0.0, grid_z + 0.001], [0.28, 0.0, grid_z + 0.001], [218, 84, 84], 0.003, 0.9);
-        fb.draw_world_line(&cam, [0.0, 0.0, grid_z + 0.001], [0.0, 0.28, grid_z + 0.001], [78, 198, 118], 0.003, 0.9);
+        fb.draw_world_line(
+            &cam,
+            [0.0, 0.0, grid_z + 0.001],
+            [0.28, 0.0, grid_z + 0.001],
+            [218, 84, 84],
+            0.003,
+            0.9,
+        );
+        fb.draw_world_line(
+            &cam,
+            [0.0, 0.0, grid_z + 0.001],
+            [0.0, 0.28, grid_z + 0.001],
+            [78, 198, 118],
+            0.003,
+            0.9,
+        );
     }
 
     // 2. Soft contact shadow beneath the robot's live base position
@@ -1252,7 +1250,7 @@ pub fn render_sim_frame(
         }
 
         let is_hit = contacted.contains(&obj.name);
-        let col = if is_hit {
+        let col = if is_hit && obj.name != "disturbance_block" {
             [236, 68, 62]
         } else {
             parse_env_color(obj.color.as_deref())
@@ -1334,13 +1332,11 @@ pub fn render_sim_frame(
 
     // 6. Persist PNGs and/or raw preview.rgb
     if cam_png.is_some() || latest_png.is_some() {
-        if let Some(img) = image::RgbImage::from_raw(w, h, fb.rgb.clone()) {
-            if let Some(p) = cam_png {
-                let _ = img.save(p);
-            }
-            if let Some(p) = latest_png {
-                let _ = img.save(p);
-            }
+        let png = encode_png(w, h, &fb.rgb)?;
+        for path in [cam_png, latest_png].into_iter().flatten() {
+            let temp = path.with_extension("png.tmp");
+            fs::write(&temp, &png)?;
+            fs::rename(temp, path)?;
         }
     }
     if let Some(preview_rgb) = preview_rgb {
@@ -1349,10 +1345,10 @@ pub fn render_sim_frame(
         raw.extend_from_slice(&tick.to_be_bytes());
         raw.extend_from_slice(&fb.rgb);
         let tmp = preview_rgb.with_extension("rgb.tmp");
-        if fs::write(&tmp, &raw).is_ok() {
-            let _ = fs::rename(&tmp, preview_rgb);
-        }
+        fs::write(&tmp, &raw)?;
+        fs::rename(tmp, preview_rgb)?;
     }
+    Ok(())
 }
 
 /// Encodes an RGB24 buffer (`w * h * 3`) into an in-memory PNG byte vector.
@@ -1506,7 +1502,13 @@ fn render_world_scene(
             let grid_z = floor_z + 0.002;
             for g in -10..=10 {
                 let f = g as f32 * 0.25;
-                let col = if g == 0 { [88, 102, 126] } else { [64, 74, 92] };
+                let col = if is_g1 {
+                    [166, 175, 187]
+                } else if g == 0 {
+                    [88, 102, 126]
+                } else {
+                    [64, 74, 92]
+                };
                 fb.draw_world_line(cam, [f, -2.5, grid_z], [f, 2.5, grid_z], col, 0.002, 0.7);
                 fb.draw_world_line(cam, [-2.5, f, grid_z], [2.5, f, grid_z], col, 0.002, 0.7);
             }
@@ -1543,7 +1545,7 @@ fn render_world_scene(
             }
         }
         let is_hit = contacted.contains(&obj.name);
-        let col = if is_hit {
+        let col = if is_hit && obj.name != "disturbance_block" {
             [236, 68, 62]
         } else {
             parse_env_color(obj.color.as_deref())

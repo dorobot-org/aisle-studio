@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub mod evidence_json;
 pub mod g1_standing;
 pub mod kinematics;
 pub mod navigation;
@@ -1464,6 +1465,18 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     let cam_dir = req.out_dir.join("camera");
     if req.record_video {
         fs::create_dir_all(&cam_dir)?;
+        // A shorter repeat in the same output folder must not inherit the previous tail.
+        for entry in fs::read_dir(&cam_dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "png")
+                && path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit()))
+            {
+                fs::remove_file(path)?;
+            }
+        }
     } else if cam_dir.exists() {
         let _ = fs::remove_dir_all(&cam_dir);
     }
@@ -1471,7 +1484,18 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     let scene = inspect_urdf(&req.robot, &req.urdf_path, &req.out_dir)?;
     let ctrl_bytes = fs::read(&req.controller_path)?;
     let controller_hash = hex_lower(&Sha256::digest(&ctrl_bytes));
-    let ctrl: NativeController = serde_json::from_slice(&ctrl_bytes)
+    let mut fields: Value = serde_json::from_slice(&ctrl_bytes)?;
+    // Python transfer plans identify the cubes by color and omit joint-sweep fields.
+    if fields["kind"] == "table-transfer" {
+        let fields = fields
+            .as_object_mut()
+            .expect("table-transfer controller object");
+        fields
+            .entry("joint")
+            .or_insert_with(|| json!(default_joint_for_robot(&req.robot)));
+        fields.entry("delta_rad").or_insert(json!(0.0));
+    }
+    let ctrl: NativeController = serde_json::from_value(fields)
         .map_err(|e| io::Error::other(format!("Invalid controller.json: {e}")))?;
     fs::write(req.out_dir.join("controller.json"), &ctrl_bytes)?;
 
@@ -1539,9 +1563,9 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     let gravity_vec = [0.0f32, 0.0f32, nexus_env.gravity_z.clamp(-25.0, 25.0)];
     let has_gravity = gravity_vec[2].abs() > 0.1;
     let robot_floor_z = if req.robot.eq_ignore_ascii_case("G1") {
-        -0.78f32
+        g1_standing::compute_g1_floor_z(&parsed_urdf)
     } else {
-        0.0f32
+        -0.0341f32
     };
 
     // Configure acceleration-based motors on the exact free axis of every articulated URDF joint.
@@ -1569,7 +1593,33 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         }
         rp::JointAxis::AngX
     };
-    for (rj, uj) in urdf_robot.joints.iter_mut().zip(parsed_urdf.joints.iter()) {
+    let surviving_links: Vec<&urdf_rs::Link> = if urdf_robot.links.len() == parsed_urdf.links.len()
+    {
+        parsed_urdf.links.iter().collect()
+    } else {
+        parsed_urdf
+            .links
+            .iter()
+            .filter(|l| !is_urdf_link_empty(l))
+            .collect()
+    };
+    let joint_by_child: std::collections::HashMap<_, _> = parsed_urdf
+        .joints
+        .iter()
+        .map(|j| (j.child.link.as_str(), j))
+        .collect();
+    let ordered_joints: Vec<_> = urdf_robot
+        .joints
+        .iter()
+        .map(|j| {
+            surviving_links
+                .get(j.link2)
+                .and_then(|l| joint_by_child.get(l.name.as_str()))
+                .copied()
+                .ok_or_else(|| io::Error::other("URDF joint lost its child link"))
+        })
+        .collect::<io::Result<_>>()?;
+    for (rj, uj) in urdf_robot.joints.iter_mut().zip(&ordered_joints) {
         if matches!(
             uj.joint_type,
             urdf_rs::JointType::Revolute
@@ -1644,7 +1694,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     let body_edges: Vec<(usize, usize, bool)> = handles
         .joints
         .iter()
-        .zip(parsed_urdf.joints.iter())
+        .zip(&ordered_joints)
         .filter_map(|(jh, uj)| {
             let p = *body_index_by_handle.get(&jh.link1)?;
             let c = *body_index_by_handle.get(&jh.link2)?;
@@ -1659,15 +1709,6 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         .iter()
         .find(|j| j.name == ctrl.joint)
         .map(|j| j.child.link.as_str());
-    let surviving_links: Vec<&urdf_rs::Link> = if handles.links.len() == parsed_urdf.links.len() {
-        parsed_urdf.links.iter().collect()
-    } else {
-        parsed_urdf
-            .links
-            .iter()
-            .filter(|l| !is_urdf_link_empty(l))
-            .collect()
-    };
     let link_bindings: Vec<renderer::LinkBodyBinding> = handles
         .links
         .iter()
@@ -1686,12 +1727,12 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     // Map rigid body handle -> URDF joint name (for child link of each URDF joint).
     let mut name_by_body: std::collections::HashMap<rp::RigidBodyHandle, String> =
         std::collections::HashMap::new();
-    for (jh, uj) in handles.joints.iter().zip(parsed_urdf.joints.iter()) {
+    for (jh, uj) in handles.joints.iter().zip(&ordered_joints) {
         name_by_body.insert(jh.link2, uj.name.clone());
     }
 
     // Mirror `multibody_from_rapier.rs` exact link_id & assembly_counter layout (dropping fixed root's 6 DoFs)!
-    let mut target_link_id: u32 = 1;
+    let mut target_link_id = None;
     let mut target_dof_idx: usize = 0;
     let mut target_axis = rp::JointAxis::AngX;
     let mut mb_dof_by_joint: Vec<(String, u32, usize, rp::JointAxis)> = Vec::new();
@@ -1714,7 +1755,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                     let ax = free_axis_of(&link.joint().data);
                     mb_dof_by_joint.push((jname.clone(), global_link_id, global_dof_idx, ax));
                     if jname == &ctrl.joint {
-                        target_link_id = global_link_id;
+                        target_link_id = Some(global_link_id);
                         target_dof_idx = global_dof_idx;
                         target_axis = ax;
                     }
@@ -1725,6 +1766,8 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         }
     }
 
+    let target_link_id = target_link_id
+        .ok_or_else(|| io::Error::other(format!("No articulated motor for {}", ctrl.joint)))?;
     let dt = 0.01f32;
     let mut pipeline = NexusPipeline::default();
     let total_steps = ctrl.steps.max(61);
@@ -1742,7 +1785,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                 j.limits.velocity.max(0.5) as f32,
             )
         })
-        .unwrap_or((-3.14, 3.14, 5.0));
+        .unwrap_or((-std::f32::consts::PI, std::f32::consts::PI, 5.0));
 
     let scene_joint_names: Vec<String> = scene.joints.iter().map(|j| j.name.clone()).collect();
     let target_scene_idx = scene_joint_names
@@ -1756,12 +1799,19 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         && std::env::var_os("DOROBOT_NEXUS_NO_PACE").is_none();
 
     let ndofs_total = global_dof_idx.max(1);
-    let (trajectory, samples, measured_final, within_limits, env_contacts, video_frames, robot_trace) =
-        pollster::block_on(async {
-        state
-            .finalize(backend)
-            .await
-            .map_err(|e| io::Error::other(format!("Nexus finalize failed ({backend_name}): {e:?}")))?;
+    let mut video_steps = Vec::new();
+    let (
+        trajectory,
+        samples,
+        measured_final,
+        within_limits,
+        env_contacts,
+        video_frames,
+        robot_trace,
+    ) = pollster::block_on(async {
+        state.finalize(backend).await.map_err(|e| {
+            io::Error::other(format!("Nexus finalize failed ({backend_name}): {e:?}"))
+        })?;
         pipeline
             .preload_pipelines(backend, NexusPipelineMask::RBD)
             .map_err(|e| io::Error::other(format!("Nexus pipeline init failed: {e:?}")))?;
@@ -1983,7 +2033,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                     &empty_dyn_poses,
                     &frame_contacted,
                     q_rel,
-                    target_rel,
+                    robot_floor_z,
                     &req.robot,
                     backend_name,
                     step,
@@ -1994,7 +2044,8 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                     Some(&cam_png),
                     Some(&latest_path),
                     Some(&preview_path),
-                );
+                )?;
+                video_steps.push(step);
                 video_frame_idx += 1;
             } else {
                 if need_record_frame {
@@ -2008,7 +2059,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                         &empty_dyn_poses,
                         &frame_contacted,
                         q_rel,
-                        target_rel,
+                        robot_floor_z,
                         &req.robot,
                         backend_name,
                         step,
@@ -2019,7 +2070,8 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                         Some(&cam_png),
                         Some(&latest_path),
                         None,
-                    );
+                    )?;
+                    video_steps.push(step);
                     video_frame_idx += 1;
                 }
                 if need_live_preview {
@@ -2036,7 +2088,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                         &empty_dyn_poses,
                         &frame_contacted,
                         q_rel,
-                        target_rel,
+                        robot_floor_z,
                         &req.robot,
                         backend_name,
                         step,
@@ -2047,7 +2099,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                         None,
                         None,
                         Some(&preview_path),
-                    );
+                    )?;
                 }
             }
 
@@ -2157,6 +2209,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
             "robot_trace": req.robot_trace,
             "video_trace": req.record_video,
             "video_frames": video_frames,
+            "video_steps": video_steps,
             "joints": scene_joint_names,
             "samples": samples,
         }),
@@ -2531,6 +2584,120 @@ mod tests {
         let _ = fs::remove_dir_all(&out_dir);
     }
 
+    fn retain_video(run: &Path, recipe: &str) {
+        let Some(root) = std::env::var_os("DOROBOT_KEEP_VIDEO_AUDIT") else {
+            return;
+        };
+        let dst = PathBuf::from(root).join(recipe);
+        fs::create_dir_all(&dst).unwrap();
+        fn copy_evidence(src: &Path, dst: &Path) {
+            fs::create_dir_all(dst).unwrap();
+            for entry in fs::read_dir(src).unwrap() {
+                let entry = entry.unwrap();
+                let target = dst.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy_evidence(&entry.path(), &target);
+                } else {
+                    fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
+        for folder in ["camera", "grasp-observations"] {
+            let previous = dst.join(folder);
+            if previous.exists() {
+                fs::remove_dir_all(previous).unwrap();
+            }
+        }
+        copy_evidence(run, &dst);
+        let mut frames: Vec<_> = fs::read_dir(run.join("camera"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        frames.sort();
+        for (name, i) in [
+            ("start", 0),
+            ("mid", frames.len() / 2),
+            ("final", frames.len() - 1),
+        ] {
+            fs::copy(&frames[i], dst.join(format!("{name}.png"))).unwrap();
+        }
+        if recipe == "g1_impact" {
+            let contacts: Value =
+                serde_json::from_slice(&fs::read(run.join("impact-contacts.json")).unwrap())
+                    .unwrap();
+            let rec: Value =
+                serde_json::from_slice(&fs::read(run.join("recording.json")).unwrap()).unwrap();
+            let tick = contacts[0]["step"].as_u64().unwrap();
+            let frame = rec["video_steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|t| t.as_u64() == Some(tick))
+                .expect("first torso contact recorded");
+            fs::copy(&frames[frame], dst.join("impact.png")).unwrap();
+        }
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn native_nexus3d_joint_sweeps_with_video() {
+        for (robot, model, recipe, joint, delta) in [
+            (
+                "Nano",
+                "adora_nano/adora_nano.urdf",
+                "joint_nano",
+                "left_j2_pitch",
+                0.55,
+            ),
+            ("G1", "g1/g1.urdf", "joint_g1", "left_hip_roll_joint", 0.48),
+        ] {
+            let urdf = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../data")
+                .join(model);
+            let dir =
+                std::env::temp_dir().join(format!("joint-sweep-{robot}-{}", std::process::id()));
+            let prep = dir.join("prepare");
+            let run = dir.join("run");
+            let mut ctrl = prepare_controller(
+                robot,
+                &urdf,
+                "Inspect the joint through a positive sweep",
+                "reference",
+                &prep,
+                Some(joint),
+                Some(delta),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            ctrl.steps = if robot == "Nano" { 121 } else { 301 };
+            atomic_write_json(
+                &prep.join("controller.json"),
+                &serde_json::to_value(ctrl).unwrap(),
+            )
+            .unwrap();
+            let sim = run_native_simulation(&NativeSimRequest {
+                robot: robot.into(),
+                urdf_path: urdf,
+                controller_path: prep.join("controller.json"),
+                fixture: "standard".into(),
+                out_dir: run.clone(),
+                bound_scene_path: None,
+                env_path: None,
+                record_video: true,
+                record_fps: 20,
+                live_view: None,
+                cancel: None,
+                robot_trace: true,
+            })
+            .unwrap();
+            assert!(sim.task_success, "{robot} sweep: {}", sim.result_json);
+            retain_video(&run, recipe);
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     #[test]
     fn native_nexus3d_adora_nano_closed_loop_sim_converges_without_python() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -2602,14 +2769,29 @@ mod tests {
             .map(|line| serde_json::from_str(line).expect("trace line"))
             .collect();
         assert_eq!(trace.len(), outcome.steps);
-        assert!(trace.iter().enumerate().all(|(i, point)| point["physics_step"] == json!(i + 1)));
+        assert!(trace
+            .iter()
+            .enumerate()
+            .all(|(i, point)| point["physics_step"] == json!(i + 1)));
         let last = trace.last().unwrap();
-        let at = last["joints"].as_array().unwrap().iter().position(|j| j == "left_j2_pitch").unwrap();
+        let at = last["joints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|j| j == "left_j2_pitch")
+            .unwrap();
         assert_eq!(last["target_joint"], "left_j2_pitch");
-        assert!((last["positions_rad"][at].as_f64().unwrap() - outcome.measured_delta).abs() < 1e-6);
+        assert!(
+            (last["positions_rad"][at].as_f64().unwrap() - outcome.measured_delta).abs() < 1e-6
+        );
         assert!((last["commanded"][at].as_f64().unwrap() - outcome.requested_delta).abs() < 1e-6);
-        let recording: Value = serde_json::from_slice(&fs::read(run_dir.join("recording.json")).unwrap()).unwrap();
-        assert_eq!((&recording["robot_trace"], &recording["dt_s"]), (&json!(true), &json!(0.01)));
+        let recording: Value =
+            serde_json::from_slice(&fs::read(run_dir.join("recording.json")).unwrap()).unwrap();
+        assert_eq!(
+            (&recording["robot_trace"], &recording["dt_s"]),
+            (&json!(true), &json!(0.01))
+        );
+
         let _ = fs::remove_dir_all(&out_dir);
     }
 
@@ -2673,6 +2855,7 @@ mod tests {
         assert_eq!(outcome.frames, 25);
         assert!(run_dir.join("result.json").is_file());
         assert!(run_dir.join("frame.png").is_file());
+
         let _ = fs::remove_dir_all(&out_dir);
     }
 
@@ -3054,12 +3237,20 @@ mod tests {
     #[cfg(not(debug_assertions))]
     #[test]
     fn native_nexus3d_floating_base_pickup_drives_grasps_and_places_cube() {
+        pickup_with_video(false);
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn native_nexus3d_floating_base_pickup_pure_rgb_blind_with_video() {
+        pickup_with_video(true);
+    }
+
+    fn pickup_with_video(rgb_only: bool) {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let urdf = root.join("data/adora_nano/adora_nano.urdf");
-        let out_dir = std::env::temp_dir().join(format!(
-            "dorobot-nexus-pickup-test-{}",
-            std::process::id()
-        ));
+        let out_dir =
+            std::env::temp_dir().join(format!("dorobot-nexus-pickup-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&out_dir);
         let prep_dir = out_dir.join("prepare");
         let run_dir = out_dir.join("run");
@@ -3076,6 +3267,17 @@ mod tests {
             Some("Pure-Rust floating-base pickup".into()),
         )
         .expect("prepare_pickup_controller");
+
+        if rgb_only {
+            let path = prep_dir.join("controller.json");
+            let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            config["rgb_only"] = json!(true);
+            config["color_order"] = json!("red");
+            for key in ["joint", "delta_rad", "target_objects"] {
+                config.as_object_mut().unwrap().remove(key);
+            }
+            atomic_write_json(&path, &config).unwrap();
+        }
 
         // Nano-compatible workbench room: 0.44m tall table + 4cm dynamic Red floor cube
         let pickup_env = NexusEnvironment {
@@ -3152,6 +3354,18 @@ mod tests {
             "expected floating-base pickup Passed: {}",
             outcome.result_json
         );
+        let record: Value =
+            serde_json::from_slice(&fs::read(run_dir.join("recording.json")).unwrap()).unwrap();
+        assert_eq!(
+            record["video_steps"].as_array().unwrap().last().unwrap(),
+            &json!(outcome.steps)
+        );
+        if rgb_only {
+            assert_eq!(outcome.result_json["perception_mode"], "onboard_rgb");
+            assert!(run_dir.join("actions.jsonl").is_file());
+            assert!(run_dir.join("calibration.json").is_file());
+        }
+        retain_video(&run_dir, if rgb_only { "pickup_rgb" } else { "pickup" });
         if std::env::var_os("DOROBOT_KEEP_PICKUP_FRAMES").is_some() {
             eprintln!("[native pickup] kept frames at {}", run_dir.display());
         } else {
@@ -3465,10 +3679,10 @@ mod tests {
             urdf_path: urdf,
             controller_path: prep_dir.join("controller.json"),
             fixture: "standard".into(),
-            out_dir: run_dir,
+            out_dir: run_dir.clone(),
             bound_scene_path: None,
             env_path: None,
-            record_video: false,
+            record_video: true,
             record_fps: 5,
             live_view: None,
             cancel: None,
@@ -3477,12 +3691,13 @@ mod tests {
         .expect("visual-approach simulation completed");
         let wall_s = t0.elapsed().as_secs_f64();
         println!(
-            "VISUAL_APPROACH_RESULT: passed={} wall_s={:.2} steps={} final_dist_m={:.4} err_m={:.4} contacts={}",
+            "VISUAL_APPROACH_RESULT: passed={} wall_s={:.2} steps={} final_dist_m={:.4} err_m={:.4} frames={} contacts={}",
             outcome.task_success,
             wall_s,
             outcome.steps,
             outcome.measured_delta,
             (outcome.measured_delta - outcome.requested_delta).abs(),
+            outcome.result_json["video_frames"],
             outcome.result_json["contacts"]
         );
         assert!(
@@ -3490,6 +3705,13 @@ mod tests {
             "pure-RGB visual-approach failed: {}",
             outcome.result_json
         );
+        assert!(
+            outcome.result_json["video_frames"].as_u64().unwrap_or(0) >= 20,
+            "expected recorded video frames: {}",
+            outcome.result_json
+        );
+        assert!(run_dir.join("camera/000000.png").is_file());
+        retain_video(&run_dir, "visual_approach");
         let _ = fs::remove_dir_all(&out_dir);
     }
 
@@ -3515,10 +3737,10 @@ mod tests {
             "kind": "standing-inspection",
             "robot": "G1",
             "joint": "left_shoulder_pitch_joint",
-            "delta_rad": 0.10,
+            "delta_rad": 0.15,
             "trunk_pitch_rad": 0.0,
             "trunk_yaw_rad": 0.0,
-            "task": "Stand and track left_shoulder_pitch_joint by 0.10 rad",
+            "task": "Stand and track left_shoulder_pitch_joint by 0.15 rad",
             "provider": "reference",
             "model_hash": inspection.model_hash,
         });
@@ -3533,7 +3755,7 @@ mod tests {
             out_dir: run_dir.clone(),
             bound_scene_path: None,
             env_path: None,
-            record_video: false,
+            record_video: true,
             record_fps: 5,
             live_view: None,
             cancel: None,
@@ -3560,6 +3782,108 @@ mod tests {
         let trained = trainers::train_g1_reach_checkpoint(&run_dir, None, &train_dir)
             .expect("G1 ridge trainer succeeded on live trial");
         assert!(trained["reach_checkpoint"].is_string());
+        retain_video(&run_dir, "g1_standing");
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn native_nexus3d_g1_standing_impact_recovery_with_video() {
+        let urdf = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/g1/g1.urdf");
+        if !urdf.is_file() {
+            return;
+        }
+        let out_dir = std::env::temp_dir().join(format!(
+            "nexus_g1_impact_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let prep_dir = out_dir.join("prepare");
+        let run_dir = out_dir.join("run");
+        fs::create_dir_all(&prep_dir).unwrap();
+        let inspection = inspect_urdf("G1", &urdf, &prep_dir).unwrap();
+        let ctrl = json!({
+            "kind": "standing-inspection",
+            "robot": "G1",
+            "joint": "left_shoulder_pitch_joint",
+            "delta_rad": 0.10,
+            "trunk_pitch_rad": 0.0,
+            "trunk_yaw_rad": 0.0,
+            "task": "Stand, absorb frontal torso impact, and track left_shoulder_pitch_joint by 0.10 rad",
+            "provider": "reference",
+            "model_hash": inspection.model_hash,
+        });
+        atomic_write_json(&prep_dir.join("controller.json"), &ctrl).unwrap();
+
+        let t0 = Instant::now();
+        let outcome = run_native_simulation(&NativeSimRequest {
+            robot: "G1".into(),
+            urdf_path: urdf,
+            controller_path: prep_dir.join("controller.json"),
+            fixture: "impact".into(),
+            out_dir: run_dir.clone(),
+            bound_scene_path: None,
+            env_path: None,
+            record_video: true,
+            record_fps: 5,
+            live_view: None,
+            cancel: None,
+            robot_trace: true,
+        })
+        .expect("G1 impact recovery completed");
+        let wall_s = t0.elapsed().as_secs_f64();
+        println!(
+            "G1_IMPACT_RESULT: passed={} wall_s={:.2} tilt_deg={} feet={} err={} frames={} dist={}",
+            outcome.task_success,
+            wall_s,
+            outcome.result_json["peak_tilt_deg"],
+            outcome.result_json["both_feet_loaded_steps"],
+            outcome.result_json["final_shoulder_error_rad"],
+            outcome.result_json["video_frames"],
+            outcome.result_json["disturbance"]
+        );
+        let vframes = outcome.result_json["video_frames"].as_u64().unwrap_or(0);
+        assert!(
+            vframes >= 20,
+            "expected >=20 recorded G1 frames, got {vframes}"
+        );
+        assert!(run_dir.join("camera/000000.png").is_file());
+        assert!(run_dir.join("impact-contacts.json").is_file());
+        assert!(run_dir.join("robot-trace.jsonl").is_file());
+        let rec: Value =
+            serde_json::from_slice(&fs::read(run_dir.join("recording.json")).unwrap()).unwrap();
+        assert_eq!(rec["video_frames"].as_u64(), Some(vframes));
+        assert!(rec["fps"].as_u64().is_some());
+        let traj: Value =
+            serde_json::from_slice(&fs::read(run_dir.join("trajectory.json")).unwrap()).unwrap();
+        assert!(traj.is_array(), "trajectory.json must be top-level array");
+        assert!(
+            outcome.result_json["both_feet_loaded_steps"]
+                .as_u64()
+                .unwrap()
+                >= 1500
+        );
+        assert!(outcome.result_json["peak_tilt_deg"].as_f64().unwrap() < 20.0);
+        let contacts: Vec<Value> =
+            serde_json::from_slice(&fs::read(run_dir.join("impact-contacts.json")).unwrap())
+                .unwrap();
+        assert!(!contacts.is_empty());
+        assert!(contacts.iter().all(|hit| hit["body"] == "disturbance_block"
+            && hit["robot_link"].as_str().unwrap().contains("torso")));
+        assert!(
+            outcome.result_json["disturbance"]["recovered_step"]
+                .as_u64()
+                .unwrap()
+                > contacts.last().unwrap()["step"].as_u64().unwrap()
+        );
+        retain_video(&run_dir, "g1_impact");
+        assert!(
+            outcome.task_success,
+            "G1 standing impact recovery failed: {}",
+            outcome.result_json
+        );
         let _ = fs::remove_dir_all(&out_dir);
     }
 }

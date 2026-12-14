@@ -1,9 +1,14 @@
 //! Pure-Rust floating-base Nexus 3D multi-cube pick-and-place (`table-transfer`) engine,
 //! closed-loop 17-DoF controller, and independent physics contact judge.
 
+mod onboard;
+use crate::vision::{
+    self, OnboardCameraId, TargetColor, DEFAULT_CAM_HEIGHT as H, DEFAULT_CAM_WIDTH as W,
+    DEFAULT_FOV_Y_DEG as FOV,
+};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -449,16 +454,49 @@ pub fn run_pickup_simulation(
     let (backend, backend_name) = select_nexus_backend();
     let backend_name = *backend_name;
 
+    let config: Value = serde_json::from_slice(&fs::read(req.out_dir.join("controller.json"))?)?;
+    let blind = config["rgb_only"] == true
+        || !(config["table_perception"].is_null() || config["table_perception"] == false);
+    let perception_mode = if blind { "onboard_rgb" } else { "scene" };
+    let cube_width = config["cube_size_m"].as_f64().unwrap_or(0.04);
+    let colors = if blind {
+        onboard::targets(&config, ctrl, cube_width)?
+    } else {
+        Vec::new()
+    };
+    let checkpoint = if blind {
+        onboard::checkpoint(&config, ctrl, &req.controller_path)?
+    } else {
+        None
+    };
     let floor_z = 0.0f32;
-    let (target_objs, surface_obj) = resolve_pickup_targets(ctrl, &nexus_env.objects, floor_z);
+    let (mut target_objs, surface_obj) = resolve_pickup_targets(ctrl, &nexus_env.objects, floor_z);
+    if blind {
+        // The independent physics judge scores the ordered colors selected in the controller.
+        target_objs = colors
+            .iter()
+            .filter_map(|color| {
+                nexus_env.objects.iter().find(|o| {
+                    o.movable
+                        && o.color
+                            .as_deref()
+                            .and_then(TargetColor::parse)
+                            .or_else(|| TargetColor::parse(&o.name))
+                            == Some(*color)
+                })
+            })
+            .collect();
+    }
     let surface = surface_obj.map(SurfaceTarget::from_obj);
 
     // Physical feasibility audit against Adora Nano's real jaw opening and vertical arm reach.
     let mut feasibility_issues: Vec<String> = Vec::new();
+    if blind && target_objs.len() != colors.len() {
+        feasibility_issues
+            .push("The bound scene does not contain every requested cube color".to_owned());
+    }
     if target_objs.is_empty() {
-        feasibility_issues.push(
-            "No target pickup cubes were found in the bound scene.".to_owned(),
-        );
+        feasibility_issues.push("No target pickup cubes were found in the bound scene.".to_owned());
     }
     for obj in &target_objs {
         let min_xy = obj.dimensions_m[0].min(obj.dimensions_m[1]);
@@ -668,10 +706,14 @@ pub fn run_pickup_simulation(
 
     // Compute lateral guide-rail clearance from the target cube width so `left_finger_b`'s
     // beveled side rails funnel and center the cube on grasp and prevent lateral drift during turns.
-    let max_cube_w = target_objs
-        .iter()
-        .map(|o| o.dimensions_m[0].max(o.dimensions_m[1]))
-        .fold(0.04f64, f64::max) as f32;
+    let max_cube_w = if blind {
+        cube_width as f32
+    } else {
+        target_objs
+            .iter()
+            .map(|o| o.dimensions_m[0].max(o.dimensions_m[1]))
+            .fold(0.04f64, f64::max) as f32
+    };
     let cheek_in = (max_cube_w * 0.5 + 0.0045).clamp(0.0245, 0.044);
 
     // Tune per-link collider shapes & friction:
@@ -1044,17 +1086,20 @@ pub fn run_pickup_simulation(
         })
         .collect();
 
-    // Navigation map (inflated fixed furniture, skipping floors, overhead cabinets, and dynamic cubes)
-    let ignored_nav: Vec<&str> = cubes.iter().map(|c| c.name.as_str()).collect();
-    let mut nav_map = NavMap::from_scene(&nexus_env.objects, floor_z, &ignored_nav, 0.36);
-    if let Some(surf) = &surface {
-        // Keep A* paths >= 32 cm outside the target table while allowing 35 cm docking clearance.
-        for obs in &mut nav_map.obstacles {
-            if obs.name.eq_ignore_ascii_case(&surf.name) {
-                obs.clearance = Some(0.32);
+    let nav_map = if blind {
+        NavMap::from_scene(&[], floor_z, &[], 0.36)
+    } else {
+        let ignored: Vec<_> = cubes.iter().map(|c| c.name.as_str()).collect();
+        let mut map = NavMap::from_scene(&nexus_env.objects, floor_z, &ignored, 0.36);
+        if let Some(surf) = &surface {
+            for obs in &mut map.obstacles {
+                if obs.name.eq_ignore_ascii_case(&surf.name) {
+                    obs.clearance = Some(0.32);
+                }
             }
         }
-    }
+        map
+    };
     let wheel_body_ids: HashSet<usize> = link_bindings
         .iter()
         .filter(|b| b.link_name.starts_with("wheel_"))
@@ -1073,12 +1118,13 @@ pub fn run_pickup_simulation(
     let pace_allowed = std::env::var_os("DOROBOT_UX_REPORT").is_none()
         && std::env::var_os("DOROBOT_NEXUS_NO_PACE").is_none();
 
-    let max_steps = if !feasibility_issues.is_empty() {
+    let target_count = if blind { colors.len() } else { cubes.len() };
+    let max_steps = if !blind && !feasibility_issues.is_empty() {
         // Still run a short real floating-base approach if physically infeasible so the operator
         // gets real 3D footage + exact feasibility diagnostics.
         220usize
     } else {
-        (cubes.len().max(1) * MAX_STEPS_PER_CUBE).min(24000)
+        (target_count.max(1) * MAX_STEPS_PER_CUBE).min(24000)
     };
 
     let nav_q = kin.nav_posture();
@@ -1088,6 +1134,25 @@ pub fn run_pickup_simulation(
     let mut active_cube_idx = 0usize;
     let mut stage = Stage::Settle { rem: 35 };
     let mut stage_error: Option<String> = None;
+
+    let mut video_steps = Vec::new();
+    let mut perception = onboard::Perception::default();
+    let mut last_sense = None;
+    let mut journal = if blind {
+        let cameras: serde_json::Map<_, _> = OnboardCameraId::ALL
+            .into_iter()
+            .map(|c| (c.name().into(), c.spec_json(&kin, &q_target, W, H, FOV)))
+            .collect();
+        atomic_write_json(
+            &req.out_dir.join("calibration.json"),
+            &json!({"cameras":cameras,"joint_names":kin.names,"physics_dt_s":0.01,"cube_size_m":cube_width}),
+        )?;
+        Some(io::BufWriter::new(fs::File::create(
+            req.out_dir.join("actions.jsonl"),
+        )?))
+    } else {
+        None
+    };
 
     let mut pipeline = NexusPipeline::default();
     let (
@@ -1176,8 +1241,9 @@ pub fn run_pickup_simulation(
                     (need_record_frame, SimViewWindow::Operator, 0u64)
                 };
 
-            let need_poses = is_ctrl_step || is_sample_step || need_record_frame || need_live_preview;
-            let body_poses: Vec<nexus3d::rbd::math::Pose> = if need_poses {
+            let need_poses =
+                is_ctrl_step || is_sample_step || need_record_frame || need_live_preview;
+            let mut body_poses: Vec<nexus3d::rbd::math::Pose> = if need_poses {
                 if let Some(rbd) = state.rbd.as_ref() {
                     backend
                         .slow_read_vec(rbd.body_poses().buffer())
@@ -1443,12 +1509,99 @@ pub fn run_pickup_simulation(
             // 2. Step the closed-loop multi-cube pickup state machine.
             // Time/interpolation stages advance every physics step; pose-dependent stages run on fresh poses.
             let has_poses = !body_poses.is_empty();
+            let mut cube_visible = false;
+            let mut rgb_dock = None;
+            if blind
+                && has_poses
+                && matches!(
+                    stage,
+                    Stage::PlanToCube | Stage::ComputePreGrasp | Stage::PlanToTable
+                )
+                && last_sense
+                    .is_none_or(|last| step - last >= 15 || matches!(stage, Stage::ComputePreGrasp))
+            {
+                last_sense = Some(step);
+                let dynamic = dynamic_body_by_name
+                    .iter()
+                    .filter_map(|(name, idx)| body_poses.get(*idx).map(|p| (name.clone(), *p)))
+                    .collect();
+                let frames = OnboardCameraId::ALL.map(|cam| -> io::Result<Vec<u8>> {
+                    let tf = base_tf.mul(&cam.base_from_camera_gl(&kin, &q_meas)?);
+                    Ok(renderer::render_onboard_camera_rgb(
+                        W,
+                        H,
+                        tf.pos.map(|v| v as f32),
+                        tf.rotate_vec([0., 0., -1.]).map(|v| v as f32),
+                        tf.rotate_vec([0., 1., 0.]).map(|v| v as f32),
+                        FOV as f32,
+                        Some(cam.parent_link()),
+                        &body_poses,
+                        &body_edges,
+                        &link_bindings,
+                        &robot_render_model,
+                        nexus_env,
+                        &dynamic,
+                    ))
+                });
+                let [head, left, right] = frames;
+                let frames = [head?, left?, right?];
+                let color = colors[active_cube_idx];
+                let head_tf =
+                    base_tf.mul(&OnboardCameraId::Head.base_from_camera_gl(&kin, &q_meas)?);
+                let row = if matches!(stage, Stage::PlanToTable) {
+                    let (held, features) = vision::check_wrist_carry(
+                        &frames[1],
+                        color,
+                        q_meas[kin.name_to_idx["left_j6_gripper"]],
+                        q_meas[kin.name_to_idx["left_j5_roll"]],
+                        checkpoint.as_ref(),
+                    );
+                    if !held && !perception.confirmed_carry {
+                        stage_error = Some("Lifted cube absent from left wrist aperture".into());
+                    }
+                    perception.confirmed_carry |= held;
+                    let edge = vision::detect_table_edge(&frames[0], W, H, FOV, &head_tf);
+                    rgb_dock = perception.dock(edge, active_cube_idx, target_count);
+                    json!({"op":"survey table","held":perception.confirmed_carry,"wrist_features":features,"edge":edge})
+                } else {
+                    let observation = vision::detect_cubes_onboard(
+                        &frames,
+                        &kin,
+                        &q_meas,
+                        color,
+                        cube_width,
+                        base_tf.pos[2],
+                    );
+                    cube_visible = observation.is_some();
+                    if let Some(obs) = &observation {
+                        perception.locate(&frames[0], &head_tf, &base_tf, obs, color, cube_width);
+                    }
+                    json!({"op":"sense","observation":observation,"cube_center_m":cube_visible.then_some(perception.cube),"cube_yaw_rad":cube_visible.then_some(perception.yaw)})
+                };
+                let stamp = step as u64 * 10_000_000;
+                let hashes = onboard::save_frames(&req.out_dir, step, &frames)?;
+                if let Some(f) = journal.as_mut() {
+                    writeln!(
+                        f,
+                        "{}",
+                        json!({"op":"grasp observation","tick":step,"stamp_ns":stamp,"stage":stage.hud_label(color.name()),"observation":row,
+                        "frame_sha256":hashes,"odom":base_tf.pos,"base_yaw_rad":base_yaw,"encoders":q_meas})
+                    )?;
+                }
+            }
+            let (object_pos, object_dims, object_yaw) = if blind {
+                (perception.cube, [cube_width; 3], perception.yaw)
+            } else {
+                cubes
+                    .get(active_cube_idx)
+                    .map_or(([0.; 3], [0.; 3], 0.), |c| (c.final_pos, c.dims, c.yaw_rad))
+            };
             match &mut stage {
                 Stage::Settle { rem } => {
                     wheel_cmd = [0.0; 3];
                     q_target = nav_q.clone();
                     if *rem == 0 {
-                        if active_cube_idx < cubes.len() {
+                        if active_cube_idx < target_count {
                             stage = Stage::PlanToCube;
                         } else {
                             stage = Stage::Done;
@@ -1494,7 +1647,8 @@ pub fn run_pickup_simulation(
                     wheel_cmd = [0.0; 3];
                     if *rem == 0 {
                         active_cube_idx += 1;
-                        if active_cube_idx < cubes.len() {
+                        perception = onboard::Perception::default();
+                        if active_cube_idx < target_count {
                             stage = Stage::PlanToCube;
                         } else {
                             stage = Stage::Done;
@@ -1605,15 +1759,18 @@ pub fn run_pickup_simulation(
                 _ if has_poses => match &mut stage {
                     Stage::PlanToCube => {
                         wheel_cmd = [0.0; 3];
-                        if active_cube_idx >= cubes.len() {
+                        if blind && !cube_visible {
+                            wheel_cmd = wheel_rates(0.0, 0.0, 0.30);
+                        } else if active_cube_idx >= target_count {
                             stage = Stage::Done;
                         } else {
-                            let cube = &cubes[active_cube_idx];
-                            let cxy = [cube.final_pos[0], cube.final_pos[1]];
+                            let cxy = [object_pos[0], object_pos[1]];
                             let standoff = nav_map
                                 .find_standoff(base_xy, cxy, 0.305)
                                 .unwrap_or([cxy[0] - 0.305, cxy[1]]);
-                            let route = nav_map.plan(base_xy, standoff).unwrap_or_else(|_| vec![standoff]);
+                            let route = nav_map
+                                .plan(base_xy, standoff)
+                                .unwrap_or_else(|_| vec![standoff]);
                             let bearing = (cxy[1] - standoff[1]).atan2(cxy[0] - standoff[0]);
                             let standoff_yaw = wrap_angle(bearing - 0.71);
                             stage = Stage::DriveToCube {
@@ -1646,9 +1803,9 @@ pub fn run_pickup_simulation(
                                     } else {
                                         *aligning = true;
                                         *ticks = 0;
-                                        let cube = &cubes[active_cube_idx];
-                                        let bearing = (cube.final_pos[1] - base_xy[1])
-                                            .atan2(cube.final_pos[0] - base_xy[0]);
+
+                                        let bearing = (object_pos[1] - base_xy[1])
+                                            .atan2(object_pos[0] - base_xy[0]);
                                         *standoff_yaw = wrap_angle(bearing - 0.71);
                                     }
                                     wheel_cmd = [0.0; 3];
@@ -1661,7 +1818,7 @@ pub fn run_pickup_simulation(
                                 wheel_cmd = wheel_rates(spd, 0.0, turn);
                                 if turn.abs() < 1e-4 || *ticks > 280 {
                                     wheel_cmd = [0.0; 3];
-                                    if !feasibility_issues.is_empty() {
+                                    if !blind && !feasibility_issues.is_empty() {
                                         stage = Stage::Done;
                                     } else {
                                         stage = Stage::ComputePreGrasp;
@@ -1672,17 +1829,18 @@ pub fn run_pickup_simulation(
                     }
                     Stage::ComputePreGrasp => {
                         wheel_cmd = [0.0; 3];
-                        let cube = &cubes[active_cube_idx];
-                        let grip_off = left_grip_offset_for_cube(cube.dims[0].min(cube.dims[1]));
+
+                        let grip_off =
+                            left_grip_offset_for_cube(object_dims[0].min(object_dims[1]));
                         let pre_local = base_tf.inverse_transform_point([
-                            cube.final_pos[0],
-                            cube.final_pos[1],
-                            cube.final_pos[2] + cube.dims[2] * 0.5 + 0.090,
+                            object_pos[0],
+                            object_pos[1],
+                            object_pos[2] + object_dims[2] * 0.5 + 0.090,
                         ]);
                         let grasp_local = base_tf.inverse_transform_point([
-                            cube.final_pos[0],
-                            cube.final_pos[1],
-                            cube.final_pos[2] + 0.002,
+                            object_pos[0],
+                            object_pos[1],
+                            object_pos[2] + 0.002,
                         ]);
                         // Solve the bottom grasp pose FIRST, then rotate `left_j5_roll` so the jaw
                         // pads are dead-parallel (0 deg) to the cube's flat side faces, re-center
@@ -1693,7 +1851,7 @@ pub fn run_pickup_simulation(
                                 let rolled_q = kin.align_left_jaw_to_cube_yaw(
                                     &raw_grasp_q,
                                     &base_tf,
-                                    cube.yaw_rad,
+                                    object_yaw,
                                 );
                                 let aligned_grasp_q = kin
                                     .solve_left_arm_ik_from_seed_with_offset(
@@ -1735,21 +1893,19 @@ pub fn run_pickup_simulation(
                     }
                     Stage::ComputeDescend => {
                         wheel_cmd = [0.0; 3];
-                        let cube = &cubes[active_cube_idx];
-                        let grip_off = left_grip_offset_for_cube(cube.dims[0].min(cube.dims[1]));
-                        let z_start = cube.final_pos[2] + cube.dims[2] * 0.5 + 0.085;
-                        let z_end = cube.final_pos[2] + 0.001;
+
+                        let grip_off =
+                            left_grip_offset_for_cube(object_dims[0].min(object_dims[1]));
+                        let z_start = object_pos[2] + object_dims[2] * 0.5 + 0.085;
+                        let z_end = object_pos[2] + 0.001;
                         let mut prev_q = q_target.clone();
                         let mut wps = Vec::new();
                         let mut failed: Option<String> = None;
                         for i in 1..=5 {
                             let frac = i as f64 / 5.0;
                             let wz = z_start + (z_end - z_start) * frac;
-                            let local = base_tf.inverse_transform_point([
-                                cube.final_pos[0],
-                                cube.final_pos[1],
-                                wz,
-                            ]);
+                            let local =
+                                base_tf.inverse_transform_point([object_pos[0], object_pos[1], wz]);
                             match kin.solve_left_arm_ik_from_seed_with_offset(
                                 local, grip_off, true, &prev_q,
                             ) {
@@ -1783,8 +1939,9 @@ pub fn run_pickup_simulation(
                     }
                     Stage::ComputeLift => {
                         wheel_cmd = [0.0; 3];
-                        let cube = &cubes[active_cube_idx];
-                        let grip_off = left_grip_offset_for_cube(cube.dims[0].min(cube.dims[1]));
+
+                        let grip_off =
+                            left_grip_offset_for_cube(object_dims[0].min(object_dims[1]));
                         let mut prev_q = q_target.clone();
                         let mut wps = Vec::new();
                         // 1. Short vertical lift (`+4.2 cm`) inside the parallel rubber jaws so
@@ -1792,9 +1949,9 @@ pub fn run_pickup_simulation(
                         // slip before curling immediately into the +48 deg palm spoon.
                         {
                             let local = base_tf.inverse_transform_point([
-                                cube.final_pos[0],
-                                cube.final_pos[1],
-                                cube.final_pos[2] + 0.042,
+                                object_pos[0],
+                                object_pos[1],
+                                object_pos[2] + 0.042,
                             ]);
                             if let Ok(mut gq) = kin.solve_left_arm_ik_from_seed_with_offset(
                                 local, grip_off, true, &prev_q,
@@ -1866,29 +2023,36 @@ pub fn run_pickup_simulation(
                         }
                     }
                     Stage::PlanToTable => {
+                        if blind {
+                            // Level the head to see the upper rim and the floor under its face together.
+                            q_target[kin.name_to_idx["head_tilt_joint"]] = 0.0;
+                        }
                         wheel_cmd = [0.0; 3];
-                        if let Some(surf) = &surface {
-                            if let Some((slot_world, dock_world, dock_yaw)) =
-                                surf.slot_and_dock(active_cube_idx, cubes.len(), base_xy, &nav_map)
-                            {
-                                let route = nav_map
-                                    .plan(base_xy, dock_world)
-                                    .unwrap_or_else(|_| vec![dock_world]);
-                                stage = Stage::DriveToTable {
-                                    route,
-                                    wp: 0,
-                                    dock_yaw,
-                                    slot_world,
-                                    aligning: false,
-                                    ticks: 0,
-                                };
-                            } else {
-                                stage_error.get_or_insert_with(|| {
-                                    format!("No clear docking position beside '{}'", surf.name)
-                                });
-                                stage = Stage::Done;
-                            }
+                        let dock = if blind {
+                            rgb_dock
                         } else {
+                            surface.as_ref().and_then(|surf| {
+                                surf.slot_and_dock(active_cube_idx, target_count, base_xy, &nav_map)
+                            })
+                        };
+                        if let Some((slot_world, dock_world, dock_yaw)) = dock {
+                            let route = nav_map
+                                .plan(base_xy, dock_world)
+                                .unwrap_or_else(|_| vec![dock_world]);
+                            stage = Stage::DriveToTable {
+                                route,
+                                wp: 0,
+                                dock_yaw,
+                                slot_world,
+                                aligning: false,
+                                ticks: 0,
+                            };
+                        } else if blind && stage_error.is_none() {
+                            wheel_cmd = wheel_rates(0.0, 0.0, 0.30);
+                        } else {
+                            stage_error.get_or_insert_with(|| {
+                                "No visible placement rim or clear dock".into()
+                            });
                             stage = Stage::Done;
                         }
                     }
@@ -1937,13 +2101,18 @@ pub fn run_pickup_simulation(
                     Stage::ComputePlace { slot_world } => {
                         wheel_cmd = [0.0; 3];
                         let slot = *slot_world;
-                        let cube = &cubes[active_cube_idx];
-                        let grip_off = left_grip_offset_for_cube(cube.dims[0].min(cube.dims[1]));
-                        let top_z = surface.as_ref().map_or(0.44, |s| s.top_z);
+
+                        let grip_off =
+                            left_grip_offset_for_cube(object_dims[0].min(object_dims[1]));
+                        let top_z = if blind {
+                            perception.table_height.expect("visually planned dock")
+                        } else {
+                            surface.as_ref().map_or(0.44, |s| s.top_z)
+                        };
                         // Placing at `top_z + half + 0.106` (+126 mm above tabletop) keeps
                         // `left_finger_a` >= +75.6 mm and open `left_finger_b` >= +21.5 mm clear
                         // across the full 135 deg (`+1.35 -> -1.00`) U-channel dump release.
-                        let place_z = top_z + cube.dims[2] * 0.5 + 0.106;
+                        let place_z = top_z + object_dims[2] * 0.5 + 0.106;
                         let hover_z = place_z + 0.030;
                         let mut prev_q = q_target.clone();
                         let mut wps = Vec::new();
@@ -2017,12 +2186,15 @@ pub fn run_pickup_simulation(
                     }
                     Stage::RetractArm => {
                         wheel_cmd = [0.0; 3];
-                        let cube = &cubes[active_cube_idx];
-                        let grip_off = left_grip_offset_for_cube(cube.dims[0].min(cube.dims[1]));
+
+                        let grip_off =
+                            left_grip_offset_for_cube(object_dims[0].min(object_dims[1]));
                         let mut wps = Vec::new();
                         // After rolling the C-hook sideways to release the cube straight down onto
                         // the tabletop, lift slightly up and pull cleanly backward before folding.
-                        if let Ok((cur_local, _)) = kin.left_grip_point_with_offset(&q_target, grip_off) {
+                        if let Ok((cur_local, _)) =
+                            kin.left_grip_point_with_offset(&q_target, grip_off)
+                        {
                             let back_local = [
                                 (cur_local[0] - 0.12).max(0.18),
                                 cur_local[1],
@@ -2078,15 +2250,19 @@ pub fn run_pickup_simulation(
                     };
                     (kp * err - kd * qd).clamp(-vmax, vmax)
                 };
-                let _ = state.set_multibody_motor_velocity(
-                    backend,
-                    0,
-                    jr.link_id,
-                    jr.axis,
-                    cmd_vel,
-                );
+                let _ =
+                    state.set_multibody_motor_velocity(backend, 0, jr.link_id, jr.axis, cmd_vel);
             }
 
+            if is_ctrl_step {
+                if let Some(f) = journal.as_mut() {
+                    writeln!(
+                        f,
+                        "{}",
+                        json!({"op":"act","tick":step,"wheel_rates":wheel_cmd,"targets":q_target})
+                    )?;
+                }
+            }
             // 4. Record robot trace & synchronized Evidence trajectory samples
             if req.robot_trace {
                 let mut positions = vec![0.0f64; scene_joint_names.len()];
@@ -2177,7 +2353,26 @@ pub fn run_pickup_simulation(
                         .as_ref()
                         .is_some_and(|lv| lv.mode() == LiveViewMode::Sneak && sneak_rendered == 0));
 
-            if (should_record || should_preview) && !body_poses.is_empty() {
+            if should_record || should_preview {
+                // The last settle countdown can finish between control and camera ticks.
+                if body_poses.is_empty() {
+                    let rbd = state
+                        .rbd
+                        .as_ref()
+                        .ok_or_else(|| io::Error::other("Missing recorded physics state"))?;
+                    body_poses = backend
+                        .slow_read_vec(rbd.body_poses().buffer())
+                        .await
+                        .map_err(|error| {
+                            io::Error::other(format!("Reading terminal video poses: {error:?}"))
+                        })?
+                        .into_iter()
+                        .map(pose_y2z)
+                        .collect();
+                    if body_poses.is_empty() {
+                        return Err(io::Error::other("Empty recorded physics state"));
+                    }
+                }
                 let mut dynamic_poses: HashMap<String, nexus3d::rbd::math::Pose> = HashMap::new();
                 for (name, &bidx) in &dynamic_body_by_name {
                     if let Some(&p) = body_poses.get(bidx) {
@@ -2212,7 +2407,8 @@ pub fn run_pickup_simulation(
                         Some(&cam_png),
                         Some(&latest_path),
                         Some(&preview_path),
-                    );
+                    )?;
+                    video_steps.push(step);
                     video_frame_idx += 1;
                 } else {
                     if should_record {
@@ -2237,7 +2433,8 @@ pub fn run_pickup_simulation(
                             Some(&cam_png),
                             Some(&latest_path),
                             None,
-                        );
+                        )?;
+                        video_steps.push(step);
                         video_frame_idx += 1;
                     }
                     if should_preview {
@@ -2265,7 +2462,7 @@ pub fn run_pickup_simulation(
                             None,
                             None,
                             Some(&preview_path),
-                        );
+                        )?;
                     }
                 }
             }
@@ -2360,6 +2557,9 @@ pub fn run_pickup_simulation(
         ))
     })?;
 
+    if let Some(writer) = journal.as_mut() {
+        writer.flush()?;
+    }
     if req.cancel.as_ref().is_some_and(|c| !c.begin_publishing()) {
         return Err(stopped());
     }
@@ -2436,6 +2636,7 @@ pub fn run_pickup_simulation(
             "robot_trace": req.robot_trace,
             "video_trace": req.record_video,
             "video_frames": video_frames,
+            "video_steps":video_steps,
             "joints": scene_joint_names,
             "samples": samples,
         }),
@@ -2444,6 +2645,7 @@ pub fn run_pickup_simulation(
         &req.out_dir.join("source.json"),
         &json!({
             "adapter": "dorobot_nexus_native::pickup",
+            "perception_mode":perception_mode,
             "controller_sha256": controller_hash,
             "backend": backend_name,
             "fixture_profile": "floating-base-pickup",
@@ -2502,6 +2704,7 @@ pub fn run_pickup_simulation(
         "wheel_supported_ticks": wheel_supported_ticks.min(executed_steps),
         "robot_furniture_contacts": env_contacts,
         "recording": true,
+        "perception_mode":perception_mode,
         "video_trace": req.record_video,
         "video_fps": record_fps,
         "video_frames": video_frames,

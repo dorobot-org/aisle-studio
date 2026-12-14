@@ -832,8 +832,12 @@ impl Panel {
                 if let Some(mut player) = camera.borrow_mut() {
                     player.clear(cx);
                     if let Ok(rgb) = std::fs::read(dir.join(format!("{side}.rgb"))) {
-                        if rgb.len() == 1440 * 360 * 3 {
-                            player.set_frame(cx, 1440, 360, &rgb);
+                        let width = row["width"].as_u64().unwrap_or(1440) as usize;
+                        let height = row["height"].as_u64().unwrap_or(360) as usize;
+                        if width.checked_mul(height).and_then(|n| n.checked_mul(3))
+                            == Some(rgb.len())
+                        {
+                            player.set_frame(cx, width, height, &rgb);
                         }
                     }
                 };

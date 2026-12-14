@@ -1,6 +1,7 @@
 //! Local simulation jobs shared by the four AISLE Studio panels.
 mod room_pair;
 pub use dorobot_nexus_native::{LiveCadenceBasis, LiveViewControl, LiveViewMode, SimViewWindow};
+mod fleet_watch;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
@@ -613,15 +614,25 @@ fn change_frame(trial: &Path, action_tick: u64, result: &Value) -> Option<Change
     let fps = recording["fps"]
         .as_f64()
         .filter(|v| v.is_finite() && *v > 0.)?;
-    let samples = recording["samples"].as_array()?;
-    let ticks = samples
-        .iter()
-        .map(|row| row["step"].as_u64())
-        .collect::<Option<Vec<_>>>()?;
-    if ticks.is_empty()
-        || ticks.len() as u64 != result["frames"].as_u64()?
-        || !ticks.windows(2).all(|w| w[0] < w[1])
-    {
+    let (ticks, count) = if let Some(steps) = recording["video_steps"].as_array() {
+        (
+            steps
+                .iter()
+                .map(Value::as_u64)
+                .collect::<Option<Vec<_>>>()?,
+            result["video_frames"].as_u64()?,
+        )
+    } else {
+        (
+            recording["samples"]
+                .as_array()?
+                .iter()
+                .map(|row| row["step"].as_u64())
+                .collect::<Option<Vec<_>>>()?,
+            result["frames"].as_u64()?,
+        )
+    };
+    if ticks.is_empty() || ticks.len() as u64 != count || !ticks.windows(2).all(|w| w[0] < w[1]) {
         return None;
     }
     // LeRobot timestamps are zero-based frame numbers divided by the recorded FPS.
@@ -742,6 +753,14 @@ fn compare_transfer(
         let Some(old_cal) = read(previous, "calibration.json") else {
             continue;
         };
+        let native_pair = source["adapter"] == "dorobot_nexus_native::pickup"
+            && source["adapter"] == old["adapter"]
+            && source["perception_mode"] == "onboard_rgb"
+            && source["perception_mode"] == old["perception_mode"]
+            && current["environment_objects"].is_array()
+            && current["environment_objects"] == prior["environment_objects"]
+            && source["backend"] == old["backend"]
+            && source["nexus"] == old["nexus"];
         if (pinned_room.is_none() && source["room_revision_sha256"] != old["room_revision_sha256"])
             || source["wrist_rgb_timing"].as_str().unwrap_or("normal")
                 != old["wrist_rgb_timing"].as_str().unwrap_or("normal")
@@ -754,21 +773,22 @@ fn compare_transfer(
                 && (!source["support_code_hashes"]["nano_moving_grasp.py"].is_string()
                     || source["support_code_hashes"]["nano_moving_grasp.py"]
                         != old["support_code_hashes"]["nano_moving_grasp.py"]))
-            || !["recipe", "nexus", "adapter_hash", "backend"]
-                .iter()
-                .all(|k| !source[*k].is_null() && source[*k] == old[*k])
-            || ![
-                "nano_living.py",
-                "run_rgb_approach.py",
-                "run_rgb_transfer.py",
-                "nano_cameras.py",
-                "nano_visuals.py",
-            ]
-            .iter()
-            .all(|k| {
-                source["support_code_hashes"][*k].is_string()
-                    && source["support_code_hashes"][*k] == old["support_code_hashes"][*k]
-            })
+            || (!native_pair
+                && (!["recipe", "nexus", "adapter_hash", "backend"]
+                    .iter()
+                    .all(|k| !source[*k].is_null() && source[*k] == old[*k])
+                    || ![
+                        "nano_living.py",
+                        "run_rgb_approach.py",
+                        "run_rgb_transfer.py",
+                        "nano_cameras.py",
+                        "nano_visuals.py",
+                    ]
+                    .iter()
+                    .all(|k| {
+                        source["support_code_hashes"][*k].is_string()
+                            && source["support_code_hashes"][*k] == old["support_code_hashes"][*k]
+                    })))
             || !["cameras", "joint_names", "rolling_radius_m"]
                 .iter()
                 .all(|k| calibration[*k] == old_cal[*k])
@@ -780,7 +800,13 @@ fn compare_transfer(
         let Some(previous_count) = settled(&prior) else {
             continue;
         };
-        let code = if source["policy_sha256"] == old["policy_sha256"]
+        let code = if native_pair {
+            if source["controller_sha256"] == old["controller_sha256"] {
+                "Same native controller."
+            } else {
+                "Native controller changed."
+            }
+        } else if source["policy_sha256"] == old["policy_sha256"]
             && source["support_code_hashes"] == old["support_code_hashes"]
         {
             "Same local policy and support code."
@@ -824,17 +850,32 @@ fn compare_transfer(
                     .join("grasp-observations")
                     .join(format!("{tick:06}.npz"))
             };
-            path.is_file().then(|| (trial.to_owned(), tick))
+            (path.is_file()
+                || trial
+                    .join(format!("grasp-observations/{tick:06}/head.png"))
+                    .is_file())
+            .then(|| (trial.to_owned(), tick))
         };
-        let packets = trace
-            .ticks
-            .map(|[a, b]| {
-                [
-                    packet(previous, &prior, &old_cal, a),
-                    packet(path, current, &calibration, b),
-                ]
-            })
-            .unwrap_or_default();
+        let packets = if native_pair {
+            let [a, b] = trace
+                .ticks
+                .map(|[a, b]| [Some(a), Some(b)])
+                .unwrap_or([None, None]);
+            [
+                super::observation::retained_tick(previous, a).map(|tick| (previous.clone(), tick)),
+                super::observation::retained_tick(path, b).map(|tick| (path.to_owned(), tick)),
+            ]
+        } else {
+            trace
+                .ticks
+                .map(|[a, b]| {
+                    [
+                        packet(previous, &prior, &old_cal, a),
+                        packet(path, current, &calibration, b),
+                    ]
+                })
+                .unwrap_or_default()
+        };
         let outcome = |v: &Value| {
             if v["task_success"] == true {
                 "passed"
@@ -1618,8 +1659,64 @@ impl Workbench {
         dir: &Path,
         running_status: &str,
     ) -> Option<io::Result<()>> {
-        if std::env::var_os("DOROBOT_USE_PYTHON_WORKER").is_some() {
+        if std::env::var("DOROBOT_USE_PYTHON_WORKER").as_deref() == Ok("1") {
             return None;
+        }
+        if op == "compare-observations" {
+            let Some(pair) = &self.transfer_comparison else {
+                return Some(Err(io::Error::other("Select a matched Nano trial")));
+            };
+            let packets = pair.packets.clone();
+            let out = dir.to_owned();
+            self.job = Some(Job {
+                runner: JobRunner::Native(Some(std::thread::spawn(move || {
+                    fs::create_dir_all(&out)?;
+                    super::observation::compare(&packets, &out).map_err(io::Error::other)
+                }))),
+                dir: dir.to_owned(),
+                op,
+                last: Instant::now(),
+            });
+            self.status = running_status.to_owned();
+            return Some(Ok(()));
+        }
+        if op == "fleet-watch" {
+            let node = self.worker_node.clone();
+            let job = self.fleet["selected"].clone();
+            let Some(id) = job["id"].as_str().filter(|id| {
+                !id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            }) else {
+                return Some(Err(io::Error::other("Select a local worker job")));
+            };
+            let spool = self.root.join("local-worker");
+            let native = self.root.join(id);
+            let trial = if native.is_dir() {
+                native
+            } else {
+                spool.join(id).join("trial")
+            };
+            let cancel = Arc::new(dorobot_nexus_native::SimCancel::default());
+            let stop = cancel.clone();
+            let out = dir.to_owned();
+            if let Err(e) = fs::create_dir_all(&out) {
+                return Some(Err(e));
+            }
+            self.watcher = Some(Job {
+                runner: JobRunner::NativeRun(
+                    Some(std::thread::spawn(move || {
+                        fleet_watch::watch(&node, job, &trial, &spool, &out, &stop)
+                    })),
+                    cancel,
+                ),
+                dir: dir.to_owned(),
+                op,
+                last: Instant::now(),
+            });
+            self.worker_preview = Some(dir.to_owned());
+            return Some(Ok(()));
         }
         if !matches!(
             op,
@@ -2939,6 +3036,9 @@ impl Workbench {
     fn stop_watch(&mut self) {
         if let Some(mut watch) = self.watcher.take() {
             watch.stop();
+            if let Some(worker) = watch.retire() {
+                let _ = worker.join();
+            }
             let _ = fs::remove_dir_all(watch.dir);
         }
         if let Some(path) = self.worker_preview.take() {

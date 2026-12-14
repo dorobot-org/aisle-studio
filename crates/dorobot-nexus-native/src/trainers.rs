@@ -55,11 +55,14 @@ pub fn train_g1_reach_checkpoint(
 
     let traj: Value = serde_json::from_slice(&fs::read(trial_dir.join("trajectory.json"))?)
         .map_err(|e| io::Error::other(format!("Invalid G1 trajectory.json: {e}")))?;
-    let pts = traj["points"]
+    let pts = traj
         .as_array()
+        .or_else(|| traj["points"].as_array())
         .ok_or_else(|| io::Error::other("Missing trajectory points in G1 teacher trial"))?;
     if pts.len() < 10 {
-        return Err(io::Error::other("Incomplete G1 standing trajectory (< 10 samples)"));
+        return Err(io::Error::other(
+            "Incomplete G1 standing trajectory (< 10 samples)",
+        ));
     }
 
     let mut xs: Vec<[f64; 3]> = Vec::with_capacity(pts.len());

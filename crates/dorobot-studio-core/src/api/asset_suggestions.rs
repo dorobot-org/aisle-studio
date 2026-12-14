@@ -440,6 +440,45 @@ pub fn planar_scale(
     )))
 }
 
+fn codex_image_reply(
+    executable: &Path,
+    thumb: &RgbImage,
+    model: &str,
+    prompt: &str,
+) -> Option<String> {
+    let work = tempfile::tempdir().ok()?;
+    thumb.save(work.path().join("survey.png")).ok()?;
+    let mut cmd = std::process::Command::new(executable);
+    crate::runtime::configure(&mut cmd);
+    cmd.current_dir(work.path()).args([
+        "exec",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "--image",
+        "survey.png",
+        "--output-last-message",
+        "reply.txt",
+    ]);
+    if !model.is_empty() {
+        cmd.arg("--model").arg(model);
+    }
+    let status = cmd
+        .arg("--")
+        .arg(prompt)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    fs::read_to_string(work.path().join("reply.txt"))
+        .ok()
+        .filter(|s| extract_json_object(s).is_ok())
+}
+
 /// Evaluates one survey photo in pure Rust and invokes the native local coding-agent bridge
 /// (`Codex` / `Octos`) to return a validated [`Suggestion`].
 pub fn suggest(
@@ -545,15 +584,34 @@ pub fn suggest(
     let request_sha256 = sha256_bytes(&request_bytes);
 
     let (tx, _rx) = std::sync::mpsc::channel();
-    let reply = dorobot_agent_bridge::run_native_turn(
-        &profile,
-        &prompt,
-        studio_root,
-        "asset-suggestions",
-        &tx,
-        || {},
-    )
-    .map_err(|e| format!("Suggestion failed: {e}"))?;
+    let image_reply = (provider == "codex")
+        .then(|| {
+            codex_image_reply(
+                std::path::Path::new("codex"),
+                &thumb,
+                &profile.model_or_profile,
+                &prompt,
+            )
+        })
+        .flatten();
+    let input_mode = if image_reply.is_some() {
+        "survey RGB and region measurements"
+    } else {
+        "RGB-derived region measurements"
+    };
+    let reply = if let Some(reply) = image_reply {
+        reply
+    } else {
+        dorobot_agent_bridge::run_native_turn(
+            &profile,
+            &prompt,
+            studio_root,
+            "asset-suggestions",
+            &tx,
+            || {},
+        )
+        .map_err(|e| format!("Suggestion failed: {e}"))?
+    };
     let choice = extract_json_object(&reply)?;
     if choice["supported"].as_bool() != Some(true) {
         let reason = choice["reason"]
@@ -622,7 +680,7 @@ pub fn suggest(
         photo_sha256: photo_sha.to_owned(),
         provider: provider.to_owned(),
         model,
-        input_mode: "RGB-derived region measurements".into(),
+        input_mode: input_mode.into(),
         request_sha256,
         outline: chosen.outline.clone(),
         reason: choice["reason"]
@@ -640,6 +698,43 @@ pub fn suggest(
 mod tests {
     use super::*;
     use image::Rgb;
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_receives_survey_png_and_measurements() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let cli = temp.path().join("codex");
+        fs::write(
+            &cli,
+            r#"#!/bin/sh
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --image) test "$2" = survey.png && test -s "$2" || exit 2; shift ;;
+        --output-last-message) reply=$2; shift ;;
+        --) shift; test "$1" = measurements || exit 3; break ;;
+    esac
+    shift
+done
+cp survey.png "$(dirname "$0")/received.png"
+printf '%s' '{"supported":true}' > "$reply"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        let thumb = RgbImage::from_pixel(3, 2, Rgb([17, 92, 61]));
+        assert_eq!(
+            codex_image_reply(&cli, &thumb, "", "measurements").as_deref(),
+            Some(r#"{"supported":true}"#)
+        );
+        assert_eq!(
+            image::open(temp.path().join("received.png"))
+                .unwrap()
+                .to_rgb8(),
+            thumb
+        );
+        assert!(codex_image_reply(&cli, &thumb, "", "different").is_none());
+    }
 
     #[test]
     fn regions_and_planar_scale_detect_box_and_project_length() {

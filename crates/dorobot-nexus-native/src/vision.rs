@@ -459,6 +459,243 @@ pub fn rgb_to_hsv_u8(r: u8, g: u8, b: u8) -> [u8; 3] {
     [h, s, v]
 }
 
+/// Fuse the three calibrated views of a cube resting on the floor.
+pub fn detect_cubes_onboard(
+    frames: &[Vec<u8>; 3],
+    kin: &NanoKinematics,
+    encoders: &[f64],
+    color: TargetColor,
+    width_m: f64,
+    base_z: f64,
+) -> Option<CubeObservation> {
+    let observations: Vec<_> = OnboardCameraId::ALL
+        .into_iter()
+        .zip(frames)
+        .map(|(cam, rgb)| {
+            let mut clean = rgb.clone();
+            if color == TargetColor::Red {
+                // Nano's orange covers also pass a simple red-channel dominance test.
+                for p in clean.chunks_exact_mut(3) {
+                    if p[1] as f32 > 1.35 * p[2] as f32 + 4.0 {
+                        p.fill(0);
+                    }
+                }
+            }
+            let obs = detect_cube_in_camera(
+                cam,
+                &clean,
+                DEFAULT_CAM_WIDTH,
+                DEFAULT_CAM_HEIGHT,
+                DEFAULT_FOV_Y_DEG,
+                kin,
+                encoders,
+                color,
+                width_m / 2.0 - base_z,
+                16,
+            );
+            (cam, obs)
+        })
+        .collect();
+    fuse_cube_observations(&observations, true)
+}
+
+/// Fit the horizontal square visible on top of the target blob. The fitted edges give a
+/// grasp yaw modulo a quarter turn. Reject partial faces that do not span the calibrated cube.
+pub fn cube_top_pose(
+    rgb: &[u8],
+    cam: &Transform3,
+    color: TargetColor,
+    side: f64,
+    expected: [f64; 3],
+) -> Option<([f64; 3], f64)> {
+    let f = focal_px(DEFAULT_CAM_HEIGHT, DEFAULT_FOV_Y_DEG);
+    let center = cam.inverse_transform_point(expected);
+    if center[2] >= -0.05 {
+        return None;
+    }
+    let u = DEFAULT_CAM_WIDTH as f64 / 2.0 - center[0] * f / center[2];
+    let v = DEFAULT_CAM_HEIGHT as f64 / 2.0 + center[1] * f / center[2];
+    let radius = side * f / (-center[2]) * 1.3 + 4.0;
+    let mut samples = Vec::new();
+    for y in ((v - radius).max(0.0) as u32)..((v + radius).min(DEFAULT_CAM_HEIGHT as f64) as u32) {
+        for x in ((u - radius).max(0.0) as u32)..((u + radius).min(DEFAULT_CAM_WIDTH as f64) as u32)
+        {
+            let i = ((y * DEFAULT_CAM_WIDTH + x) * 3) as usize;
+            let &[r, g, b] = rgb.get(i..i + 3)? else {
+                return None;
+            };
+            if color.matches_rgb(r, g, b)
+                && (color != TargetColor::Red || g as f32 <= 1.35 * b as f32 + 4.0)
+            {
+                samples.push((x, y, r.max(g).max(b)));
+            }
+        }
+    }
+    let bright = samples.iter().map(|p| p.2).max()?;
+    let points: Vec<_> = samples
+        .iter()
+        .filter(|p| p.2 as f64 >= bright as f64 * 0.93)
+        .filter_map(|&(x, y, _)| {
+            intersect_pixel_with_z_plane(
+                x as f64 + 0.5,
+                y as f64 + 0.5,
+                DEFAULT_CAM_WIDTH,
+                DEFAULT_CAM_HEIGHT,
+                DEFAULT_FOV_Y_DEG,
+                cam,
+                side,
+            )
+        })
+        .collect();
+    if points.len() < 12 {
+        return None;
+    }
+    let mut best_area = f64::INFINITY;
+    let mut best = None;
+    for degree in -45..45 {
+        let yaw = (degree as f64).to_radians();
+        let (sn, cs) = yaw.sin_cos();
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        for [x, y] in &points {
+            for (i, d) in [cs * x + sn * y, -sn * x + cs * y].into_iter().enumerate() {
+                lo[i] = lo[i].min(d);
+                hi[i] = hi[i].max(d);
+            }
+        }
+        let width = hi[0] - lo[0];
+        let depth = hi[1] - lo[1];
+        if width * depth >= best_area {
+            continue;
+        }
+        best_area = width * depth;
+        let (a, b) = ((lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5);
+        best = ([width, depth]
+            .iter()
+            .all(|d| (0.72 * side..1.18 * side).contains(d)))
+        .then_some(([cs * a - sn * b, sn * a + cs * b, side * 0.5], yaw));
+    }
+    best
+}
+
+/// Confirm the lifted cube in the left wrist aperture using the configured classifier.
+pub fn check_wrist_carry(
+    rgb: &[u8],
+    color: TargetColor,
+    grip: f64,
+    roll: f64,
+    checkpoint: Option<&GraspCheckpoint>,
+) -> (bool, [f64; 10]) {
+    let legacy = checkpoint.is_some_and(|ck| ck.features == LEGACY_GRASP_FEATURES);
+    let features = carry_features(
+        rgb,
+        DEFAULT_CAM_WIDTH,
+        DEFAULT_CAM_HEIGHT,
+        color,
+        grip,
+        roll,
+        legacy,
+    );
+    let held = checkpoint.map_or_else(
+        || heuristic_held_in_jaws(&features),
+        |ck| predict_grasp_checkpoint(ck, &features).0,
+    );
+    (held, features)
+}
+
+/// Recover the front rim of a floor-supported wooden plinth from its visible vertical face.
+/// Back-project the lower silhouette to the floor. Intersect rays through the upper edge
+/// of the same shaded face with the resulting vertical plane.
+pub fn detect_table_edge(
+    rgb: &[u8],
+    w: u32,
+    h: u32,
+    fov: f64,
+    cam: &Transform3,
+) -> Option<([f64; 2], [f64; 2], f64)> {
+    let pixel = |x: u32, y: u32| {
+        let i = ((y * w + x) * 3) as usize;
+        [rgb[i], rgb[i + 1], rgb[i + 2]]
+    };
+    let wood = |[r, g, b]: [u8; 3]| {
+        let [h, s, v] = rgb_to_hsv_u8(r, g, b);
+        (8..=34).contains(&h) && s >= 45 && v >= 55
+    };
+    if w < 5 || h < 5 || rgb.len() != w as usize * h as usize * 3 {
+        return None;
+    }
+    let mut samples = Vec::new();
+    for x in (2..w - 2).step_by(3) {
+        let Some(y) = (2..h - 2).rev().find(|&y| wood(pixel(x, y))) else {
+            continue;
+        };
+        if y >= h - 4 {
+            continue;
+        }
+        let Some(bottom) = intersect_pixel_with_z_plane(x as f64, y as f64, w, h, fov, cam, 0.0)
+        else {
+            continue;
+        };
+        let shade = pixel(x, y.saturating_sub(2));
+        let mut top = y.saturating_sub(2);
+        while top > 1
+            && pixel(x, top)
+                .iter()
+                .zip(shade)
+                .all(|(&a, b)| a.abs_diff(b) < 12)
+        {
+            top -= 1
+        }
+        if y - top < 10 || top < 2 {
+            continue;
+        }
+        let ray = cam.rotate_vec([
+            (x as f64 - w as f64 / 2.0) / focal_px(h, fov),
+            -(top as f64 - h as f64 / 2.0) / focal_px(h, fov),
+            -1.,
+        ]);
+        samples.push((bottom, ray));
+    }
+    // Fit the longest contiguous visible face, excluding clipped floor silhouettes.
+    let mut best = None;
+    let mut best_count = 0;
+    for (i, (a, _)) in samples.iter().enumerate().step_by(3) {
+        for (b, _) in samples.iter().skip(i + 10).step_by(5) {
+            let len = (a[0] - b[0]).hypot(a[1] - b[1]);
+            if len < 0.22 {
+                continue;
+            }
+            let mut n = [(a[1] - b[1]) / len, (b[0] - a[0]) / len];
+            let mut d = (a[0] - cam.pos[0]) * n[0] + (a[1] - cam.pos[1]) * n[1];
+            if d < 0. {
+                n = n.map(|v| -v);
+                d = -d;
+            }
+            if !(0.32..3.5).contains(&d) {
+                continue;
+            }
+            let mut points = Vec::new();
+            for (q, ray) in &samples {
+                if ((q[0] - a[0]) * n[0] + (q[1] - a[1]) * n[1]).abs() > 0.007 {
+                    continue;
+                }
+                let t = d / (ray[0] * n[0] + ray[1] * n[1]);
+                let z = cam.pos[2] + t * ray[2];
+                if t > 0. && (0.15..0.75).contains(&z) {
+                    points.push((*q, z))
+                }
+            }
+            if points.len() > best_count.max(19) {
+                let mid = points[points.len() / 2].0;
+                points.sort_by(|a, b| a.1.total_cmp(&b.1));
+                best_count = points.len();
+                best = Some((mid, n, points[points.len() / 2].1));
+            }
+        }
+    }
+    best
+}
+
 /// Table edge estimate triangulated from two onboard RGB cameras (`head` + `right_wrist`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TableEdgeObservation {
@@ -590,7 +827,7 @@ pub fn triangulate_table_edge(
 }
 
 /// Canonical 10-feature names matching `nano_grasp_estimator.py::FEATURES`.
-pub const GRASP_FEATURES: [&str; 10] = [
+pub const LEGACY_GRASP_FEATURES: [&str; 10] = [
     "color_fraction",
     "aperture_fraction",
     "grid_0_0",
@@ -599,6 +836,19 @@ pub const GRASP_FEATURES: [&str; 10] = [
     "grid_1_0",
     "grid_1_1",
     "grid_1_2",
+    "gripper_rad",
+    "wrist_roll_rad",
+];
+
+pub const GRASP_FEATURES: [&str; 10] = [
+    "color_fraction",
+    "aperture_fraction",
+    "upper_left",
+    "upper_right",
+    "middle_left",
+    "middle_right",
+    "lower_left",
+    "lower_right",
     "gripper_rad",
     "wrist_roll_rad",
 ];
@@ -631,20 +881,58 @@ pub fn wrist_carry_features(
     gripper_rad: f64,
     wrist_roll_rad: f64,
 ) -> [f64; 10] {
+    carry_features(rgb, w, h, color, gripper_rad, wrist_roll_rad, false)
+}
+
+fn carry_features(
+    rgb: &[u8],
+    w: u32,
+    h: u32,
+    color: TargetColor,
+    gripper_rad: f64,
+    wrist_roll_rad: f64,
+    legacy: bool,
+) -> [f64; 10] {
     let wu = w as usize;
     let hu = h as usize;
     if wu == 0 || hu == 0 || rgb.len() < wu * hu * 3 {
-        return [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, gripper_rad, wrist_roll_rad];
+        return [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            gripper_rad,
+            wrist_roll_rad,
+        ];
     }
     let mut total_hits = 0usize;
     let total_px = wu * hu;
 
-    // Aperture ROI matches `nano_grasp_estimator.py`: y in [0.42..0.95], x in [0.22..0.78].
-    let y0 = ((hu as f64) * 0.42).floor() as usize;
-    let y1 = (((hu as f64) * 0.95).ceil() as usize).min(hu);
-    let x0 = ((wu as f64) * 0.22).floor() as usize;
-    let x1 = (((wu as f64) * 0.78).ceil() as usize).min(wu);
-
+    // Python's calibrated aperture is split into three horizontal strips with two columns.
+    // Older native checkpoints use a wider aperture split into two strips with three columns.
+    let (x0, x1, y0, y1, rows, cols) = if legacy {
+        (
+            (wu as f64 * 0.22).floor() as usize,
+            (wu as f64 * 0.78).ceil() as usize,
+            (hu as f64 * 0.42).floor() as usize,
+            (hu as f64 * 0.95).ceil() as usize,
+            2,
+            3,
+        )
+    } else {
+        (
+            (wu as f64 * 0.17).round_ties_even() as usize,
+            (wu as f64 * 0.48).round_ties_even() as usize,
+            (hu as f64 * 0.61).round_ties_even() as usize,
+            (hu as f64 * 0.89).round_ties_even() as usize,
+            3,
+            2,
+        )
+    };
     let mut roi_hits = 0usize;
     let mut roi_total = 0usize;
     let mut grid_hits = [0usize; 6];
@@ -657,7 +945,18 @@ pub fn wrist_carry_features(
         let row = y * wu;
         for x in 0..wu {
             let p = (row + x) * 3;
-            let hit = color.matches_rgb(rgb[p], rgb[p + 1], rgb[p + 2]);
+            let hit = if legacy {
+                color.matches_rgb(rgb[p], rgb[p + 1], rgb[p + 2])
+            } else {
+                let [hue, sat, value] = rgb_to_hsv_u8(rgb[p], rgb[p + 1], rgb[p + 2]);
+                sat > 125
+                    && value > 55
+                    && match color {
+                        TargetColor::Red => hue <= 7 || hue >= 173,
+                        TargetColor::Green => (45..=82).contains(&hue),
+                        TargetColor::Blue => (106..=132).contains(&hue),
+                    }
+            };
             if hit {
                 total_hits += 1;
             }
@@ -666,9 +965,21 @@ pub fn wrist_carry_features(
                 if hit {
                     roi_hits += 1;
                 }
-                let gr = (((y - y0) * 2) / roi_h).min(1);
-                let gc = (((x - x0) * 3) / roi_w).min(2);
-                let gi = gr * 3 + gc;
+                let split = |i: usize, n: usize, parts: usize| {
+                    if legacy {
+                        return (i * parts / n).min(parts - 1);
+                    }
+                    // numpy.array_split assigns each remainder element to an earlier group.
+                    let width = n / parts;
+                    let extra = n % parts;
+                    let cutoff = (width + 1) * extra;
+                    if i < cutoff {
+                        i / (width + 1)
+                    } else {
+                        extra + (i - cutoff) / width.max(1)
+                    }
+                };
+                let gi = split(y - y0, roi_h, rows) * cols + split(x - x0, roi_w, cols);
                 grid_total[gi] += 1;
                 if hit {
                     grid_hits[gi] += 1;
@@ -696,9 +1007,9 @@ pub fn wrist_carry_features(
     feat
 }
 
-/// Heuristic wrist-image carry check (`visible_in_jaws`: aperture >= 0.08 or color >= 0.03).
+/// The default carry gate requires the target both in the frame and between the jaws.
 pub fn heuristic_held_in_jaws(features: &[f64; 10]) -> bool {
-    features[1] >= 0.08 && features[0] >= 0.025
+    features[1] >= 0.14 && features[0] >= 0.04
 }
 
 /// Evaluates a trained 10-feature logistic carry checkpoint, returning `(held, probability)`.
@@ -1018,6 +1329,26 @@ fn norm3(v: [f64; 3]) -> [f64; 3] {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn wrist_gate_separates_the_red_cube_from_orange_actuators_and_floor_pixels() {
+        let w = DEFAULT_CAM_WIDTH as usize;
+        let h = DEFAULT_CAM_HEIGHT as usize;
+        let mut rgb = [215, 90, 12].repeat(w * h);
+        assert!(!check_wrist_carry(&rgb, TargetColor::Red, 0.4, 0., None).0);
+        for pixel in rgb[..w * 45 * 3].chunks_exact_mut(3) {
+            pixel.copy_from_slice(&[190, 25, 28]);
+        }
+        assert!(!check_wrist_carry(&rgb, TargetColor::Red, 0.4, 0., None).0);
+        for y in 220..320 {
+            for x in 82..230 {
+                rgb[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&[190, 25, 28]);
+            }
+        }
+        let (held, features) = check_wrist_carry(&rgb, TargetColor::Red, 0.4, 0., None);
+        assert!(held && features[1] > 0.95 && features[2..8].iter().all(|v| *v > 0.9));
+        assert_eq!(features[8], 0.4);
+    }
 
     #[test]
     fn blob_detector_and_ray_plane_localize_red_cube() {
