@@ -1,30 +1,26 @@
 {
   "id": "04_blind_rotated_table",
   "title": "Pure-RGB Blind Pick-and-Place onto a Rotated Wood Table (12 deg)",
-  "outer_agent": "antigravity",
+  "outer_agent": "rust-dora-factory",
+  "runtime": "relax-jit+dora0.4.1",
+  "language": "rust",
   "passed": true,
-  "solved_on_round": 12,
-  "sim_time_s": 48.509998915717006,
-  "wall_time_s": 309.9,
-  "ticks": 4851,
+  "solved_on_round": 1,
+  "ticks": 4855,
+  "sim_time_s": 48.549998914822936,
+  "wall_time_s": 268.96,
   "video_frames": 242,
-  "dora_nodes": [
-    "arena_node",
-    "perception_node",
-    "motion_node",
-    "skill_node"
-  ],
   "checks": [
     {
-      "detail": "'Red Cube' on 'Wood Table'=true (xyz=[0.025,0.770,0.459], top_z=0.440), peak_lift=0.669m (req>=0.15)",
+      "detail": "'Red Cube' on 'Wood Table'=true (xyz=[0.030,0.843,0.459], top_z=0.440), peak_lift=0.680m (req>=0.15)",
       "measured": {
-        "lift_m": 0.66863077506423,
+        "lift_m": 0.6795455776154995,
         "on_surface": true,
-        "peak_z_m": 0.688193142414093,
+        "peak_z_m": 0.6991079449653625,
         "xyz_m": [
-          0.02541888691484928,
-          0.7704141139984131,
-          0.45949429273605347
+          0.030380235984921455,
+          0.8425146341323853,
+          0.4594920575618744
         ]
       },
       "name": "red_cube_on_rotated_table",
@@ -42,11 +38,13 @@
       "type": "zero_contacts"
     },
     {
-      "detail": "wheel_guard ok=true, tilt_deg=0.12",
+      "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=0.18 @tick 2320 (req < 5.0)",
       "measured": {
         "ok": true,
-        "supported_ticks": 899,
-        "tilt_deg": 0.1187081134604481
+        "peak_tilt_deg": 0.18406229918223407,
+        "peak_tilt_tick": 2320,
+        "supported_ticks": 660,
+        "tilt_deg": 0.11757968344754548
       },
       "name": "upright_supported",
       "passed": true,

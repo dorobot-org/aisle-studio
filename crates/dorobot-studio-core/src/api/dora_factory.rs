@@ -199,7 +199,9 @@ fn load_frozen_skill(studio_root: &Path, skill_id: &str) -> Option<FrozenDoraSki
         .as_array()
         .or_else(|| verdict_json["checks"].as_array());
     let mut checks = Vec::new();
-    let mut tilt_deg = verdict_json["eval"]["wheel_guard"]["tilt_deg"].as_f64();
+    let mut tilt_deg = verdict_json["eval"]["wheel_guard"]["peak_tilt_deg"]
+        .as_f64()
+        .or_else(|| verdict_json["eval"]["wheel_guard"]["tilt_deg"].as_f64());
     let mut contacts_count = verdict_json["eval"]["contacts"]
         .as_object()
         .map_or(0, |m| m.len());
@@ -207,7 +209,9 @@ fn load_frozen_skill(studio_root: &Path, skill_id: &str) -> Option<FrozenDoraSki
         for item in arr {
             let kind = item["type"].as_str().unwrap_or("").to_owned();
             if kind == "wheel_guard_ok" && tilt_deg.is_none() {
-                tilt_deg = item["measured"]["tilt_deg"].as_f64();
+                tilt_deg = item["measured"]["peak_tilt_deg"]
+                    .as_f64()
+                    .or_else(|| item["measured"]["tilt_deg"].as_f64());
             }
             if kind == "zero_contacts" {
                 if let Some(obj) = item["measured"]["forbidden_contacts"].as_object() {
@@ -236,7 +240,7 @@ fn load_frozen_skill(studio_root: &Path, skill_id: &str) -> Option<FrozenDoraSki
         .unwrap_or(frames.len());
 
     Some(FrozenDoraSkill {
-        skill_code_path: dir.join("skill_node.py"),
+        skill_code_path: dir.join("skill_node.rs"),
         dataflow_path: dir.join("dataflow.yml"),
         mp4_path: find_mp4_for_skill(studio_root, skill_id, &dir),
         skill_dir: dir,
@@ -316,10 +320,10 @@ pub fn read_skill_source_bundle(skill: &FrozenDoraSkill) -> String {
         Ok(s) => out.push_str(&s),
         Err(_) => out.push_str("(dataflow.yml not found)\n"),
     }
-    out.push_str("\n# === skill_node.py (AST anti-cheat verified · zero /debug/*) ===\n");
+    out.push_str("\n// === skill_node.rs (Pure-Rust · Relax JIT / rustc · anti-cheat verified · 0 Python) ===\n");
     match fs::read_to_string(&skill.skill_code_path) {
         Ok(s) => out.push_str(&s),
-        Err(_) => out.push_str("(skill_node.py not found)\n"),
+        Err(_) => out.push_str("(skill_node.rs not found)\n"),
     }
     out
 }
@@ -634,22 +638,45 @@ pub fn probe_arena_health(arena_url: &str) -> Result<String, String> {
     Ok(format!("Online · {backend} · {robot} · tick {tick}"))
 }
 
-pub fn find_python_bin() -> PathBuf {
-    if let Some(p) = std::env::var_os("DOROBOT_DORA_PYTHON") {
+pub fn find_factory_bin(studio_root: &Path) -> PathBuf {
+    if let Some(p) = std::env::var_os("DOROBOT_DORA_FACTORY_BIN") {
         let pb = PathBuf::from(p);
         if pb.is_file() {
             return pb;
         }
     }
+    if let Ok(exe) = std::env::current_exe() {
+        let sib = exe.with_file_name("dora_skill_factory");
+        if sib.is_file() {
+            return sib;
+        }
+    }
+    for rel in ["target/release/dora_skill_factory", "target/debug/dora_skill_factory"] {
+        let cand = studio_root.join(rel);
+        if cand.is_file() {
+            return cand;
+        }
+    }
+    PathBuf::from("dora_skill_factory")
+}
+
+pub fn find_relax_bin() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("DOROBOT_RELAX_BIN") {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
     if let Some(home) = std::env::var_os("HOME") {
-        for rel in ["miniconda3/bin/python", "anaconda3/bin/python", ".venv/bin/python"] {
-            let cand = PathBuf::from(&home).join(rel);
+        let h = PathBuf::from(home);
+        for rel in ["home/relax/target/release/relax", "relax/target/release/relax", ".local/bin/relax"] {
+            let cand = h.join(rel);
             if cand.is_file() {
-                return cand;
+                return Some(cand);
             }
         }
     }
-    PathBuf::from("python3")
+    None
 }
 
 pub fn find_dora_bin() -> PathBuf {
@@ -682,7 +709,6 @@ fn configure_runner_env(cmd: &mut Command) {
         let h = PathBuf::from(home);
         paths.push(h.join(".local/bin"));
         paths.push(h.join(".cargo/bin"));
-        paths.push(h.join("miniconda3/bin"));
     }
     paths.push(PathBuf::from("/opt/homebrew/bin"));
     if let Some(existing) = std::env::var_os("PATH") {
@@ -698,20 +724,21 @@ pub fn build_orchestrate_command(
     arena_url: &str,
     extra_args: &[&str],
 ) -> Command {
-    let py = find_python_bin();
+    let factory_bin = find_factory_bin(studio_root);
     let dora = find_dora_bin();
-    let script = factory_dir(studio_root).join("orchestrate.py");
-    let mut cmd = Command::new(&py);
+    let mut cmd = Command::new(&factory_bin);
     configure_runner_env(&mut cmd);
     cmd.current_dir(studio_root)
-        .arg(script)
+        .arg("--studio-root")
+        .arg(studio_root)
         .arg("--arena")
         .arg(arena_url.trim())
         .arg("--dora-bin")
-        .arg(&dora)
-        .arg("--python-bin")
-        .arg(&py)
-        .args(extra_args)
+        .arg(&dora);
+    if let Some(relax) = find_relax_bin() {
+        cmd.arg("--relax-bin").arg(relax);
+    }
+    cmd.args(extra_args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     cmd
@@ -796,7 +823,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        fs::write(sk.join("skill_node.py"), "print(\"hi\")\n").unwrap();
+        fs::write(sk.join("skill_node.rs"), "pub fn run() {}\n").unwrap();
         fs::write(sk.join("dataflow.yml"), "nodes: []\n").unwrap();
         fs::write(sk.join("keyframes/start.png"), b"png").unwrap();
         fs::write(sk.join("keyframes/final.png"), b"png").unwrap();
@@ -813,6 +840,6 @@ mod tests {
         assert!(frozen.mp4_path.is_some());
         assert!((frozen.tilt_deg.unwrap() - 0.11).abs() < 1e-6);
         let src = read_skill_source_bundle(frozen);
-        assert!(src.contains("dataflow.yml") && src.contains("skill_node.py"));
+        assert!(src.contains("dataflow.yml") && src.contains("skill_node.rs"));
     }
 }

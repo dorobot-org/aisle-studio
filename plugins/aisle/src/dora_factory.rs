@@ -1,7 +1,7 @@
 //! Native AISLE Studio workspace pane for the Dora 0.4.1 Atomic Skill Factory.
 //!
 //! Lets operators browse all physics scenarios & frozen Dora Skill Packages, scrub 640×400 3D
-//! simulation videos and keyframes, inspect anti-cheat audited `skill_node.py` + `dataflow.yml`,
+//! simulation videos and keyframes, inspect anti-cheat audited pure-Rust `skill_node.rs` + `dataflow.yml`,
 //! replay frozen skills offline (0 LLM calls), trigger outer-loop Codex synthesis or 2× MP4
 //! video export, and author new custom scenarios right inside AISLE Studio.
 
@@ -322,7 +322,7 @@ impl DoraFactoryPane {
                 Err(e) => {
                     let _ = tx.send(RunnerMsg::Finished {
                         ok: false,
-                        summary: format!("Failed to launch orchestrate.py: {e}"),
+                        summary: format!("Failed to launch pure-Rust dora_skill_factory: {e}"),
                     });
                     SignalToUI::set_ui_signal();
                     return;

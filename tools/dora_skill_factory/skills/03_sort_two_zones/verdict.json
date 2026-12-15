@@ -1,15 +1,15 @@
 {
   "checks": [
     {
-      "detail": "'Red Cube' on 'Wood Table'=true (xyz=[0.069,0.813,0.459], top_z=0.440), peak_lift=0.668m (req>=0.15)",
+      "detail": "'Red Cube' on 'Wood Table'=true (xyz=[0.068,0.824,0.459], top_z=0.440), peak_lift=0.668m (req>=0.15)",
       "measured": {
-        "lift_m": 0.6683059707283974,
+        "lift_m": 0.6677142754197121,
         "on_surface": true,
-        "peak_z_m": 0.6878746747970581,
+        "peak_z_m": 0.6872829794883728,
         "xyz_m": [
-          0.06918226182460785,
-          0.813041090965271,
-          0.4594956934452057
+          0.06768079102039337,
+          0.82386314868927,
+          0.45949438214302063
         ]
       },
       "name": "red_cube_on_wood_table",
@@ -17,15 +17,15 @@
       "type": "object_on_surface"
     },
     {
-      "detail": "'Yellow Crate' moved dist=0.452m (dx=+0.431, dy=-0.137; req dist>=0.28)",
+      "detail": "'Yellow Crate' moved dist=0.475m (dx=+0.458, dy=-0.126; req dist>=0.28)",
       "measured": {
-        "distance_m": 0.45226018762919734,
-        "dx_m": 0.4310591220855713,
-        "dy_m": -0.13684776425361633,
+        "distance_m": 0.4750105845828023,
+        "dx_m": 0.4578627347946167,
+        "dy_m": -0.12647834420204163,
         "final_xyz": [
-          1.1510639190673828,
-          -0.47684812545776367,
-          0.049491725862026215
+          1.1778675317764282,
+          -0.46647870540618896,
+          0.04949177801609039
         ],
         "initial_xyz": [
           0.7200047969818115,
@@ -38,12 +38,12 @@
       "type": "object_moved_by"
     },
     {
-      "detail": "'Yellow Crate' xyz=[1.151,-0.477,0.049] in x=[0.92,1.80], y=[-0.75,0.20]",
+      "detail": "'Yellow Crate' xyz=[1.178,-0.466,0.049] in x=[0.92,1.80], y=[-0.75,0.20]",
       "measured": {
         "xyz_m": [
-          1.1510639190673828,
-          -0.47684812545776367,
-          0.049491725862026215
+          1.1778675317764282,
+          -0.46647870540618896,
+          0.04949177801609039
         ]
       },
       "name": "yellow_crate_in_east_zone",
@@ -61,31 +61,31 @@
       "type": "zero_contacts"
     },
     {
-      "detail": "wheel_guard ok=true, tilt_deg=0.00, peak_tilt_deg=0.49 @tick 12900 (req < 5.0)",
+      "detail": "wheel_guard ok=true, tilt_deg=0.00, peak_tilt_deg=0.17 @tick 13270 (req < 5.0)",
       "measured": {
         "ok": true,
-        "peak_tilt_deg": 0.48747985678275485,
-        "peak_tilt_tick": 12900,
-        "supported_ticks": 3370,
-        "tilt_deg": 0.0021442291837848724
+        "peak_tilt_deg": 0.17040547732716868,
+        "peak_tilt_tick": 13270,
+        "supported_ticks": 2009,
+        "tilt_deg": 0.004237023310463283
       },
       "name": "upright_supported",
       "passed": true,
       "type": "wheel_guard_ok"
     }
   ],
-  "command_calls": 439,
+  "command_calls": 453,
   "eval": {
     "base": {
       "xyz_m": [
-        0.8573949337005615,
-        -0.4076240062713623,
-        0.03358882665634155
+        0.8877887725830078,
+        -0.40626606345176697,
+        0.033591821789741516
       ],
-      "yaw_deg": -1.3149598147591595,
-      "yaw_rad": -0.022950378298962057
+      "yaw_deg": 1.1465078184006712,
+      "yaw_rad": 0.02001033633094894
     },
-    "command_calls": 439,
+    "command_calls": 453,
     "contacts": {},
     "cubes_on_table": 1,
     "cubes_total": 2,
@@ -96,12 +96,12 @@
           0.20000247657299042,
           0.019568704068660736
         ],
-        "max_z_m": 0.6878746747970581,
+        "max_z_m": 0.6872829794883728,
         "on_table": "Wood Table",
         "xyz_m": [
-          0.06918226182460785,
-          0.813041090965271,
-          0.4594956934452057
+          0.06768079102039337,
+          0.82386314868927,
+          0.45949438214302063
         ]
       },
       "Yellow Crate": {
@@ -110,16 +110,16 @@
           -0.34000036120414734,
           0.04962865635752678
         ],
-        "max_z_m": 0.07841078191995621,
+        "max_z_m": 0.07992696762084961,
         "on_table": null,
         "xyz_m": [
-          1.1510639190673828,
-          -0.47684812545776367,
-          0.049491725862026215
+          1.1778675317764282,
+          -0.46647870540618896,
+          0.04949177801609039
         ]
       }
     },
-    "sim_time_s": 142.34999681822956,
+    "sim_time_s": 146.03999673575163,
     "static_objects": [
       {
         "dimensions_m": [
@@ -136,18 +136,18 @@
         "top_z_m": 0.44
       }
     ],
-    "tick": 14235,
+    "tick": 14604,
     "wheel_guard": {
       "ok": true,
-      "peak_tilt_deg": 0.48747985678275485,
-      "peak_tilt_tick": 12900,
-      "supported_ticks": 3370,
-      "tilt_deg": 0.0021442291837848724
+      "peak_tilt_deg": 0.17040547732716868,
+      "peak_tilt_tick": 13270,
+      "supported_ticks": 2009,
+      "tilt_deg": 0.004237023310463283
     }
   },
   "ok": true,
   "passed": true,
-  "sim_time_s": 142.34999681822956,
+  "sim_time_s": 146.03999673575163,
   "task_success": true,
-  "tick": 14235
+  "tick": 14604
 }

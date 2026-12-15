@@ -1,34 +1,31 @@
 {
   "id": "02_push_clear_crate",
   "title": "Non-Graspable 12 cm Heavy Yellow Crate Pushing",
+  "outer_agent": "rust-dora-factory",
+  "runtime": "relax-jit+dora0.4.1",
+  "language": "rust",
   "passed": true,
-  "solved_on_round": 2,
-  "sim_time_s": 30.039999328553677,
-  "wall_time_s": 133.7,
-  "ticks": 3004,
-  "video_frames": 149,
-  "dora_nodes": [
-    "arena_node",
-    "perception_node",
-    "motion_node",
-    "skill_node"
-  ],
+  "solved_on_round": 1,
+  "ticks": 3014,
+  "sim_time_s": 30.139999326318502,
+  "wall_time_s": 138.96,
+  "video_frames": 0,
   "checks": [
     {
-      "detail": "'Yellow Crate' moved dist=0.435m (dx=+0.431, dy=-0.061; req dist>=0.32)",
+      "detail": "'Yellow Crate' moved dist=0.439m (dx=+0.437, dy=-0.041; req dist>=0.32)",
       "measured": {
-        "distance_m": 0.4352368441485742,
-        "dx_m": 0.43094950914382935,
-        "dy_m": -0.060939569026231766,
+        "distance_m": 0.4388663734094313,
+        "dx_m": 0.4369218945503235,
+        "dy_m": -0.04126683622598648,
         "final_xyz": [
-          1.0709518194198608,
-          -0.04094129055738449,
-          0.049491290003061295
+          1.076924204826355,
+          -0.02126855775713921,
+          0.04949129372835159
         ],
         "initial_xyz": [
           0.6400023102760315,
           0.019998278468847275,
-          0.049614422023296356
+          0.04961442202329635
         ]
       },
       "name": "crate_moved_forward",
@@ -36,12 +33,12 @@
       "type": "object_moved_by"
     },
     {
-      "detail": "'Yellow Crate' xyz=[1.071,-0.041,0.049] in x=[0.98,1.70], y=[-0.38,0.38]",
+      "detail": "'Yellow Crate' xyz=[1.077,-0.021,0.049] in x=[0.98,1.70], y=[-0.38,0.38]",
       "measured": {
         "xyz_m": [
-          1.0709518194198608,
-          -0.04094129055738449,
-          0.049491290003061295
+          1.076924204826355,
+          -0.02126855775713921,
+          0.04949129372835159
         ]
       },
       "name": "crate_in_target_zone",
@@ -59,11 +56,13 @@
       "type": "zero_contacts"
     },
     {
-      "detail": "wheel_guard ok=true, tilt_deg=0.02",
+      "detail": "wheel_guard ok=true, tilt_deg=0.00, peak_tilt_deg=2.88 @tick 1320 (req < 5.0)",
       "measured": {
         "ok": true,
-        "supported_ticks": 585,
-        "tilt_deg": 0.01861716899227012
+        "peak_tilt_deg": 2.883618778603765,
+        "peak_tilt_tick": 1320,
+        "supported_ticks": 436,
+        "tilt_deg": 0.0025919883130903452
       },
       "name": "upright_supported",
       "passed": true,

@@ -1,15 +1,15 @@
 {
   "checks": [
     {
-      "detail": "'Red Cube' on 'Wood Table'=true (xyz=[0.083,0.759,0.459], top_z=0.440), peak_lift=0.673m (req>=0.15)",
+      "detail": "'Red Cube' on 'Wood Table'=true (xyz=[0.030,0.843,0.459], top_z=0.440), peak_lift=0.680m (req>=0.15)",
       "measured": {
-        "lift_m": 0.673097487539053,
+        "lift_m": 0.6795455776154995,
         "on_surface": true,
-        "peak_z_m": 0.692659854888916,
+        "peak_z_m": 0.6991079449653625,
         "xyz_m": [
-          0.08280204236507416,
-          0.7586597800254822,
-          0.4594947099685669
+          0.030380235984921455,
+          0.8425146341323853,
+          0.4594920575618744
         ]
       },
       "name": "red_cube_on_rotated_table",
@@ -27,31 +27,31 @@
       "type": "zero_contacts"
     },
     {
-      "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=0.12 @tick 2325 (req < 5.0)",
+      "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=0.18 @tick 2320 (req < 5.0)",
       "measured": {
         "ok": true,
-        "peak_tilt_deg": 0.1219601537927342,
-        "peak_tilt_tick": 2325,
-        "supported_ticks": 1152,
-        "tilt_deg": 0.11800953881073234
+        "peak_tilt_deg": 0.18406229918223407,
+        "peak_tilt_tick": 2320,
+        "supported_ticks": 660,
+        "tilt_deg": 0.11757968344754549
       },
       "name": "upright_supported",
       "passed": true,
       "type": "wheel_guard_ok"
     }
   ],
-  "command_calls": 141,
+  "command_calls": 139,
   "eval": {
     "base": {
       "xyz_m": [
-        0.3064585030078888,
-        0.3351854383945465,
-        0.03374951332807541
+        0.30823174118995667,
+        0.3435670733451843,
+        0.03374900668859482
       ],
-      "yaw_deg": 96.4528355281354,
-      "yaw_rad": 1.6834195528505265
+      "yaw_deg": 97.21632636293056,
+      "yaw_rad": 1.6967449817265021
     },
-    "command_calls": 141,
+    "command_calls": 139,
     "contacts": {},
     "cubes_on_table": 1,
     "cubes_total": 2,
@@ -65,9 +65,9 @@
         "max_z_m": 0.019566794857382774,
         "on_table": null,
         "xyz_m": [
-          0.7399997711181641,
-          -0.21994633972644806,
-          0.019492708146572113
+          0.7399998307228088,
+          -0.21994665265083313,
+          0.019492819905281067
         ]
       },
       "Red Cube": {
@@ -76,16 +76,16 @@
           0.1399974524974823,
           0.019562367349863052
         ],
-        "max_z_m": 0.692659854888916,
+        "max_z_m": 0.6991079449653625,
         "on_table": "Wood Table",
         "xyz_m": [
-          0.08280204236507416,
-          0.7586597800254822,
-          0.4594947099685669
+          0.030380235984921455,
+          0.8425146341323853,
+          0.4594920575618744
         ]
       }
     },
-    "sim_time_s": 49.07999890297651,
+    "sim_time_s": 48.549998914822936,
     "static_objects": [
       {
         "dimensions_m": [
@@ -102,18 +102,18 @@
         "top_z_m": 0.44
       }
     ],
-    "tick": 4908,
+    "tick": 4855,
     "wheel_guard": {
       "ok": true,
-      "peak_tilt_deg": 0.1219601537927342,
-      "peak_tilt_tick": 2325,
-      "supported_ticks": 1152,
-      "tilt_deg": 0.11800953881073234
+      "peak_tilt_deg": 0.18406229918223407,
+      "peak_tilt_tick": 2320,
+      "supported_ticks": 660,
+      "tilt_deg": 0.11757968344754549
     }
   },
   "ok": true,
   "passed": true,
-  "sim_time_s": 49.07999890297651,
+  "sim_time_s": 48.549998914822936,
   "task_success": true,
-  "tick": 4908
+  "tick": 4855
 }

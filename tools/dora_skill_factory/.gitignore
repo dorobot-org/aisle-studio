@@ -1,6 +1,7 @@
-# Ignore per-round scratch runs and bulk camera PNG dumps; keep frozen skill packages + keyframes
 runs/
-skills/*/camera/
-__pycache__/
-*.pyc
 videos/*.mp4
+skills/*/camera/
+skills/*/skill_node
+rust_skill_runner/target/
+skills/*/dora.log
+rust_skill_runner/Cargo.lock
