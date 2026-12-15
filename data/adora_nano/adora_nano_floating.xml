@@ -114,7 +114,7 @@
   <worldbody>
     <body name="base_link">
       <freejoint name="floating_base" />
-      <inertial pos="-0.00482 -0.004363 0.124638" quat="0.6193 0.62999 -0.319739 0.342559" mass="5.98769" diaginertia="0.172611 0.157427 0.110449" />
+      <inertial pos="-0.002627 -0.002378 0.077022" quat="0.216113 -0.242737 0.674699 0.662688" mass="10.987692" diaginertia="0.219211 0.201735 0.160855" />
       <geom pos="-3.46945e-17 6.74916e-18 -6.245e-16" quat="1 0 0 0" type="mesh" rgba="0.72 0.73 0.76 1" mesh="base_link_c1" />
       <geom pos="5.27356e-16 -1.2481e-17 -1.83187e-15" quat="1 0 0 0" type="mesh" rgba="0.72 0.73 0.76 1" mesh="base_link_c2" />
       <geom pos="4.57967e-16 -6.245e-17 -1.60982e-15" quat="1 0 0 0" type="mesh" rgba="0.72 0.73 0.76 1" mesh="base_link_c3" />

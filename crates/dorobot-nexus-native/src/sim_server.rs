@@ -104,6 +104,8 @@ pub struct NanoSimSession {
     pub env_contacts: BTreeMap<String, usize>,
     pub last_frame_contacts: HashSet<String>,
     pub wheel_supported_ticks: usize,
+    pub peak_tilt_deg: f64,
+    pub peak_tilt_tick: usize,
     pub total_command_calls: usize,
     pub last_hud_note: String,
     cam_width: u32,
@@ -776,6 +778,8 @@ impl NanoSimSession {
             env_contacts: BTreeMap::new(),
             last_frame_contacts: HashSet::new(),
             wheel_supported_ticks: 0,
+            peak_tilt_deg: 0.0,
+            peak_tilt_tick: 0,
             total_command_calls: 0,
             last_hud_note: "READY".to_owned(),
             cam_width: cam_width.clamp(160, 1280),
@@ -789,6 +793,8 @@ impl NanoSimSession {
         session.odom_yaw_rad = robot_start[2].to_radians();
         session.env_contacts.clear();
         session.last_frame_contacts.clear();
+        session.peak_tilt_deg = 0.0;
+        session.peak_tilt_tick = 0;
         for (name, &bidx) in &session.dynamic_body_by_name {
             if let Some(p) = session.body_poses.get(bidx) {
                 let pos = [
@@ -1047,6 +1053,11 @@ impl NanoSimSession {
         if wheel_floor >= 2 || (wheel_floor >= 1 && base_z < 0.06) {
             self.wheel_supported_ticks += 1;
         }
+        let tilt_deg = self.current_base_tilt_deg();
+        if tilt_deg > self.peak_tilt_deg {
+            self.peak_tilt_deg = tilt_deg;
+            self.peak_tilt_tick = self.tick;
+        }
         for &(_ca, _cb, ba, bb, _len) in &contacts {
             let (a, b) = (ba as usize, bb as usize);
             let a_robot = self.robot_body_ids.contains(&a);
@@ -1304,9 +1315,8 @@ impl NanoSimSession {
         })
     }
 
-    fn wheel_guard_json(&self) -> Value {
-        let tilt_deg = self
-            .body_poses
+    fn current_base_tilt_deg(&self) -> f64 {
+        self.body_poses
             .get(self.base_body_idx)
             .map(|p| {
                 let tf = Transform3::from_pos_quat_xyzw(
@@ -1320,10 +1330,17 @@ impl NanoSimSession {
                 );
                 tf.rot[2][2].clamp(-1.0, 1.0).acos().to_degrees()
             })
-            .unwrap_or(0.0);
+            .unwrap_or(0.0)
+    }
+
+    fn wheel_guard_json(&self) -> Value {
+        let tilt_deg = self.current_base_tilt_deg();
+        let peak_tilt_deg = self.peak_tilt_deg.max(tilt_deg);
         json!({
-            "ok": tilt_deg < 12.0,
+            "ok": peak_tilt_deg < 5.0 && tilt_deg < 5.0,
             "tilt_deg": tilt_deg,
+            "peak_tilt_deg": peak_tilt_deg,
+            "peak_tilt_tick": self.peak_tilt_tick,
             "supported_ticks": self.wheel_supported_ticks,
         })
     }
@@ -2080,11 +2097,17 @@ impl NanoSimSession {
                     )
                 }
                 "wheel_guard_ok" => {
+                    let max_tilt_deg = pred["max_tilt_deg"].as_f64().unwrap_or(5.0);
                     let wg = self.wheel_guard_json();
-                    let ok = wg["ok"].as_bool().unwrap_or(false);
+                    let tilt_deg = wg["tilt_deg"].as_f64().unwrap_or(0.0);
+                    let peak_tilt_deg = wg["peak_tilt_deg"].as_f64().unwrap_or(tilt_deg);
+                    let peak_tick = wg["peak_tilt_tick"].as_u64().unwrap_or(0);
+                    let ok = tilt_deg < max_tilt_deg && peak_tilt_deg < max_tilt_deg;
                     (
                         ok,
-                        format!("wheel_guard ok={ok}, tilt_deg={:.2}", wg["tilt_deg"].as_f64().unwrap_or(0.0)),
+                        format!(
+                            "wheel_guard ok={ok}, tilt_deg={tilt_deg:.2}, peak_tilt_deg={peak_tilt_deg:.2} @tick {peak_tick} (req < {max_tilt_deg:.1})"
+                        ),
                         wg,
                     )
                 }

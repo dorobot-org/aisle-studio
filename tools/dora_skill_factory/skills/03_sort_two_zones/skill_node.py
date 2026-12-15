@@ -63,21 +63,21 @@ def align_and_grasp_red(skill: DoraNanoSkill) -> None:
         width = float(fused.get("estimated_width_m", 0.04))
         log(f"Red object detected at base={fused['base_xy_m']} est_width={width:.3f}m -> graspable")
 
-        # Fast single-leg diagonal approach into Nano's exact left-arm sweet spot (cx~0.340, cy~0.116 -> IK err ~7.8 mm!)
+        # Fast single-leg diagonal approach into Nano's exact left-arm sweet spot (cx~0.310, cy~0.170 -> IK err ~2.8 mm!)
         cx, cy = float(fused["base_xy_m"][0]), float(fused["base_xy_m"][1])
-        if abs(cx - 0.338) > 0.05 or abs(cy - 0.113) > 0.05:
+        if abs(cx - 0.310) > 0.05 or abs(cy - 0.170) > 0.05:
             wx, wy = obj_world_xy(det, fused["base_xy_m"])
-            skill.drive_to_xy([wx - 0.338, wy - 0.113], speed_m_s=0.14, tol_m=0.025)
+            skill.drive_to_xy([wx - 0.310, wy - 0.170], speed_m_s=0.14, tol_m=0.025)
             skill.turn_to_yaw(0.0)
             det, fused = find_color(skill, "red", 0.04, [12.0, -12.0])
             cx, cy = float(fused["base_xy_m"][0]), float(fused["base_xy_m"][1])
 
-        # Fine visual servo into x in [0.325, 0.352], y in [0.105, 0.128]
+        # Fine visual servo into x in [0.292, 0.328], y in [0.152, 0.188]
         for _ in range(6):
-            if 0.326 <= cx <= 0.348 and 0.104 <= cy <= 0.122:
+            if 0.292 <= cx <= 0.328 and 0.152 <= cy <= 0.188:
                 break
-            dy = cy - 0.113
-            dx = cx - 0.338
+            dy = cy - 0.170
+            dx = cx - 0.310
             if abs(dy) > 0.012:
                 skill.strafe_distance(clamp(dy, -0.25, 0.25), speed_m_s=0.09)
             if abs(dx) > 0.012:

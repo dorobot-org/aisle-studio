@@ -1,18 +1,18 @@
 {
   "checks": [
     {
-      "detail": "robot->'Cyan Target Beacon' dist=0.506m (req [0.25,0.58]), bearing=5.0deg (req <= Some(25.0))",
+      "detail": "robot->'Cyan Target Beacon' dist=0.503m (req [0.25,0.58]), bearing=5.4deg (req <= Some(25.0))",
       "measured": {
-        "bearing_deg": 4.9760791005566585,
-        "dist_m": 0.5061801219775691,
+        "bearing_deg": 5.445432390952098,
+        "dist_m": 0.5029421482616867,
         "object_xyz": [
           2.42,
           -0.32,
           0.1
         ],
         "robot_xy": [
-          1.9183197021484375,
-          -0.3873438537120819
+          1.9215611219406128,
+          -0.3871527314186096
         ]
       },
       "name": "inspect_cyan_beacon",
@@ -30,34 +30,36 @@
       "type": "zero_contacts"
     },
     {
-      "detail": "wheel_guard ok=true, tilt_deg=0.12",
+      "detail": "wheel_guard ok=true, tilt_deg=0.03, peak_tilt_deg=0.12 @tick 3370 (req < 5.0)",
       "measured": {
         "ok": true,
-        "supported_ticks": 1116,
-        "tilt_deg": 0.12276805520305561
+        "peak_tilt_deg": 0.12397736589771219,
+        "peak_tilt_tick": 3370,
+        "supported_ticks": 800,
+        "tilt_deg": 0.033195099272332024
       },
       "name": "upright_supported",
       "passed": true,
       "type": "wheel_guard_ok"
     }
   ],
-  "command_calls": 175,
+  "command_calls": 172,
   "eval": {
     "base": {
       "xyz_m": [
-        1.9183197021484375,
-        -0.3873438537120819,
-        0.03375156223773956
+        1.9215611219406128,
+        -0.3871527314186096,
+        0.03363186493515968
       ],
-      "yaw_deg": 2.6694071954649905,
-      "yaw_rad": 0.04658994463729193
+      "yaw_deg": 2.2276029941660416,
+      "yaw_rad": 0.03887900667548146
     },
-    "command_calls": 175,
+    "command_calls": 172,
     "contacts": {},
     "cubes_on_table": 0,
     "cubes_total": 0,
     "dynamic_objects": {},
-    "sim_time_s": 61.4299986269325,
+    "sim_time_s": 60.64999864436686,
     "static_objects": [
       {
         "dimensions_m": [
@@ -116,20 +118,18 @@
         "top_z_m": 0.2
       }
     ],
-    "tick": 6143,
+    "tick": 6065,
     "wheel_guard": {
       "ok": true,
-      "supported_ticks": 1116,
-      "tilt_deg": 0.12276805520305561
+      "peak_tilt_deg": 0.12397736589771219,
+      "peak_tilt_tick": 3370,
+      "supported_ticks": 800,
+      "tilt_deg": 0.033195099272332024
     }
   },
   "ok": true,
   "passed": true,
-  "sim_time_s": 61.4299986269325,
+  "sim_time_s": 60.64999864436686,
   "task_success": true,
-  "tick": 6143,
-  "dora_rc": 0,
-  "timed_out": false,
-  "wall_time_s": 306.3,
-  "video_frames": 306
+  "tick": 6065
 }

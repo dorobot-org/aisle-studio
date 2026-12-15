@@ -127,7 +127,7 @@ def record_one(
     # 3. Execute real frozen 4-node Dora 0.4.1 dataflow
     df_path = run_dir / "dataflow.yml"
     orchestrate.write_dataflow_yaml(df_path, skill_script, arena_url, python_bin)
-    timeout_s = max(360, int(scenario.get("timeout_s", 360)) + 120)
+    timeout_s = max(960, int(scenario.get("timeout_s", 360)) + 480)
     timed_out = False
     try:
         proc = subprocess.run(
@@ -184,7 +184,9 @@ def record_one(
     if pkg_cam.exists():
         shutil.rmtree(pkg_cam)
     shutil.copytree(run_dir / "camera", pkg_cam)
-    for fname in ("recording.json", "frame.png"):
+    if (run_dir / "result.json").is_file():
+        shutil.copy2(run_dir / "result.json", pkg_dir / "verdict.json")
+    for fname in ("recording.json", "frame.png", "result.json"):
         src = run_dir / fname
         if src.is_file():
             shutil.copy2(src, pkg_dir / fname)

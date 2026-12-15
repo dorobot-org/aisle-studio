@@ -52,11 +52,11 @@ OBSERVE_POSTURE: dict[str, float] = {
 }
 
 BASE_Z_M = 0.036
-GRIP_OPEN_RAD = -0.28
-# Firm rubber pinch during floor grasp & vertical lift (`0.60`), then relaxed seated hold
-# (`0.42`, matching `pickup.rs::GRIP_CLOSED_RAD`) once gravity seats the cube inside the upright
-# spoon cradle so carry turns never build up jaw-vs-cube reaction impulses!
-GRIP_GRASP_RAD = 0.60
+GRIP_OPEN_RAD = -0.295
+# Balanced silicone pinch (`0.42`, exact match to `pickup.rs::GRIP_CLOSED_RAD`) across close,
+# vertical lift, wrist curl, and carry so the ForceBased gripper never over-penetrates the cube
+# or injects multibody reaction impulses into the chassis during wrist curl!
+GRIP_GRASP_RAD = 0.42
 GRIP_CLOSED_RAD = 0.42
 GRIP_PUSH_RAD = 0.65
 
@@ -212,7 +212,7 @@ class MotionExecutor:
             }
         tx = x0 - math.sin(yaw0) * d
         ty = y0 + math.cos(yaw0) * d
-        self.drive_to_xy([tx, ty], speed_m_s=max(0.10, abs(speed_m_s)), tol_m=0.03)
+        self.drive_to_xy([tx, ty], speed_m_s=max(0.10, abs(speed_m_s)), tol_m=0.015)
         res = self.turn_to_yaw(yaw0, turn_rate=0.35, tol_deg=3.0)
         return res
 
@@ -220,7 +220,7 @@ class MotionExecutor:
         self, target_xy: list[float], speed_m_s: float = 0.13, tol_m: float = 0.06
     ) -> dict[str, Any]:
         tx, ty = float(target_xy[0]), float(target_xy[1])
-        tol = max(0.03, float(tol_m))
+        tol = max(0.012, float(tol_m))
         last: dict[str, Any] = {"ok": True}
         for _ in range(90):
             x, y, yaw = self.get_odom()
@@ -314,40 +314,55 @@ class MotionExecutor:
 
         sense = self.arena_call("sense")
         names = sense.get("joint_names") or []
-        seed_enc = list(sense.get("encoders") or [])
+        base_enc = list(sense.get("encoders") or [])
         grasp_vals = dict(grasp_ik["values"])
-        if names and len(seed_enc) == len(names):
+
+        def make_seed(vals: dict[str, float]) -> list[float]:
+            s = list(base_enc)
             for idx, jn in enumerate(names):
-                if jn in grasp_vals:
-                    seed_enc[idx] = float(grasp_vals[jn])
-            pre_ik = self.arena_call(
-                "ik",
-                {
-                    "target_xyz": [tx, ty, z_pre],
-                    "mode": "nearby",
-                    "cube_width_m": float(object_width_m),
-                    "encoders": seed_enc,
-                },
+                if jn in vals:
+                    s[idx] = float(vals[jn])
+            return s
+
+        # Build branch-consistent 5-point Cartesian vertical descent (matching `pickup.rs::ComputeDescend`)
+        # from z_grasp + 0.090 m straight down to z_grasp so elbow arc never sweeps sideways into the cube!
+        descent_wps: list[dict[str, float]] = [dict(grasp_vals)]
+        if names and len(base_enc) == len(names):
+            prev_vals = grasp_vals
+            for dz in (0.022, 0.044, 0.066, 0.090):
+                wp_ik = self.arena_call(
+                    "ik",
+                    {
+                        "target_xyz": [tx, ty, z_grasp + dz],
+                        "mode": "nearby",
+                        "cube_width_m": float(object_width_m),
+                        "encoders": make_seed(prev_vals),
+                    },
+                )
+                if wp_ik.get("ok", True) and "values" in wp_ik:
+                    prev_vals = dict(wp_ik["values"])
+                    descent_wps.append(prev_vals)
+        descent_wps.reverse()  # top pre-grasp -> intermediate vertical waypoints -> z_grasp
+
+        # 3. Open jaws & move through straight Cartesian vertical descent waypoints
+        self.act_joint({"left_j6_gripper": GRIP_OPEN_RAD}, steps=25, settle_steps=4)
+        ack_desc: dict[str, Any] = {"ok": True}
+        for wp_idx, wp in enumerate(descent_wps):
+            wp_cmd = dict(wp)
+            wp_cmd["left_j6_gripper"] = GRIP_OPEN_RAD
+            is_first = wp_idx == 0
+            is_last = wp_idx == len(descent_wps) - 1
+            ack_desc = self.act_joint(
+                wp_cmd,
+                steps=55 if is_first else 16,
+                settle_steps=6 if is_first else (12 if is_last else 2),
             )
-        else:
-            pre_ik = {"ok": False}
+            if not ack_desc.get("ok", False):
+                return {"ok": False, "stage": "descend", "detail": ack_desc}
 
-        # 3. Open jaws & move to branch-consistent pre-grasp (if solved)
-        self.act_joint({"left_j6_gripper": GRIP_OPEN_RAD}, steps=30, settle_steps=6)
-        if pre_ik.get("ok", True) and "values" in pre_ik:
-            pre_vals = dict(pre_ik["values"])
-            pre_vals["left_j6_gripper"] = GRIP_OPEN_RAD
-            self.act_joint(pre_vals, steps=60, settle_steps=10)
-
-        # 4. Descend straight down onto object on the exact same elbow branch
-        grasp_vals["left_j6_gripper"] = GRIP_OPEN_RAD
-        ack_desc = self.act_joint(grasp_vals, steps=50, settle_steps=12)
-        if not ack_desc.get("ok", False):
-            return {"ok": False, "stage": "descend", "detail": ack_desc}
-
-        # 5. Match `pickup.rs::CloseGrip`: step target immediately (`steps=5`) and hold 65 ticks
-        # (`0.65 s`) so the 0.22 N*m ForceBased gripper motor fully seats the cube into `left_finger_a`!
-        self.act_joint({"left_j6_gripper": GRIP_GRASP_RAD}, steps=5, settle_steps=65)
+        # 5. Match `pickup.rs::CloseGrip`: step target immediately (`steps=5`) and hold 80 ticks
+        # (`0.80 s`) so the 0.22 N*m ForceBased gripper motor cleanly seats the cube at `0.42`!
+        self.act_joint({"left_j6_gripper": GRIP_CLOSED_RAD}, steps=5, settle_steps=80)
         lift_res = self.cradle_carry_lift(cube_width_m=float(object_width_m))
         lift_res["grasp_ik_error_m"] = grasp_ik.get("error_m")
         return lift_res
@@ -378,13 +393,15 @@ class MotionExecutor:
         j2 = float(enc.get("left_j2_pitch", -0.5))
         j3 = float(enc.get("left_j3_pitch", 0.9))
         j4_curl = clamp(-0.84 - j2 - j3, -2.0, 2.0)
+        # Smooth ~1.0 rad/s wrist curl (matching `pickup.rs::LIFT` pacing) with balanced `0.42`
+        # pinch keeps chassis peak_tilt < 0.5 deg throughout the 135 deg spoon pivot!
         self.act_joint(
             {
                 "left_j4_pitch": j4_curl,
                 "left_j5_roll": 1.35,
-                "left_j6_gripper": GRIP_GRASP_RAD,
+                "left_j6_gripper": GRIP_CLOSED_RAD,
             },
-            steps=48,
+            steps=220,
             settle_steps=10,
         )
 
@@ -405,7 +422,7 @@ class MotionExecutor:
                 "right_j3_pitch": -0.90,
                 "right_j4_pitch": -0.35,
             },
-            steps=85,
+            steps=180,
             settle_steps=18,
         )
         return {

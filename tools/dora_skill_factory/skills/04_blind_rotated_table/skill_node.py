@@ -50,17 +50,17 @@ def pick_red_blind(skill: DoraNanoSkill) -> None:
         log(f"Red Cube spotted at base=({cx:.3f}, {cy:.3f})")
 
         for _ in range(8):
-            if 0.315 <= cx <= 0.355 and 0.075 <= cy <= 0.125:
+            if 0.290 <= cx <= 0.330 and 0.150 <= cy <= 0.190:
                 break
-            bearing_deg = math.degrees(math.atan2(cy - 0.100, max(cx, 0.10)))
+            bearing_deg = math.degrees(math.atan2(cy - 0.170, max(cx, 0.10)))
             if cx > 0.55 and abs(bearing_deg) > 14.0:
                 skill.turn_by(clamp(bearing_deg * 0.8, -40.0, 40.0))
             else:
-                dy = cy - 0.100
-                dx = cx - 0.338
-                if abs(dy) > 0.022:
+                dy = cy - 0.170
+                dx = cx - 0.310
+                if abs(dy) > 0.012:
                     skill.strafe_distance(clamp(dy, -0.25, 0.25), speed_m_s=0.09)
-                if abs(dx) > 0.015:
+                if abs(dx) > 0.012:
                     skill.drive_distance(clamp(dx, -0.20, 0.25), speed_m_s=0.11)
             det, fused = find_red_blind(skill)
             cx, cy = float(fused["base_xy_m"][0]), float(fused["base_xy_m"][1])
