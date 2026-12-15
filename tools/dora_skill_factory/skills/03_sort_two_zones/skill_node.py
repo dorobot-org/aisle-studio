@@ -53,7 +53,7 @@ def find_color(skill: DoraNanoSkill, color: str, obj_h: float, scan_yaws: list[f
 
 
 def align_and_grasp_red(skill: DoraNanoSkill) -> None:
-    for attempt in (1, 2, 3):
+    for attempt in (1, 2, 3, 4):
         log(f"Task A (attempt {attempt}): searching & aligning to Red Cube")
         skill.observe_posture()
         skill.head_look(pan_rad=0.0, tilt_rad=0.60)
@@ -65,19 +65,19 @@ def align_and_grasp_red(skill: DoraNanoSkill) -> None:
 
         # Fast single-leg diagonal approach into Nano's exact left-arm sweet spot (cx~0.340, cy~0.116 -> IK err ~7.8 mm!)
         cx, cy = float(fused["base_xy_m"][0]), float(fused["base_xy_m"][1])
-        if abs(cx - 0.340) > 0.05 or abs(cy - 0.116) > 0.05:
+        if abs(cx - 0.338) > 0.05 or abs(cy - 0.113) > 0.05:
             wx, wy = obj_world_xy(det, fused["base_xy_m"])
-            skill.drive_to_xy([wx - 0.340, wy - 0.116], speed_m_s=0.14, tol_m=0.025)
+            skill.drive_to_xy([wx - 0.338, wy - 0.113], speed_m_s=0.14, tol_m=0.025)
             skill.turn_to_yaw(0.0)
             det, fused = find_color(skill, "red", 0.04, [12.0, -12.0])
             cx, cy = float(fused["base_xy_m"][0]), float(fused["base_xy_m"][1])
 
         # Fine visual servo into x in [0.325, 0.352], y in [0.105, 0.128]
         for _ in range(6):
-            if 0.325 <= cx <= 0.352 and 0.105 <= cy <= 0.128:
+            if 0.326 <= cx <= 0.348 and 0.104 <= cy <= 0.122:
                 break
-            dy = cy - 0.116
-            dx = cx - 0.340
+            dy = cy - 0.113
+            dx = cx - 0.338
             if abs(dy) > 0.012:
                 skill.strafe_distance(clamp(dy, -0.25, 0.25), speed_m_s=0.09)
             if abs(dx) > 0.012:

@@ -18,6 +18,7 @@ use std::path::PathBuf;
 mod capabilities;
 mod controls;
 mod device_panel;
+mod dora_factory;
 mod evidence_panel;
 mod experiment;
 mod joint_inspector;
@@ -33,6 +34,7 @@ mod workspace_panels;
 use capabilities::{registered_worker_aliases, RobotCapabilities};
 use replay_scrubber::{ReplayCursor, ReplayScrubberAction, ReplayScrubberWidgetRefExt};
 use trial_evidence::TrialEvidenceWidgetRefExt;
+use dora_factory::DoraFactoryPaneWidgetRefExt;
 use experiment::ExperimentPaneWidgetRefExt;
 use scene_editor::SceneEditorPaneWidgetRefExt;
 use task_binding::TaskBindingWidgetRefExt;
@@ -80,6 +82,7 @@ impl StudioPlugin for AislePlugin {
         scene_editor::gpu::script_mod(vm);
         scene_editor::script_mod(vm);
         task_binding::script_mod(vm);
+        dora_factory::script_mod(vm);
         experiment::script_mod(vm);
         replay_scrubber::script_mod(vm);
         trial_evidence::script_mod(vm);
@@ -114,6 +117,7 @@ impl StudioPlugin for AislePlugin {
             history_labels_key: (0, None, 0),
             robot_mode: RobotMode::Model,
             experiment_open:false,
+            dora_factory_open:false,
             trial_catalog_open:false,
             run_replay: ReplayCursor::default(),
             run_replay_key: None,
@@ -558,13 +562,14 @@ script_mod! {
     }
     mod.widgets.AisleRun=Page{
         sub_bar := SubHeaderBar{draw_bg +:{light:mod.widgets.ux.LIGHT}
-            ModeBar{local_run := Mode{text:"Simulation"} experiment_mode := Mode{text:"Experiments"}}
+            ModeBar{local_run := Mode{text:"Simulation"} experiment_mode := Mode{text:"Experiments"} dora_mode := Mode{text:"Dora Skill Factory"}}
             run_heading := InlineHeading{text:"Live simulation"}
             workers := SubTool{text:"Remote worker"}
         }
         context_label := Section{visible:false}
         PageBody{
         experiment_pane := ExperimentPane{visible:false}
+        dora_factory_pane := DoraFactoryPane{visible:false}
         normal_run := View{width:Fill height:Fill flow:Down spacing:10
         empty_run := Card{visible:false width:Fill height:Fit spacing:10 padding:18
             FormTitle{text:"Pre-Flight Readiness Checklist"}
@@ -809,6 +814,7 @@ struct Panel {
     workers_loaded: bool,
     history_labels_key: (usize, Option<PathBuf>, u64),
     experiment_open:bool,
+    dora_factory_open:bool,
     trial_catalog_open:bool,
     run_replay: ReplayCursor,
     run_replay_key: Option<(Option<PathBuf>, usize)>,
@@ -1307,17 +1313,26 @@ impl PluginPanel for Panel {
             }
         }
         if self.page == "aisle_run" {
+            if self.root.button(cx, ids!(dora_mode)).clicked(actions) {
+                self.dora_factory_open = true;
+                self.experiment_open = false;
+                self.root.redraw(cx);
+                return true;
+            }
             if self.root.button(cx, ids!(experiment_mode)).clicked(actions) {
                 self.experiment_open = true;
+                self.dora_factory_open = false;
                 self.root.redraw(cx);
                 return true;
             }
             if self.root.button(cx, ids!(local_run)).clicked(actions) {
                 self.experiment_open = false;
+                self.dora_factory_open = false;
                 self.root.redraw(cx);
             }
             if self.root.button(cx, ids!(workers)).clicked(actions) {
                 self.experiment_open = false;
+                self.dora_factory_open = false;
                 let open = b.aisle().is_some_and(|w| !w.workers_open);
                 b.dispatch(Intent::Aisle(Action::Workers(open)));
                 self.root.redraw(cx);

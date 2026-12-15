@@ -3,3 +3,4 @@ runs/
 skills/*/camera/
 __pycache__/
 *.pyc
+videos/*.mp4

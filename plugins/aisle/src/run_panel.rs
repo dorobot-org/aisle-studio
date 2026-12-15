@@ -131,15 +131,18 @@ impl Panel {
     }
 
     pub(crate) fn run(&mut self, cx: &mut Cx, w: &Workbench) {
-        self.root.widget(cx, ids!(normal_run)).set_visible(cx, !self.experiment_open);
+        let normal = !self.experiment_open && !self.dora_factory_open;
+        self.root.widget(cx, ids!(normal_run)).set_visible(cx, normal);
         self.root.widget(cx, ids!(experiment_pane)).set_visible(cx, self.experiment_open);
+        self.root.widget(cx, ids!(dora_factory_pane)).set_visible(cx, self.dora_factory_open);
         for (id, selected) in [
-            (ids!(local_run) as &[LiveId], !self.experiment_open),
+            (ids!(local_run) as &[LiveId], normal),
             (ids!(experiment_mode), self.experiment_open),
+            (ids!(dora_mode), self.dora_factory_open),
         ] {
             frame::sync_nav_button(cx, &self.root.widget(cx, id), selected, frame::light_mode());
         }
-        self.root.widget(cx, ids!(workers)).set_visible(cx, !self.experiment_open);
+        self.root.widget(cx, ids!(workers)).set_visible(cx, normal);
         self.root.button(cx, ids!(workers)).set_text(
             cx,
             if w.workers_open { "Local simulation" } else { "Remote worker" },
@@ -149,7 +152,9 @@ impl Panel {
         self.label(
             cx,
             ids!(run_heading),
-            if self.experiment_open {
+            if self.dora_factory_open {
+                "Dora Skill Factory"
+            } else if self.experiment_open {
                 "Repeat experiment"
             } else if w.workers_open {
                 "Remote worker"
@@ -157,6 +162,11 @@ impl Panel {
                 "Live simulation"
             },
         );
+        if self.dora_factory_open {
+            self.label(cx, ids!(context_label), "AISLE · Dora 0.4.1   /   Skill Factory");
+            self.root.dora_factory_pane(cx, ids!(dora_factory_pane)).update(cx);
+            return;
+        }
         if self.experiment_open {
             self.label(cx, ids!(context_label), "AISLE · Nexus   /   Experiments");
             self.root.experiment_pane(cx, ids!(experiment_pane)).update(cx, w);

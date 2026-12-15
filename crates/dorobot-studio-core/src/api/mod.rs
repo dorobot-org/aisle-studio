@@ -18,6 +18,7 @@
 pub mod aisle;
 pub mod asset_suggestions;
 pub mod capture;
+pub mod dora_factory;
 pub mod experiment_replay;
 pub mod files;
 pub mod live;

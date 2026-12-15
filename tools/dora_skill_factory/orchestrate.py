@@ -649,7 +649,27 @@ def run_smoke(arena_url: str, dora_bin: str, python_bin: str) -> None:
         sys.exit(1)
 
 
-def replay_frozen_skill(skill_id: str, arena_url: str, dora_bin: str, python_bin: str) -> None:
+def replay_frozen_skill(
+    skill_id: str,
+    arena_url: str,
+    dora_bin: str,
+    python_bin: str,
+    video_fps: int = 5,
+    export_mp4: bool = False,
+    speed: float = 2.0,
+) -> None:
+    if export_mp4:
+        import record_videos
+        record_videos.record_one(
+            skill_id=skill_id,
+            arena_url=arena_url,
+            dora_bin=dora_bin,
+            python_bin=python_bin,
+            ffmpeg_bin="/opt/homebrew/bin/ffmpeg",
+            sim_fps=video_fps,
+            speed=speed,
+        )
+        return
     scenario_path = SCENARIOS_DIR / f"{skill_id}.json"
     pkg_skill = SKILLS_DIR / skill_id / "skill_node.py"
     scenario = json.loads(scenario_path.read_text(encoding="utf-8"))
@@ -685,6 +705,9 @@ def main() -> None:
     ap.add_argument("--round", type=int, default=1, help="Round index for --skill-file runs")
     ap.add_argument("--max-rounds", type=int, default=None)
     ap.add_argument("--reasoning", default="medium")
+    ap.add_argument("--video-fps", type=int, default=5, help="Sim capture fps for --export-mp4")
+    ap.add_argument("--export-mp4", action="store_true", help="Encode 2x H.264 MP4 during --replay-skill")
+    ap.add_argument("--speed", type=float, default=2.0, help="Playback speed multiplier for --export-mp4")
     args = ap.parse_args()
 
     # Health check arena
@@ -695,7 +718,15 @@ def main() -> None:
         run_smoke(args.arena, args.dora_bin, args.python_bin)
         return
     if args.replay_skill:
-        replay_frozen_skill(args.replay_skill, args.arena, args.dora_bin, args.python_bin)
+        replay_frozen_skill(
+            args.replay_skill,
+            args.arena,
+            args.dora_bin,
+            args.python_bin,
+            video_fps=args.video_fps,
+            export_mp4=args.export_mp4,
+            speed=args.speed,
+        )
         return
     if args.skill_file:
         if not args.scenario:
