@@ -634,7 +634,7 @@ impl NanoKinematics {
         let active = &self.left_arm_indices[..4];
         let j5 = self.left_arm_indices[4];
         let roll_val = 1.35f64.clamp(self.limits[j5][0], self.limits[j5][1]);
-        let target_r22 = -tilt_up_sin.clamp(-0.45, 0.45);
+        let target_r22 = -tilt_up_sin.clamp(-0.50, 0.50);
 
         let eval = |q: &[f64]| -> io::Result<[f64; 4]> {
             let (pt, wrist) = self.left_grip_point_with_offset(q, grip_offset)?;
@@ -643,7 +643,7 @@ impl NanoKinematics {
         };
 
         let target = [goal[0], goal[1], goal[2], 0.0];
-        let seeds: [[f64; 4]; 7] = [
+        let seeds: [[f64; 4]; 9] = [
             [
                 initial[active[0]],
                 initial[active[1]],
@@ -656,6 +656,8 @@ impl NanoKinematics {
             [0.15, 0.55, -1.65, 1.15],
             [-0.15, 0.40, -1.40, 1.05],
             [0.0, 1.05, -1.35, 0.30],
+            [0.0, 1.35, -0.95, 0.20],
+            [0.0, 1.55, -0.55, 0.15],
         ];
 
         let prefer_upper_branch = goal[2] >= 0.34;
@@ -1365,5 +1367,69 @@ mod tests {
             + (pt[2] - goal[2]).powi(2))
         .sqrt();
         assert!(err < 0.015, "push IK error too large: {err:.4} m ({pt:?})");
+    }
+
+    #[test]
+    fn tall_coffee_table_placement_is_reachable_and_clear() {
+        let urdf_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/adora_nano/adora_nano.urdf");
+        if !urdf_path.is_file() {
+            return;
+        }
+        let kin = NanoKinematics::from_urdf_path(&urdf_path).expect("parse nano urdf");
+        let grip_off = left_grip_offset_for_cube(0.04);
+        let q_carry = kin
+            .solve_supported_grasp_tilted([0.23, 0.22, 0.22], grip_off, 0.45, &kin.nav_posture())
+            .expect("carry pose");
+
+        // 57.43 cm four-legged Coffee table (`top_z = 0.5743`, `dock_gap = 0.335`, `inset = 0.055` -> `local_x = 0.390`)
+        let top_z: f64 = 0.5743;
+        let base_z: f64 = 0.036;
+        let mut solved_profile = None;
+        for &(clr, hover_d, tilt) in &[
+            (0.106f64, 0.030f64, 0.0f64),
+            (0.106, 0.024, 0.30),
+            (0.096, 0.020, 0.38),
+            (0.088, 0.018, 0.45),
+        ] {
+            let place_local_z = top_z + 0.02 + clr - base_z;
+            let hover_local_z = place_local_z + hover_d;
+            let raise_z = hover_local_z.clamp(0.46, 0.66);
+            let Ok(q_raise) =
+                kin.solve_supported_grasp_tilted([0.22, 0.21, raise_z], grip_off, tilt, &q_carry)
+            else {
+                continue;
+            };
+            let Ok(q_hover) =
+                kin.solve_supported_grasp_tilted([0.390, 0.22, hover_local_z], grip_off, tilt, &q_raise)
+            else {
+                continue;
+            };
+            let Ok(q_place) =
+                kin.solve_supported_grasp_tilted([0.390, 0.22, place_local_z], grip_off, tilt, &q_hover)
+            else {
+                continue;
+            };
+            solved_profile = Some((clr, tilt, q_place));
+            break;
+        }
+        let (clr, tilt, q_place) = solved_profile.expect("57.43 cm coffee table placement must be reachable");
+        // Verify fingertip clearance across full OpenGrip roll (`j5: +1.35 -> -1.00`)
+        let j5 = kin.left_arm_indices[4];
+        let j6 = *kin.name_to_idx.get("left_j6_gripper").unwrap();
+        let mut min_tip_z = f64::INFINITY;
+        for step in 0..=15 {
+            let mut q = q_place.clone();
+            q[j6] = -0.30;
+            q[j5] = 1.35 + (-1.00 - 1.35) * (step as f64 / 15.0);
+            for link in ["left_finger_a", "left_finger_b"] {
+                let tf = kin.fk(link, &q).unwrap();
+                min_tip_z = min_tip_z.min(tf.pos[2] + base_z);
+            }
+        }
+        eprintln!(
+            "57.43 cm Coffee table placement solved: clr={clr:.3}m tilt={tilt:.2} min_finger_origin_z={min_tip_z:.4}m (top_z={top_z:.4}m)"
+        );
+        assert!(min_tip_z > top_z + 0.025, "finger too low: {min_tip_z:.4}");
     }
 }

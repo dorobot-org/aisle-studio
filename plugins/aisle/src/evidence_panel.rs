@@ -277,6 +277,12 @@ impl Panel {
                     audit["applied_rows"],
                 ));
             }
+            if let Some(peak_tilt) = w.evidence["peak_tilt_deg"].as_f64() {
+                let status = if peak_tilt < 5.0 { "OK" } else { "exceeded" };
+                lines.push(format!(
+                    "Peak chassis tilt {peak_tilt:.2}° (< 5.0° limit · {status})"
+                ));
+            }
             if let Some(contacts) = w.evidence["robot_furniture_contacts"].as_object() {
                 if contacts.is_empty() {
                     lines.push("No furniture contacts".into());
@@ -612,7 +618,7 @@ impl Panel {
         );
         let (scale_left, scale_right) = if transfer && !trace.is_empty() {
             (
-                format!("Final table contacts {}", trace[trace.len() - 1]),
+                format!("Final table contacts {:.0}", trace[trace.len() - 1]),
                 format!("{:.1} s simulated", w.evidence["physics_ticks"].as_f64().unwrap_or_default() * 0.01),
             )
         } else if mobile && !trace.is_empty() {

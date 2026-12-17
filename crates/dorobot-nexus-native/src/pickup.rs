@@ -61,16 +61,32 @@ struct SurfaceTarget {
     half: [f64; 2],
     top_z: f64,
     yaw_rad: f64,
+    /// True when the table has multi-box leg colliders with open space (>= 0.40 m) under the slab.
+    has_leg_clearance: bool,
 }
 
 impl SurfaceTarget {
     fn from_obj(obj: &NexusEnvObject) -> Self {
+        let top_z = obj.position_m[2] + obj.dimensions_m[2];
+        let has_leg_clearance = obj.colliders.len() >= 2
+            && obj
+                .colliders
+                .iter()
+                .max_by(|a, b| {
+                    (a.center_m[2] + a.size_m[2] * 0.5)
+                        .total_cmp(&(b.center_m[2] + b.size_m[2] * 0.5))
+                })
+                .is_some_and(|top| {
+                    let slab_bottom = obj.position_m[2] + top.center_m[2] - top.size_m[2] * 0.5;
+                    slab_bottom >= 0.40
+                });
         Self {
             name: obj.name.clone(),
             center: [obj.position_m[0], obj.position_m[1]],
             half: [obj.dimensions_m[0] * 0.5, obj.dimensions_m[1] * 0.5],
-            top_z: obj.position_m[2] + obj.dimensions_m[2],
+            top_z,
             yaw_rad: obj.yaw_deg.to_radians(),
+            has_leg_clearance,
         }
     }
 
@@ -110,8 +126,20 @@ impl SurfaceTarget {
         let spacing = 0.095f64;
         let offset_along =
             (slot_index as f64 - (total_slots.saturating_sub(1) as f64) * 0.5) * spacing;
-        let inset = 0.060f64;
-        let dock_gap = 0.385f64; // base center distance outside table edge (clear of cube & arm during turn/raise)
+        let tall_table = self.top_z >= 0.50;
+        let inset = if tall_table { 0.055f64 } else { 0.060f64 };
+        // Tall tables (>= 50 cm, such as a 57.4 cm 4-legged coffee table) require a tighter
+        // horizontal reach to stay inside Adora Nano's upper-arm envelope while staying strictly
+        // clear of legs and tabletop edge (> 32 cm nav clearance).
+        let dock_gap = if tall_table {
+            if self.has_leg_clearance {
+                0.335f64
+            } else {
+                0.350f64
+            }
+        } else {
+            0.385f64
+        };
 
         let mut candidates: Vec<(f64, [f64; 2], [f64; 2], f64)> = Vec::new();
         for &(along_y, sign) in &[(false, -1.0), (false, 1.0), (true, -1.0), (true, 1.0)] {
@@ -687,6 +715,31 @@ pub fn run_pickup_simulation(
                 .build();
             let h = state.insert_rigid_body(body, col);
             dynamic_handles.push((obj.name.clone(), h));
+        } else if !obj.colliders.is_empty() {
+            let (sy, cy) = yaw_rad.sin_cos();
+            for sub in &obj.colliders {
+                let lx = sub.center_m[0] as f32;
+                let ly = sub.center_m[1] as f32;
+                let lz = sub.center_m[2] as f32;
+                let wx = px + lx * cy - ly * sy;
+                let wy = py + lx * sy + ly * cy;
+                let wz = pz + lz;
+                let sx = (sub.size_m[0] as f32).max(0.01);
+                let sy_dim = (sub.size_m[1] as f32).max(0.01);
+                let sz = (sub.size_m[2] as f32).max(0.01);
+                let obj_pose = pose_z2y(rp::Pose::from_parts(
+                    rp::Vector::new(wx, wy, wz),
+                    rp::Rotation::from_rotation_z(yaw_rad),
+                ));
+                let body = rp::RigidBodyBuilder::fixed().pose(obj_pose).build();
+                let col = rp::ColliderBuilder::cuboid(sx * 0.5, sy_dim * 0.5, sz * 0.5)
+                    .friction(obj.friction.clamp(0.2, 2.0))
+                    .restitution(0.0)
+                    .collision_groups(env_groups)
+                    .build();
+                let h = state.insert_rigid_body(body, col);
+                fixed_env_handles.push((obj.name.clone(), h));
+            }
         } else {
             let obj_pose = pose_z2y(rp::Pose::from_parts(
                 rp::Vector::new(px, py, pz + dz * 0.5),
@@ -1105,11 +1158,15 @@ pub fn run_pickup_simulation(
         .filter(|b| b.link_name.starts_with("wheel_"))
         .map(|b| b.body_idx)
         .collect();
-    let surface_body_idx: Option<usize> = surface.as_ref().and_then(|s| {
-        fixed_env_body_names
-            .iter()
-            .find_map(|(&bidx, name)| name.eq_ignore_ascii_case(&s.name).then_some(bidx))
-    });
+    let surface_body_ids: HashSet<usize> = surface
+        .as_ref()
+        .map(|s| {
+            fixed_env_body_names
+                .iter()
+                .filter_map(|(&bidx, name)| name.eq_ignore_ascii_case(&s.name).then_some(bidx))
+                .collect()
+        })
+        .unwrap_or_default();
 
     let scene_joint_names: Vec<String> = scene.joints.iter().map(|j| j.name.clone()).collect();
     let record_fps = req.record_fps.clamp(1, 30);
@@ -1163,6 +1220,8 @@ pub fn run_pickup_simulation(
         robot_trace,
         executed_steps,
         wheel_supported_ticks,
+        peak_tilt_deg,
+        peak_tilt_tick,
         cubes_final,
     ) = pollster::block_on(async {
         state
@@ -1198,6 +1257,8 @@ pub fn run_pickup_simulation(
         let mut robot_trace: Vec<Value> = Vec::new();
         let mut executed_steps = 0usize;
         let mut wheel_supported_ticks = 0usize;
+        let mut peak_tilt_deg = 0.0f64;
+        let mut peak_tilt_tick = 0usize;
         let mut last_cube_pos: HashMap<usize, [f64; 3]> = HashMap::new();
 
         for step in 1..=max_steps {
@@ -1324,6 +1385,11 @@ pub fn run_pickup_simulation(
                 .unwrap_or_else(|| Transform3::from_xyz_rpy([0.0, 0.0, BASE_SPAWN_Z as f64], [0.0; 3]));
             let base_xy = [base_tf.pos[0], base_tf.pos[1]];
             let base_yaw = base_tf.yaw();
+            let tilt_deg = base_tf.rot[2][2].clamp(-1.0, 1.0).acos().to_degrees();
+            if is_ctrl_step && !body_poses.is_empty() && tilt_deg.is_finite() && tilt_deg > peak_tilt_deg {
+                peak_tilt_deg = tilt_deg;
+                peak_tilt_tick = step;
+            }
 
             let mut frame_contacted: HashSet<String> = HashSet::new();
             if is_ctrl_step && !body_poses.is_empty() {
@@ -1401,12 +1467,12 @@ pub fn run_pickup_simulation(
                         (a == cube.body_idx && robot_body_ids.contains(&b) && pair_is_live(b))
                             || (b == cube.body_idx && robot_body_ids.contains(&a) && pair_is_live(a))
                     });
-                    let table_touching = surface_body_idx.is_some_and(|sidx| {
-                        contacts.iter().any(|&(_, _, ba, bb, _)| {
+                    let table_touching = !surface_body_ids.is_empty()
+                        && contacts.iter().any(|&(_, _, ba, bb, _)| {
                             let (a, b) = (ba as usize, bb as usize);
-                            (a == cube.body_idx && b == sidx) || (b == cube.body_idx && a == sidx)
-                        })
-                    });
+                            (a == cube.body_idx && surface_body_ids.contains(&b))
+                                || (b == cube.body_idx && surface_body_ids.contains(&a))
+                        });
 
                     if cur[2] - cube.initial_pos[2] > 0.055 && finger_touching {
                         cube.lift_steps += 1;
@@ -2109,65 +2175,104 @@ pub fn run_pickup_simulation(
                         } else {
                             surface.as_ref().map_or(0.44, |s| s.top_z)
                         };
-                        // Placing at `top_z + half + 0.106` (+126 mm above tabletop) keeps
-                        // `left_finger_a` >= +75.6 mm and open `left_finger_b` >= +21.5 mm clear
-                        // across the full 135 deg (`+1.35 -> -1.00`) U-channel dump release.
-                        let place_z = top_z + object_dims[2] * 0.5 + 0.106;
-                        let hover_z = place_z + 0.030;
-                        let mut prev_q = q_target.clone();
-                        let mut wps = Vec::new();
-                        // 1. Lift smoothly from tilted low carry to level hover height (`~0.52`)
-                        // at `local_x = 0.18, y = 0.27` (clear of table wall) on upper `j3 < 0` branch.
-                        let raise_z = (hover_z - base_tf.pos[2]).clamp(0.46, 0.62);
-                        let raise_local = [0.22, 0.21, raise_z];
-                        if let Ok(mut rq) =
-                            kin.solve_supported_grasp_with_offset(raise_local, grip_off, &prev_q)
-                        {
-                            if let Some(&gi) = kin.name_to_idx.get("left_j6_gripper") {
-                                rq[gi] = GRIP_CLOSED_RAD;
-                            }
-                            prev_q = rq.clone();
-                            wps.push(rq);
-                        }
-                        // 2. Glide horizontally over `slot_world` above the tabletop.
-                        let hover_local = base_tf.inverse_transform_point([slot[0], slot[1], hover_z]);
-                        if let Ok(mut hq) = kin
-                            .solve_supported_grasp_with_offset(hover_local, grip_off, &prev_q)
-                            .or_else(|_| {
-                                kin.solve_left_arm_ik_with_offset(hover_local, grip_off, false, &prev_q)
-                            })
-                        {
-                            if let Some(&gi) = kin.name_to_idx.get("left_j6_gripper") {
-                                hq[gi] = GRIP_CLOSED_RAD;
-                            }
-                            prev_q = hq.clone();
-                            wps.push(hq);
-                        }
-                        // 3. Lower gently onto the table surface while keeping fixed `left_finger_a` level.
-                        let mut last_ok = false;
-                        for frac in [0.5, 1.0] {
-                            let wz = hover_z + (place_z - hover_z) * frac;
-                            let local = base_tf.inverse_transform_point([slot[0], slot[1], wz]);
-                            let solved = kin
-                                .solve_supported_grasp_with_offset(local, grip_off, &prev_q)
+                        // Standard tables (< 0.50 m) use level horizontal wrist at +106 mm above
+                        // cube center. Taller tables (>= 0.50 m, e.g. 57.4 cm coffee table) fall
+                        // back smoothly to a slight upward spoon tilt (+17°..+27°) that adds up to
+                        // +6.5 cm of vertical reach while keeping both fingers clear during dump.
+                        let profiles: &[(f64, f64, f64)] = if top_z >= 0.50 {
+                            &[
+                                (0.106, 0.030, 0.0),
+                                (0.106, 0.024, 0.30),
+                                (0.096, 0.020, 0.38),
+                                (0.088, 0.018, 0.45),
+                            ]
+                        } else {
+                            &[(0.106, 0.030, 0.0)]
+                        };
+
+                        let mut best_wps = Vec::new();
+                        let mut solved_place = false;
+                        let mut last_place_z = top_z + object_dims[2] * 0.5 + 0.106;
+                        for &(clr, hover_d, tilt) in profiles {
+                            let place_z = top_z + object_dims[2] * 0.5 + clr;
+                            let hover_z = place_z + hover_d;
+                            last_place_z = place_z;
+                            let mut prev_q = q_target.clone();
+                            let mut wps = Vec::new();
+                            // 1. Lift smoothly from tilted low carry to hover height clear of table edge.
+                            let raise_z = (hover_z - base_tf.pos[2]).clamp(0.46, 0.66);
+                            let raise_local = [0.22, 0.21, raise_z];
+                            if let Ok(mut rq) = kin
+                                .solve_supported_grasp_tilted(raise_local, grip_off, tilt, &prev_q)
                                 .or_else(|_| {
-                                    kin.solve_left_arm_ik_from_seed_with_offset(
-                                        local, grip_off, false, &prev_q,
+                                    kin.solve_supported_grasp_tilted(
+                                        [0.24, 0.22, raise_z.min(0.62)],
+                                        grip_off,
+                                        tilt,
+                                        &prev_q,
                                     )
-                                });
-                            if let Ok(mut gq) = solved {
+                                })
+                            {
                                 if let Some(&gi) = kin.name_to_idx.get("left_j6_gripper") {
-                                    gq[gi] = GRIP_CLOSED_RAD;
+                                    rq[gi] = GRIP_CLOSED_RAD;
                                 }
-                                prev_q = gq.clone();
-                                wps.push(gq);
-                                last_ok = true;
+                                prev_q = rq.clone();
+                                wps.push(rq);
+                            }
+                            // 2. Glide horizontally over `slot_world` above the tabletop.
+                            let hover_local =
+                                base_tf.inverse_transform_point([slot[0], slot[1], hover_z]);
+                            if let Ok(mut hq) = kin
+                                .solve_supported_grasp_tilted(hover_local, grip_off, tilt, &prev_q)
+                                .or_else(|_| {
+                                    kin.solve_left_arm_ik_with_offset(
+                                        hover_local,
+                                        grip_off,
+                                        false,
+                                        &prev_q,
+                                    )
+                                })
+                            {
+                                if let Some(&gi) = kin.name_to_idx.get("left_j6_gripper") {
+                                    hq[gi] = GRIP_CLOSED_RAD;
+                                }
+                                prev_q = hq.clone();
+                                wps.push(hq);
+                            }
+                            // 3. Lower gently over the table slot while keeping `left_finger_a` underneath.
+                            let mut last_ok = false;
+                            for frac in [0.5, 1.0] {
+                                let wz = hover_z + (place_z - hover_z) * frac;
+                                let local = base_tf.inverse_transform_point([slot[0], slot[1], wz]);
+                                let solved = kin
+                                    .solve_supported_grasp_tilted(local, grip_off, tilt, &prev_q)
+                                    .or_else(|_| {
+                                        kin.solve_left_arm_ik_from_seed_with_offset(
+                                            local, grip_off, false, &prev_q,
+                                        )
+                                    });
+                                if let Ok(mut gq) = solved {
+                                    if let Some(&gi) = kin.name_to_idx.get("left_j6_gripper") {
+                                        gq[gi] = GRIP_CLOSED_RAD;
+                                    }
+                                    prev_q = gq.clone();
+                                    wps.push(gq);
+                                    last_ok = true;
+                                } else {
+                                    last_ok = false;
+                                    break;
+                                }
+                            }
+                            if last_ok && !wps.is_empty() {
+                                best_wps = wps;
+                                solved_place = true;
+                                break;
                             }
                         }
-                        if last_ok && !wps.is_empty() {
+                        if solved_place {
                             stage = Stage::MoveArmPath {
                                 label: "PLACE",
-                                waypoints: wps,
+                                waypoints: best_wps,
                                 wp_idx: 0,
                                 start_q: q_target.clone(),
                                 step_i: 0,
@@ -2178,7 +2283,7 @@ pub fn run_pickup_simulation(
                             stage_error.get_or_insert_with(|| {
                                 format!(
                                     "Left arm IK unreachable for table slot [{:.2}, {:.2}, {:.2}]",
-                                    slot[0], slot[1], place_z
+                                    slot[0], slot[1], last_place_z
                                 )
                             });
                             stage = Stage::Done;
@@ -2192,18 +2297,26 @@ pub fn run_pickup_simulation(
                         let mut wps = Vec::new();
                         // After rolling the C-hook sideways to release the cube straight down onto
                         // the tabletop, lift slightly up and pull cleanly backward before folding.
+                        // Never clamp below `cur_local[2]` on tall tables (> 0.50 m).
                         if let Ok((cur_local, _)) =
                             kin.left_grip_point_with_offset(&q_target, grip_off)
                         {
-                            let back_local = [
-                                (cur_local[0] - 0.12).max(0.18),
+                            let back_x = (cur_local[0] - 0.13).max(0.18);
+                            let back_hi = [
+                                back_x,
                                 cur_local[1],
-                                (cur_local[2] + 0.06).min(0.60),
+                                (cur_local[2] + 0.05).max(cur_local[2]).min(0.67),
                             ];
+                            let back_level = [back_x, cur_local[1], cur_local[2]];
                             if let Ok(mut back_q) = kin
                                 .solve_left_arm_ik_from_seed_with_offset(
-                                    back_local, grip_off, false, &q_target,
+                                    back_hi, grip_off, false, &q_target,
                                 )
+                                .or_else(|_| {
+                                    kin.solve_left_arm_ik_from_seed_with_offset(
+                                        back_level, grip_off, false, &q_target,
+                                    )
+                                })
                             {
                                 if let Some(&gi) = kin.name_to_idx.get("left_j6_gripper") {
                                     back_q[gi] = GRIP_OPEN_RAD;
@@ -2336,6 +2449,8 @@ pub fn run_pickup_simulation(
                         "cubes_total": cubes.len(),
                         "env_objects": nexus_env.objects.len(),
                         "env_contacts": env_contacts.len(),
+                        "tilt_deg": tilt_deg,
+                        "peak_tilt_deg": peak_tilt_deg,
                         "backend": backend_name,
                         "video_trace": req.record_video,
                         "video_frames": video_frame_idx,
@@ -2553,6 +2668,8 @@ pub fn run_pickup_simulation(
             robot_trace,
             executed_steps,
             wheel_supported_ticks,
+            peak_tilt_deg,
+            peak_tilt_tick,
             cubes,
         ))
     })?;
@@ -2691,6 +2808,7 @@ pub fn run_pickup_simulation(
                 "position_m": o.position_m,
                 "dimensions_m": o.dimensions_m,
                 "yaw_deg": o.yaw_deg,
+                "colliders_count": o.colliders.len().max(1),
             })
         })
         .collect();
@@ -2702,6 +2820,8 @@ pub fn run_pickup_simulation(
         "seed": 0,
         "physics_ticks": executed_steps,
         "wheel_supported_ticks": wheel_supported_ticks.min(executed_steps),
+        "peak_tilt_deg": peak_tilt_deg,
+        "peak_tilt_tick": peak_tilt_tick,
         "robot_furniture_contacts": env_contacts,
         "recording": true,
         "perception_mode":perception_mode,

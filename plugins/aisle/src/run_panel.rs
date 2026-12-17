@@ -457,13 +457,23 @@ impl Panel {
                     _ => "Nexus3D Native",
                 };
                 let contacts = w.progress["env_contacts"].as_u64().unwrap_or(0);
+                let tilt_suffix = w.progress["peak_tilt_deg"]
+                    .as_f64()
+                    .map(|t| {
+                        if zh {
+                            format!(" · 峰值倾角 {t:.2}°")
+                        } else {
+                            format!(" · Peak tilt {t:.2}°")
+                        }
+                    })
+                    .unwrap_or_default();
                 if zh {
                     format!(
-                        "{state} · 目标 {target}\n引擎：{backend}\n已抓起：{picked}/{total} · 已放稳：{placed}/{total}\n仿真时间：{sim_s:.1} s · 障碍碰撞：{contacts}"
+                        "{state} · 目标 {target}\n引擎：{backend}\n已抓起：{picked}/{total} · 已放稳：{placed}/{total}\n仿真时间：{sim_s:.1} s · 障碍碰撞：{contacts}{tilt_suffix}"
                     )
                 } else {
                     format!(
-                        "{state} · {target}\nEngine: {backend}\nLifted: {picked}/{total} · Placed: {placed}/{total}\nSimulated: {sim_s:.1} s · Obstacle contacts: {contacts}"
+                        "{state} · {target}\nEngine: {backend}\nLifted: {picked}/{total} · Placed: {placed}/{total}\nSimulated: {sim_s:.1} s · Obstacle contacts: {contacts}{tilt_suffix}"
                     )
                 }
             } else {

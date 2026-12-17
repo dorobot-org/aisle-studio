@@ -701,6 +701,7 @@ pub fn run_g1_standing_simulation(
             movable: true,
             friction: 0.45,
             color: Some("orange".into()),
+            colliders: Vec::new(),
         });
     }
 

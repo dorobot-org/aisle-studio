@@ -280,6 +280,10 @@ impl SurveyPane {
             Ok(assets) => {
                 let selected = assets.iter().position(|a| a.id == self.editor.asset.id);
                 let asset = if blank || assets.is_empty() {
+                    // Starting a new draft from Physics preview or AI suggestions must return the
+                    // canvas to Photo marks so the user can immediately draw the new asset's marks.
+                    self.editor.physics = false;
+                    self.editor.review = Default::default();
                     Asset::default()
                 } else {
                     let i = selected
@@ -386,14 +390,20 @@ impl SurveyPane {
             }
             Err(err) => {
                 let raw = err.to_string();
-                let msg = if raw.contains("already exists")
-                    && dorobot_studio_core::i18n::language()
+                let msg = if raw.contains("already exists") {
+                    if dorobot_studio_core::i18n::language()
                         == dorobot_studio_core::i18n::Language::Chinese
-                {
-                    format!(
-                        "已存在同名资产「{}」，禁止重名。请修改名称后再保存，或点「另存为」自动编号。",
-                        a.name
-                    )
+                    {
+                        format!(
+                            "已存在同名资产「{}」，禁止重名。请修改名称后再保存，或点「另存为」自动编号。",
+                            a.name
+                        )
+                    } else {
+                        format!(
+                            "An asset named '{}' already exists. Rename it before saving, or click Save As to auto-number a copy.",
+                            a.name
+                        )
+                    }
                 } else {
                     raw
                 };

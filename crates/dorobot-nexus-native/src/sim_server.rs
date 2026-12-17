@@ -174,6 +174,7 @@ pub fn default_demo_env(seed: u64) -> NexusEnvironment {
                 movable: false,
                 friction: 0.9,
                 color: Some("#C89B6E".to_owned()),
+                colliders: Vec::new(),
             },
             NexusEnvObject {
                 id: "red_cube".to_owned(),
@@ -184,6 +185,7 @@ pub fn default_demo_env(seed: u64) -> NexusEnvironment {
                 movable: true,
                 friction: 0.9,
                 color: Some("#EE221C".to_owned()),
+                colliders: Vec::new(),
             },
             NexusEnvObject {
                 id: "green_cube".to_owned(),
@@ -194,6 +196,7 @@ pub fn default_demo_env(seed: u64) -> NexusEnvironment {
                 movable: true,
                 friction: 0.9,
                 color: Some("#20DC28".to_owned()),
+                colliders: Vec::new(),
             },
             NexusEnvObject {
                 id: "blue_cube".to_owned(),
@@ -204,6 +207,7 @@ pub fn default_demo_env(seed: u64) -> NexusEnvironment {
                 movable: true,
                 friction: 0.9,
                 color: Some("#1C4CF0".to_owned()),
+                colliders: Vec::new(),
             },
         ],
     }
@@ -383,6 +387,31 @@ impl NanoSimSession {
                     .build();
                 let h = state.insert_rigid_body(body, col);
                 dynamic_handles.push((obj.name.clone(), h));
+            } else if !obj.colliders.is_empty() {
+                let (sy, cy) = yaw_rad.sin_cos();
+                for sub in &obj.colliders {
+                    let lx = sub.center_m[0] as f32;
+                    let ly = sub.center_m[1] as f32;
+                    let lz = sub.center_m[2] as f32;
+                    let wx = px + lx * cy - ly * sy;
+                    let wy = py + lx * sy + ly * cy;
+                    let wz = pz + lz;
+                    let sx = (sub.size_m[0] as f32).max(0.01);
+                    let sy_dim = (sub.size_m[1] as f32).max(0.01);
+                    let sz = (sub.size_m[2] as f32).max(0.01);
+                    let obj_pose = pose_z2y(rp::Pose::from_parts(
+                        rp::Vector::new(wx, wy, wz),
+                        rp::Rotation::from_rotation_z(yaw_rad),
+                    ));
+                    let body = rp::RigidBodyBuilder::fixed().pose(obj_pose).build();
+                    let col = rp::ColliderBuilder::cuboid(sx * 0.5, sy_dim * 0.5, sz * 0.5)
+                        .friction(obj.friction.clamp(0.2, 2.0))
+                        .restitution(0.0)
+                        .collision_groups(env_groups)
+                        .build();
+                    let h = state.insert_rigid_body(body, col);
+                    fixed_env_handles.push((obj.name.clone(), h));
+                }
             } else {
                 let obj_pose = pose_z2y(rp::Pose::from_parts(
                     rp::Vector::new(px, py, pz + dz * 0.5),
@@ -2944,6 +2973,7 @@ mod tests {
             movable: false,
             friction: 0.9,
             color: Some("#C89B6E".to_owned()),
+            colliders: Vec::new(),
         };
         // Center on top of table
         assert!(NanoSimSession::point_on_rotated_surface(

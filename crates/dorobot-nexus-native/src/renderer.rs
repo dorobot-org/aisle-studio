@@ -1608,9 +1608,80 @@ fn draw_env_box(
     is_hit: bool,
     is_floor: bool,
 ) {
-    let hx = (obj.dimensions_m[0] * 0.5) as f32;
-    let hy = (obj.dimensions_m[1] * 0.5) as f32;
-    let hz = (obj.dimensions_m[2] * 0.5) as f32;
+    if live_pose.is_none() && !obj.colliders.is_empty() {
+        let cx = obj.position_m[0] as f32;
+        let cy = obj.position_m[1] as f32;
+        let pz = obj.position_m[2] as f32;
+        let yaw = (obj.yaw_deg as f32).to_radians();
+        let (sy, cy_rot) = yaw.sin_cos();
+        for sub in &obj.colliders {
+            let lx = sub.center_m[0] as f32;
+            let ly = sub.center_m[1] as f32;
+            let lz = sub.center_m[2] as f32;
+            let wx = cx + lx * cy_rot - ly * sy;
+            let wy = cy + lx * sy + ly * cy_rot;
+            let sz = sub.size_m[2] as f32;
+            let wz_bot = pz + lz - sz * 0.5;
+            let sub_col = if !is_hit && sub.name.to_ascii_lowercase().contains("leg") {
+                [
+                    ((color[0] as u16 * 84) / 100) as u8,
+                    ((color[1] as u16 * 84) / 100) as u8,
+                    ((color[2] as u16 * 84) / 100) as u8,
+                ]
+            } else {
+                color
+            };
+            draw_oriented_box(
+                fb,
+                cam,
+                [wx, wy, wz_bot],
+                [sub.size_m[0] as f32, sub.size_m[1] as f32, sz],
+                yaw,
+                None,
+                sub_col,
+                is_hit,
+                is_floor,
+            );
+        }
+        return;
+    }
+
+    draw_oriented_box(
+        fb,
+        cam,
+        [
+            obj.position_m[0] as f32,
+            obj.position_m[1] as f32,
+            obj.position_m[2] as f32,
+        ],
+        [
+            obj.dimensions_m[0] as f32,
+            obj.dimensions_m[1] as f32,
+            obj.dimensions_m[2] as f32,
+        ],
+        (obj.yaw_deg as f32).to_radians(),
+        live_pose,
+        color,
+        is_hit,
+        is_floor,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_oriented_box(
+    fb: &mut Framebuffer,
+    cam: &Camera3D,
+    position: [f32; 3],
+    dimensions: [f32; 3],
+    yaw: f32,
+    live_pose: Option<&nexus3d::rbd::math::Pose>,
+    color: [u8; 3],
+    is_hit: bool,
+    is_floor: bool,
+) {
+    let hx = dimensions[0] * 0.5;
+    let hy = dimensions[1] * 0.5;
+    let hz = dimensions[2] * 0.5;
 
     let (c, normals) = if let Some(pose) = live_pose.filter(|p| {
         p.translation.x.is_finite() && p.translation.y.is_finite() && p.translation.z.is_finite()
@@ -1640,11 +1711,10 @@ fn draw_env_box(
         ];
         (corners, ns)
     } else {
-        let cx = obj.position_m[0] as f32;
-        let cy = obj.position_m[1] as f32;
-        let z0 = obj.position_m[2] as f32;
-        let z1 = (obj.position_m[2] + obj.dimensions_m[2]) as f32;
-        let yaw = (obj.yaw_deg as f32).to_radians();
+        let cx = position[0];
+        let cy = position[1];
+        let z0 = position[2];
+        let z1 = position[2] + dimensions[2];
         let (sy, cy_rot) = yaw.sin_cos();
 
         let world = |lx: f32, ly: f32, lz: f32| -> [f32; 3] {

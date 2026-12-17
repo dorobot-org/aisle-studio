@@ -73,10 +73,6 @@ script_mod! {
                     df_open_mp4 := Tool{width:Fill text:"Play 2× MP4"}
                 }
                 df_status := Body{max_lines:3 text:""}
-                Section{text:"Physical Judge & Verification"}
-                df_metrics := Body{max_lines:24 text:""}
-                Section{text:"Task Instruction"}
-                df_instruction := Body{max_lines:24 text:""}
                 Bar{
                     df_builder_toggle := Tool{width:Fill text:"+ New custom scenario"}
                 }
@@ -89,13 +85,17 @@ script_mod! {
                         df_new_template := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
                     }
                     Bar{
-                        Section{width:84 text:"Target color"}
+                        Section{width:Fit text:"Target color"}
                         df_new_color := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
                     }
                     Section{text:"Custom instruction (optional)"}
                     df_new_instr := TextInput{width:Fill height:68 is_multiline:true empty_text:"Leave blank to use template default"}
                     df_create_btn := mod.widgets.ux.PrimaryButton{width:Fill height:36 min_height:36 text:"Save new scenario"}
                 }
+                Section{text:"Physical Judge & Verification"}
+                df_metrics := Body{max_lines:24 text:""}
+                Section{text:"Task Instruction"}
+                df_instruction := Body{max_lines:24 text:""}
             }
         }
         df_right := Card{width:Fill height:Fill spacing:8
@@ -114,7 +114,9 @@ script_mod! {
                     df_kf_4 := Tool{text:"Robot Head"}
                 }
                 df_video_hint := Body{visible:false max_lines:3 text:""}
-                df_player := VideoPlayer{width:Fill height:Fill}
+                df_player_wrap := View{width:Fill height:Fill
+                    df_player := VideoPlayer{width:Fill height:Fill}
+                }
                 df_scrubber := ReplayScrubber{visible:false}
             }
             df_code_panel := ScrollYView{visible:false width:Fill height:Fill flow:Down padding:8

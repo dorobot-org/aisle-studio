@@ -78,13 +78,13 @@ impl StudioPlugin for AislePlugin {
     }
     fn register(&self, vm: &mut ScriptVm) {
         controls::script_mod(vm);
+        replay_scrubber::script_mod(vm);
         survey::script_mod(vm);
         scene_editor::gpu::script_mod(vm);
         scene_editor::script_mod(vm);
         task_binding::script_mod(vm);
         dora_factory::script_mod(vm);
         experiment::script_mod(vm);
-        replay_scrubber::script_mod(vm);
         trial_evidence::script_mod(vm);
         script_mod(vm);
     }
@@ -461,7 +461,7 @@ script_mod! {
                     robot_choice := AisleChoice{width:Fill height:44 draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["Adora Nano · Dual-Arm (17 DOF)" "Unitree G1 · Humanoid (29 DOF)"]}
                     fixture_controls := View{width:Fill height:Fit flow:Down spacing:8
                         Section{text:"Kinematics summary"}
-                        detail := Body{}
+                        detail := Body{max_lines:4}
                         Bar{
                             urdf_ok_chip := mod.widgets.ux.MockupChip{draw_bg +:{tone:1.0} chip_text +:{text:"✓ URDF verified" draw_text +:{tone:1.0}}}
                             inspect := FormButton{height:34 text:"Inspect model"}
@@ -592,7 +592,7 @@ script_mod! {
             viewport := Card{width:Fill height:Fill spacing:8
                 live_view_bar := Bar{
                     camera_label := Section{width:Fill max_lines:1 text_overflow:Ellipsis}
-                    live_mode_choice := AisleChoice{width:138 height:30 draw_text +:{max_lines:1 text_overflow:Ellipsis}
+                    live_mode_choice := AisleChoice{width:158 height:30 draw_text +:{max_lines:1 text_overflow:Ellipsis}
                         labels:["Live view" "Sneak view" "Headless (Off)"]}
                     live_window_choice := AisleChoice{width:132 height:30 draw_text +:{max_lines:1 text_overflow:Ellipsis}
                         labels:["Operator 3/4" "Top-down" "Side profile" "Robot head"]}

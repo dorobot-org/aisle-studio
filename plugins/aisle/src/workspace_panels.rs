@@ -121,20 +121,27 @@ impl Panel {
         let mut detail = if w.plan.is_null() {
             "Describe a task or select one from Scene binding, then synthesize or generate a controller.".into()
         } else if transfer {
+            let targets = w.plan["color_order"]
+                .as_str()
+                .map(|s| s.trim().replace(',', " → "))
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    w.plan["target_objects"].as_array().and_then(|arr| {
+                        let names: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
+                        (!names.is_empty()).then(|| names.join(" → "))
+                    })
+                });
+            let model = w.plan["policy_model"].as_str().unwrap_or("Baseline");
+            let rev_i = w.revision_index().unwrap_or(0) + 1;
+            let rev_n = w.revisions.len();
+            let prefix = targets.map(|t| format!("{t} · ")).unwrap_or_default();
             format!(
-                "Workspace transfer policy{}\n{} · {} · revision {}/{}",
+                "Workspace transfer policy{}\n{prefix}{model} · revision {rev_i}/{rev_n}",
                 if w.plan["wrist_clearance"] == true {
                     " · Wrist clearance"
                 } else {
                     ""
                 },
-                w.plan["color_order"]
-                    .as_str()
-                    .unwrap_or("")
-                    .replace(",", " → "),
-                w.plan["policy_model"].as_str().unwrap_or("Baseline"),
-                w.revision_index().unwrap_or(0) + 1,
-                w.revisions.len()
             )
         } else if mobile {
             format!(
@@ -364,16 +371,26 @@ impl Panel {
         let inspected = w.scene["robot"].as_str() == Some(w.robot.name())
             && w.scene["joint_count"].as_u64().is_some();
         let lang = dorobot_studio_core::i18n::language();
+        let ballast_note = match w.robot {
+            Robot::Nano => {
+                if lang == dorobot_studio_core::i18n::Language::Chinese {
+                    "\n总质量 10.99 kg · +5.0 kg 底盘配重 · 质心 −4.76 cm"
+                } else {
+                    "\n10.99 kg total · +5.0 kg chassis ballast · CoM −4.76 cm"
+                }
+            }
+            Robot::G1 => "",
+        };
         let summary_text = if inspected {
             let jc = w.scene["joint_count"].as_u64().unwrap_or(0);
             let mc = w.scene["mesh_count"].as_u64().unwrap_or(0);
             if lang == dorobot_studio_core::i18n::Language::Chinese {
-                format!("{jc} 个可动关节 · {mc} 个网格资产")
+                format!("{jc} 个可动关节 · {mc} 个网格资产{ballast_note}")
             } else {
-                format!("{jc} movable joints · {mc} mesh assets")
+                format!("{jc} movable joints · {mc} mesh assets{ballast_note}")
             }
         } else {
-            match w.robot {
+            let base = match w.robot {
                 Robot::Nano => dorobot_studio_core::i18n::text(
                     lang,
                     "17 movable joints · 28 visual STLs · click Inspect model to hash URDF",
@@ -382,7 +399,8 @@ impl Panel {
                     lang,
                     "29 movable joints · 35 visual STLs · click Inspect model to hash URDF",
                 ),
-            }
+            };
+            format!("{base}{ballast_note}")
         };
         self.label(cx, ids!(detail), &summary_text);
         let chip_tone: f64 = if inspected { 1.0 } else { 0.0 };

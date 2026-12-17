@@ -1607,16 +1607,24 @@ impl Workbench {
             .and_then(|v| {
                 Some(self.evidence["measured_delta"].as_f64()? - v["measured_delta"].as_f64()?)
             });
+        let is_transfer = self.evidence["kind"] == "table-transfer";
         self.trace = read(&path, "trajectory.json")
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default()
             .iter()
             .filter_map(|r| {
-                r["measured_rad"]
-                    .as_f64()
-                    .or_else(|| r["distance_m"].as_f64())
-                    .or_else(|| r["table_contacts"].as_f64())
-                    .map(|x| x as f32)
+                if is_transfer {
+                    r["table_contacts"]
+                        .as_f64()
+                        .or_else(|| r["cubes_placed"].as_f64())
+                        .or_else(|| r["distance_m"].as_f64())
+                } else {
+                    r["measured_rad"]
+                        .as_f64()
+                        .or_else(|| r["distance_m"].as_f64())
+                        .or_else(|| r["table_contacts"].as_f64())
+                }
+                .map(|x| x as f32)
             })
             .collect();
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {

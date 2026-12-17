@@ -2720,6 +2720,19 @@ impl Widget for SceneEditorPane {
                 }
             }
         }
+        if let Event::KeyDown(k) = event {
+            if k.key_code == KeyCode::Space
+                && k.modifiers.shift
+                && !k.modifiers.control
+                && !k.modifiers.logo
+                && !k.modifiers.alt
+                && !cx.text_input_has_focus()
+                && !self.review_active()
+            {
+                self.toggle_fullscreen(cx);
+                return;
+            }
+        }
         if matches!(event, Event::KeyDown(k) if k.key_code == KeyCode::F3)
             && self.numeric_transform.is_none() && !self.review_active()
         {

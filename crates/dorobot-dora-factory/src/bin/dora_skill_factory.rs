@@ -5,9 +5,10 @@
 //! replays frozen skills offline (0 LLM calls), and optionally encodes 2x H.264 MP4 videos.
 
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dorobot_dora_factory::audit::audit_rust_skill_source;
@@ -310,7 +311,13 @@ fn check_skill_compile(runner_dir: &Path, use_relax: bool, relax_bin: Option<&Pa
     Ok(())
 }
 
-fn run_dora_with_timeout(dora_bin: &Path, df_path: &Path, run_dir: &Path, timeout_s: u64) -> (i32, bool, String) {
+fn run_dora_with_timeout(
+    dora_bin: &Path,
+    df_path: &Path,
+    run_dir: &Path,
+    arena_url: &str,
+    timeout_s: u64,
+) -> (i32, bool, String) {
     let mut child = match Command::new(dora_bin)
         .current_dir(run_dir)
         .args(["run", df_path.to_str().unwrap_or("dataflow.yml")])
@@ -321,45 +328,92 @@ fn run_dora_with_timeout(dora_bin: &Path, df_path: &Path, run_dir: &Path, timeou
         Ok(c) => c,
         Err(e) => return (1, false, format!("Failed to spawn dora: {e}")),
     };
+    let captured = Arc::new(Mutex::new(String::new()));
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let cap_out = captured.clone();
+    let t_out = std::thread::spawn(move || {
+        if let Some(out) = stdout_pipe {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                println!("[dora] {line}");
+                let _ = io::stdout().flush();
+                if let Ok(mut buf) = cap_out.lock() {
+                    buf.push_str(&line);
+                    buf.push('\n');
+                }
+            }
+        }
+    });
+    let cap_err = captured.clone();
+    let t_err = std::thread::spawn(move || {
+        if let Some(err) = stderr_pipe {
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                println!("[dora:err] {line}");
+                let _ = io::stdout().flush();
+                if let Ok(mut buf) = cap_err.lock() {
+                    buf.push_str(&line);
+                    buf.push('\n');
+                }
+            }
+        }
+    });
+
     let start = Instant::now();
     let deadline = Duration::from_secs(timeout_s);
-    loop {
+    let mut last_heartbeat = Instant::now() - Duration::from_secs(2);
+    let mut last_tick: Option<u64> = None;
+
+    let (rc, timed_out) = loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                let out = child.wait_with_output().ok();
-                let (rc, text) = match out {
-                    Some(o) => (
-                        o.status.code().unwrap_or(1),
-                        format!(
-                            "{}\n{}",
-                            String::from_utf8_lossy(&o.stdout),
-                            String::from_utf8_lossy(&o.stderr)
-                        ),
-                    ),
-                    None => (1, String::new()),
-                };
-                return (rc, false, text);
-            }
+            Ok(Some(status)) => break (status.code().unwrap_or(1), false),
             Ok(None) => {
                 if start.elapsed() >= deadline {
                     let _ = child.kill();
-                    let out = child.wait_with_output().ok();
-                    let text = out
-                        .map(|o| {
-                            format!(
-                                "{}\n{}\n--- TIMEOUT ({timeout_s}s) ---",
-                                String::from_utf8_lossy(&o.stdout),
-                                String::from_utf8_lossy(&o.stderr)
-                            )
-                        })
-                        .unwrap_or_else(|| format!("--- TIMEOUT ({timeout_s}s) ---"));
-                    return (124, true, text);
+                    let _ = child.wait();
+                    break (124, true);
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                if last_heartbeat.elapsed() >= Duration::from_secs(3) {
+                    last_heartbeat = Instant::now();
+                    if let Ok(sense) = http_json(arena_url, "GET", "/sense", None) {
+                        let tick = sense["tick"].as_u64().unwrap_or(0);
+                        let sim_s = sense["sim_time_s"]
+                            .as_f64()
+                            .unwrap_or(tick as f64 * 0.01);
+                        let tilt = sense["wheel_guard"]["tilt_deg"].as_f64().unwrap_or(0.0);
+                        let peak = sense["wheel_guard"]["peak_tilt_deg"]
+                            .as_f64()
+                            .unwrap_or(tilt);
+                        let contacts = sense["contacts_count"].as_u64().unwrap_or(0);
+                        if last_tick != Some(tick) || start.elapsed().as_secs() % 9 < 3 {
+                            last_tick = Some(tick);
+                            println!(
+                                "[arena] wall={:.1}s · tick={tick} · sim={sim_s:.2}s · tilt={tilt:.2}° (peak {peak:.2}°) · contacts={contacts}",
+                                start.elapsed().as_secs_f64()
+                            );
+                            let _ = io::stdout().flush();
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(120));
             }
-            Err(e) => return (1, false, format!("wait error: {e}")),
+            Err(e) => {
+                let _ = t_out.join();
+                let _ = t_err.join();
+                return (1, false, format!("wait error: {e}"));
+            }
         }
+    };
+
+    let _ = t_out.join();
+    let _ = t_err.join();
+    let mut text = captured
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    if timed_out {
+        text.push_str(&format!("\n--- TIMEOUT ({timeout_s}s) ---\n"));
     }
+    (rc, timed_out, text)
 }
 
 fn capture_keyframes(arena_url: &str, run_dir: &Path) {
@@ -563,7 +617,14 @@ fn execute_episode(
     .map_err(|e| e.to_string())?;
 
     let timeout_s = scenario["timeout_s"].as_u64().unwrap_or(360).max(480) + 300;
-    let (rc, timed_out, log_text) = run_dora_with_timeout(&cli.dora_bin, &df_path, run_dir, timeout_s);
+    println!(
+        "[dora_skill_factory] Launching 4-node Dora dataflow ({}, timeout {}s)...",
+        df_path.display(),
+        timeout_s
+    );
+    let _ = io::stdout().flush();
+    let (rc, timed_out, log_text) =
+        run_dora_with_timeout(&cli.dora_bin, &df_path, run_dir, &cli.arena_url, timeout_s);
     let _ = fs::write(run_dir.join("dora.log"), &log_text);
 
     let frames = if record_video {

@@ -100,6 +100,16 @@ fn default_friction() -> f32 {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NexusBoxCollider {
+    #[serde(default)]
+    pub name: String,
+    /// Local box center `[x, y, z]` relative to object's floor-bottom anchor `position_m`.
+    pub center_m: [f64; 3],
+    /// Full box extents `[dx, dy, dz]` in metres.
+    pub size_m: [f64; 3],
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NexusEnvObject {
     #[serde(default)]
     pub id: String,
@@ -116,6 +126,9 @@ pub struct NexusEnvObject {
     pub friction: f32,
     #[serde(default)]
     pub color: Option<String>,
+    /// Optional multi-box sub-colliders (e.g. 5-collider four-legged table: 1 top + 4 legs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub colliders: Vec<NexusBoxCollider>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -835,9 +848,11 @@ fn bound_scene_objects(doc: &Value, default_friction: f32) -> Vec<NexusEnvObject
             v.clone()
         }
     };
-    // Build lookup from asset (id, revision) -> (dimensions_m, appearance, friction, movable)
-    let mut asset_dims: std::collections::HashMap<(String, u64), ([f64; 3], Option<String>, f32, bool)> =
-        std::collections::HashMap::new();
+    // Build lookup from asset (id, revision) -> (dimensions_m, appearance, friction, movable, colliders)
+    let mut asset_dims: std::collections::HashMap<
+        (String, u64),
+        ([f64; 3], Option<String>, f32, bool, Vec<NexusBoxCollider>),
+    > = std::collections::HashMap::new();
     if let Some(assets) = doc.get("assets").and_then(Value::as_array) {
         for a in assets {
             let id = a["id"].as_str().unwrap_or("").to_owned();
@@ -874,7 +889,41 @@ fn bound_scene_objects(doc: &Value, default_friction: f32) -> Vec<NexusEnvObject
                 .map(|f| f as f32)
                 .unwrap_or(default_friction);
             let movable = prop(&a["physics"]["movable"]).as_bool().unwrap_or(false);
-            asset_dims.insert((id, rev), (dims, col, friction, movable));
+            let mut colliders = Vec::new();
+            if let Some(arr) = a["geometry"]["colliders"].as_array() {
+                if arr.len() > 1 {
+                    for c in arr {
+                        let (Some(ctr), Some(sz)) = (
+                            c["center_m"].as_array(),
+                            c["size_m"].as_array(),
+                        ) else {
+                            continue;
+                        };
+                        if ctr.len() == 3 && sz.len() == 3 {
+                            let center_m = [
+                                ctr[0].as_f64().unwrap_or(0.0),
+                                ctr[1].as_f64().unwrap_or(0.0),
+                                ctr[2].as_f64().unwrap_or(0.0),
+                            ];
+                            let size_m = [
+                                sz[0].as_f64().unwrap_or(0.0),
+                                sz[1].as_f64().unwrap_or(0.0),
+                                sz[2].as_f64().unwrap_or(0.0),
+                            ];
+                            if center_m.iter().all(|v| v.is_finite())
+                                && size_m.iter().all(|v| v.is_finite() && *v > 1e-4)
+                            {
+                                colliders.push(NexusBoxCollider {
+                                    name: c["name"].as_str().unwrap_or("").to_owned(),
+                                    center_m,
+                                    size_m,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            asset_dims.insert((id, rev), (dims, col, friction, movable, colliders));
         }
     }
     let instances = doc
@@ -899,7 +948,7 @@ fn bound_scene_objects(doc: &Value, default_friction: f32) -> Vec<NexusEnvObject
             .unwrap_or_else(|| format!("Object {}", idx + 1));
         let aid = inst["asset"]["id"].as_str().unwrap_or("").to_owned();
         let arev = inst["asset"]["revision"].as_u64().unwrap_or(1);
-        let (dims, color, friction, movable) =
+        let (dims, color, friction, movable, colliders) =
             if let Some(d) = inst.get("dimensions_m").and_then(Value::as_array) {
                 (
                     [
@@ -910,11 +959,12 @@ fn bound_scene_objects(doc: &Value, default_friction: f32) -> Vec<NexusEnvObject
                     inst["color"].as_str().map(str::to_owned),
                     default_friction,
                     false,
+                    Vec::new(),
                 )
             } else if let Some(found) = asset_dims.get(&(aid, arev)) {
                 found.clone()
             } else {
-                ([0.25, 0.25, 0.25], None, default_friction, false)
+                ([0.25, 0.25, 0.25], None, default_friction, false, Vec::new())
             };
         // A sampled trial layout may set the friction of one instance (`materials`).
         let friction = inst["id"]
@@ -930,6 +980,7 @@ fn bound_scene_objects(doc: &Value, default_friction: f32) -> Vec<NexusEnvObject
             movable,
             friction,
             color,
+            colliders,
         });
     }
     objects
@@ -1417,17 +1468,28 @@ pub(crate) fn nexus_body_index_map(
 fn point_contacts_env_obj(p: [f32; 3], obj: &NexusEnvObject, margin: f32) -> bool {
     let cx = obj.position_m[0] as f32;
     let cy = obj.position_m[1] as f32;
-    let cz = (obj.position_m[2] + obj.dimensions_m[2] * 0.5) as f32;
-    let hx = (obj.dimensions_m[0] * 0.5) as f32 + margin;
-    let hy = (obj.dimensions_m[1] * 0.5) as f32 + margin;
-    let hz = (obj.dimensions_m[2] * 0.5) as f32 + margin;
+    let pz = obj.position_m[2] as f32;
     let yaw = -(obj.yaw_deg as f32).to_radians();
     let dx = p[0] - cx;
     let dy = p[1] - cy;
-    let dz = p[2] - cz;
     let lx = dx * yaw.cos() - dy * yaw.sin();
     let ly = dx * yaw.sin() + dy * yaw.cos();
-    lx.abs() <= hx && ly.abs() <= hy && dz.abs() <= hz
+    let lz = p[2] - pz;
+    if !obj.colliders.is_empty() {
+        return obj.colliders.iter().any(|c| {
+            let hx = (c.size_m[0] * 0.5) as f32 + margin;
+            let hy = (c.size_m[1] * 0.5) as f32 + margin;
+            let hz = (c.size_m[2] * 0.5) as f32 + margin;
+            (lx - c.center_m[0] as f32).abs() <= hx
+                && (ly - c.center_m[1] as f32).abs() <= hy
+                && (lz - c.center_m[2] as f32).abs() <= hz
+        });
+    }
+    let cz = (obj.dimensions_m[2] * 0.5) as f32;
+    let hx = (obj.dimensions_m[0] * 0.5) as f32 + margin;
+    let hy = (obj.dimensions_m[1] * 0.5) as f32 + margin;
+    let hz = (obj.dimensions_m[2] * 0.5) as f32 + margin;
+    lx.abs() <= hx && ly.abs() <= hy && (lz - cz).abs() <= hz
 }
 
 fn select_nexus_backend() -> &'static (GpuBackend, &'static str) {
@@ -1668,14 +1730,37 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         let dy = (obj.dimensions_m[1] as f32).max(0.02);
         let dz = (obj.dimensions_m[2] as f32).max(0.02);
         let yaw_rad = (obj.yaw_deg as f32).to_radians();
-        let body = rp::RigidBodyBuilder::fixed()
-            .translation(rp::Vector::new(px, py, pz + dz * 0.5))
-            .rotation(rp::Vector::new(0.0, 0.0, yaw_rad))
-            .build();
-        let col = rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5)
-            .friction(obj.friction.clamp(0.05, 2.0))
-            .build();
-        state.insert_rigid_body(body, col);
+        if !obj.colliders.is_empty() {
+            let (sy, cy) = yaw_rad.sin_cos();
+            for sub in &obj.colliders {
+                let lx = sub.center_m[0] as f32;
+                let ly = sub.center_m[1] as f32;
+                let lz = sub.center_m[2] as f32;
+                let wx = px + lx * cy - ly * sy;
+                let wy = py + lx * sy + ly * cy;
+                let wz = pz + lz;
+                let sx = (sub.size_m[0] as f32).max(0.01);
+                let sy_dim = (sub.size_m[1] as f32).max(0.01);
+                let sz = (sub.size_m[2] as f32).max(0.01);
+                let body = rp::RigidBodyBuilder::fixed()
+                    .translation(rp::Vector::new(wx, wy, wz))
+                    .rotation(rp::Vector::new(0.0, 0.0, yaw_rad))
+                    .build();
+                let col = rp::ColliderBuilder::cuboid(sx * 0.5, sy_dim * 0.5, sz * 0.5)
+                    .friction(obj.friction.clamp(0.05, 2.0))
+                    .build();
+                state.insert_rigid_body(body, col);
+            }
+        } else {
+            let body = rp::RigidBodyBuilder::fixed()
+                .translation(rp::Vector::new(px, py, pz + dz * 0.5))
+                .rotation(rp::Vector::new(0.0, 0.0, yaw_rad))
+                .build();
+            let col = rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5)
+                .friction(obj.friction.clamp(0.05, 2.0))
+                .build();
+            state.insert_rigid_body(body, col);
+        }
     }
     let env_body_count = state.rbd_world_mut(0).bodies.len();
 
@@ -2900,6 +2985,7 @@ mod tests {
                 movable: false,
                 friction: 0.75,
                 color: Some("red".into()),
+                colliders: Vec::new(),
             }],
         };
         fs::write(&env_file, serde_json::to_vec_pretty(&blocked_env).unwrap()).unwrap();
@@ -2951,6 +3037,7 @@ mod tests {
                 movable: false,
                 friction: 0.75,
                 color: Some("red".into()),
+                colliders: Vec::new(),
             }],
         };
         fs::write(&env_file, serde_json::to_vec_pretty(&clear_env).unwrap()).unwrap();
@@ -3109,6 +3196,7 @@ mod tests {
             movable: false,
             friction: 0.65,
             color: Some("light gray".into()),
+            colliders: Vec::new(),
         };
         let floor_cube = NexusEnvObject {
             id: "c1".into(),
@@ -3119,6 +3207,7 @@ mod tests {
             movable: true,
             friction: 0.65,
             color: Some("red".into()),
+            colliders: Vec::new(),
         };
         let pillar = NexusEnvObject {
             id: "obs-1".into(),
@@ -3129,6 +3218,7 @@ mod tests {
             movable: false,
             friction: 0.75,
             color: Some("red".into()),
+            colliders: Vec::new(),
         };
         assert!(is_floor_support_object(&floor_slab, 0.0));
         assert!(is_floor_support_object(&floor_slab, -0.78));
@@ -3175,6 +3265,7 @@ mod tests {
                     movable: false,
                     friction: 0.65,
                     color: Some("light gray".into()),
+                    colliders: Vec::new(),
                 },
                 NexusEnvObject {
                     id: "w1".into(),
@@ -3185,6 +3276,7 @@ mod tests {
                     movable: false,
                     friction: 0.65,
                     color: Some("white".into()),
+                    colliders: Vec::new(),
                 },
                 NexusEnvObject {
                     id: "b1".into(),
@@ -3195,6 +3287,7 @@ mod tests {
                     movable: false,
                     friction: 0.65,
                     color: Some("blue".into()),
+                    colliders: Vec::new(),
                 },
                 floor_cube,
             ],
@@ -3293,6 +3386,7 @@ mod tests {
                     movable: false,
                     friction: 0.85,
                     color: Some("light gray".into()),
+                    colliders: Vec::new(),
                 },
                 NexusEnvObject {
                     id: "table-1".into(),
@@ -3303,6 +3397,7 @@ mod tests {
                     movable: false,
                     friction: 0.85,
                     color: Some("wood".into()),
+                    colliders: Vec::new(),
                 },
                 NexusEnvObject {
                     id: "cube-red".into(),
@@ -3313,6 +3408,7 @@ mod tests {
                     movable: true,
                     friction: 1.2,
                     color: Some("red".into()),
+                    colliders: Vec::new(),
                 },
             ],
         };
@@ -3412,6 +3508,7 @@ mod tests {
                     movable: false,
                     friction: 0.85,
                     color: Some("light gray".into()),
+                    colliders: Vec::new(),
                 },
                 NexusEnvObject {
                     id: "table-1".into(),
@@ -3422,6 +3519,7 @@ mod tests {
                     movable: false,
                     friction: 0.85,
                     color: Some("wood".into()),
+                    colliders: Vec::new(),
                 },
                 NexusEnvObject {
                     id: "cube-red".into(),
@@ -3432,6 +3530,7 @@ mod tests {
                     movable: true,
                     friction: 1.2,
                     color: Some("red".into()),
+                    colliders: Vec::new(),
                 },
                 NexusEnvObject {
                     id: "cube-blue".into(),
@@ -3442,6 +3541,7 @@ mod tests {
                     movable: true,
                     friction: 1.2,
                     color: Some("blue".into()),
+                    colliders: Vec::new(),
                 },
             ],
         };
@@ -3546,6 +3646,7 @@ mod tests {
                     movable: false,
                     friction: 0.65,
                     color: Some("light gray".into()),
+                    colliders: Vec::new(),
                 },
                 NexusEnvObject {
                     id: "f2".into(),
@@ -3556,6 +3657,7 @@ mod tests {
                     movable: false,
                     friction: 0.65,
                     color: Some("light gray".into()),
+                    colliders: Vec::new(),
                 },
                 NexusEnvObject {
                     id: "f3".into(),
@@ -3566,6 +3668,7 @@ mod tests {
                     movable: false,
                     friction: 0.65,
                     color: Some("light gray".into()),
+                    colliders: Vec::new(),
                 },
                 NexusEnvObject {
                     id: "f4".into(),
@@ -3576,6 +3679,7 @@ mod tests {
                     movable: false,
                     friction: 0.65,
                     color: Some("light gray".into()),
+                    colliders: Vec::new(),
                 },
                 NexusEnvObject {
                     id: "table-center".into(),
@@ -3586,6 +3690,7 @@ mod tests {
                     movable: false,
                     friction: 0.65,
                     color: Some("wood".into()),
+                    colliders: Vec::new(),
                 },
                 NexusEnvObject {
                     id: "cube-red".into(),
@@ -3596,6 +3701,7 @@ mod tests {
                     movable: true,
                     friction: 0.65,
                     color: Some("red".into()),
+                    colliders: Vec::new(),
                 },
             ],
         };
@@ -3884,6 +3990,197 @@ mod tests {
             "G1 standing impact recovery failed: {}",
             outcome.result_json
         );
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn bound_scene_objects_preserves_five_collider_four_leg_table() {
+        let h = 0.574;
+        let doc = json!({
+            "assets": [
+                {
+                    "id": "asset-table",
+                    "revision": 1,
+                    "name": "Coffee table",
+                    "dimensions": [
+                        {"value": 1.4, "unit": "m"},
+                        {"value": 0.8, "unit": "m"},
+                        {"value": h, "unit": "m"}
+                    ],
+                    "physics": {
+                        "appearance": {"value": "oak"},
+                        "friction": {"value": 0.7},
+                        "movable": {"value": false}
+                    },
+                    "geometry": {
+                        "colliders": [
+                            {"name": "top", "center_m": [0.0, 0.0, h - 0.04], "size_m": [1.4, 0.8, 0.08]},
+                            {"name": "leg-front-left", "center_m": [0.66, 0.36, (h - 0.08) * 0.5], "size_m": [0.08, 0.08, h - 0.08]},
+                            {"name": "leg-front-right", "center_m": [0.66, -0.36, (h - 0.08) * 0.5], "size_m": [0.08, 0.08, h - 0.08]},
+                            {"name": "leg-back-left", "center_m": [-0.66, 0.36, (h - 0.08) * 0.5], "size_m": [0.08, 0.08, h - 0.08]},
+                            {"name": "leg-back-right", "center_m": [-0.66, -0.36, (h - 0.08) * 0.5], "size_m": [0.08, 0.08, h - 0.08]}
+                        ]
+                    }
+                }
+            ],
+            "scene": {
+                "instances": [
+                    {
+                        "id": "inst-table",
+                        "name": "Coffee table",
+                        "asset": {"id": "asset-table", "revision": 1},
+                        "position_m": [0.0, 1.0, 0.0],
+                        "yaw_deg": 0.0
+                    }
+                ]
+            }
+        });
+        let objs = bound_scene_objects(&doc, 0.65);
+        assert_eq!(objs.len(), 1);
+        assert_eq!(objs[0].colliders.len(), 5);
+        // Open space under the table center is NOT in contact
+        assert!(!point_contacts_env_obj([0.0, 1.0, 0.25], &objs[0], 0.0));
+        // Tabletop slab and corner leg ARE in contact
+        assert!(point_contacts_env_obj([0.0, 1.0, 0.54], &objs[0], 0.0));
+        assert!(point_contacts_env_obj([0.66, 1.36, 0.25], &objs[0], 0.0));
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn native_nexus3d_floating_base_pickup_57cm_five_collider_coffee_table() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let urdf = root.join("data/adora_nano/adora_nano.urdf");
+        let out_dir = std::env::temp_dir().join(format!(
+            "dorobot-nexus-pickup-57cm-table-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&out_dir);
+        let prep_dir = out_dir.join("prepare");
+        let run_dir = out_dir.join("run");
+        let env_file = out_dir.join("nexus-env.json");
+
+        prepare_pickup_controller(
+            "Nano",
+            &urdf,
+            "Pick up the red wood cube and put it on the coffee table.",
+            "reference",
+            &prep_dir,
+            vec!["Red wood cube".into()],
+            vec!["Coffee table".into()],
+            Some("57.4 cm 5-collider coffee table walkthrough".into()),
+        )
+        .expect("prepare_pickup_controller");
+
+        let h = 0.574;
+        let slab = 0.08;
+        let leg = 0.08;
+        let leg_h = h - slab;
+        let pickup_env = NexusEnvironment {
+            gravity_z: -9.81,
+            friction: 0.75,
+            objects: vec![
+                NexusEnvObject {
+                    id: "floor-1".into(),
+                    name: "Floor".into(),
+                    position_m: [0.0, 0.0, -0.05],
+                    dimensions_m: [6.0, 6.0, 0.05],
+                    yaw_deg: 0.0,
+                    movable: false,
+                    friction: 0.85,
+                    color: Some("light gray".into()),
+                    colliders: Vec::new(),
+                },
+                NexusEnvObject {
+                    id: "table-coffee".into(),
+                    name: "Coffee table".into(),
+                    position_m: [0.0, 1.0, 0.0],
+                    dimensions_m: [1.4, 0.8, h],
+                    yaw_deg: 0.0,
+                    movable: false,
+                    friction: 0.75,
+                    color: Some("oak".into()),
+                    colliders: vec![
+                        NexusBoxCollider {
+                            name: "top".into(),
+                            center_m: [0.0, 0.0, h - slab * 0.5],
+                            size_m: [1.4, 0.8, slab],
+                        },
+                        NexusBoxCollider {
+                            name: "leg-front-left".into(),
+                            center_m: [0.66, 0.36, leg_h * 0.5],
+                            size_m: [leg, leg, leg_h],
+                        },
+                        NexusBoxCollider {
+                            name: "leg-front-right".into(),
+                            center_m: [0.66, -0.36, leg_h * 0.5],
+                            size_m: [leg, leg, leg_h],
+                        },
+                        NexusBoxCollider {
+                            name: "leg-back-left".into(),
+                            center_m: [-0.66, 0.36, leg_h * 0.5],
+                            size_m: [leg, leg, leg_h],
+                        },
+                        NexusBoxCollider {
+                            name: "leg-back-right".into(),
+                            center_m: [-0.66, -0.36, leg_h * 0.5],
+                            size_m: [leg, leg, leg_h],
+                        },
+                    ],
+                },
+                NexusEnvObject {
+                    id: "cube-red".into(),
+                    name: "Red wood cube".into(),
+                    position_m: [0.73, 0.20, 0.0],
+                    dimensions_m: [0.04, 0.04, 0.04],
+                    yaw_deg: 0.0,
+                    movable: true,
+                    friction: 0.75,
+                    color: Some("red".into()),
+                    colliders: Vec::new(),
+                },
+            ],
+        };
+        fs::write(&env_file, serde_json::to_vec_pretty(&pickup_env).unwrap()).unwrap();
+
+        let outcome = run_native_simulation(&NativeSimRequest {
+            robot: "Nano".into(),
+            urdf_path: urdf,
+            controller_path: prep_dir.join("controller.json"),
+            fixture: "standard".into(),
+            out_dir: run_dir.clone(),
+            bound_scene_path: None,
+            env_path: Some(env_file),
+            record_video: false,
+            record_fps: 5,
+            live_view: None,
+            cancel: None,
+            robot_trace: false,
+        })
+        .expect("57.4 cm coffee table run succeeded");
+
+        eprintln!(
+            "[native 57.4cm coffee table] passed={} steps={} peak_tilt={:?} cubes={} contacts={} err={:?}",
+            outcome.task_success,
+            outcome.steps,
+            outcome.result_json["peak_tilt_deg"],
+            outcome.result_json["cubes"],
+            outcome.result_json["environment_contacts"],
+            outcome.result_json["error"]
+        );
+        assert!(
+            outcome.task_success,
+            "57.4 cm 5-collider Coffee table pickup must pass: {}",
+            outcome.result_json
+        );
+        let peak_tilt = outcome.result_json["peak_tilt_deg"].as_f64().unwrap();
+        assert!(peak_tilt < 5.0, "peak tilt exceeded 5 deg: {peak_tilt}");
+        let table_summary = outcome.result_json["environment_objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["name"] == "Coffee table")
+            .unwrap();
+        assert_eq!(table_summary["colliders_count"], json!(5));
         let _ = fs::remove_dir_all(&out_dir);
     }
 }

@@ -57,14 +57,14 @@ script_mod! {
                 }
                 viewport := VideoPlayer{width:Fill height:Fill}
             }
-            binding_inspector := ScrollYView{width:340 height:Fill flow:Down spacing:5 padding:Inset{right:8 bottom:8}
+            binding_inspector := ScrollYView{width:340 height:Fill flow:Down spacing:4 padding:Inset{right:8 bottom:8}
                 scroll_bars +:{scroll_bar_y +:{bar_size:8.0 bar_side_margin:2.0}}
                 LabelLine{text:"Task name"}
-                task_name := TextInput{width:Fill height:32 padding:Inset{left:8 right:8 top:4 bottom:4}}
+                task_name := TextInput{width:Fill height:30 padding:Inset{left:8 right:8 top:4 bottom:4}}
                 instruction_label := LabelLine{text:"Task instruction"}
-                bound_instruction := TextInput{width:Fill height:64 is_multiline:true padding:Inset{left:8 right:8 top:5 bottom:5}}
+                bound_instruction := TextInput{width:Fill height:48 is_multiline:true padding:Inset{left:8 right:8 top:4 bottom:4}}
                 LabelLine{text:"Success criteria (optional, one per line)"}
-                bound_criteria := TextInput{width:Fill height:66 is_multiline:true padding:Inset{left:8 right:8 top:5 bottom:5}}
+                bound_criteria := TextInput{width:Fill height:48 is_multiline:true padding:Inset{left:8 right:8 top:4 bottom:4}}
                 target_fields := View{width:Fill height:Fit flow:Down spacing:4
                     LabelLine{text:"Target object (optional)"}
                     pickup := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
@@ -597,12 +597,28 @@ impl TaskBinding {
         self.assets = p.pinned_assets(&s).map_err(|e| e.to_string())?;
         self.pickup_choices.clear();
         self.supports.clear();
+        let mut movable_choices = Vec::new();
+        let mut static_choices = Vec::new();
         for i in &s.instances {
             let Some(asset) = self.assets.get(&i.asset) else {
                 continue;
             };
-            // Offer ALL scene objects as optional targets (not restricted to a single demo!)
-            self.pickup_choices.push((i.name.clone(), i.id.clone()));
+            let movable = asset.physics.movable.value || asset.physics.graspable.value;
+            let name_l = i.name.trim().to_ascii_lowercase();
+            let cat_l = asset.category.trim().to_ascii_lowercase();
+            let is_room_shell = !movable
+                && (matches!(
+                    name_l.as_str(),
+                    "floor" | "ceiling" | "left wall" | "right wall" | "rear wall" | "front wall"
+                ) || name_l.ends_with(" wall")
+                    || matches!(cat_l.as_str(), "room" | "architecture" | "wall" | "floor"));
+            if !is_room_shell {
+                if movable {
+                    movable_choices.push((i.name.clone(), i.id.clone()));
+                } else {
+                    static_choices.push((i.name.clone(), i.id.clone()));
+                }
+            }
             for surface in &asset.geometry.surfaces {
                 self.supports.push((
                     format!("{} / {}", i.name, surface.name),
@@ -613,6 +629,9 @@ impl TaskBinding {
                 ));
             }
         }
+        // Present movable / graspable candidates first, followed by non-shell scene props.
+        self.pickup_choices.extend(movable_choices);
+        self.pickup_choices.extend(static_choices);
         // Auto-match saved task target hints if present
         if self.pickup.is_none() {
             if let Some(first_target) = self.current_task.target_objects.first() {

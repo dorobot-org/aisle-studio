@@ -397,7 +397,7 @@ pub fn create_custom_scenario(studio_root: &Path, req: &NewScenarioRequest) -> i
                     }
                 ]),
                 format!(
-                    "Slalom around Barrier Wall (center=[0.78, 0.18], half=[0.07, 0.43]) via skill.nav_plan + skill.follow_waypoints, then locate the {color_cap} Beacon via onboard RGB (colors=['{color_low}']) and stop 0.30-0.52 m in front facing it with zero wall contacts."
+                    "Slalom around Barrier Wall (center=[0.78, 0.18], half=[0.07, 0.43]) via skill.nav_plan + skill.follow_waypoints, then locate the {color_cap} Beacon via onboard RGB (skill.perceive(&[\"{color_low}\"], 0.04, &[(\"{color_low}\", 0.18)], false, false)) and stop 0.30-0.52 m in front facing it with zero wall contacts."
                 ),
                 json!([
                     {
@@ -441,7 +441,7 @@ pub fn create_custom_scenario(studio_root: &Path, req: &NewScenarioRequest) -> i
                     }
                 ]),
                 format!(
-                    "Detect the wide non-graspable {color_cap} Crate (12 cm) using onboard RGB (colors=['{color_low}']) and push it forward >= 0.32 m into the East Zone X in [0.98, 1.70], Y in [-0.38, 0.38] via skill.push_sweep with zero wall contacts."
+                    "Detect the wide non-graspable {color_cap} Crate (12 cm) using onboard RGB (skill.perceive(&[\"{color_low}\"], 0.04, &[(\"{color_low}\", 0.10)], false, false)) and push it forward >= 0.32 m into the East Zone X in [0.98, 1.70], Y in [-0.38, 0.38] via skill.push_sweep with zero wall contacts."
                 ),
                 json!([
                     {
@@ -491,7 +491,7 @@ pub fn create_custom_scenario(studio_root: &Path, req: &NewScenarioRequest) -> i
                     }
                 ]),
                 format!(
-                    "Locate the 4 cm {color_cap} Cube via onboard RGB (colors=['{color_low}']), grasp and cradle it via skill.grasp_floor_object, dock to the Wood Table via head-RGB table_edge detection with zero contacts, and place it via skill.cradle_place_on_surface."
+                    "Locate the 4 cm {color_cap} Cube via onboard RGB (skill.perceive(&[\"{color_low}\"], 0.04, &[], false, false)), grasp and cradle it via skill.grasp_floor_object, dock to the Wood Table via head-RGB table_edge detection with zero contacts, and place it via skill.cradle_place_on_surface."
                 ),
                 json!([
                     {
@@ -544,7 +544,7 @@ pub fn create_custom_scenario(studio_root: &Path, req: &NewScenarioRequest) -> i
                     }
                 ]),
                 format!(
-                    "1) Grasp the 4 cm {color_cap} Cube (colors=['{color_low}']) and place it onto the Wood Table with zero contacts.\n2) Push the 11 cm Yellow Crate east >= 0.28 m into X in [0.92, 1.80], Y in [-0.75, 0.20] via skill.push_sweep."
+                    "1) Grasp the 4 cm {color_cap} Cube (skill.perceive(&[\"{color_low}\"], 0.04, &[], false, false)) and place it onto the Wood Table with zero contacts.\n2) Push the 11 cm Yellow Crate east >= 0.28 m into X in [0.92, 1.80], Y in [-0.75, 0.20] via skill.push_sweep."
                 ),
                 json!([
                     {
