@@ -27,6 +27,10 @@
   <material name="rubber_black">
     <color rgba="0.03 0.03 0.03 1"/>
   </material>
+  <!-- Brighter wheel tread so grounded wheels remain visible against dark chassis covers. -->
+  <material name="wheel_rubber">
+    <color rgba="0.22 0.23 0.25 1"/>
+  </material>
   <material name="arm_orange">
     <color rgba="1.0 0.30 0.035 1"/>
   </material>
@@ -116,7 +120,7 @@
       <geometry>
         <mesh filename="meshes/visual/wheel_1.stl"/>
       </geometry>
-      <material name="servo_black"/>
+      <material name="wheel_rubber"/>
     </visual>
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -136,7 +140,7 @@
       <geometry>
         <mesh filename="meshes/visual/wheel_2.stl"/>
       </geometry>
-      <material name="servo_black"/>
+      <material name="wheel_rubber"/>
     </visual>
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -156,7 +160,7 @@
       <geometry>
         <mesh filename="meshes/visual/wheel_3.stl"/>
       </geometry>
-      <material name="servo_black"/>
+      <material name="wheel_rubber"/>
     </visual>
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0"/>
