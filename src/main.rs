@@ -1716,6 +1716,7 @@ impl App {
             0.65
         };
         let mut objects = Vec::new();
+        let mut meshes = serde_json::Map::new();
         if let Some(bus) = &self.control_bus {
             let export = bus
                 .scene
@@ -1777,6 +1778,58 @@ impl App {
                         None
                     }
                 });
+                if let Some(mesh) = asset.and_then(|a| a.mesh.as_ref()) {
+                    if let Ok(tess) = mesh.tessellate() {
+                        if !tess.triangles.is_empty() {
+                            let verts: Vec<[f32; 3]> = mesh
+                                .vertices
+                                .iter()
+                                .map(|v| [v[0] as f32, v[1] as f32, v[2] as f32])
+                                .collect();
+                            let tris: Vec<[u32; 3]> = tess
+                                .triangles
+                                .iter()
+                                .map(|t| [t[0] as u32, t[1] as u32, t[2] as u32])
+                                .collect();
+                            let cols: Vec<[u8; 3]> = tess
+                                .faces
+                                .iter()
+                                .map(|&fi| {
+                                    mesh.faces.get(fi).map_or([180, 186, 196], |f| f.color)
+                                })
+                                .collect();
+                            let key = if !inst.id.is_empty() {
+                                inst.id.clone()
+                            } else {
+                                inst.name.clone()
+                            };
+                            meshes.insert(
+                                key,
+                                serde_json::json!({
+                                    "vertices": verts,
+                                    "triangles": tris,
+                                    "colors": cols,
+                                }),
+                            );
+                        }
+                    }
+                }
+                let colliders: Vec<serde_json::Value> = asset
+                    .filter(|a| a.geometry.colliders.len() > 1)
+                    .map(|a| {
+                        a.geometry
+                            .colliders
+                            .iter()
+                            .map(|c| {
+                                serde_json::json!({
+                                    "name": c.name,
+                                    "center_m": c.center_m,
+                                    "size_m": c.size_m,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 objects.push(serde_json::json!({
                     "id": inst.id,
                     "name": inst.name,
@@ -1786,6 +1839,7 @@ impl App {
                     "movable": movable,
                     "friction": friction,
                     "color": color,
+                    "colliders": colliders,
                 }));
             }
         }
@@ -1793,6 +1847,7 @@ impl App {
             "gravity_z": self.nexus_gravity_z,
             "friction": friction_default,
             "objects": objects,
+            "meshes": meshes,
         })
     }
 

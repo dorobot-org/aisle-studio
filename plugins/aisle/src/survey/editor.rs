@@ -499,7 +499,9 @@ impl SurveyPane {
             return;
         }
         if clicked(ids!(appearance)) {
-            let shades = ["neutral", "oak", "red", "green", "blue"];
+            let shades = [
+                "neutral", "oak", "red", "orange", "yellow", "green", "cyan", "blue", "purple",
+            ];
             let current = &mut self.editor.asset.physics.appearance;
             let next = shades
                 .iter()

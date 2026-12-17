@@ -366,11 +366,18 @@ pub(super) const SCENE_SAVE_AS: LiveId = live_id!(aisle_scene_save_as);
 pub(super) const SCENE_OPEN_FILE: LiveId = live_id!(aisle_scene_open_file);
 const NAMES: [&str; 4] = ["Cube", "Plane", "Cylinder", "Sphere"];
 pub(super) fn collider_mesh(asset: &Asset) -> Mesh {
-    let linear: [f64; 3] = match asset.physics.appearance.value.as_str() {
-        "red" => [0.94, 0.1, 0.08],
-        "green" => [0.1, 0.86, 0.12],
-        "blue" => [0.1, 0.26, 0.94],
-        "oak" => [0.38, 0.23, 0.12],
+    let lower = asset.physics.appearance.value.trim().to_ascii_lowercase();
+    let linear: [f64; 3] = match lower.as_str() {
+        "red" | "crimson" | "maroon" => [0.94, 0.10, 0.08],
+        "orange" => [0.92, 0.34, 0.05],
+        "yellow" | "amber" | "gold" => [0.90, 0.68, 0.06],
+        "green" | "emerald" | "forest" => [0.10, 0.86, 0.12],
+        "cyan" | "teal" | "sky" | "light blue" => [0.12, 0.62, 0.90],
+        "blue" | "navy" | "cobalt" | "steel blue" => [0.10, 0.26, 0.94],
+        "purple" | "violet" => [0.42, 0.16, 0.82],
+        "oak" | "wood" | "brown" | "walnut" | "tan" => [0.38, 0.23, 0.12],
+        "white" | "off white" | "ivory" => [0.82, 0.84, 0.88],
+        "black" | "matte black" | "obsidian" => [0.06, 0.07, 0.09],
         _ => [0.48, 0.50, 0.52],
     };
     let color = linear.map(|v| (v.powf(1. / 2.2) * 255.).round() as u8);

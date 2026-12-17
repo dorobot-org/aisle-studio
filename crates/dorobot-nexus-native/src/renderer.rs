@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::{is_floor_support_object, NexusEnvObject, NexusEnvironment, SimViewWindow};
+use crate::{is_floor_support_object, NexusEnvMesh, NexusEnvObject, NexusEnvironment, SimViewWindow};
 
 pub const FRAME_WIDTH: u32 = 640;
 pub const FRAME_HEIGHT: u32 = 400;
@@ -584,7 +584,12 @@ impl Framebuffer {
             return;
         }
 
-        let shaded = shade_studio(world_n, normalize(to_eye), base_color, specular);
+        let shaded = if specular < 0.0 {
+            let lit = shade_studio(world_n, normalize(to_eye), base_color, 0.0);
+            blend_rgb(base_color, lit, 0.16)
+        } else {
+            shade_studio(world_n, normalize(to_eye), base_color, specular)
+        };
 
         // Clip triangle against near plane (cz >= near)
         let mut poly = [[0.0f32; 3]; 4];
@@ -1131,6 +1136,7 @@ pub fn render_sim_frame(
         let mut f_max_x = f32::NEG_INFINITY;
         let mut f_min_y = f32::INFINITY;
         let mut f_max_y = f32::NEG_INFINITY;
+        let mut has_textured_floor = false;
         for obj in &env.objects {
             if !is_floor_support_object(obj, floor_z) {
                 continue;
@@ -1144,9 +1150,19 @@ pub fn render_sim_frame(
             f_min_y = f_min_y.min(cy - hy);
             f_max_y = f_max_y.max(cy + hy);
             let col = parse_env_color(obj.color.as_deref());
-            draw_env_box(&mut fb, &cam, obj, None, col, false, true);
+            let obj_mesh = (!obj.id.is_empty())
+                .then(|| env.meshes.get(&obj.id))
+                .flatten()
+                .or_else(|| env.meshes.get(&obj.name));
+            if let Some(m) = obj_mesh.filter(|m| !m.triangles.is_empty()) {
+                has_textured_floor = true;
+                draw_env_mesh(&mut fb, &cam, obj, m, None, false, true);
+            } else {
+                draw_env_box(&mut fb, &cam, obj, None, col, false, true);
+            }
         }
         // Subtle architectural 0.5m grid overlay clipped strictly to the floor slabs' footprint
+        let grid_alpha = if has_textured_floor { 0.12 } else { 0.32 };
         if f_min_x.is_finite() && f_max_x > f_min_x && f_max_y > f_min_y {
             let grid_z = floor_z + 0.002;
             let x0 = (f_min_x * 2.0).ceil() as i32;
@@ -1155,11 +1171,11 @@ pub fn render_sim_frame(
             let y1 = (f_max_y * 2.0).floor() as i32;
             for gx in x0..=x1 {
                 let v = gx as f32 * 0.5;
-                fb.draw_world_line(&cam, [v, f_min_y, grid_z], [v, f_max_y, grid_z], [134, 142, 154], 0.002, 0.32);
+                fb.draw_world_line(&cam, [v, f_min_y, grid_z], [v, f_max_y, grid_z], [134, 142, 154], 0.002, grid_alpha);
             }
             for gy in y0..=y1 {
                 let v = gy as f32 * 0.5;
-                fb.draw_world_line(&cam, [f_min_x, v, grid_z], [f_max_x, v, grid_z], [134, 142, 154], 0.002, 0.32);
+                fb.draw_world_line(&cam, [f_min_x, v, grid_z], [f_max_x, v, grid_z], [134, 142, 154], 0.002, grid_alpha);
             }
         }
     } else {
@@ -1256,7 +1272,15 @@ pub fn render_sim_frame(
             parse_env_color(obj.color.as_deref())
         };
         let live_pose = dynamic_env_poses.get(&obj.name);
-        draw_env_box(&mut fb, &cam, obj, live_pose, col, is_hit, false);
+        let obj_mesh = (!obj.id.is_empty())
+            .then(|| env.meshes.get(&obj.id))
+            .flatten()
+            .or_else(|| env.meshes.get(&obj.name));
+        if let Some(m) = obj_mesh.filter(|m| !m.triangles.is_empty()) {
+            draw_env_mesh(&mut fb, &cam, obj, m, live_pose, is_hit, false);
+        } else {
+            draw_env_box(&mut fb, &cam, obj, live_pose, col, is_hit, false);
+        }
     }
 
     // 4. Solid 3D articulated robot (real URDF link meshes when present, or shaded 3D limbs fallback)
@@ -1780,6 +1804,154 @@ fn draw_oriented_box(
             (0, 4), (1, 5), (2, 6), (3, 7),
         ] {
             fb.draw_world_line(cam, c[a], c[b], edge_col, 0.0035, alpha);
+        }
+    }
+}
+
+fn draw_env_mesh(
+    fb: &mut Framebuffer,
+    cam: &Camera3D,
+    obj: &NexusEnvObject,
+    mesh: &NexusEnvMesh,
+    live_pose: Option<&nexus3d::rbd::math::Pose>,
+    is_hit: bool,
+    is_floor: bool,
+) {
+    if mesh.vertices.is_empty() || mesh.triangles.is_empty() {
+        return;
+    }
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for v in &mesh.vertices {
+        for k in 0..3 {
+            lo[k] = lo[k].min(v[k]);
+            hi[k] = hi[k].max(v[k]);
+        }
+    }
+    if !lo.iter().all(|v| v.is_finite()) || !hi.iter().all(|v| v.is_finite()) {
+        return;
+    }
+    let mid_x = (lo[0] + hi[0]) * 0.5;
+    let mid_y = (lo[1] + hi[1]) * 0.5;
+    let base_z = lo[2];
+    let sx = if (hi[0] - lo[0]) > 1e-5 {
+        (obj.dimensions_m[0] as f32) / (hi[0] - lo[0])
+    } else {
+        1.0
+    };
+    let sy = if (hi[1] - lo[1]) > 1e-5 {
+        (obj.dimensions_m[1] as f32) / (hi[1] - lo[1])
+    } else {
+        1.0
+    };
+    let sz = if (hi[2] - lo[2]) > 1e-5 {
+        (obj.dimensions_m[2] as f32) / (hi[2] - lo[2])
+    } else {
+        1.0
+    };
+    let hz = (obj.dimensions_m[2] * 0.5) as f32;
+
+    let mut world_verts = Vec::with_capacity(mesh.vertices.len());
+    if let Some(pose) = live_pose.filter(|p| {
+        p.translation.x.is_finite() && p.translation.y.is_finite() && p.translation.z.is_finite()
+    }) {
+        let t = [pose.translation.x, pose.translation.y, pose.translation.z];
+        let q = [pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w];
+        for v in &mesh.vertices {
+            let lx = (v[0] - mid_x) * sx;
+            let ly = (v[1] - mid_y) * sy;
+            let lz = (v[2] - base_z) * sz - hz;
+            world_verts.push(add(quat_rotate(q, [lx, ly, lz]), t));
+        }
+    } else {
+        let cx = obj.position_m[0] as f32;
+        let cy = obj.position_m[1] as f32;
+        let z0 = obj.position_m[2] as f32;
+        let yaw = (obj.yaw_deg as f32).to_radians();
+        let (sin_y, cos_y) = yaw.sin_cos();
+        for v in &mesh.vertices {
+            let lx = (v[0] - mid_x) * sx;
+            let ly = (v[1] - mid_y) * sy;
+            let lz = (v[2] - base_z) * sz;
+            world_verts.push([
+                cx + lx * cos_y - ly * sin_y,
+                cy + lx * sin_y + ly * cos_y,
+                z0 + lz,
+            ]);
+        }
+    }
+
+    let is_photo_shell = is_floor || (is_architectural_wall(obj) && mesh.triangles.len() > 64);
+    let spec = if is_photo_shell { -1.0 } else { 0.22 };
+
+    let mut edge_normals: HashMap<(u32, u32), ([f32; 3], Option<[f32; 3]>, [u8; 3])> =
+        if !is_photo_shell && mesh.triangles.len() <= 512 {
+            HashMap::new()
+        } else {
+            HashMap::new()
+        };
+    let track_creases = !is_photo_shell && mesh.triangles.len() <= 512;
+
+    for (ti, tri) in mesh.triangles.iter().enumerate() {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= world_verts.len() || i1 >= world_verts.len() || i2 >= world_verts.len() {
+            continue;
+        }
+        let (p0, p1, p2) = (world_verts[i0], world_verts[i1], world_verts[i2]);
+        let raw_n = cross(sub(p1, p0), sub(p2, p0));
+        let len_sq = dot(raw_n, raw_n);
+        if len_sq <= 1e-12 {
+            continue;
+        }
+        let wn = normalize(raw_n);
+        let tri_col = if is_hit {
+            [236, 68, 62]
+        } else {
+            mesh.colors.get(ti).copied().unwrap_or([180, 186, 196])
+        };
+        fb.draw_world_tri(fb_cam(cam), p0, p1, p2, wn, tri_col, true, spec, 0.0);
+
+        if track_creases {
+            for &(a, b) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                let key = (a.min(b), a.max(b));
+                edge_normals
+                    .entry(key)
+                    .and_modify(|entry| {
+                        if entry.1.is_none() {
+                            entry.1 = Some(wn);
+                        }
+                    })
+                    .or_insert((wn, None, tri_col));
+            }
+        }
+    }
+
+    if track_creases {
+        let alpha = if is_hit { 0.92 } else { 0.62 };
+        for ((a, b), (n0, n1_opt, col)) in edge_normals {
+            let is_crease = match n1_opt {
+                Some(n1) => dot(n0, n1).abs() < 0.96,
+                None => true,
+            };
+            if is_crease {
+                let edge_col = if is_hit {
+                    [255, 198, 68]
+                } else {
+                    [
+                        ((col[0] as u16 * 56) / 100) as u8,
+                        ((col[1] as u16 * 56) / 100) as u8,
+                        ((col[2] as u16 * 56) / 100) as u8,
+                    ]
+                };
+                fb.draw_world_line(
+                    cam,
+                    world_verts[a as usize],
+                    world_verts[b as usize],
+                    edge_col,
+                    0.0032,
+                    alpha,
+                );
+            }
         }
     }
 }

@@ -210,6 +210,7 @@ pub fn default_demo_env(seed: u64) -> NexusEnvironment {
                 colliders: Vec::new(),
             },
         ],
+        ..Default::default()
     }
 }
 
