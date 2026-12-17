@@ -331,11 +331,23 @@ fn resolve_pickup_targets<'a>(
         }
     }
     if targets.is_empty() {
-        // Infer ordered colored floor cubes from task text (e.g. "red, blue and green floor cubes")
-        let lower_task = ctrl.task.to_ascii_lowercase();
+        // Infer ordered colored floor cubes from task text (English or Chinese color mentions)
+        let lower_task = ctrl.task.to_lowercase();
         let mut color_mentions: Vec<(usize, &str)> = Vec::new();
-        for col in ["red", "blue", "green", "yellow", "orange"] {
-            if let Some(pos) = lower_task.find(col) {
+        for (col, zh_col) in [
+            ("red", "红"),
+            ("blue", "蓝"),
+            ("green", "绿"),
+            ("yellow", "黄"),
+            ("orange", "橙"),
+        ] {
+            let pos = match (lower_task.find(col), lower_task.find(zh_col)) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            if let Some(pos) = pos {
                 color_mentions.push((pos, col));
             }
         }
@@ -2877,4 +2889,60 @@ pub fn run_pickup_simulation(
         frames,
         result_json,
     })
+}
+
+#[cfg(test)]
+mod pickup_target_tests {
+    use super::*;
+
+    fn cube_obj(id: &str, name: &str, color: &str) -> NexusEnvObject {
+        NexusEnvObject {
+            id: id.into(),
+            name: name.into(),
+            position_m: [0.6, 0.0, 0.0],
+            dimensions_m: [0.04, 0.04, 0.04],
+            yaw_deg: 0.0,
+            movable: true,
+            friction: 0.85,
+            color: Some(color.into()),
+        }
+    }
+
+    #[test]
+    fn resolve_pickup_targets_orders_chinese_color_mentions() {
+        let ctrl = NativeController {
+            robot: "Nano".into(),
+            kind: "table-transfer".into(),
+            task: "按绿、蓝、红顺序将地面方块搬到工作台上。".into(),
+            provider: "reference".into(),
+            model_hash: String::new(),
+            joint: "left_j2_pitch".into(),
+            delta_rad: 1.0,
+            kp: 18.0,
+            kd: 0.55,
+            steps: 1600,
+            target_objects: Vec::new(),
+            target_surfaces: Vec::new(),
+            agent_rationale: None,
+        };
+        let objs = vec![
+            cube_obj("c1", "Red cube", "red"),
+            cube_obj("c2", "Green cube", "green"),
+            cube_obj("c3", "Blue cube", "blue"),
+            NexusEnvObject {
+                id: "t1".into(),
+                name: "Workbench table".into(),
+                position_m: [0.22, 0.98, 0.0],
+                dimensions_m: [0.76, 0.50, 0.44],
+                yaw_deg: 0.0,
+                movable: false,
+                friction: 0.85,
+                color: Some("wood".into()),
+            },
+        ];
+        let (targets, surface) = resolve_pickup_targets(&ctrl, &objs, 0.0);
+        let names: Vec<&str> = targets.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, vec!["Green cube", "Blue cube", "Red cube"]);
+        assert_eq!(surface.map(|s| s.name.as_str()), Some("Workbench table"));
+    }
 }

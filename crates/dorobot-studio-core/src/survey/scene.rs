@@ -572,7 +572,7 @@ impl Survey {
         let table_asset = self.seed_asset(Asset {
             name: "Workbench table".into(),
             category: "Furniture".into(),
-            dimensions: [make_dim(0.76), make_dim(0.50), make_dim(0.44)],
+            dimensions: [make_dim(0.78), make_dim(0.54), make_dim(0.44)],
             physics: table_phys,
             ..Default::default()
         })?;
@@ -600,8 +600,8 @@ impl Survey {
         let mut tabletop = Scene::default();
         tabletop.name = "Tabletop Workspace".into();
         tabletop.room_m = [4.0, 4.0];
-        let _ = tabletop.place(&table_asset, [0.22, 0.98, 0.0])?;
-        let _ = tabletop.place(&red_cube, [0.58, 0.14, 0.0])?;
+        let _ = tabletop.place(&table_asset, [0.22, 0.93, 0.0])?;
+        let _ = tabletop.place(&red_cube, [0.64, 0.12, 0.0])?;
         let _ = tabletop.place(&green_cube, [0.52, -0.26, 0.0])?;
         let _ = tabletop.place(&blue_cube, [0.80, 0.28, 0.0])?;
         let tabletop = self.seed_scene(&tabletop, "Tabletop object transfer")?;

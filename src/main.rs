@@ -693,6 +693,11 @@ impl App {
             "aisle_evidence.qa_identity",
             "aisle_evidence.qa_failures",
             "aisle_evidence.failure_detail",
+            "page_play.upper.tree.tree_head",
+            "page_play.upper.tree.tree_body.grp_0",
+            "page_play.upper.tree.tree_body.grp_1",
+            "page_play.upper.tree.tree_body.grp_2",
+            "page_play.upper.side.side_body.task_t",
         ] {
             protect(path);
         }
