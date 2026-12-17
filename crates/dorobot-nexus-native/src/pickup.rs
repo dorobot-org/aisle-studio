@@ -279,6 +279,12 @@ pub(crate) fn fix_urdf_rpy_frames(
 /// Checks whether a natural-language task description asks for a mobile pick-and-place job.
 pub fn is_pickup_task_text(task: &str) -> bool {
     let lower = task.to_ascii_lowercase();
+    let has_surface = lower.contains("table")
+        || lower.contains("bench")
+        || lower.contains("surface")
+        || lower.contains("desk")
+        || lower.contains("onto");
+    let has_obj = lower.contains("cube") || lower.contains("block") || lower.contains("object");
     let has_verb = lower.contains("pick up")
         || lower.contains("pickup")
         || lower.contains("pick and place")
@@ -286,11 +292,15 @@ pub fn is_pickup_task_text(task: &str) -> bool {
         || lower.contains("grasp")
         || lower.contains("transport")
         || lower.contains("table-transfer")
-        || (lower.contains("carry") && (lower.contains("table") || lower.contains("bench") || lower.contains("surface")))
-        || (lower.contains("place") && lower.contains("cube"))
+        || (lower.contains("carry") && has_surface)
+        || (lower.contains("place") && has_obj)
+        || ((lower.contains("move") || lower.contains("put") || lower.contains("transfer"))
+            && has_obj
+            && has_surface)
         || task.contains("抓取")
         || task.contains("捡")
-        || task.contains("搬运");
+        || task.contains("搬运")
+        || ((task.contains("搬到") || task.contains("放到")) && (task.contains("方块") || task.contains("桌")));
     has_verb
 }
 

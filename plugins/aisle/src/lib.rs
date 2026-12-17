@@ -83,6 +83,7 @@ impl StudioPlugin for AislePlugin {
         scene_editor::gpu::script_mod(vm);
         scene_editor::script_mod(vm);
         task_binding::script_mod(vm);
+        replay_scrubber::script_mod(vm);
         dora_factory::script_mod(vm);
         experiment::script_mod(vm);
         trial_evidence::script_mod(vm);
