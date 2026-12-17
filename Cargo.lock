@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "aisle-studio"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "dorobot-agent-bridge",
  "dorobot-plugin-aisle",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "dorobot-agent-bridge"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "anyhow",
  "log",
@@ -1272,7 +1272,7 @@ dependencies = [
 
 [[package]]
 name = "dorobot-dora-factory"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "dora-node-api",
  "serde",
@@ -1281,7 +1281,7 @@ dependencies = [
 
 [[package]]
 name = "dorobot-nexus-native"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "image",
  "khal",
@@ -1297,7 +1297,7 @@ dependencies = [
 
 [[package]]
 name = "dorobot-plugin-aisle"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "dorobot-nexus-native",
  "dorobot-studio-core",
@@ -1309,7 +1309,7 @@ dependencies = [
 
 [[package]]
 name = "dorobot-studio-core"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "anyhow",
  "arrow-array 56.2.0",
@@ -1342,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "dorobot-studio-plugin"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "dorobot-agent-bridge",
  "dorobot-studio-core",
@@ -1351,14 +1351,14 @@ dependencies = [
 
 [[package]]
 name = "dorobot-types"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "dorobot-ux"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "makepad-widgets",
 ]

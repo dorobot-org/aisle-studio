@@ -114,11 +114,16 @@ fn parse_cli() -> Result<Cli, String> {
         &[PathBuf::from("/opt/homebrew/bin/codex"), home.join(".local/bin/codex")],
         "codex",
     );
-    let mut ffmpeg_bin = find_exe_candidates(
-        "FFMPEG_BIN",
-        &[PathBuf::from("/opt/homebrew/bin/ffmpeg"), PathBuf::from("/usr/local/bin/ffmpeg")],
-        "ffmpeg",
-    );
+    let mut ffmpeg_candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        ffmpeg_candidates.push(exe.with_file_name("ffmpeg"));
+        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+            ffmpeg_candidates.push(contents.join("Resources/runtime/bin/ffmpeg"));
+        }
+    }
+    ffmpeg_candidates.push(PathBuf::from("/opt/homebrew/bin/ffmpeg"));
+    ffmpeg_candidates.push(PathBuf::from("/usr/local/bin/ffmpeg"));
+    let mut ffmpeg_bin = find_exe_candidates("FFMPEG_BIN", &ffmpeg_candidates, "ffmpeg");
     let mut runtime = "auto".to_owned();
     let mut scenario = None;
     let mut run_frozen = None;
@@ -187,6 +192,12 @@ fn find_nano_dora_node(studio_root: &Path) -> Result<PathBuf, String> {
         let sib = exe.with_file_name("nano_dora_node");
         if sib.is_file() {
             return Ok(sib);
+        }
+        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+            let bundled = contents.join("Resources/runtime/bin/nano_dora_node");
+            if bundled.is_file() {
+                return Ok(bundled);
+            }
         }
     }
     for rel in ["target/release/nano_dora_node", "target/debug/nano_dora_node"] {

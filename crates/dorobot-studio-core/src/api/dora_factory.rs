@@ -650,6 +650,12 @@ pub fn find_factory_bin(studio_root: &Path) -> PathBuf {
         if sib.is_file() {
             return sib;
         }
+        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+            let bundled = contents.join("Resources/runtime/bin/dora_skill_factory");
+            if bundled.is_file() {
+                return bundled;
+            }
+        }
     }
     for rel in ["target/release/dora_skill_factory", "target/debug/dora_skill_factory"] {
         let cand = studio_root.join(rel);
@@ -696,6 +702,24 @@ pub fn find_dora_bin() -> PathBuf {
 }
 
 pub fn find_arena_bin(studio_root: &Path) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("DOROBOT_NANO_SIM_SERVER_BIN") {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let sib = exe.with_file_name("nano_sim_server");
+        if sib.is_file() {
+            return Some(sib);
+        }
+        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+            let bundled = contents.join("Resources/runtime/bin/nano_sim_server");
+            if bundled.is_file() {
+                return Some(bundled);
+            }
+        }
+    }
     let candidates = [
         studio_root.join("target/release/nano_sim_server"),
         studio_root.join("target/debug/nano_sim_server"),

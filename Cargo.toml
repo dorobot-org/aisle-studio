@@ -5,7 +5,7 @@ default-members = ["."]
 
 [package]
 name = "aisle-studio"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 edition = "2021"
 description = "Native AISLE robotics workbench for Nexus simulation"
 
@@ -23,7 +23,7 @@ video = ["dorobot-studio-core/video"]
 telemetry = ["dorobot-studio-core/telemetry"]
 
 [workspace.package]
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 edition = "2021"
 license = "MIT"
 authors = ["dorobot team"]

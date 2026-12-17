@@ -62,11 +62,11 @@ def ffmpeg(build):
     return prefix, archive
 
 
-def copy_media(exe, res, libs, prefix):
+def copy_media(exe, res, libs, prefix, extra_bins=()):
     """Follow each FFmpeg load command, rewriting it relative to its consumer."""
     tools = res / "runtime/bin"
-    tools.mkdir(parents=True)
-    pending = [exe]
+    tools.mkdir(parents=True, exist_ok=True)
+    pending = [exe, *extra_bins]
     for name in ("ffmpeg", "ffprobe"):
         pending.append(Path(shutil.copy2(prefix / "bin" / name, tools / name)))
     while pending:
@@ -200,14 +200,15 @@ def build_app(args, media, archive, repo, image):
     libs = contents / "Frameworks"
     for directory in (res, exe.parent, libs):
         directory.mkdir(parents=True, exist_ok=True)
-    target = args.build / "target"
+    target = args.cargo_target_dir.resolve() if args.cargo_target_dir else args.build / "target"
     env = os.environ | dict(
         CARGO_TARGET_DIR=str(target),
         MAKEPAD_PACKAGE_DIR="../Resources/makepad",
         MACOSX_DEPLOYMENT_TARGET="14.0",
         PKG_CONFIG_PATH=str(media / "lib/pkgconfig"),
-        RUSTFLAGS="-C link-arg=-Wl,-headerpad_max_install_names",
     )
+    if args.cargo_target_dir is None:
+        env["RUSTFLAGS"] = "-C link-arg=-Wl,-headerpad_max_install_names"
     run(
         "cargo",
         "build",
@@ -218,9 +219,40 @@ def build_app(args, media, archive, repo, image):
         cwd=ROOT,
         env=env,
     )
+    run(
+        "cargo",
+        "build",
+        "--locked",
+        "--release",
+        "-p",
+        "dorobot-nexus-native",
+        "--bin",
+        "nano_sim_server",
+        cwd=ROOT,
+        env=env,
+    )
+    run(
+        "cargo",
+        "build",
+        "--locked",
+        "--release",
+        "-p",
+        "dorobot-dora-factory",
+        "--bins",
+        cwd=ROOT,
+        env=env,
+    )
     shutil.copy2(target / "release/aisle-studio", exe)
     run("strip", "-x", exe)
-    copy_media(exe, res, libs, media)
+    runtime_bin = res / "runtime/bin"
+    runtime_bin.mkdir(parents=True, exist_ok=True)
+    extra_bins = []
+    for helper in ("nano_sim_server", "dora_skill_factory", "nano_dora_node"):
+        dest_bin = runtime_bin / helper
+        shutil.copy2(target / "release" / helper, dest_bin)
+        run("strip", "-x", dest_bin)
+        extra_bins.append(dest_bin)
+    copy_media(exe, res, libs, media, extra_bins=extra_bins)
     studio = res / "studio"
     snapshot(
         ROOT,
@@ -233,6 +265,7 @@ def build_app(args, media, archive, repo, image):
         "tools/skill_qualification",
         "tools/nexus_workflow",
         "tools/nano-three-cubes",
+        "tools/dora_skill_factory",
     )
     for urdf in (studio / "data").glob("*/*.urdf"):
         for mesh in ET.parse(urdf).iter("mesh"):
@@ -292,7 +325,7 @@ def build_app(args, media, archive, repo, image):
                 version=VERSION,
                 studio_revision=output("git", "-C", ROOT, "rev-parse", "HEAD"),
                 aisle_revision=AISLE_REV,
-                nexus="0.2.1",
+                nexus="0.4.0-native-rust",
                 python="3.13.5",
                 ffmpeg="8.0.3",
                 minimum_macos=minos,
@@ -332,6 +365,11 @@ def main():
         help="Existing checkout containing the pinned AISLE revision",
     )
     p.add_argument("--build", type=Path, required=True, help="Reusable build cache")
+    p.add_argument(
+        "--cargo-target-dir",
+        type=Path,
+        help="Optional warm Cargo target directory to reuse (defaults to <build>/target)",
+    )
     p.add_argument(
         "--out", type=Path, required=True, help="Directory for the finished DMG"
     )

@@ -1,6 +1,6 @@
 [package]
 name = "dorobot-dora-factory"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 edition = "2021"
 license = "MIT"
 description = "100% pure-Rust Dora 0.4.1 atomic nodes + Relax JIT / rustc Skill Factory orchestrator"
