@@ -98,7 +98,9 @@ def copy_media(exe, res, libs, prefix, extra_bins=()):
 
 def python_runtime(res, aisle):
     # uv's managed interpreter is relocatable. A venv points back to its builder.
-    interpreter = Path(output("uv", "python", "find", "--managed-python", "3.13.5"))
+    interpreter = Path(
+        output("uv", "python", "find", "--python-preference", "only-managed", "3.13.5")
+    )
     base = Path(output(interpreter, "-c", "import sys; print(sys.base_prefix)"))
     dest = res / "runtime/python"
     ignore = shutil.ignore_patterns(
