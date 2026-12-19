@@ -2681,7 +2681,6 @@ pub fn run_visual_approach_simulation(
     environment_source: &'static str,
     cam_dir: &Path,
 ) -> io::Result<crate::NativeSimOutcome> {
-    let stop_requested = || req.cancel.as_ref().is_some_and(|c| c.is_cancelled());
     let stopped =
         || io::Error::new(io::ErrorKind::Interrupted, "Stopped by operator before the run finished");
 
@@ -2716,7 +2715,7 @@ pub fn run_visual_approach_simulation(
     let max_cycles = 55usize;
 
     for cycle in 0..max_cycles {
-        if stop_requested() {
+        if req.cancel.as_ref().is_some_and(|c| c.wait_while_paused()) {
             return Err(stopped());
         }
         // Pure onboard perception: RGB pixels + joint encoders ONLY.

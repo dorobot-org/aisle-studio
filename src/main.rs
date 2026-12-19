@@ -638,6 +638,7 @@ impl App {
             "aisle_run.ready_robot",
             "aisle_run.ready_scene",
             "aisle_run.ready_task",
+            "aisle_run.sim_state_chip.chip_text",
             "aisle_run.detail",
             "aisle_run.camera_label",
             "aisle_run.live_off_hint",
@@ -1354,6 +1355,12 @@ impl App {
                     self.backend.dispatch(Intent::Aisle(AisleAction::Run));
                 } else if act == "stop" {
                     self.backend.dispatch(Intent::Aisle(AisleAction::Stop));
+                } else if act == "pause" {
+                    self.backend.dispatch(Intent::Aisle(AisleAction::Pause));
+                } else if act == "resume" {
+                    self.backend.dispatch(Intent::Aisle(AisleAction::Resume));
+                } else if act == "restart" {
+                    self.backend.dispatch(Intent::Aisle(AisleAction::Restart));
                 }
             }
 
@@ -2732,7 +2739,8 @@ impl App {
                 if let Some(w) = self.backend.aisle() {
                     focus = focus
                         .fact("controller_ready", if w.prepared.is_some() { "yes" } else { "no" })
-                        .fact("simulation_running", if w.running_local_trial() { "yes" } else { "no" });
+                        .fact("simulation_running", if w.running_local_trial() { "yes" } else { "no" })
+                        .fact("simulation_paused", if w.is_run_paused() { "yes" } else { "no" });
                 }
             }
             _ => {
@@ -4364,8 +4372,24 @@ impl App {
                 self.ui.label(cx, ids!(aisle_run.ready_robot)).set_text(cx, &robot_line);
                 self.ui.label(cx, ids!(aisle_run.ready_scene)).set_text(cx, &scene_line);
                 self.ui.label(cx, ids!(aisle_run.ready_task)).set_text(cx, &task_line);
-                if w.prepared.is_some() && !controller_matches {
+                if w.prepared.is_some() && !controller_matches && !w.busy() {
                     frame::set_button_enabled(cx, &self.ui.widget(cx, ids!(aisle_run.start_run)), false);
+                    frame::set_button_enabled(cx, &self.ui.widget(cx, ids!(aisle_run.restart_run)), false);
+                    let light = frame::light_mode();
+                    let mut chip = self.ui.widget(cx, ids!(aisle_run.sim_state_chip));
+                    script_apply_eval!(cx, chip, { draw_bg +: { light: #(light), tone: 3.0 } });
+                    let mut chip_lbl = self.ui.widget(cx, ids!(aisle_run.sim_state_chip.chip_text));
+                    script_apply_eval!(cx, chip_lbl, { draw_text +: { light: #(light), tone: 3.0 } });
+                    self.ui
+                        .label(cx, ids!(aisle_run.sim_state_chip.chip_text))
+                        .set_text(
+                            cx,
+                            if self.language == i18n::Language::Chinese {
+                                "⚠ 需重新准备控制器"
+                            } else {
+                                "⚠ Re-prepare controller"
+                            },
+                        );
                 }
             }
         }
@@ -4471,7 +4495,11 @@ impl App {
                         "aisle_task.reference",
                         "aisle_task.revise_codex",
                         "aisle_task.detail",
+                        "aisle_run.sim_control_bar",
+                        "aisle_run.sim_state_chip.chip_text",
                         "aisle_run.start_run",
+                        "aisle_run.pause_run",
+                        "aisle_run.restart_run",
                         "aisle_run.stop_run",
                         "aisle_run.open_evidence",
                         "aisle_run.experiment_mode",

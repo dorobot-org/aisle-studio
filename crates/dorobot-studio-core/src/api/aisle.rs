@@ -452,6 +452,10 @@ pub enum Action {
     OlderPlan,
     NewerPlan,
     Run,
+    Pause,
+    Resume,
+    TogglePause,
+    Restart,
     Workers(bool),
     CycleBackgroundPeriod,
     ToggleObservationClock,
@@ -974,6 +978,21 @@ impl Job {
             }
         }
     }
+    fn can_pause(&self) -> bool {
+        self.op == "run" && matches!(self.runner, JobRunner::NativeRun(_, _))
+    }
+    fn is_paused(&self) -> bool {
+        match &self.runner {
+            JobRunner::NativeRun(_, cancel) if self.op == "run" => cancel.is_paused(),
+            _ => false,
+        }
+    }
+    fn set_paused(&self, paused: bool) -> Option<bool> {
+        match &self.runner {
+            JobRunner::NativeRun(_, cancel) if self.op == "run" => Some(cancel.set_paused(paused)),
+            _ => None,
+        }
+    }
     fn pid(&self) -> u32 {
         match &self.runner {
             JobRunner::Subprocess(c) => c.id(),
@@ -1247,6 +1266,12 @@ impl Workbench {
     }
     pub fn running_local_trial(&self) -> bool {
         self.job.as_ref().is_some_and(|job| job.op == "run")
+    }
+    pub fn can_pause_run(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.can_pause())
+    }
+    pub fn is_run_paused(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.is_paused())
     }
     pub fn preflighting(&self) -> bool {
         self.job
@@ -2697,6 +2722,48 @@ impl Workbench {
             }
             return;
         }
+        if matches!(action, Action::Pause | Action::Resume | Action::TogglePause) {
+            if let Some(job) = &self.job {
+                let desired = match action {
+                    Action::Pause => true,
+                    Action::Resume => false,
+                    Action::TogglePause => !job.is_paused(),
+                    _ => unreachable!(),
+                };
+                if let Some(now_paused) = job.set_paused(desired) {
+                    self.status = if now_paused {
+                        "Paused".into()
+                    } else {
+                        format!("Running · {} · run", self.robot.name())
+                    };
+                }
+            }
+            return;
+        }
+        if matches!(action, Action::Restart) {
+            if self.prepared.is_none() {
+                return;
+            }
+            if let Some(mut j) = self.job.take() {
+                j.stop();
+                if let Some(winding_down) = j.retire() {
+                    self.retired_run = Some(winding_down);
+                }
+                if j.dir.join(j.artifact()).is_file() {
+                    self.finish(j, true);
+                } else if j.dir.join("error.json").is_file() {
+                    self.finish(j, false);
+                } else {
+                    let _ = fs::write(j.dir.join("stopped.json"), "{\"stopped\":true}");
+                }
+            }
+            self.error = None;
+            if let Err(err) = self.launch("run", Planner::Reference, None) {
+                self.status = err.to_string();
+                self.error = Some(self.status.clone());
+            }
+            return;
+        }
         let busy = self.busy();
         if busy && !action.adjustable_while_busy() {
             return;
@@ -3026,7 +3093,7 @@ impl Workbench {
                 ));
                 Ok(())
             }
-            Action::Stop => unreachable!(),
+            Action::Stop | Action::Pause | Action::Resume | Action::TogglePause | Action::Restart => unreachable!(),
         };
         // A setting changed mid-job is already in effect; failing to save it for the next launch
         // must not be reported as the running job's error.
@@ -4210,6 +4277,61 @@ mod tests {
         // The next run waits for this thread, so two simulations never overlap.
         let winding_down = w.retired_run.take().expect("the stopped simulation is kept until it is gone");
         assert_eq!(winding_down.join().unwrap().unwrap_err().kind(), io::ErrorKind::Interrupted);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pausing_resuming_and_stopping_a_paused_native_run() {
+        let dir = fixture("pause-native");
+        let cancel = Arc::new(dorobot_nexus_native::SimCancel::default());
+        let seen = cancel.clone();
+        let worker = std::thread::spawn(move || -> io::Result<()> {
+            loop {
+                if seen.wait_while_paused() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "Stopped by operator before the run finished",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        let mut w = Workbench::with_root(dir.clone());
+        w.job = Some(Job {
+            runner: JobRunner::NativeRun(Some(worker), cancel.clone()),
+            dir: dir.clone(),
+            op: "run",
+            last: Instant::now(),
+        });
+        assert!(w.busy());
+        assert!(w.can_pause_run());
+        assert!(!w.is_run_paused());
+
+        w.dispatch(Action::Pause);
+        assert!(w.is_run_paused());
+        assert!(cancel.is_paused());
+        assert_eq!(w.status, "Paused");
+
+        w.dispatch(Action::Resume);
+        assert!(!w.is_run_paused());
+        assert!(!cancel.is_paused());
+        assert!(w.status.starts_with("Running · "));
+
+        w.dispatch(Action::TogglePause);
+        assert!(w.is_run_paused());
+        assert_eq!(w.status, "Paused");
+
+        // Stopping a paused run must unpause and cancel it immediately.
+        w.dispatch(Action::Stop);
+        assert!(!w.busy());
+        assert!(!w.is_run_paused());
+        assert!(cancel.is_cancelled());
+        assert_eq!(w.status, "Stopped by operator");
+        let winding_down = w.retired_run.take().expect("stopped thread retired");
+        assert_eq!(
+            winding_down.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -1423,8 +1423,12 @@ pub fn run_pickup_simulation(
         let mut last_cube_pos: HashMap<usize, [f64; 3]> = HashMap::new();
 
         for step in 1..=max_steps {
-            if stop_requested() {
+            let was_paused = req.cancel.as_ref().is_some_and(|c| c.is_paused());
+            if req.cancel.as_ref().is_some_and(|c| c.wait_while_paused()) {
                 return Err(stopped());
+            }
+            if was_paused {
+                last_live_frame_at = None;
             }
             executed_steps = step;
 
@@ -2783,6 +2787,7 @@ pub fn run_pickup_simulation(
                         let mut rem = target - elapsed;
                         while rem > Duration::ZERO {
                             if stop_requested()
+                                || req.cancel.as_ref().is_some_and(|c| c.is_paused())
                                 || req.live_view.as_ref().is_some_and(|lv| {
                                     lv.mode() != LiveViewMode::Live
                                         || lv.cadence_basis() != LiveCadenceBasis::Fps

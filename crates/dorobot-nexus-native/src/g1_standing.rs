@@ -252,7 +252,6 @@ pub fn run_g1_standing_simulation(
     environment_source: &'static str,
     cam_dir: &Path,
 ) -> io::Result<NativeSimOutcome> {
-    let stop_requested = || req.cancel.as_ref().is_some_and(|c| c.is_cancelled());
     let stopped =
         || io::Error::new(io::ErrorKind::Interrupted, "Stopped by operator before the run finished");
 
@@ -762,7 +761,7 @@ pub fn run_g1_standing_simulation(
         let debug_g1 = std::env::var_os("G1_DEBUG").is_some();
 
         for step in 0..total_steps {
-            if stop_requested() {
+            if req.cancel.as_ref().is_some_and(|c| c.wait_while_paused()) {
                 return Err(stopped());
             }
             let scored = step >= WARMUP_STEPS;

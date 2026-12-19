@@ -587,7 +587,40 @@ script_mod! {
                 prepare_run := mod.widgets.ux.PrimaryButton{height:44 min_height:44 text:"Open Task"}
             }
         }
-        readiness := Bar{check_robot := FormButton{text:"Review robot"} check_scene := FormButton{text:"Review scene"}}
+        sim_control_bar := Card{width:Fill height:Fit padding:Inset{left:12 right:12 top:8 bottom:8} spacing:8 flow:Right align:Align{y:0.5}
+            sim_state_chip := mod.widgets.ux.MockupChip{
+                draw_bg +:{tone:0.0}
+                chip_text +:{text:"Ready" draw_text +:{tone:0.0}}
+            }
+            start_run := mod.widgets.ux.ToolButton{height:34 min_height:34 text:"Start run"
+                draw_bg +:{promote:instance(1.0) pixel:fn(){
+                    let sdf=Sdf2d.viewport(self.pos*self.rect_size)
+                    sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
+                    let base=mix(#x2B2E35,#xFFFFFF,self.light)
+                    let hov=mix(#x19334D,#xE5F0FF,self.light)
+                    let dn=mix(#x234263,#xD5E5F9,self.light)
+                    let normal=mix(mix(base,hov,self.hover*0.5),dn,self.down)
+                    let accent_base=mix(#x0A84FF,#x007AFF,self.light)
+                    let accent_press=mix(#x0066CC,#x0055B8,self.light)
+                    let accent=mix(mix(accent_base,accent_press,self.hover*0.35),accent_press,self.down)
+                    let fill=mix(normal,accent,self.promote)
+                    sdf.fill_keep(mix(fill,mix(#x25272D,#xE5E5EA,self.light),self.disabled))
+                    let edge0=mix(#x3E424B,#xD1D1D6,self.light)
+                    sdf.stroke(mix(mix(edge0,accent_base,self.promote),mix(#x64B5FF,#x0060CC,self.light),self.focus),1.0)
+                    return sdf.result
+                }}
+                draw_text +:{promote:instance(1.0) get_color:fn(){
+                    let idle=mix(mix(#xE5E7EC,#x232933,self.light),#xFFFFFF,self.promote)
+                    return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
+                }}
+            }
+            pause_run := mod.widgets.ux.ToolButton{height:34 min_height:34 text:"Pause"}
+            restart_run := mod.widgets.ux.ToolButton{height:34 min_height:34 text:"Restart"}
+            stop_run := mod.widgets.ux.StopButton{height:34 min_height:34 text:"Stop"}
+            View{width:Fill height:1}
+            readiness := Bar{width:Fit check_robot := FormButton{height:34 min_height:34 text:"Review robot"} check_scene := FormButton{height:34 min_height:34 text:"Review scene"}}
+            open_evidence := mod.widgets.ux.PrimaryButton{visible:false height:34 min_height:34 text:"Open Evidence →"}
+        }
         row := View{width:Fill height:Fill flow:Right spacing:12.0
             viewport := Card{width:Fill height:Fill spacing:8
                 live_view_bar := Bar{
@@ -630,29 +663,6 @@ script_mod! {
                         run_record_video := mod.widgets.ux.ToolButton{width:Fill height:32 min_height:32 text:"Video trace · On"}
                         run_record_fps := mod.widgets.ux.ToolButton{width:Fit height:32 min_height:32 text:"20 fps"}
                     }
-                    Bar{start_run := mod.widgets.ux.ToolButton{text:"Start run"
-                    draw_bg +:{promote:instance(1.0) pixel:fn(){
-                        let sdf=Sdf2d.viewport(self.pos*self.rect_size)
-                        sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
-                        let base=mix(#x2B2E35,#xFFFFFF,self.light)
-                        let hov=mix(#x19334D,#xE5F0FF,self.light)
-                        let dn=mix(#x234263,#xD5E5F9,self.light)
-                        let normal=mix(mix(base,hov,self.hover*0.5),dn,self.down)
-                        let accent_base=mix(#x0A84FF,#x007AFF,self.light)
-                        let accent_press=mix(#x0066CC,#x0055B8,self.light)
-                        let accent=mix(mix(accent_base,accent_press,self.hover*0.35),accent_press,self.down)
-                        let fill=mix(normal,accent,self.promote)
-                        sdf.fill_keep(mix(fill,mix(#x25272D,#xE5E5EA,self.light),self.disabled))
-                        let edge0=mix(#x3E424B,#xD1D1D6,self.light)
-                        sdf.stroke(mix(mix(edge0,accent_base,self.promote),mix(#x64B5FF,#x0060CC,self.light),self.focus),1.0)
-                        return sdf.result
-                    }}
-                    draw_text +:{promote:instance(1.0) get_color:fn(){
-                        let idle=mix(mix(#xE5E7EC,#x232933,self.light),#xFFFFFF,self.promote)
-                        return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
-                    }}
-                } stop_run := mod.widgets.ux.StopButton{text:"Stop"}}
-                    open_evidence := mod.widgets.ux.PrimaryButton{visible:false width:Fill text:"Open Evidence →"}
                 }
             }
         }
@@ -980,6 +990,14 @@ impl PluginPanel for Panel {
                     (ids!(review_scene_empty), Themed::Both),
                     (ids!(diagnose_ev), Themed::Both),
                     (ids!(open_evidence), Themed::Both),
+                    (ids!(sim_control_bar), Themed::Bg),
+                    (ids!(sim_state_chip), Themed::Bg),
+                    (ids!(sim_state_chip.chip_text), Themed::Text),
+                    (ids!(pause_run), Themed::Both),
+                    (ids!(restart_run), Themed::Both),
+                    (ids!(stop_run), Themed::Both),
+                    (ids!(check_robot), Themed::Both),
+                    (ids!(check_scene), Themed::Both),
                     (ids!(standard), Themed::Both),
                     (ids!(compliant), Themed::Both),
                     (ids!(sub_bar), Themed::Bg),
@@ -1328,7 +1346,11 @@ impl PluginPanel for Panel {
             if self.root.button(cx, ids!(local_run)).clicked(actions) {
                 self.experiment_open = false;
                 self.dora_factory_open = false;
+                if b.aisle().is_some_and(|w| w.workers_open && !w.busy()) {
+                    b.dispatch(Intent::Aisle(Action::Workers(false)));
+                }
                 self.root.redraw(cx);
+                return true;
             }
             if self.root.button(cx, ids!(workers)).clicked(actions) {
                 self.experiment_open = false;
@@ -1519,7 +1541,6 @@ impl PluginPanel for Panel {
             (ids!(clock), Action::ToggleObservationClock),
             (ids!(period), Action::CycleBackgroundPeriod),
             (ids!(sample_job), Action::Worker(WorkerAction::Sample)),
-            (ids!(local_run), Action::Workers(false)),
             (ids!(refresh), Action::Worker(WorkerAction::Refresh)),
             (ids!(queue_stream), Action::Worker(WorkerAction::Stream)),
             (
@@ -1531,6 +1552,8 @@ impl PluginPanel for Panel {
             (ids!(cancel_job), Action::Worker(WorkerAction::Cancel)),
             (ids!(fetch_job), Action::Worker(WorkerAction::Fetch)),
             (ids!(start_run), Action::Run),
+            (ids!(pause_run), Action::TogglePause),
+            (ids!(restart_run), Action::Restart),
             (ids!(stop_run), Action::Stop),
             (ids!(previous), Action::Previous),
             (ids!(next), Action::Next),

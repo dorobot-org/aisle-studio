@@ -147,8 +147,8 @@ impl Panel {
             cx,
             if w.workers_open { "Local simulation" } else { "Remote worker" },
         );
-        self.root.button(cx, ids!(workers)).set_enabled(cx, !w.busy());
-        self.root.button(cx, ids!(local_run)).set_enabled(cx, !w.busy());
+        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(workers)), !w.busy());
+        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(local_run)), true);
         self.label(
             cx,
             ids!(run_heading),
@@ -207,6 +207,9 @@ impl Panel {
         let needs_controller = !w.workers_open && w.prepared.is_none() && !w.busy() && w.progress.is_null();
         self.root.widget(cx, ids!(row)).set_visible(cx, !needs_controller);
         self.root.widget(cx, ids!(empty_run)).set_visible(cx, needs_controller);
+        self.root
+            .widget(cx, ids!(sim_control_bar))
+            .set_visible(cx, !needs_controller && !w.workers_open);
         self.root
             .widget(cx, ids!(readiness))
             .set_visible(cx, !needs_controller && !w.workers_open && !w.running_local_trial());
@@ -352,6 +355,7 @@ impl Panel {
             w.record_video && !w.busy(),
         );
 
+        let is_paused = w.is_run_paused();
         let camera_title_text = if mobile && w.progress["live_window"].is_null() {
             "Onboard head camera · RGB".to_owned()
         } else {
@@ -385,6 +389,15 @@ impl Panel {
                     }
                 }
             }
+        };
+        let camera_title_text = if is_paused {
+            if zh {
+                format!("已暂停 · {camera_title_text}")
+            } else {
+                format!("Paused · {camera_title_text}")
+            }
+        } else {
+            camera_title_text
         };
 
         if mode == LiveViewMode::Off {
@@ -426,7 +439,7 @@ impl Panel {
             self.camera_title(
                 cx,
                 &camera_title_text,
-                w.running_local_trial() && mode == LiveViewMode::Live,
+                w.running_local_trial() && !is_paused && mode == LiveViewMode::Live,
             );
         }
         self.label(
@@ -445,7 +458,11 @@ impl Panel {
             let zh = lang == dorobot_studio_core::i18n::Language::Chinese;
             let step = w.progress["step"].as_u64().unwrap_or(1);
             let sim_s = step.saturating_sub(1) as f64 * 0.01;
-            let state = w.progress["state"].as_str().unwrap_or("Starting");
+            let state = if is_paused {
+                if zh { "已暂停" } else { "Paused" }
+            } else {
+                w.progress["state"].as_str().unwrap_or("Starting")
+            };
             let target = w.progress["color"].as_str().unwrap_or("Target");
             let picked = w.progress["cubes_picked"].as_u64();
             let placed = w.progress["cubes_placed"].as_u64();
@@ -525,6 +542,7 @@ impl Panel {
             let status_line = match w.evidence["task_success"].as_bool() {
                 Some(true) if !w.busy() => dorobot_studio_core::i18n::text(lang, "✓ Passed · within joint limits"),
                 Some(false) if !w.busy() => dorobot_studio_core::i18n::text(lang, "✕ Failed · review in Evidence"),
+                _ if is_paused => dorobot_studio_core::i18n::text(lang, "Paused"),
                 _ => dorobot_studio_core::i18n::text(lang, "● Running live dynamics…"),
             };
             let env_n = w.evidence["environment_objects"]
@@ -596,15 +614,35 @@ impl Panel {
             }
         };
         self.label(cx, ids!(detail), &text);
-        self.root
-            .button(cx, ids!(start_run))
-            .set_enabled(cx, !w.busy() && w.prepared.is_some());
-        self.root
-            .widget(cx, ids!(stop_run))
-            .set_visible(cx, w.busy());
         let has_result = !w.busy() && w.evidence["task_success"].is_boolean();
+        let can_start = !w.busy() && w.prepared.is_some();
+        let can_pause = w.can_pause_run();
+        let can_restart = w.prepared.is_some() && (w.running_local_trial() || has_result);
+        let can_stop = w.busy();
         let light = frame::light_mode();
-        let promote_start: f64 = if has_result { 0.0 } else { 1.0 };
+
+        let (chip_tone, chip_text): (f64, &str) = if is_paused {
+            (3.0, if zh { "已暂停" } else { "Paused" })
+        } else if w.running_local_trial() {
+            (2.0, if zh { "● 运行中" } else { "● Running" })
+        } else if w.busy() {
+            (2.0, if zh { "执行中" } else { "Busy" })
+        } else if has_result && w.evidence["task_success"] == true {
+            (1.0, if zh { "✓ 已通过" } else { "✓ Passed" })
+        } else if has_result {
+            (3.0, if zh { "✕ 未通过" } else { "✕ Failed" })
+        } else {
+            (1.0, if zh { "就绪" } else { "Ready" })
+        };
+        let mut chip = self.root.widget(cx, ids!(sim_state_chip));
+        script_apply_eval!(cx, chip, { draw_bg +: { light: #(light), tone: #(chip_tone) } });
+        let mut chip_lbl = self.root.widget(cx, ids!(sim_state_chip.chip_text));
+        script_apply_eval!(cx, chip_lbl, { draw_text +: { light: #(light), tone: #(chip_tone) } });
+        self.root
+            .label(cx, ids!(sim_state_chip.chip_text))
+            .set_text(cx, chip_text);
+
+        let promote_start: f64 = if can_start && !has_result { 1.0 } else { 0.0 };
         let mut start_w = self.root.widget(cx, ids!(start_run));
         script_apply_eval!(cx, start_w, {
             draw_bg +: { light: #(light), promote: #(promote_start) }
@@ -614,11 +652,24 @@ impl Panel {
             cx,
             if has_result { "Run again" } else { "Start run" },
         );
+        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(start_run)), can_start);
+
+        self.root.button(cx, ids!(pause_run)).set_text(
+            cx,
+            if is_paused { "Resume" } else { "Pause" },
+        );
+        frame::sync_nav_button(cx, &self.root.widget(cx, ids!(pause_run)), is_paused, light);
+        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(pause_run)), can_pause);
+
+        self.root.button(cx, ids!(restart_run)).set_text(cx, "Restart");
+        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(restart_run)), can_restart);
+
+        self.root.widget(cx, ids!(stop_run)).set_visible(cx, true);
+        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(stop_run)), can_stop);
+
         self.root
             .widget(cx, ids!(open_evidence))
             .set_visible(cx, has_result);
-        self.root
-            .button(cx, ids!(open_evidence))
-            .set_enabled(cx, has_result);
+        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(open_evidence)), has_result);
     }
 }

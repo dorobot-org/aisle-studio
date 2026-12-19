@@ -338,22 +338,27 @@ impl LiveViewControl {
     }
 }
 
-/// Lets the owner of a simulation end it early (Stop run, Cancel trial).
+/// Lets the owner of a simulation pause, resume, or end it early (Start / Pause / Stop / Cancel).
 ///
 /// A run is either stopped or published, never both: after `cancel` has returned true the run
 /// ends within one physics step and writes no trajectory, recording or result; once the run has
 /// begun publishing its result, `cancel` returns false and the result is complete moments later.
 #[derive(Debug, Default)]
-pub struct SimCancel(AtomicU8);
+pub struct SimCancel {
+    state: AtomicU8,
+    paused: AtomicBool,
+}
 
 impl SimCancel {
     const RUNNING: u8 = 0;
     const CANCELLED: u8 = 1;
     const PUBLISHING: u8 = 2;
 
-    /// Asks the run to end. Returns false when its result is already being published.
+    /// Asks the run to end. Clears any pause so a paused simulation exits promptly.
+    /// Returns false when its result is already being published.
     pub fn cancel(&self) -> bool {
-        match self.0.compare_exchange(
+        self.paused.store(false, Ordering::Release);
+        match self.state.compare_exchange(
             Self::RUNNING,
             Self::CANCELLED,
             Ordering::AcqRel,
@@ -364,11 +369,42 @@ impl SimCancel {
         }
     }
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire) == Self::CANCELLED
+        self.state.load(Ordering::Acquire) == Self::CANCELLED
+    }
+    /// Pause or resume physics stepping while the run is active.
+    /// Returns the active paused state (always false once cancelled or publishing).
+    pub fn set_paused(&self, paused: bool) -> bool {
+        if self.state.load(Ordering::Acquire) != Self::RUNNING {
+            self.paused.store(false, Ordering::Release);
+            return false;
+        }
+        self.paused.store(paused, Ordering::Release);
+        paused
+    }
+    pub fn pause(&self) -> bool {
+        self.set_paused(true)
+    }
+    pub fn resume(&self) -> bool {
+        self.set_paused(false)
+    }
+    pub fn is_paused(&self) -> bool {
+        self.state.load(Ordering::Acquire) == Self::RUNNING && self.paused.load(Ordering::Acquire)
+    }
+    /// Blocks while paused, polling every 15 ms so Resume or Stop takes effect immediately.
+    /// Returns `true` when cancelled (caller should abort), `false` when ready to step.
+    pub fn wait_while_paused(&self) -> bool {
+        while self.is_paused() {
+            if self.is_cancelled() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        self.is_cancelled()
     }
     /// Claims the run for publication; false when it was cancelled first.
     fn begin_publishing(&self) -> bool {
-        self.0
+        self.paused.store(false, Ordering::Release);
+        self.state
             .compare_exchange(
                 Self::RUNNING,
                 Self::PUBLISHING,
@@ -2018,9 +2054,13 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         let mut robot_trace: Vec<Value> = Vec::new();
 
         for step in 1..=total_steps {
-            // Stop run / Cancel trial: end here, before another step, frame or progress update.
-            if stop_requested() {
+            // Stop run / Pause / Cancel trial: hold or end here before another step or frame.
+            let was_paused = req.cancel.as_ref().is_some_and(|c| c.is_paused());
+            if req.cancel.as_ref().is_some_and(|c| c.wait_while_paused()) {
                 return Err(stopped());
+            }
+            if was_paused {
+                last_live_frame_at = None;
             }
             let alpha = ((step - 1) as f32 / ramp_steps).clamp(0.0, 1.0);
             // Smooth cubic ramp target trajectory
@@ -2289,6 +2329,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                         let mut rem = target - elapsed;
                         while rem > Duration::ZERO {
                             if stop_requested()
+                                || req.cancel.as_ref().is_some_and(|c| c.is_paused())
                                 || req.live_view.as_ref().is_some_and(|lv| {
                                     lv.mode() != LiveViewMode::Live
                                         || lv.cadence_basis() != LiveCadenceBasis::Fps
@@ -2700,6 +2741,79 @@ mod tests {
         let done = SimCancel::default();
         assert!(done.begin_publishing());
         assert!(!done.cancel() && !done.is_cancelled(), "a published run can no longer be stopped");
+    }
+
+    #[test]
+    fn sim_cancel_pause_resume_and_cancel_clear_pause() {
+        let ctrl = SimCancel::default();
+        assert!(!ctrl.is_paused());
+        assert!(ctrl.pause() && ctrl.is_paused());
+        assert!(!ctrl.resume() && !ctrl.is_paused());
+        assert!(ctrl.pause() && ctrl.is_paused());
+        // Cancelling a paused run clears the pause flag so the stepping loop wakes up and aborts.
+        assert!(ctrl.cancel());
+        assert!(ctrl.is_cancelled() && !ctrl.is_paused());
+        assert!(!ctrl.pause(), "a cancelled run must not enter paused state");
+        assert!(ctrl.wait_while_paused(), "wait_while_paused returns true when cancelled");
+
+        let done = SimCancel::default();
+        assert!(done.pause());
+        assert!(done.begin_publishing());
+        assert!(!done.is_paused());
+        assert!(!done.pause(), "a publishing run must not enter paused state");
+    }
+
+    #[test]
+    fn pausing_and_resuming_a_run_holds_steps_until_resumed() {
+        let out_dir = std::env::temp_dir().join(format!("dorobot-nexus-pause-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        let mut req = request(&out_dir);
+        prepare_controller(
+            "Nano",
+            &req.urdf_path,
+            "Inspect the left shoulder with a small positive joint movement.",
+            "reference",
+            &out_dir.join("prepare"),
+            None,
+            Some(0.1),
+            None,
+            None,
+            None,
+        )
+        .expect("prepare_controller");
+        req.record_video = true;
+        let ctrl = Arc::new(SimCancel::default());
+        req.cancel = Some(ctrl.clone());
+        let run_dir = req.out_dir.clone();
+
+        let worker = std::thread::spawn(move || run_native_simulation(&req));
+        let started = Instant::now();
+        let read_step = || {
+            fs::read_to_string(run_dir.join("progress.json"))
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|v| v["step"].as_u64())
+                .unwrap_or(0)
+        };
+        while read_step() < 6 {
+            assert!(!worker.is_finished(), "the run ended before it could be paused");
+            assert!(started.elapsed() < Duration::from_secs(120), "the run never started stepping");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(ctrl.pause());
+        // Let any in-flight step finish, then confirm the step counter stays frozen while paused.
+        std::thread::sleep(Duration::from_millis(120));
+        let frozen_step = read_step();
+        std::thread::sleep(Duration::from_millis(180));
+        assert_eq!(read_step(), frozen_step, "simulation kept stepping while paused");
+        assert!(!worker.is_finished(), "paused simulation should still be alive");
+
+        // Resume and verify the simulation finishes cleanly.
+        assert!(!ctrl.resume());
+        let outcome = worker.join().expect("no panic").expect("resumed run completes");
+        assert!(outcome.task_success, "resumed run should succeed");
+        assert!(run_dir.join("result.json").is_file());
+        let _ = fs::remove_dir_all(&out_dir);
     }
 
     #[test]
