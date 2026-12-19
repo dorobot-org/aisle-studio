@@ -37,7 +37,7 @@ impl RuntimeKind {
         match self {
             Self::Codex => "codex app-server --listen stdio:// (native bridge)",
             Self::ClaudeCode => "claude -p --output-format stream-json (native bridge)",
-            Self::Octos => "octos serve --stdio (native OUP bridge)",
+            Self::Octos => "octos serve --stdio (persistent OUP harness + MCP)",
         }
     }
 }
@@ -221,9 +221,17 @@ pub enum BridgeEvent {
         turn_id: String,
         text: String,
     },
+    ReasoningDelta {
+        turn_id: String,
+        text: String,
+    },
     ToolStarted {
         call_id: String,
         name: String,
+        detail: String,
+    },
+    ToolProgress {
+        call_id: String,
         detail: String,
     },
     ToolCompleted {
@@ -231,6 +239,9 @@ pub enum BridgeEvent {
         name: String,
         ok: bool,
         detail: String,
+    },
+    PlanUpdated {
+        summary: String,
     },
     QuestionRequested {
         id: String,
@@ -243,6 +254,15 @@ pub enum BridgeEvent {
         tool: String,
         title: String,
         args_summary: String,
+    },
+    ApprovalResolved {
+        id: String,
+        decision: String,
+    },
+    BackgroundCompleted {
+        task_id: String,
+        source: String,
+        content: String,
     },
     TurnCompleted {
         turn_id: String,
@@ -375,6 +395,7 @@ impl ChatModel {
                     turn_id,
                 });
             }
+            BridgeEvent::ReasoningDelta { .. } => {}
             BridgeEvent::ToolStarted {
                 call_id,
                 name,
@@ -386,6 +407,13 @@ impl ChatModel {
                     status: ToolRunStatus::Running,
                     detail,
                 });
+            }
+            BridgeEvent::ToolProgress { call_id, detail } => {
+                if let Some(ChatItem::Tool { detail: d, .. }) = self.items.iter_mut().rev().find(
+                    |it| matches!(it, ChatItem::Tool { call_id: cid, .. } if *cid == call_id),
+                ) {
+                    *d = detail;
+                }
             }
             BridgeEvent::ToolCompleted {
                 call_id,
@@ -419,6 +447,9 @@ impl ChatModel {
                     });
                 }
             }
+            BridgeEvent::PlanUpdated { summary } => {
+                self.items.push(ChatItem::Notice(format!("Plan: {summary}")));
+            }
             BridgeEvent::QuestionRequested {
                 id,
                 turn_id,
@@ -446,6 +477,27 @@ impl ChatModel {
                     args_summary,
                     state: ApprovalState::Waiting,
                 });
+            }
+            BridgeEvent::ApprovalResolved { id, decision } => {
+                let next_state = if decision.starts_with("approve") {
+                    ApprovalState::Approved
+                } else if decision.starts_with("cancel") {
+                    ApprovalState::Cancelled
+                } else {
+                    ApprovalState::Denied
+                };
+                for item in self.items.iter_mut().rev() {
+                    if let ChatItem::Approval { id: aid, state, .. } = item {
+                        if aid == &id {
+                            *state = next_state;
+                            break;
+                        }
+                    }
+                }
+            }
+            BridgeEvent::BackgroundCompleted { source, content, .. } => {
+                self.items
+                    .push(ChatItem::Notice(format!("[{source}] {content}")));
             }
             BridgeEvent::TurnCompleted { outcome, .. } => {
                 self.active_turn_id = None;

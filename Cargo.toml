@@ -80,6 +80,12 @@ mesh-loader = "0.1"
 [patch."https://github.com/dorobot-org/makepad-urdf-viewer"]
 makepad-urdf-player = { path = "vendor/makepad-urdf-player" }
 
+# CJK IME commit fix (`replace_last=false` on non-empty COMMIT + AppKit markedRange + TextInput::set_text).
+# Upstream PR: https://github.com/makepad/makepad/pull/1628
+[patch."https://github.com/makepad/makepad.git"]
+makepad-widgets = { git = "https://github.com/ymote/makepad.git", rev = "0a2097215ce4b630386d785ba661ad9a12273c59" }
+makepad-xr = { git = "https://github.com/ymote/makepad.git", rev = "0a2097215ce4b630386d785ba661ad9a12273c59" }
+
 # 网格法线计算在未优化的开发构建中会阻塞数秒，模型库单独启用优化。
 [profile.dev.package.makepad-urdf-player]
 opt-level = 2

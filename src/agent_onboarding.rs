@@ -625,7 +625,8 @@ pub fn runtime_efforts(runtime: RuntimeKind) -> Vec<(String, String)> {
 pub fn full_access_warning(runtime: RuntimeKind) -> &'static str {
     match runtime {
         RuntimeKind::Codex => "⚠ Full access: the agent changes scenes and tasks and starts simulations without asking, with no limit on runs. Codex also runs without its sandbox: it can run any command, change any file your account can change, and use the network. Hardware and release sign-off still ask you. Nothing changes until you save.",
-        _ => "⚠ Full access: the agent changes scenes and tasks and starts simulations without asking, with no limit on runs. Only Codex is started without its sandbox; this runtime keeps its own. Hardware and release sign-off still ask you. Nothing changes until you save.",
+        RuntimeKind::Octos => "⚠ Full access: the agent changes scenes and tasks and starts simulations without asking, with no limit on runs. Octos also runs in solo full-access mode without approval prompts: it can run any command, edit files in the workspace, and use the network. Hardware and release sign-off still ask you. Nothing changes until you save.",
+        _ => "⚠ Full access: the agent changes scenes and tasks and starts simulations without asking, with no limit on runs. Only Codex and Octos are started without their sandbox; this runtime keeps its own. Hardware and release sign-off still ask you. Nothing changes until you save.",
     }
 }
 

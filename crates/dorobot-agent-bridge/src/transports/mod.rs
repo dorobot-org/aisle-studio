@@ -418,8 +418,13 @@ where
             let mut reply = String::new();
             let mut final_msg: Option<String> = None;
             let ended = (|| {
+                let idle = if yolo || profile.policy.unrestricted_runtime() {
+                    Duration::from_secs(900)
+                } else {
+                    Duration::from_secs(300)
+                };
                 while let Some(ev) =
-                    next_turn_event(stop, Duration::from_secs(90), |slice| session.next_event(slice))?
+                    next_turn_event(stop, idle, |slice| session.next_event(slice))?
                 {
                     let done = matches!(ev, BridgeEvent::TurnCompleted { .. });
                     match &ev {

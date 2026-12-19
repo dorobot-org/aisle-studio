@@ -464,6 +464,28 @@ pub struct AgentPane {
     dock_bottom: bool,
     #[rust]
     applied_theme_rev: u64,
+    #[rust]
+    synced_once: bool,
+    #[rust]
+    last_connected: bool,
+    #[rust]
+    last_light: f64,
+    #[rust]
+    last_dock_label: String,
+    #[rust]
+    last_profile_badge: String,
+    #[rust]
+    last_side_ctx: String,
+    #[rust]
+    last_policy_text: String,
+    #[rust]
+    last_bottom_ctx: String,
+    #[rust]
+    last_qchip_1: String,
+    #[rust]
+    last_qchip_2: String,
+    #[rust]
+    last_qchip_2_visible: bool,
 }
 
 impl Widget for AgentPane {
@@ -663,23 +685,42 @@ impl AgentPaneRef {
         let Some(mut inner) = self.borrow_mut() else {
             return;
         };
-        inner.view.set_visible(cx, true);
-        let dock_changed = inner.dock_bottom != dock_bottom;
+        if !inner.view.visible {
+            inner.view.set_visible(cx, true);
+        }
+        let first = !inner.synced_once;
+        inner.synced_once = true;
+        let dock_changed = first || inner.dock_bottom != dock_bottom;
         inner.dock_bottom = dock_bottom;
         let light = frame::light_mode();
+        let light_changed = first || (inner.last_light - light).abs() > f64::EPSILON;
+        inner.last_light = light;
+        let conn_changed = first || inner.last_connected != connected;
+        inner.last_connected = connected;
         let dock_f = if dock_bottom { 1.0 } else { 0.0 };
-        if dock_changed {
+        if dock_changed || light_changed {
             script_apply_eval!(cx, inner.view, {
                 draw_bg +: {light: #(light), dock_bottom: #(dock_f)}
             });
         }
-        let conn_f = if connected { 1.0 } else { 0.0 };
-        let mut pill = inner.view.widget(cx, ids!(profile_pill));
-        script_apply_eval!(cx, pill, {draw_bg +: {light: #(light), connected: #(conn_f)}});
-        inner.view.label(cx, ids!(profile_label)).set_text(cx, profile_badge);
+        if conn_changed || light_changed {
+            let conn_f = if connected { 1.0 } else { 0.0 };
+            let mut pill = inner.view.widget(cx, ids!(profile_pill));
+            script_apply_eval!(cx, pill, {draw_bg +: {light: #(light), connected: #(conn_f)}});
+        }
+        if first || inner.last_profile_badge != profile_badge {
+            inner.last_profile_badge.clear();
+            inner.last_profile_badge.push_str(profile_badge);
+            inner.view.label(cx, ids!(profile_label)).set_text(cx, profile_badge);
+        }
         // Hide the profile pill in the narrow side-dock header so [⚙] [Dock] [✕] never clip
         // in EN or zh-CN; surface the active agent profile cleanly in the context strip instead.
-        inner.view.widget(cx, ids!(profile_pill)).set_visible(cx, dock_bottom);
+        if dock_changed {
+            inner.view.widget(cx, ids!(profile_pill)).set_visible(cx, dock_bottom);
+            inner.view.widget(cx, ids!(context_strip)).set_visible(cx, !dock_bottom);
+            inner.view.widget(cx, ids!(bottom_ctx_inline)).set_visible(cx, dock_bottom);
+            inner.view.widget(cx, ids!(header_spacer)).set_visible(cx, !dock_bottom);
+        }
         // Page and selection first, the agent after them: when the narrow dock has to cut the
         // line, what the next message is about stays readable. Offline goes first instead, so
         // the cut never hides why a message would get no answer.
@@ -688,23 +729,41 @@ impl AgentPaneRef {
         } else {
             format!("○ {profile_badge} · {context_text}")
         };
-        inner.view.label(cx, ids!(ctx_label)).set_text(cx, &side_ctx);
-        inner.view.label(cx, ids!(policy_label)).set_text(cx, policy_text);
-        inner.view.label(cx, ids!(bottom_ctx_inline)).set_text(
-            cx,
-            &format!("|  {context_text}  ·  {policy_text}"),
-        );
-        inner.view.widget(cx, ids!(context_strip)).set_visible(cx, !dock_bottom);
-        inner.view.widget(cx, ids!(bottom_ctx_inline)).set_visible(cx, dock_bottom);
-        inner.view.widget(cx, ids!(header_spacer)).set_visible(cx, !dock_bottom);
-        inner.view.button(cx, ids!(btn_dock)).set_text(
-            cx,
-            if dock_bottom { "Dock →" } else { "Dock ↓" },
-        );
+        if first || inner.last_side_ctx != side_ctx {
+            inner.last_side_ctx = side_ctx.clone();
+            inner.view.label(cx, ids!(ctx_label)).set_text(cx, &side_ctx);
+        }
+        if first || inner.last_policy_text != policy_text {
+            inner.last_policy_text.clear();
+            inner.last_policy_text.push_str(policy_text);
+            inner.view.label(cx, ids!(policy_label)).set_text(cx, policy_text);
+        }
+        let bottom_ctx = format!("|  {context_text}  ·  {policy_text}");
+        if first || inner.last_bottom_ctx != bottom_ctx {
+            inner.last_bottom_ctx = bottom_ctx.clone();
+            inner.view.label(cx, ids!(bottom_ctx_inline)).set_text(cx, &bottom_ctx);
+        }
+        let dock_label = i18n::tr(if dock_bottom { "Dock →" } else { "Dock ↓" });
+        if first || inner.last_dock_label != dock_label {
+            inner.last_dock_label = dock_label.clone();
+            inner.view.button(cx, ids!(btn_dock)).set_text(cx, &dock_label);
+        }
         inner.quick_prompts = [quick_prompts[0].to_owned(), quick_prompts[1].to_owned()];
-        inner.view.button(cx, ids!(qchip_1)).set_text(cx, &format!("✦ {}", quick_prompts[0]));
-        inner.view.button(cx, ids!(qchip_2)).set_text(cx, &format!("✦ {}", quick_prompts[1]));
-        inner.view.widget(cx, ids!(qchip_2)).set_visible(cx, !quick_prompts[1].is_empty());
+        let q1 = format!("✦ {}", quick_prompts[0]);
+        if first || inner.last_qchip_1 != q1 {
+            inner.last_qchip_1 = q1.clone();
+            inner.view.button(cx, ids!(qchip_1)).set_text(cx, &q1);
+        }
+        let q2 = format!("✦ {}", quick_prompts[1]);
+        if first || inner.last_qchip_2 != q2 {
+            inner.last_qchip_2 = q2.clone();
+            inner.view.button(cx, ids!(qchip_2)).set_text(cx, &q2);
+        }
+        let q2_vis = !quick_prompts[1].is_empty();
+        if first || inner.last_qchip_2_visible != q2_vis {
+            inner.last_qchip_2_visible = q2_vis;
+            inner.view.widget(cx, ids!(qchip_2)).set_visible(cx, q2_vis);
+        }
 
         let items_changed = inner.items != items;
         if items_changed {

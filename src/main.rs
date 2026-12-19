@@ -9,10 +9,11 @@ use approval_modal::{ApprovalModalAction, ApprovalModalWidgetRefExt, PendingAppr
 #[cfg(unix)]
 use dorobot_agent_bridge::ControlSocketServer;
 use dorobot_agent_bridge::{
-    probe_all_runtimes, serve_env_mcp_stdio, types::AccountPreference, write_owner_only_file,
-    AgentControllable, AgentError, AgentOrigin, AgentPolicy, ApprovalState, BridgeCredentials,
-    BridgeEvent, ChatItem, ChatModel, HostSecurityDispatcher, LocalAgentProfile, PreviewStatus,
-    ProviderProbe, RuntimeKind, SafetyTier, ToolRunStatus,
+    probe_all_runtimes, serve_env_mcp_stdio, types::AccountPreference, which_binary,
+    write_owner_only_file, AgentControllable, AgentError, AgentOrigin, AgentPolicy, ApprovalState,
+    BridgeCredentials, BridgeEvent, ChatItem, ChatModel, HostSecurityDispatcher, LocalAgentProfile,
+    OctosHarnessClient, OctosHarnessConfig, OctosPermissionProfile, PreviewStatus, ProviderProbe,
+    QuestionOption, RuntimeKind, SafetyTier, ToolRunStatus,
 };
 use dorobot_plugin_aisle::{
     scene_editor::SceneEditorPaneWidgetRefExt, task_binding::TaskBindingWidgetRefExt,
@@ -67,8 +68,8 @@ fn native_action_tier(op: &str) -> SafetyTier {
 fn policy_prompt_note(profile: &LocalAgentProfile, cwd: &std::path::Path) -> String {
     match profile.policy {
         AgentPolicy::ReadOnlyAdvisor => " The operator's policy is READ-ONLY: inspect, explain and diagnose only. Do not emit actions that change or start anything; AISLE Studio refuses them.".to_owned(),
-        AgentPolicy::FullAccess if profile.runtime == RuntimeKind::Codex => format!(
-            " The operator has granted FULL ACCESS: when the request needs it you may run shell commands, edit files under {} and use the network without asking. Changes to the Studio itself still go through AISLE_ACTION lines. Hardware and release sign-off always wait for the operator.",
+        AgentPolicy::FullAccess if matches!(profile.runtime, RuntimeKind::Codex | RuntimeKind::Octos) => format!(
+            " The operator has granted FULL ACCESS: when the request needs it you may run shell commands, edit files under {} and use the network without asking. Studio changes go through AISLE Studio MCP tools or AISLE_ACTION lines. Hardware and release sign-off always wait for the operator.",
             cwd.display()
         ),
         AgentPolicy::FullAccess => " The operator has granted FULL ACCESS to AISLE Studio: actions apply without confirmation. Hardware and release sign-off always wait for the operator.".to_owned(),
@@ -246,6 +247,9 @@ fn turn_sandbox_label(runtime: RuntimeKind, policy: AgentPolicy, yolo: bool) -> 
     match runtime {
         RuntimeKind::Codex if policy.unrestricted_runtime() || yolo => "no sandbox",
         RuntimeKind::Codex => "read-only sandbox",
+        RuntimeKind::Octos if policy.unrestricted_runtime() || yolo => "Octos solo full-access",
+        RuntimeKind::Octos if policy == AgentPolicy::ReadOnlyAdvisor => "Octos read-only sandbox",
+        RuntimeKind::Octos => "Octos workspace-write sandbox",
         _ if yolo => "YOLO (bypass permissions)",
         _ => "runtime's own sandbox",
     }
@@ -491,6 +495,12 @@ struct App {
     #[rust]
     pending_approval: Option<PendingApprovalView>,
     #[rust]
+    pending_octos_approval: Option<(String, String)>,
+    #[rust]
+    pending_octos_question: Option<(String, String, Vec<QuestionOption>)>,
+    #[rust]
+    octos_harness: Arc<std::sync::Mutex<Option<OctosHarnessClient>>>,
+    #[rust]
     approval_started: Option<std::time::Instant>,
     #[rust]
     agent_rx: Option<mpsc::Receiver<BridgeEvent>>,
@@ -603,6 +613,7 @@ impl App {
             "agent_pane.ctx_label",
             "agent_pane.policy_label",
             "agent_pane.bottom_ctx_inline",
+            "agent_pane.btn_dock",
             "agent_pane.qchip_1",
             "agent_pane.qchip_2",
             "agent_pane.chat_list",
@@ -977,9 +988,9 @@ impl App {
             self.focus_agent_input = false;
             return;
         }
-        let input_area = self.ui.widget(cx, ids!(agent_pane.chat_input)).area();
-        if input_area.is_valid(cx) {
-            cx.set_key_focus(input_area);
+        let input = self.ui.text_input(cx, ids!(agent_pane.chat_input));
+        if input.area().is_valid(cx) {
+            input.set_key_focus(cx);
             self.focus_agent_input = false;
         }
     }
@@ -1475,9 +1486,46 @@ impl App {
         }
     }
 
-    /// Ends the agent turn in flight, if there is one: its runtime process is killed, what it
-    /// had queued is dropped, and nothing more of it is shown, run or logged.
+    fn shutdown_octos_harness(&self) {
+        if let Some(client) = self
+            .octos_harness
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            client.shutdown();
+        }
+    }
+
+    fn respond_octos_approval(&self, approval_id: &str, approve: bool, note: &str) {
+        let guard = self.octos_harness.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(client) = guard.as_ref() {
+            let _ = client.respond_approval(
+                approval_id.to_owned(),
+                approve,
+                None,
+                Some(note.to_owned()),
+            );
+        }
+    }
+
+    /// Ends the agent turn in flight, if there is one: Codex/Claude subprocesses are killed,
+    /// while a persistent Octos OUP session receives graceful `turn/interrupt` so session memory
+    /// stays intact for the next turn.
     fn stop_agent_turn(&mut self, reason: &str) {
+        if let Some((approval_id, _)) = self.pending_octos_approval.take() {
+            self.respond_octos_approval(&approval_id, false, reason);
+            if self
+                .pending_approval
+                .as_ref()
+                .is_some_and(|p| p.request_id == approval_id)
+            {
+                self.pending_approval = None;
+                self.approval_started = None;
+            }
+            self.set_approval_status(&approval_id, "Withdrawn");
+        }
+        self.pending_octos_question = None;
         let Some((stop, finished)) = self.turn_live.take() else {
             return;
         };
@@ -1485,6 +1533,16 @@ impl App {
             return;
         }
         stop.stop();
+        if let Some(client) = self
+            .octos_harness
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            if client.active_turn_id().is_some() {
+                let _ = client.interrupt_turn();
+            }
+        }
         self.agent_rx = None;
         self.agent_streaming_active = false;
         self.pending_native_actions.clear();
@@ -1634,6 +1692,21 @@ impl App {
             return;
         };
         self.approval_started = None;
+        if let Some((octos_id, tool)) = self
+            .pending_octos_approval
+            .take()
+            .filter(|(id, _)| id == &pending.request_id)
+        {
+            self.respond_octos_approval(&octos_id, false, "Denied by operator in AISLE Studio");
+            self.audit_turn_event("approval", &format!("denied by operator: {tool}"));
+            self.set_approval_status(&pending.request_id, "Denied by operator");
+            self.agent_feed.push(AgentFeedItem::Assistant {
+                speaker: "Studio Agent".into(),
+                text: "Denied by operator — sent to Octos runtime.".into(),
+            });
+            self.persist_agent_session();
+            return;
+        }
         if let Some(disp) = &self.security_dispatcher {
             disp.decide_approval(&pending.request_id, false);
         }
@@ -1651,6 +1724,22 @@ impl App {
             return;
         };
         self.approval_started = None;
+        if let Some((octos_id, tool)) = self
+            .pending_octos_approval
+            .take()
+            .filter(|(id, _)| id == &pending.request_id)
+        {
+            self.respond_octos_approval(&octos_id, true, "Approved once in AISLE Studio");
+            self.audit_turn_event("approval", &format!("approved by operator: {tool}"));
+            self.set_approval_status(&pending.request_id, "Approved once");
+            self.agent_feed.push(AgentFeedItem::Tool {
+                name: format!("{tool}()"),
+                detail: "approved once · Octos OUP resumed".into(),
+                warn: false,
+            });
+            self.persist_agent_session();
+            return;
+        }
         let Some(disp) = self.security_dispatcher.clone() else {
             return;
         };
@@ -2776,6 +2865,47 @@ impl App {
         self.agent_feed.push(AgentFeedItem::User { text: prompt.clone(), context: focus.caption() });
         let lower = prompt.to_lowercase();
 
+        // If Octos is paused mid-turn waiting for a structured user question reply, send the
+        // operator's answer back via `user_question/respond` instead of starting a new turn.
+        if self.agent_profile.connected
+            && self.agent_profile.runtime == RuntimeKind::Octos
+            && self.agent_turn_in_flight()
+        {
+            if let Some((question_id, _title, options)) = self.pending_octos_question.take() {
+                let trimmed = prompt.trim();
+                let mut selected_labels = Vec::new();
+                let mut free_text = None;
+                if let Some(opt) = options.iter().find(|o| {
+                    o.label.eq_ignore_ascii_case(trimmed) || o.id.eq_ignore_ascii_case(trimmed)
+                }) {
+                    selected_labels.push(opt.label.clone());
+                } else if let Ok(idx) = trimmed.parse::<usize>() {
+                    if let Some(opt) = idx.checked_sub(1).and_then(|i| options.get(i)) {
+                        selected_labels.push(opt.label.clone());
+                    } else {
+                        free_text = Some(trimmed.to_owned());
+                    }
+                } else {
+                    free_text = Some(trimmed.to_owned());
+                }
+                let res = {
+                    let guard = self.octos_harness.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.as_ref() {
+                        Some(client) => client.respond_question(question_id, selected_labels, free_text),
+                        None => Err(AgentError::ProcessFailed("Octos harness unavailable".into())),
+                    }
+                };
+                if let Err(err) = res {
+                    self.agent_feed.push(AgentFeedItem::Assistant {
+                        speaker: "Studio Agent".into(),
+                        text: format!("Could not send answer to Octos: {err}"),
+                    });
+                }
+                self.persist_agent_session();
+                return;
+            }
+        }
+
         // Offline local fallbacks ONLY when no coding agent is connected.
         // When a local coding agent (Codex / Claude Code / Octos) IS connected, route every
         // prompt through the real live native stdio bridge so the agent reasons and emits AISLE_ACTIONs.
@@ -3037,44 +3167,185 @@ impl App {
         self.turn_live = Some((stop.clone(), finished.clone()));
         self.agent_streaming_active = false;
         self.turn_dispatched_actions.clear();
-        self.agent_feed.push(AgentFeedItem::Tool {
-            name: format!("{} (native bridge)", runtime.display_name()),
-            detail: format!("{model} · {} · no MCP", focus.caption()),
-            warn: false,
-        });
-        std::thread::Builder::new()
-            .name("aisle-native-agent-turn".into())
-            .spawn(move || {
-                match dorobot_agent_bridge::run_native_turn_stoppable(
-                    &profile,
-                    &full_prompt,
-                    &cwd,
-                    &turn_id,
-                    &tx,
-                    || SignalToUI::set_ui_signal(),
-                    &stop,
-                ) {
-                    // Stopped by its owner, who has said so in the conversation already.
-                    Err(AgentError::Cancelled { .. }) => {}
-                    Ok(reply) => {
-                        if reply.trim().is_empty() {
+        if runtime == RuntimeKind::Octos {
+            let mcp_ready = self.bridge_creds.is_some();
+            self.agent_feed.push(AgentFeedItem::Tool {
+                name: "Octos (OUP harness)".into(),
+                detail: format!(
+                    "{model} · {} · persistent{}",
+                    focus.caption(),
+                    if mcp_ready { " + MCP" } else { "" }
+                ),
+                warn: false,
+            });
+            let octos_prompt = format!(
+                "{full_prompt}\n\n\
+                 OCTOS HARNESS NOTE: This is a persistent multi-turn Octos OUP session. \
+                 AISLE Studio's live MCP tools (`shell.*`, `robot.*`, `scene.*`, `survey.*`, `task.*`, `run.*`, `evidence.*`) \
+                 are registered in your tool catalog when connected; prefer calling them directly or emitting AISLE_ACTION lines as needed."
+            );
+            let harness_slot = Arc::clone(&self.octos_harness);
+            let creds = self.bridge_creds.clone();
+            let mcp_bridge_exe = std::env::current_exe().ok();
+            let instance_data_dir =
+                dorobot_studio_core::runtime::user_data().join("aisle/octos-runtime");
+            let permission = OctosPermissionProfile::from_policy(profile.policy, yolo);
+            let profile_name = if dorobot_agent_bridge::transports::octos::is_valid_profile_id(&model)
+            {
+                model.clone()
+            } else {
+                "default".to_owned()
+            };
+            std::thread::Builder::new()
+                .name("aisle-octos-harness-turn".into())
+                .spawn(move || {
+                    let run_res: Result<(), AgentError> = (|| {
+                        let bin = which_binary("octos").ok_or_else(|| {
+                            AgentError::ProcessFailed("`octos` CLI not found locally".into())
+                        })?;
+                        let desired = OctosHarnessConfig {
+                            binary: bin,
+                            profile_id: profile_name.clone(),
+                            cwd: cwd.clone(),
+                            permission,
+                            instance_data_dir,
+                            session_id: OctosHarnessConfig::stable_session_id(&profile_name, &cwd),
+                            creds,
+                            mcp_bridge_exe,
+                            ack_timeout_ms: 45_000,
+                        };
+                        let (turn_tx, turn_rx) = mpsc::channel::<BridgeEvent>();
+                        let session_id;
+                        let mcp_tools;
+                        {
+                            let mut guard = harness_slot.lock().unwrap_or_else(|e| e.into_inner());
+                            let need_reconnect = match guard.as_ref() {
+                                Some(existing) => !existing.compatible_with(&desired),
+                                None => true,
+                            };
+                            if need_reconnect {
+                                if let Some(old) = guard.take() {
+                                    old.shutdown();
+                                }
+                                let connected = OctosHarnessClient::connect(desired.clone())?;
+                                *guard = Some(connected);
+                            } else if let Some(existing) = guard.as_mut() {
+                                if existing.config().permission != desired.permission {
+                                    existing.update_permission(desired.permission)?;
+                                }
+                            }
+                            let client = guard.as_ref().expect("octos harness connected");
+                            session_id = client.session_id().to_owned();
+                            mcp_tools = client.mcp_tool_count();
+                            let _ = tx.send(BridgeEvent::SessionReady {
+                                runtime: RuntimeKind::Octos,
+                                protocol: if mcp_tools > 0 {
+                                    format!("octos-ui/v1alpha1 · MCP ({mcp_tools} Studio tools)")
+                                } else {
+                                    "octos-ui/v1alpha1 · persistent".into()
+                                },
+                                session_id: Some(session_id.clone()),
+                            });
+                            SignalToUI::set_ui_signal();
+                            client.start_turn(
+                                octos_prompt,
+                                turn_tx,
+                                Arc::new(|| SignalToUI::set_ui_signal()),
+                            )?;
+                        }
+
+                        let mut saw_text = false;
+                        loop {
+                            if stop.is_stopped() {
+                                if let Some(client) =
+                                    harness_slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                                {
+                                    let _ = client.interrupt_turn();
+                                }
+                                return Err(AgentError::Cancelled { outcome_unknown: false });
+                            }
+                            match turn_rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                                Ok(ev) => {
+                                    let done = matches!(ev, BridgeEvent::TurnCompleted { .. });
+                                    match &ev {
+                                        BridgeEvent::AssistantDelta { text, .. }
+                                        | BridgeEvent::AssistantMessage { text, .. }
+                                            if !text.trim().is_empty() =>
+                                        {
+                                            saw_text = true;
+                                        }
+                                        _ => {}
+                                    }
+                                    if tx.send(ev).is_err() {
+                                        return Err(AgentError::Cancelled { outcome_unknown: true });
+                                    }
+                                    SignalToUI::set_ui_signal();
+                                    if done {
+                                        if !saw_text {
+                                            let _ = tx.send(BridgeEvent::Notice(
+                                                "Octos turn finished with empty response.".into(),
+                                            ));
+                                        }
+                                        break;
+                                    }
+                                }
+                                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                        }
+                        Ok(())
+                    })();
+                    if let Err(err) = run_res {
+                        if !matches!(err, AgentError::Cancelled { .. }) {
                             let _ = tx.send(BridgeEvent::Notice(format!(
-                                "{} turn finished with empty response.",
+                                "Octos harness error: {err}"
+                            )));
+                        }
+                    }
+                    finished.store(true, std::sync::atomic::Ordering::Release);
+                    SignalToUI::set_ui_signal();
+                })
+                .ok();
+        } else {
+            self.agent_feed.push(AgentFeedItem::Tool {
+                name: format!("{} (native bridge)", runtime.display_name()),
+                detail: format!("{model} · {} · no MCP", focus.caption()),
+                warn: false,
+            });
+            std::thread::Builder::new()
+                .name("aisle-native-agent-turn".into())
+                .spawn(move || {
+                    match dorobot_agent_bridge::run_native_turn_stoppable(
+                        &profile,
+                        &full_prompt,
+                        &cwd,
+                        &turn_id,
+                        &tx,
+                        || SignalToUI::set_ui_signal(),
+                        &stop,
+                    ) {
+                        // Stopped by its owner, who has said so in the conversation already.
+                        Err(AgentError::Cancelled { .. }) => {}
+                        Ok(reply) => {
+                            if reply.trim().is_empty() {
+                                let _ = tx.send(BridgeEvent::Notice(format!(
+                                    "{} turn finished with empty response.",
+                                    runtime.display_name()
+                                )));
+                            }
+                        }
+                        Err(err) => {
+                            let _ = tx.send(BridgeEvent::Notice(format!(
+                                "{} native bridge error: {err}",
                                 runtime.display_name()
                             )));
                         }
                     }
-                    Err(err) => {
-                        let _ = tx.send(BridgeEvent::Notice(format!(
-                            "{} native bridge error: {err}",
-                            runtime.display_name()
-                        )));
-                    }
-                }
-                finished.store(true, std::sync::atomic::Ordering::Release);
-                SignalToUI::set_ui_signal();
-            })
-            .ok();
+                    finished.store(true, std::sync::atomic::Ordering::Release);
+                    SignalToUI::set_ui_signal();
+                })
+                .ok();
+        }
         self.persist_agent_session();
     }
 
@@ -3505,9 +3776,14 @@ impl App {
                         self.backend.aisle().and_then(|w| w.selected.clone());
                     self.aisle_loop_stage = 1;
                     self.navigate("aisle_task");
+                    let planner = if self.agent_profile.runtime == RuntimeKind::Octos {
+                        AislePlanner::OctosDeepSeek
+                    } else {
+                        AislePlanner::Codex
+                    };
                     self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
                         task: repair_task,
-                        planner: AislePlanner::Codex,
+                        planner,
                         revise: true,
                     }));
                     return;
@@ -3547,9 +3823,14 @@ impl App {
                             self.backend.aisle().and_then(|w| w.selected.clone());
                         self.aisle_loop_stage = 1;
                         self.navigate("aisle_task");
+                        let planner = if self.agent_profile.runtime == RuntimeKind::Octos {
+                            AislePlanner::OctosDeepSeek
+                        } else {
+                            AislePlanner::Codex
+                        };
                         self.backend.dispatch(Intent::Aisle(AisleAction::Prepare {
                             task: repair_task,
-                            planner: AislePlanner::Codex,
+                            planner,
                             revise: true,
                         }));
                         return;
@@ -3702,8 +3983,13 @@ impl App {
                 }
             }
         }
-        if let Some(rx) = &self.agent_rx {
-            while let Ok(ev) = rx.try_recv() {
+        let incoming_events: Vec<BridgeEvent> = self
+            .agent_rx
+            .as_ref()
+            .map(|rx| std::iter::from_fn(|| rx.try_recv().ok()).collect())
+            .unwrap_or_default();
+        if !incoming_events.is_empty() {
+            for ev in incoming_events {
                 changed = true;
                 match ev {
                     BridgeEvent::AssistantDelta { text, .. } => {
@@ -3804,6 +4090,22 @@ impl App {
                         self.turn_live = None;
                         self.persist_agent_session();
                     }
+                    BridgeEvent::SessionReady {
+                        runtime: RuntimeKind::Octos,
+                        protocol,
+                        ..
+                    } => {
+                        if let Some(AgentFeedItem::Tool { name, detail, .. }) =
+                            self.agent_feed.last_mut()
+                        {
+                            if name == "Octos (OUP harness)" {
+                                *detail = format!(
+                                    "{} · {protocol}",
+                                    self.agent_profile.model_or_profile
+                                );
+                            }
+                        }
+                    }
                     BridgeEvent::ToolStarted { name, detail, .. } => {
                         // What the runtime set out to do on this computer, outside the Studio
                         // tools: a command, a file change, a tool of its own. Whether it went
@@ -3825,17 +4127,156 @@ impl App {
                             warn: false,
                         });
                     }
-                    BridgeEvent::ToolCompleted { name, detail, .. } => {
-                        self.audit_turn_event(&name, &format!("ended: {detail}"));
+                    BridgeEvent::ToolProgress { detail, .. } => {
+                        if let Some(AgentFeedItem::Tool { detail: cur, .. }) =
+                            self.agent_feed.last_mut()
+                        {
+                            *cur = detail;
+                        }
                     }
-                    BridgeEvent::ApprovalRequested { tool, title, args_summary, .. } => {
-                        // The runtime asked the host for leave; the host answered by policy.
-                        let answer = if title.contains("(accept)") {
-                            "accepted by host"
+                    BridgeEvent::ToolCompleted {
+                        name, ok, detail, ..
+                    } => {
+                        self.audit_turn_event(&name, &format!("ended: {detail}"));
+                        if let Some(AgentFeedItem::Tool {
+                            detail: cur,
+                            warn,
+                            ..
+                        }) = self
+                            .agent_feed
+                            .iter_mut()
+                            .rev()
+                            .find(|it| matches!(it, AgentFeedItem::Tool { name: n, .. } if n == &name))
+                        {
+                            *cur = detail;
+                            *warn = !ok;
+                        }
+                    }
+                    BridgeEvent::PlanUpdated { summary } => {
+                        if let Some(AgentFeedItem::Tool { detail, .. }) = self
+                            .agent_feed
+                            .iter_mut()
+                            .rev()
+                            .find(|it| matches!(it, AgentFeedItem::Tool { name, .. } if name == "Octos plan"))
+                        {
+                            *detail = summary;
                         } else {
-                            "declined by host"
+                            self.agent_feed.push(AgentFeedItem::Tool {
+                                name: "Octos plan".into(),
+                                detail: summary,
+                                warn: false,
+                            });
+                        }
+                    }
+                    BridgeEvent::BackgroundCompleted {
+                        source, content, ..
+                    } => {
+                        let snippet: String = content.chars().take(180).collect();
+                        self.agent_feed.push(AgentFeedItem::Tool {
+                            name: format!("Octos · {source}"),
+                            detail: snippet,
+                            warn: false,
+                        });
+                    }
+                    BridgeEvent::ApprovalRequested {
+                        id,
+                        tool,
+                        title,
+                        args_summary,
+                    } => {
+                        if title.contains("(accept)") || title.contains("(decline)") {
+                            // Codex auto-answered by host policy; record audit only.
+                            let answer = if title.contains("(accept)") {
+                                "accepted by host"
+                            } else {
+                                "declined by host"
+                            };
+                            self.audit_turn_event("approval", &format!("{answer}: {tool} {args_summary}"));
+                        } else {
+                            // Interactive Octos OUP approval: open the native Operator Approval Modal
+                            // and wait for Approve / Deny to reply via `approval/respond`.
+                            self.audit_turn_event(
+                                "approval",
+                                &format!("requested (waiting for operator): {tool} {args_summary}"),
+                            );
+                            self.pending_octos_approval = Some((id.clone(), tool.clone()));
+                            self.approval_started = Some(std::time::Instant::now());
+                            self.pending_approval = Some(PendingApprovalView {
+                                request_id: id.clone(),
+                                action: title.clone(),
+                                target: tool.clone(),
+                                risk_scope: "Octos runtime action (requires operator confirmation)"
+                                    .into(),
+                                reversible: "Controlled by Octos session sandbox".into(),
+                                origin_label: format!(
+                                    "{} · {}",
+                                    self.agent_profile.runtime.display_name(),
+                                    self.agent_profile.model_or_profile
+                                ),
+                                payload_json: if args_summary.is_empty() {
+                                    title.clone()
+                                } else {
+                                    args_summary
+                                },
+                                remaining_secs: dorobot_agent_bridge::APPROVAL_DEFAULT_DENY_SECS,
+                            });
+                            let listed = self.agent_feed.iter().any(|item| {
+                                matches!(item, AgentFeedItem::Approval { request_id, .. } if request_id == &id)
+                            });
+                            if !listed {
+                                self.agent_feed.push(AgentFeedItem::Approval {
+                                    request_id: id,
+                                    title: format!("{tool} · {title}"),
+                                    status: "Waiting for operator".into(),
+                                });
+                            }
+                        }
+                    }
+                    BridgeEvent::ApprovalResolved { id, decision } => {
+                        if self
+                            .pending_octos_approval
+                            .as_ref()
+                            .is_some_and(|(oid, _)| oid == &id)
+                        {
+                            self.pending_octos_approval = None;
+                        }
+                        if self
+                            .pending_approval
+                            .as_ref()
+                            .is_some_and(|p| p.request_id == id)
+                        {
+                            self.pending_approval = None;
+                            self.approval_started = None;
+                        }
+                        let label = if decision.starts_with("approve") {
+                            "Approved"
+                        } else if decision.starts_with("cancel") {
+                            "Cancelled"
+                        } else {
+                            "Denied"
                         };
-                        self.audit_turn_event("approval", &format!("{answer}: {tool} {args_summary}"));
+                        self.set_approval_status(&id, label);
+                    }
+                    BridgeEvent::QuestionRequested {
+                        id,
+                        title,
+                        options,
+                        ..
+                    } => {
+                        self.agent_streaming_active = false;
+                        let mut body = title.clone();
+                        if !options.is_empty() {
+                            body.push('\n');
+                            for (idx, opt) in options.iter().enumerate() {
+                                body.push_str(&format!("\n{}. {}", idx + 1, opt.label));
+                            }
+                            body.push_str("\n\nReply with an option number/label or click a quick chip below.");
+                        }
+                        self.pending_octos_question = Some((id, title, options));
+                        self.agent_feed.push(AgentFeedItem::Assistant {
+                            speaker: "Octos (question)".into(),
+                            text: body,
+                        });
                     }
                     BridgeEvent::Notice(text) => {
                         self.agent_streaming_active = false;
@@ -3859,7 +4300,17 @@ impl App {
                 let timed_out = pending.request_id.clone();
                 self.pending_approval = None;
                 self.approval_started = None;
-                if let Some(disp) = &self.security_dispatcher {
+                if let Some((octos_id, _)) = self
+                    .pending_octos_approval
+                    .take()
+                    .filter(|(id, _)| id == &timed_out)
+                {
+                    self.respond_octos_approval(
+                        &octos_id,
+                        false,
+                        "Timed out (default deny enforced by AISLE Studio host)",
+                    );
+                } else if let Some(disp) = &self.security_dispatcher {
                     disp.decide_approval(&timed_out, false);
                 }
                 self.set_approval_status(&timed_out, "Timed out (denied)");
@@ -4043,27 +4494,38 @@ impl App {
                 robot_name
             );
             let policy_text = self.policy_label(self.agent_profile.policy);
-            let (q1, q2) = match page_id {
-                "aisle_robot" => (
-                    i18n::text(self.language, "Inspect URDF joints"),
-                    i18n::text(self.language, "Check robot setup"),
-                ),
-                "aisle_scene" => (
-                    i18n::text(self.language, "Describe a workspace"),
-                    i18n::text(self.language, "Validate layout"),
-                ),
-                "aisle_task" => (
-                    i18n::text(self.language, "Define a task"),
-                    i18n::text(self.language, "Prepare controller"),
-                ),
-                "aisle_run" => (
-                    i18n::text(self.language, "Start simulation"),
-                    i18n::text(self.language, "Check readiness"),
-                ),
-                _ => (
-                    i18n::text(self.language, "Diagnose last trial"),
-                    i18n::text(self.language, "Summarize results"),
-                ),
+            let (q1, q2) = if let Some((_, _, opts)) = self
+                .pending_octos_question
+                .as_ref()
+                .filter(|(_, _, opts)| !opts.is_empty())
+            {
+                (
+                    opts.first().map(|o| o.label.clone()).unwrap_or_default(),
+                    opts.get(1).map(|o| o.label.clone()).unwrap_or_default(),
+                )
+            } else {
+                match page_id {
+                    "aisle_robot" => (
+                        i18n::text(self.language, "Inspect URDF joints"),
+                        i18n::text(self.language, "Check robot setup"),
+                    ),
+                    "aisle_scene" => (
+                        i18n::text(self.language, "Describe a workspace"),
+                        i18n::text(self.language, "Validate layout"),
+                    ),
+                    "aisle_task" => (
+                        i18n::text(self.language, "Define a task"),
+                        i18n::text(self.language, "Prepare controller"),
+                    ),
+                    "aisle_run" => (
+                        i18n::text(self.language, "Start simulation"),
+                        i18n::text(self.language, "Check readiness"),
+                    ),
+                    _ => (
+                        i18n::text(self.language, "Diagnose last trial"),
+                        i18n::text(self.language, "Summarize results"),
+                    ),
+                }
             };
             self.ui.agent_pane(cx, ids!(agent_pane)).sync_state(
                 cx,
@@ -5115,9 +5577,10 @@ impl MatchEvent for App {
                 }
             }
         }
-        // Pointer events already update the local editor. Only external workspace changes need polling here.
+        // Pointer events already update the local editor, and typing with an IME should not be
+        // interrupted by 30 Hz idle resyncs. Only external workspace changes need immediate polling.
         if !bus_changed
-            && self.modeling_layout
+            && (self.modeling_layout || cx.text_input_has_focus())
             && !self.replay
             && std::env::var_os("DOROBOT_UX_REPORT").is_none()
             && self.backend.aisle().is_some_and(|w| !w.busy())
@@ -5318,6 +5781,7 @@ impl MatchEvent for App {
                 self.setup_profile_mut().connected = false;
                 self.agent_profile.connected = false;
                 self.stop_agent_turn("the agent was disconnected");
+                self.shutdown_octos_harness();
                 self.store_agent_profile();
                 self.sync(cx);
                 return;
@@ -5346,6 +5810,12 @@ impl MatchEvent for App {
                     // A turn keeps the sandbox it was started with, so it does not outlive the
                     // policy, permissions, or agent it was started under.
                     self.stop_agent_turn("the safety policy or the agent changed");
+                    if self.agent_profile.runtime != RuntimeKind::Octos
+                        || yolo_changed
+                        || (before == AgentPolicy::FullAccess) != (after == AgentPolicy::FullAccess)
+                    {
+                        self.shutdown_octos_harness();
+                    }
                 }
                 self.store_agent_profile();
                 // In force at once, for the in-app agent and for tool clients alike.
