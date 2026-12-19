@@ -33,6 +33,9 @@ pub struct AgentSessionRecord {
     pub model: String,
     pub rolling_summary: String,
     pub chat: ChatModel,
+    /// Persistent Codex `app-server` thread ID so restarts resume the same native Codex thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_thread_id: Option<String>,
 }
 
 /// Central UI-decoupled control bus shared between:

@@ -573,6 +573,7 @@ fn phase3_cross_page_orchestration_security_audit_and_unix_socket() {
         model: "gpt-5.4".into(),
         rolling_summary: "Built living room rev 1 and bound Nano pickup task.".into(),
         chat,
+        codex_thread_id: Some("thr-test-123".into()),
     };
     let sess_path = bus.save_session_transcript(&sess).expect("save session");
     assert!(Path::new(&sess_path).is_file());
@@ -580,6 +581,7 @@ fn phase3_cross_page_orchestration_security_audit_and_unix_socket() {
         .load_session_transcript("sess-test-1")
         .expect("load session");
     assert_eq!(loaded.rolling_summary, sess.rolling_summary);
+    assert_eq!(loaded.codex_thread_id.as_deref(), Some("thr-test-123"));
 
     // 6. Live authenticated 0600 Unix control socket round-trip against StudioControlBus!
     #[cfg(unix)]
