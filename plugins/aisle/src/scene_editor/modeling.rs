@@ -934,7 +934,12 @@ impl SceneEditorPane {
         scale_from_base(&mut draft.state.mesh, scale);
         draft.tess = draft.state.mesh.tessellate().map_err(|e| e.to_string())?;
         self.enter(cx, draft);
-        self.apply_mesh(cx)
+        let res = self.apply_mesh(cx);
+        if res.is_err() {
+            self.model = None;
+            self.sync(cx);
+        }
+        res
     }
 
     pub(super) fn rotate_selected_axis(
@@ -954,7 +959,12 @@ impl SceneEditorPane {
         d.state.selection = d.state.mesh.all(Mode::Face);
         d.change(Tool::Rotate, axis.min(2), angle_deg)?;
         self.enter(cx, d);
-        self.apply_mesh(cx)
+        let res = self.apply_mesh(cx);
+        if res.is_err() {
+            self.model = None;
+            self.sync(cx);
+        }
+        res
     }
 
     pub(super) fn preview_object_rotation_axis(

@@ -184,12 +184,17 @@ impl SceneEditorPane {
         }
         self.highlight(cx, ids!(solid_shading), !self.workspace.flat_shading);
         self.highlight(cx, ids!(flat_shading), self.workspace.flat_shading);
+        let has_selection = self
+            .visible_scene()
+            .instances
+            .iter()
+            .any(|object| self.selected.as_ref() == Some(&object.id));
         self.view
             .widget(cx, ids!(update))
-            .set_visible(cx, self.candidate.is_some());
+            .set_visible(cx, self.candidate.is_some() || (!editing && has_selection));
         self.view
             .widget(cx, ids!(apply_size))
-            .set_visible(cx, false);
+            .set_visible(cx, !editing && has_selection && !self.review_active());
         let title = if let Some(draft) = self.model.as_ref() {
             draft.inspector.title()
         } else {
@@ -241,11 +246,6 @@ impl SceneEditorPane {
                 .map(|d| d.camera)
                 .unwrap_or_else(|| self.camera()),
         );
-        let has_selection = self
-            .visible_scene()
-            .instances
-            .iter()
-            .any(|object| self.selected.as_ref() == Some(&object.id));
         let can_group = has_selection && !editing && !self.review_active();
         let group_open = can_group
             && self.workspace.collection_for.is_some()

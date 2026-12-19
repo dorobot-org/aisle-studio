@@ -111,19 +111,42 @@ pub fn apply_sanitized_env(cmd: &mut Command, creds: Option<&BridgeCredentials>)
     cmd.env("PATH", crate::runtime_path::agent_path());
 }
 
-/// Authoritative host-side registry mapping canonical tool names to their `SafetyTier`.
+/// Converts a canonical dot-separated tool name (e.g. `scene.patch`) to an MCP-compliant
+/// wire name (`scene_patch`) matching `^[A-Za-z0-9_-]+$` required by Antigravity / Gemini / Claude.
+pub fn mcp_wire_tool_name(canonical: &str) -> String {
+    canonical
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Authoritative host-side registry mapping canonical tool names (and their MCP underscore
+/// wire aliases) to their `SafetyTier`.
 #[derive(Clone, Debug, Default)]
 pub struct ToolRegistry {
     specs: HashMap<String, ToolSpec>,
+    aliases: HashMap<String, String>,
 }
 
 impl ToolRegistry {
     pub fn register(&mut self, spec: ToolSpec) {
+        let wire = mcp_wire_tool_name(&spec.name);
+        if wire != spec.name {
+            self.aliases.insert(wire, spec.name.clone());
+        }
         self.specs.insert(spec.name.clone(), spec);
     }
 
     pub fn get(&self, name: &str) -> Option<&ToolSpec> {
-        self.specs.get(name)
+        self.specs
+            .get(name)
+            .or_else(|| self.aliases.get(name).and_then(|canon| self.specs.get(canon)))
     }
 
     pub fn list(&self) -> Vec<&ToolSpec> {
@@ -133,7 +156,7 @@ impl ToolRegistry {
     }
 
     /// Strict ADR 0003 D5 validation:
-    /// 1. Tool must exist in the host registry.
+    /// 1. Tool must exist in the host registry (canonical `scene.patch` or MCP `scene_patch`).
     /// 2. Caller arguments MUST NOT contain `safety_tier` (strict schema rejection).
     /// 3. `ReadOnlyAdvisor` policy blocks all non-`ReadOnly` tools.
     /// 4. Returns the authoritative host-derived `SafetyTier`.
@@ -144,14 +167,13 @@ impl ToolRegistry {
         policy: AgentPolicy,
     ) -> Result<&ToolSpec, AgentError> {
         let spec = self
-            .specs
             .get(tool_name)
             .ok_or_else(|| AgentError::UnknownTool(tool_name.to_owned()))?;
         if contains_safety_tier_key(args) {
             return Err(AgentError::SpoofedSafetyTier);
         }
         if !policy.allows(spec.safety_tier) {
-            return Err(AgentError::ReadOnlyPolicyBlocked(tool_name.to_owned()));
+            return Err(AgentError::ReadOnlyPolicyBlocked(spec.name.clone()));
         }
         Ok(spec)
     }

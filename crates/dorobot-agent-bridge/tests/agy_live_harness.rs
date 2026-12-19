@@ -443,6 +443,24 @@ fn live_agy_harness_qualifies_and_connects_with_mcp() {
     assert!(client.mcp_attached());
     let sid = client.session_id().to_owned();
     assert!(!sid.is_empty());
+    // Verify Antigravity actually registered our MCP tools (non-empty schemas — dots rejected!).
+    if let Some(home) = std::env::var_os("HOME") {
+        let mcp_dir = PathBuf::from(home).join(".gemini/antigravity-cli/mcp/aisle_studio");
+        if mcp_dir.is_dir() {
+            let registered: Vec<String> = std::fs::read_dir(&mcp_dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            eprintln!("live agy registered MCP tool schemas: {registered:?}");
+            assert!(
+                registered.iter().any(|f| f.contains("studio_echo")),
+                "expected Antigravity to register studio_echo MCP tool, found {registered:?}"
+            );
+        }
+    }
     eprintln!(
         "live agy connected: session_id={} mcp_attached={}",
         sid,

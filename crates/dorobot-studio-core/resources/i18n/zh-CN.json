@@ -132,6 +132,8 @@
   "Controlled by Antigravity session sandbox": "受 Antigravity 会话沙箱约束",
   "Claude Code (resumed + MCP)": "Claude Code（会话续接 + MCP）",
   "Steered active turn": "已动态引导当前回合",
+  "Copy": "复制",
+  "Copied ✓": "已复制 ✓",
   "Ask Antigravity": "Antigravity 生成",
   "Revise · Antigravity": "Antigravity 修订",
   "Sign in with Google Antigravity (agy login), then click Check local account.": "使用 Google Antigravity 登录（agy login），然后点击“检查本地账号”。",

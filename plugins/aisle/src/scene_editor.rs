@@ -3091,16 +3091,24 @@ impl SceneEditorPaneRef {
 
     /// Apply a canonical snapshot emitted by `dorobot_studio_core::studio_state::SceneStore`
     /// directly into the live 3D Makepad viewport, Outliner, and Object Properties (ADR 0003 D4).
+    /// Returns `true` if the snapshot was applied to the live editor widget.
     pub fn apply_store_export(
         &self,
         cx: &mut Cx,
         export: &dorobot_studio_core::studio_state::SceneUiExport,
-    ) {
+    ) -> bool {
         let Some(mut w) = self.borrow_mut() else {
-            return;
+            return false;
         };
         if w.model.is_some() {
-            return;
+            if w.editor.scene != export.scene {
+                // An authoritative scene mutation arrived from the agent / MCP / CLI while
+                // Edit Mode was active: exit the stale mesh draft so the updated scene renders
+                // immediately and cannot later revert SceneStore via sync_from_ui.
+                w.model = None;
+            } else {
+                return false;
+            }
         }
         if !w.loaded {
             w.loaded = true;
@@ -3108,6 +3116,8 @@ impl SceneEditorPaneRef {
             w.applied_lang_rev = i18n::language_revision();
             w.show_shortcuts(cx);
         }
+        let doc_changed = w.editor.scene.id != export.scene.id
+            || w.editor.scene.revision != export.scene.revision;
         w.pinned.extend(export.pinned.clone());
         w.catalog = export.catalog.clone();
         if w.editor.scene.id == export.scene.id {
@@ -3115,7 +3125,7 @@ impl SceneEditorPaneRef {
         } else {
             w.editor.open(export.scene.clone());
         }
-        if export.scene.revision > 0 {
+        if doc_changed && export.scene.revision > 0 {
             w.baseline = export.scene.clone();
         }
         w.selected = export.selected_id.clone();
@@ -3126,6 +3136,7 @@ impl SceneEditorPaneRef {
         let _ = w.refresh(cx);
         w.sync(cx);
         w.view.redraw(cx);
+        true
     }
 
     /// Snapshot the current live Makepad editor state so manual edits sync back into
@@ -3134,7 +3145,7 @@ impl SceneEditorPaneRef {
         &self,
     ) -> Option<(Scene, HashMap<Revision, Asset>, Vec<Asset>, Option<String>)> {
         let w = self.borrow()?;
-        if !w.loaded {
+        if !w.loaded || w.model.is_some() {
             return None;
         }
         Some((

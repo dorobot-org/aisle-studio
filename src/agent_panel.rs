@@ -194,6 +194,7 @@ script_mod! {
                 }
             }
             header_spacer := View{width: Fill height: 1}
+            btn_copy_chat := AgentTinyBtn{text: "Copy" a11y_name: "Copy full chat transcript"}
             btn_setup := AgentTinyBtn{text: "⚙" a11y_name: "Open Local Agent Onboarding"}
             btn_dock := AgentTinyBtn{text: "Dock ↓" a11y_name: "Toggle side or bottom dock"}
             btn_close := AgentTinyBtn{text: "✕" a11y_name: "Close Studio Agent panel"}
@@ -235,18 +236,31 @@ script_mod! {
             width: Fill height: Fill
             flow: Down
             drag_scrolling: true
+            auto_tail: true
             UserMsg := View{
                 width: Fill height: Fit flow: Down
                 padding: Inset{left: 28 right: 12 top: 4 bottom: 4}
                 spacing: 2
-                sent_from := Label{
-                    width: Fill
-                    max_lines: 1 text_overflow: Ellipsis text: ""
-                    align: Align{x: 1.0}
-                    draw_text +: {
-                        light: instance(0.0)
-                        text_style: mod.widgets.ux.FONT_REGULAR{font_size: 10.0}
-                        get_color: fn() { return mix(#x8E95A3, #x6B7280, self.light) }
+                meta_row := View{
+                    width: Fill height: Fit flow: Right align: Align{y: 0.5} spacing: 6
+                    sent_from := Label{
+                        width: Fill
+                        max_lines: 1 text_overflow: Ellipsis text: ""
+                        align: Align{x: 1.0}
+                        draw_text +: {
+                            light: instance(0.0)
+                            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 10.0}
+                            get_color: fn() { return mix(#x8E95A3, #x6B7280, self.light) }
+                        }
+                    }
+                    btn_copy_msg := AgentTinyBtn{
+                        height: 18 min_height: 18
+                        padding: Inset{left: 5 right: 5 top: 0 bottom: 0}
+                        draw_text +: {
+                            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 9.5}
+                        }
+                        text: "Copy"
+                        a11y_name: "Copy message"
                     }
                 }
                 bubble := View{
@@ -265,7 +279,7 @@ script_mod! {
                     }
                     body := Label{
                         width: Fill
-                        max_lines: 10 text: ""
+                        text: ""
                         draw_text +: {
                             color: #xFFFFFF
                             text_style: mod.widgets.ux.FONT_REGULAR{font_size: 12.0}
@@ -277,7 +291,7 @@ script_mod! {
                 width: Fill height: Fit
                 padding: Inset{left: 12 right: 12 top: 2 bottom: 2}
                 card := View{
-                    width: Fill height: Fit flow: Right align: Align{y: 0.5}
+                    width: Fill height: Fit flow: Right align: Align{y: 0.0}
                     padding: Inset{left: 9 right: 9 top: 6 bottom: 6}
                     spacing: 8
                     show_bg: true
@@ -300,7 +314,7 @@ script_mod! {
                         }
                     }
                     tool_detail := Label{
-                        width: Fill max_lines: 1 text_overflow: Ellipsis align: Align{x: 1.0 y: 0.5} text: ""
+                        width: Fill align: Align{x: 1.0 y: 0.0} text: ""
                         draw_text +: {
                             light: instance(0.0)
                             warn: instance(0.0)
@@ -331,16 +345,28 @@ script_mod! {
                             return sdf.result
                         }
                     }
-                    speaker := Label{
-                        width: Fill max_lines: 1 text: "Studio Agent"
-                        draw_text +: {
-                            light: instance(0.0)
-                            text_style: mod.widgets.ux.FONT_BOLD{font_size: 10.0}
-                            get_color: fn() { return mix(#x9DA4B2, #x6E7685, self.light) }
+                    speaker_row := View{
+                        width: Fill height: Fit flow: Right align: Align{y: 0.5} spacing: 6
+                        speaker := Label{
+                            width: Fill max_lines: 1 text: "Studio Agent"
+                            draw_text +: {
+                                light: instance(0.0)
+                                text_style: mod.widgets.ux.FONT_BOLD{font_size: 10.0}
+                                get_color: fn() { return mix(#x9DA4B2, #x6E7685, self.light) }
+                            }
+                        }
+                        btn_copy_msg := AgentTinyBtn{
+                            height: 18 min_height: 18
+                            padding: Inset{left: 5 right: 5 top: 0 bottom: 0}
+                            draw_text +: {
+                                text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 9.5}
+                            }
+                            text: "Copy"
+                            a11y_name: "Copy message"
                         }
                     }
                     body := Label{
-                        width: Fill max_lines: 16 text: ""
+                        width: Fill text: ""
                         draw_text +: {
                             light: instance(0.0)
                             text_style: mod.widgets.ux.FONT_REGULAR{font_size: 12.0}
@@ -372,7 +398,7 @@ script_mod! {
                         }
                     }
                     summary := Label{
-                        width: Fill max_lines: 4 text: ""
+                        width: Fill text: ""
                         draw_text +: {
                             light: instance(0.0)
                             applied: instance(1.0)
@@ -408,7 +434,7 @@ script_mod! {
                         }
                     }
                     title := Label{
-                        width: Fill max_lines: 2 text: ""
+                        width: Fill text: ""
                         draw_text +: {
                             light: instance(0.0)
                             text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.5}
@@ -486,6 +512,42 @@ pub struct AgentPane {
     last_qchip_2: String,
     #[rust]
     last_qchip_2_visible: bool,
+    #[rust]
+    last_copy_chat_label: String,
+    #[rust]
+    copied_chat_until: Option<std::time::Instant>,
+    #[rust]
+    copied_msg: Option<(usize, std::time::Instant)>,
+}
+
+fn format_chat_transcript(items: &[AgentFeedItem]) -> String {
+    let mut blocks = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            AgentFeedItem::User { text, context } => {
+                if context.is_empty() {
+                    blocks.push(format!("User:\n{text}"));
+                } else {
+                    blocks.push(format!("User ({context}):\n{text}"));
+                }
+            }
+            AgentFeedItem::Assistant { speaker, text } => {
+                blocks.push(format!("{speaker}:\n{text}"));
+            }
+            AgentFeedItem::Tool { name, detail, warn } => {
+                let tag = if *warn { "[WARN]" } else { "[TOOL]" };
+                blocks.push(format!("{tag} {name}: {detail}"));
+            }
+            AgentFeedItem::Preview { summary, applied } => {
+                let tag = if *applied { "[APPLIED]" } else { "[PREVIEW]" };
+                blocks.push(format!("{tag} {summary}"));
+            }
+            AgentFeedItem::Approval { title, status, .. } => {
+                blocks.push(format!("[APPROVAL] {title} ({status})"));
+            }
+        }
+    }
+    blocks.join("\n\n")
 }
 
 impl Widget for AgentPane {
@@ -496,6 +558,18 @@ impl Widget for AgentPane {
         let uid = self.widget_uid();
         let actions = cx.capture_actions(|cx| self.view.handle_event(cx, event, scope));
 
+        if self.view.button(cx, ids!(btn_copy_chat)).clicked(&actions) {
+            let transcript = format_chat_transcript(&self.items);
+            if !transcript.is_empty() {
+                cx.copy_to_clipboard(&transcript);
+                self.copied_chat_until =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+                let lbl = i18n::tr("Copied ✓");
+                self.last_copy_chat_label = lbl.clone();
+                self.view.button(cx, ids!(btn_copy_chat)).set_text(cx, &lbl);
+                self.view.redraw(cx);
+            }
+        }
         if self.view.button(cx, ids!(btn_setup)).clicked(&actions) {
             cx.widget_action(uid, AgentPaneAction::OpenSetup);
         }
@@ -529,6 +603,27 @@ impl Widget for AgentPane {
         // Check buttons inside PortalList rows.
         let list = self.view.portal_list(cx, ids!(chat_list));
         for (item_id, item) in list.items_with_actions(&actions) {
+            if item.button(cx, ids!(btn_copy_msg)).clicked(&actions) {
+                if let Some(entry) = self.items.get(item_id) {
+                    let text = match entry {
+                        AgentFeedItem::User { text, .. } => text.clone(),
+                        AgentFeedItem::Assistant { text, .. } => text.clone(),
+                        AgentFeedItem::Tool { name, detail, .. } => format!("{name}: {detail}"),
+                        AgentFeedItem::Preview { summary, .. } => summary.clone(),
+                        AgentFeedItem::Approval { title, status, .. } => {
+                            format!("{title} ({status})")
+                        }
+                    };
+                    if !text.is_empty() {
+                        cx.copy_to_clipboard(&text);
+                        self.copied_msg = Some((
+                            item_id,
+                            std::time::Instant::now() + std::time::Duration::from_secs(2),
+                        ));
+                        self.view.redraw(cx);
+                    }
+                }
+            }
             if item.button(cx, ids!(btn_undo)).clicked(&actions) {
                 cx.widget_action(uid, AgentPaneAction::UndoApplied);
             }
@@ -556,6 +651,7 @@ impl Widget for AgentPane {
                     (ids!(profile_pill), frame::Themed::Bg),
                     (ids!(profile_label), frame::Themed::Text),
                     (ids!(bottom_ctx_inline), frame::Themed::Text),
+                    (ids!(btn_copy_chat), frame::Themed::Both),
                     (ids!(btn_setup), frame::Themed::Both),
                     (ids!(btn_dock), frame::Themed::Both),
                     (ids!(btn_close), frame::Themed::Both),
@@ -588,8 +684,21 @@ impl Widget for AgentPane {
                             let (page, rest) = crate::agent_context::split_caption(context);
                             let mut from = row.widget(cx, ids!(sent_from));
                             script_apply_eval!(cx, from, {draw_text +: {light: #(light)}});
-                            from.set_visible(cx, !context.is_empty());
-                            row.label(cx, ids!(sent_from)).set_text(cx, &format!("{}{rest}", i18n::tr(page)));
+                            row.label(cx, ids!(sent_from)).set_text(
+                                cx,
+                                &if context.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("{}{rest}", i18n::tr(page))
+                                },
+                            );
+                            let mut cp_btn = row.widget(cx, ids!(btn_copy_msg));
+                            script_apply_eval!(cx, cp_btn, {draw_bg +: {light: #(light)} draw_text +: {light: #(light)}});
+                            let copied = self
+                                .copied_msg
+                                .is_some_and(|(idx, until)| idx == k && std::time::Instant::now() < until);
+                            row.button(cx, ids!(btn_copy_msg))
+                                .set_text(cx, &i18n::tr(if copied { "Copied ✓" } else { "Copy" }));
                             row.label(cx, ids!(body)).set_text(cx, text);
                             row.draw_all(cx, &mut Scope::empty());
                         }
@@ -613,6 +722,13 @@ impl Widget for AgentPane {
                             script_apply_eval!(cx, card, {draw_bg +: {light: #(light)}});
                             let mut sp = row.widget(cx, ids!(speaker));
                             script_apply_eval!(cx, sp, {draw_text +: {light: #(light)}});
+                            let mut cp_btn = row.widget(cx, ids!(btn_copy_msg));
+                            script_apply_eval!(cx, cp_btn, {draw_bg +: {light: #(light)} draw_text +: {light: #(light)}});
+                            let copied = self
+                                .copied_msg
+                                .is_some_and(|(idx, until)| idx == k && std::time::Instant::now() < until);
+                            row.button(cx, ids!(btn_copy_msg))
+                                .set_text(cx, &i18n::tr(if copied { "Copied ✓" } else { "Copy" }));
                             let mut bd = row.widget(cx, ids!(body));
                             script_apply_eval!(cx, bd, {draw_text +: {light: #(light)}});
                             row.label(cx, ids!(speaker)).set_text(cx, &i18n::tr(speaker));
@@ -765,6 +881,30 @@ impl AgentPaneRef {
             inner.view.widget(cx, ids!(qchip_2)).set_visible(cx, q2_vis);
         }
 
+        let now = std::time::Instant::now();
+        let chat_copied = inner
+            .copied_chat_until
+            .is_some_and(|until| now < until);
+        if !chat_copied {
+            inner.copied_chat_until = None;
+        }
+        let copy_chat_lbl = i18n::tr(if chat_copied { "Copied ✓" } else { "Copy" });
+        if first || inner.last_copy_chat_label != copy_chat_lbl {
+            inner.last_copy_chat_label = copy_chat_lbl.clone();
+            inner
+                .view
+                .button(cx, ids!(btn_copy_chat))
+                .set_text(cx, &copy_chat_lbl);
+        }
+        if inner
+            .copied_msg
+            .is_some_and(|(_, until)| now >= until)
+        {
+            inner.copied_msg = None;
+            inner.view.redraw(cx);
+        }
+
+        let prev_len = inner.items.len();
         let items_changed = inner.items != items;
         if items_changed {
             inner.items = items.to_vec();
@@ -772,7 +912,9 @@ impl AgentPaneRef {
         if (items_changed || dock_changed) && !inner.items.is_empty() {
             let last = inner.items.len().saturating_sub(1);
             let list = inner.view.portal_list(cx, ids!(chat_list));
-            list.set_first_id(last);
+            if first || dock_changed || inner.items.len() > prev_len {
+                list.set_tail_range(true);
+            }
             list.keep_index_visible(cx, last);
             inner.view.redraw(cx);
         }

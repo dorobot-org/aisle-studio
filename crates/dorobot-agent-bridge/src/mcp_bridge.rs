@@ -2,10 +2,10 @@
 //! local Unix control socket server (ADR 0003 D3.2, D4.2, D5).
 
 use crate::security::{
-    append_audit_record, constant_time_eq, now_unix_ms, set_owner_only_dir, set_owner_only_file,
-    ApprovalGate, AuditRecord, BridgeCredentials, ComputeGuard, PendingApproval, ToolRegistry,
-    APPROVAL_DEFAULT_DENY_SECS, ENV_AGENT_CAPABILITY, ENV_CONTROL_SOCK, ENV_FENCE_GEN,
-    ENV_SESSION_ID,
+    append_audit_record, constant_time_eq, mcp_wire_tool_name, now_unix_ms, set_owner_only_dir,
+    set_owner_only_file, ApprovalGate, AuditRecord, BridgeCredentials, ComputeGuard,
+    PendingApproval, ToolRegistry, APPROVAL_DEFAULT_DENY_SECS, ENV_AGENT_CAPABILITY,
+    ENV_CONTROL_SOCK, ENV_FENCE_GEN, ENV_SESSION_ID,
 };
 use crate::types::{AgentError, AgentOrigin, AgentPolicy, RuntimeKind, SafetyTier, ToolSpec};
 use serde::{Deserialize, Serialize};
@@ -778,10 +778,24 @@ where
             "tools/list" => {
                 let res = dispatch(SocketRequestKind::ListTools);
                 if res.ok {
+                    let mut payload = res.result.unwrap_or_else(|| json!({"tools": []}));
+                    // Rewrite tool names to MCP-compliant `[A-Za-z0-9_-]` wire names (e.g.
+                    // `scene.patch` -> `scene_patch`) so Antigravity/Gemini/Claude register all
+                    // Studio tools instead of silently filtering dotted names.
+                    if let Some(arr) = payload.get_mut("tools").and_then(Value::as_array_mut) {
+                        for entry in arr {
+                            if let Some(name) = entry.get("name").and_then(Value::as_str).map(str::to_owned) {
+                                let wire = mcp_wire_tool_name(&name);
+                                if wire != name {
+                                    entry["name"] = Value::String(wire);
+                                }
+                            }
+                        }
+                    }
                     json!({
                         "jsonrpc": "2.0",
                         "id": req_id,
-                        "result": res.result.unwrap_or_else(|| json!({"tools": []}))
+                        "result": payload
                     })
                 } else {
                     json!({
@@ -902,5 +916,274 @@ pub fn serve_env_mcp_stdio() -> std::io::Result<()> {
             std::io::ErrorKind::Unsupported,
             "local socket MCP bridge requires Unix domain sockets",
         ))
+    }
+}
+
+/// Resolves credentials for direct native CLI control (`aisle-studio --ctl ...`) from either
+/// explicit environment variables or an owner-only (`0600`) Studio control descriptor JSON file.
+pub fn resolve_ctl_credentials(
+    metadata_paths: &[PathBuf],
+) -> Result<(BridgeCredentials, Option<u32>), String> {
+    if let (Ok(sock), Ok(token)) = (
+        std::env::var(ENV_CONTROL_SOCK),
+        std::env::var(ENV_AGENT_CAPABILITY),
+    ) {
+        let session_id = std::env::var(ENV_SESSION_ID).unwrap_or_else(|_| "studio-default".into());
+        let fence_generation = std::env::var(ENV_FENCE_GEN)
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(1);
+        return Ok((
+            BridgeCredentials {
+                socket_path: PathBuf::from(sock),
+                capability_token: token,
+                session_id,
+                fence_generation,
+            },
+            None,
+        ));
+    }
+    for path in metadata_paths {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(sock) = v.get("socket_path").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(token) = v.get("capability_token").and_then(Value::as_str) else {
+            continue;
+        };
+        if !Path::new(sock).exists() {
+            continue;
+        }
+        let session_id = v
+            .get("session_id")
+            .and_then(Value::as_str)
+            .unwrap_or("studio-default")
+            .to_owned();
+        let fence_generation = v
+            .get("fence_generation")
+            .and_then(Value::as_u64)
+            .unwrap_or(1);
+        let pid = v.get("pid").and_then(Value::as_u64).map(|p| p as u32);
+        return Ok((
+            BridgeCredentials {
+                socket_path: PathBuf::from(sock),
+                capability_token: token.to_owned(),
+                session_id,
+                fence_generation,
+            },
+            pid,
+        ));
+    }
+    Err("No running AISLE Studio control socket found. Start AISLE Studio first or set AISLE_CONTROL_SOCK + AISLE_AGENT_CAPABILITY.".into())
+}
+
+fn infer_state_tool_for_rev(tool: &str) -> Option<&'static str> {
+    let prefix = tool
+        .split(['.', '_'])
+        .next()
+        .unwrap_or("");
+    match prefix {
+        "scene" => Some("scene.get_state"),
+        "robot" => Some("robot.get_state"),
+        "task" => Some("task.get_state"),
+        "run" => Some("run.get_state"),
+        "evidence" => Some("evidence.get_state"),
+        "survey" => Some("survey.get_state"),
+        "shell" => Some("shell.get_workflow_state"),
+        _ => None,
+    }
+}
+
+/// Direct native CLI over AISLE Studio's local `0600` Unix control socket (`aisle-studio --ctl ...`).
+/// Supports `help`, `status`, `list [--names]`, and `call <tool> [json_args | -]`.
+pub fn run_native_ctl_cli(args: &[String], metadata_paths: &[PathBuf]) -> Result<i32, String> {
+    #[cfg(not(unix))]
+    {
+        let _ = (args, metadata_paths);
+        return Err("Native CLI control requires Unix domain sockets".into());
+    }
+    #[cfg(unix)]
+    {
+        let sub = args.first().map(String::as_str).unwrap_or("help");
+        if matches!(sub, "help" | "-h" | "--help") {
+            println!(
+                "AISLE Studio Native Control CLI (--ctl)\n\
+                 \n\
+                 Usage:\n\
+                   aisle-studio --ctl status\n\
+                   aisle-studio --ctl list [--names]\n\
+                   aisle-studio --ctl call <tool> [json_args | -]\n\
+                 \n\
+                 Examples:\n\
+                   aisle-studio --ctl status\n\
+                   aisle-studio --ctl call scene.get_state\n\
+                   aisle-studio --ctl call scene.patch '{{\"ops\":[{{\"op\":\"resize_asset\",\"target\":\"Red Cube 1\",\"dimensions_m\":[0.03,0.03,0.03]}}]}}'\n\
+                   aisle-studio --ctl call scene.save_revision '{{\"name\":\"room-table-cube-01\",\"save_as\":false}}'\n\
+                   aisle-studio --ctl call run.start_simulation\n\
+                   aisle-studio --ctl call shell.stop_all\n\
+                 \n\
+                 Note: both dotted (`scene.patch`) and underscore (`scene_patch`) tool names are accepted.\n\
+                 If `expected_state_rev` is omitted on a mutating call, --ctl fetches the latest revision automatically."
+            );
+            return Ok(0);
+        }
+
+        let (creds, pid) = resolve_ctl_credentials(metadata_paths)?;
+        match sub {
+            "status" => {
+                let resp = call_host_socket(
+                    &creds,
+                    SocketRequestKind::CallTool {
+                        tool: "shell.get_workflow_state".into(),
+                        arguments: json!({}),
+                        expected_state_rev: None,
+                        approval_id: None,
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                let out = json!({
+                    "connected": resp.ok,
+                    "pid": pid,
+                    "socket_path": creds.socket_path.to_string_lossy(),
+                    "session_id": creds.session_id,
+                    "workflow": resp.result,
+                    "error": resp.error,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string())
+                );
+                Ok(if resp.ok { 0 } else { 1 })
+            }
+            "list" => {
+                let names_only = args.iter().any(|a| a == "--names");
+                let resp = call_host_socket(&creds, SocketRequestKind::ListTools)
+                    .map_err(|e| e.to_string())?;
+                if !resp.ok {
+                    eprintln!(
+                        "error: {}",
+                        resp.error
+                            .map_or_else(|| "list_tools failed".into(), |e| e.to_string())
+                    );
+                    return Ok(1);
+                }
+                let payload = resp.result.unwrap_or_else(|| json!({"tools": []}));
+                if names_only {
+                    if let Some(arr) = payload.get("tools").and_then(Value::as_array) {
+                        for t in arr {
+                            if let Some(name) = t.get("name").and_then(Value::as_str) {
+                                println!("{name}");
+                            }
+                        }
+                    }
+                } else {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload)
+                            .unwrap_or_else(|_| payload.to_string())
+                    );
+                }
+                Ok(0)
+            }
+            "call" => {
+                let tool = args
+                    .get(1)
+                    .map(String::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| "Usage: aisle-studio --ctl call <tool> [json_args | -]".to_owned())?;
+                let mut arguments: Value = match args.get(2).map(String::as_str) {
+                    None => json!({}),
+                    Some("-") => {
+                        let mut buf = String::new();
+                        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
+                            .map_err(|e| format!("read stdin json: {e}"))?;
+                        if buf.trim().is_empty() {
+                            json!({})
+                        } else {
+                            serde_json::from_str(&buf)
+                                .map_err(|e| format!("invalid stdin JSON arguments: {e}"))?
+                        }
+                    }
+                    Some(raw) => serde_json::from_str(raw)
+                        .map_err(|e| format!("invalid JSON arguments: {e}"))?,
+                };
+                if !arguments.is_object() {
+                    return Err("tool arguments must be a JSON object".into());
+                }
+                let mut expected_state_rev = arguments
+                    .get("expected_state_rev")
+                    .and_then(Value::as_u64);
+                let approval_id = args
+                    .windows(2)
+                    .find(|w| w[0] == "--approval-id")
+                    .map(|w| w[1].clone());
+
+                // Auto-fetch current state_rev for convenience on mutating calls when omitted.
+                if expected_state_rev.is_none()
+                    && !tool.ends_with("get_state")
+                    && !tool.ends_with("get_workflow_state")
+                {
+                    if let Some(state_tool) = infer_state_tool_for_rev(tool) {
+                        if let Ok(state_resp) = call_host_socket(
+                            &creds,
+                            SocketRequestKind::CallTool {
+                                tool: state_tool.into(),
+                                arguments: json!({}),
+                                expected_state_rev: None,
+                                approval_id: None,
+                            },
+                        ) {
+                            if let Some(rev) = state_resp.state_rev {
+                                expected_state_rev = Some(rev);
+                                if let Some(obj) = arguments.as_object_mut() {
+                                    obj.insert("expected_state_rev".into(), json!(rev));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let resp = call_host_socket(
+                    &creds,
+                    SocketRequestKind::CallTool {
+                        tool: tool.to_owned(),
+                        arguments,
+                        expected_state_rev,
+                        approval_id,
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                if resp.ok {
+                    let out = json!({
+                        "ok": true,
+                        "state_rev": resp.state_rev,
+                        "result": resp.result,
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string())
+                    );
+                    Ok(0)
+                } else {
+                    let out = json!({
+                        "ok": false,
+                        "error": resp.error,
+                    });
+                    eprintln!(
+                        "{}",
+                        serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string())
+                    );
+                    Ok(1)
+                }
+            }
+            other => Err(format!(
+                "unknown --ctl subcommand `{other}`. Run `aisle-studio --ctl help`."
+            )),
+        }
     }
 }

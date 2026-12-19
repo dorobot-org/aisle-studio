@@ -678,12 +678,21 @@ fn mcp_bridge_binary_round_trip_over_authenticated_0600_unix_socket() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert!(names.contains(&"studio.echo"));
-    assert!(names.contains(&"robot.run_hardware_preflight"));
+    // MCP wire names must be `[A-Za-z0-9_-]` (no dots) so Antigravity/Gemini/Claude register them.
+    assert!(
+        names.iter().all(|n| !n.contains('.')),
+        "MCP wire names must not contain dots: {names:?}"
+    );
+    assert!(names.contains(&"studio_echo"), "names={names:?}");
+    assert!(
+        names.contains(&"robot_run_hardware_preflight"),
+        "names={names:?}"
+    );
 
+    // Calling via the MCP underscore wire name works.
     let echo = rpc(json!({
         "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-        "params": { "name": "studio.echo", "arguments": { "message": "phase0-ok" } }
+        "params": { "name": "studio_echo", "arguments": { "message": "phase0-ok" } }
     }));
     assert_eq!(echo["result"]["isError"], false);
     assert!(echo["result"]["content"][0]["text"]
@@ -691,10 +700,21 @@ fn mcp_bridge_binary_round_trip_over_authenticated_0600_unix_socket() {
         .unwrap()
         .contains("phase0-ok"));
 
+    // Calling via the canonical dotted name also remains supported.
+    let echo_dot = rpc(json!({
+        "jsonrpc": "2.0", "id": 31, "method": "tools/call",
+        "params": { "name": "studio.echo", "arguments": { "message": "phase0-dot-ok" } }
+    }));
+    assert_eq!(echo_dot["result"]["isError"], false);
+    assert!(echo_dot["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("phase0-dot-ok"));
+
     // Spoofed safety_tier must come back as MCP isError = true.
     let spoof = rpc(json!({
         "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-        "params": { "name": "robot.run_hardware_preflight", "arguments": { "endpoint": "en0@0", "robot": "Adora Nano", "safety_tier": "ReadOnly" } }
+        "params": { "name": "robot_run_hardware_preflight", "arguments": { "endpoint": "en0@0", "robot": "Adora Nano", "safety_tier": "ReadOnly" } }
     }));
     assert_eq!(spoof["result"]["isError"], true);
     assert!(spoof["result"]["content"][0]["text"]
@@ -705,6 +725,50 @@ fn mcp_bridge_binary_round_trip_over_authenticated_0600_unix_socket() {
     drop(stdin);
     let status = child.wait().unwrap();
     assert!(status.success());
+
+    // Direct native `--ctl` CLI round-trip over owner-only (0600) `studio-ctl.json`.
+    let ctl_meta = dir.join("studio-ctl.json");
+    let meta_bytes = serde_json::to_vec_pretty(&json!({
+        "socket_path": creds.socket_path.to_string_lossy(),
+        "capability_token": creds.capability_token,
+        "session_id": creds.session_id,
+        "fence_generation": creds.fence_generation,
+        "pid": std::process::id(),
+    }))
+    .unwrap();
+    dorobot_agent_bridge::write_owner_only_file(&ctl_meta, &meta_bytes).unwrap();
+    assert_eq!(
+        dorobot_agent_bridge::run_native_ctl_cli(
+            &["list".into(), "--names".into()],
+            std::slice::from_ref(&ctl_meta),
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        dorobot_agent_bridge::run_native_ctl_cli(
+            &[
+                "call".into(),
+                "studio_echo".into(),
+                r#"{"message":"ctl-underscore"}"#.into(),
+            ],
+            std::slice::from_ref(&ctl_meta),
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        dorobot_agent_bridge::run_native_ctl_cli(
+            &[
+                "call".into(),
+                "studio.echo".into(),
+                r#"{"message":"ctl-dot"}"#.into(),
+            ],
+            std::slice::from_ref(&ctl_meta),
+        )
+        .unwrap(),
+        0
+    );
 
     // Audit JSONL record persistence check (owner-only 0600).
     let audit_path = dir.join("agent-audit.jsonl");

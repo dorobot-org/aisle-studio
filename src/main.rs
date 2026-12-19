@@ -9,8 +9,8 @@ use approval_modal::{ApprovalModalAction, ApprovalModalWidgetRefExt, PendingAppr
 #[cfg(unix)]
 use dorobot_agent_bridge::ControlSocketServer;
 use dorobot_agent_bridge::{
-    probe_all_runtimes, serve_env_mcp_stdio, types::AccountPreference, which_binary,
-    write_owner_only_file, AgentControllable, AgentError, AgentOrigin, AgentPolicy,
+    probe_all_runtimes, run_native_ctl_cli, serve_env_mcp_stdio, types::AccountPreference,
+    which_binary, write_owner_only_file, AgentControllable, AgentError, AgentOrigin, AgentPolicy,
     AgyHarnessClient, AgyHarnessConfig, ApprovalState, BridgeCredentials, BridgeEvent, ChatItem,
     ChatModel, ClaudeLaunchConfig, ClaudeTurnRunner, CodexHarnessClient, CodexHarnessConfig,
     CodexSandbox, HostSecurityDispatcher, LocalAgentProfile, OctosHarnessClient,
@@ -41,11 +41,27 @@ use makepad_widgets::*;
 use std::sync::{mpsc, Arc};
 
 app_main!(App, font_assets: [INTER_FONT_ASSET], configure: |_cx: &mut Cx| {
-    if std::env::args().any(|a| a == "--mcp-bridge") {
+    let raw_args: Vec<String> = std::env::args().collect();
+    if raw_args.iter().any(|a| a == "--mcp-bridge") {
         let code = match serve_env_mcp_stdio() {
             Ok(()) => 0,
             Err(err) => {
                 eprintln!("aisle-studio --mcp-bridge error: {err}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
+    if let Some(pos) = raw_args.iter().position(|a| a == "--ctl") {
+        let aisle_root = dorobot_studio_core::runtime::user_data().join("aisle");
+        let meta_paths = vec![
+            aisle_root.join("studio-ctl.json"),
+            aisle_root.join("external-mcp.json"),
+        ];
+        let code = match run_native_ctl_cli(&raw_args[pos + 1..], &meta_paths) {
+            Ok(c) => c,
+            Err(err) => {
+                eprintln!("aisle-studio --ctl error: {err}");
                 1
             }
         };
@@ -1233,23 +1249,26 @@ impl App {
             let creds = BridgeCredentials::generate(sock_path.clone(), "studio-default", 1);
             match ControlSocketServer::start(creds.clone(), Arc::clone(&dispatcher)) {
                 Ok(server) => {
+                    let meta = serde_json::json!({
+                        "socket_path": creds.socket_path.to_string_lossy(),
+                        "capability_token": creds.capability_token,
+                        "session_id": creds.session_id,
+                        "fence_generation": creds.fence_generation,
+                        "pid": std::process::id(),
+                    });
+                    if let Ok(bytes) = serde_json::to_vec_pretty(&meta) {
+                        // Owner-only (0600) control descriptor for local `aisle-studio --ctl ...`.
+                        let _ = write_owner_only_file(&aisle_root.join("studio-ctl.json"), &bytes);
+                        if external {
+                            let _ = write_owner_only_file(&aisle_root.join("external-mcp.json"), &bytes);
+                        }
+                    }
                     if external {
                         self.external_mcp_active = true;
                         bus.shell
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .set_external_mcp(true, Some(sock_path.to_string_lossy().into_owned()));
-                        let meta = serde_json::json!({
-                            "socket_path": creds.socket_path.to_string_lossy(),
-                            "capability_token": creds.capability_token,
-                            "session_id": creds.session_id,
-                            "fence_generation": creds.fence_generation,
-                            "pid": std::process::id(),
-                        });
-                        let meta_path = aisle_root.join("external-mcp.json");
-                        if let Ok(bytes) = serde_json::to_vec_pretty(&meta) {
-                            let _ = write_owner_only_file(&meta_path, &bytes);
-                        }
                     }
                     self.bridge_creds = Some(creds);
                     self.control_server = Some(server);
@@ -1470,10 +1489,13 @@ impl App {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .export_for_ui();
-                self.last_synced_scene_rev = export.state_rev;
-                self.ui
+                if self
+                    .ui
                     .scene_editor_pane(cx, ids!(aisle_scene.composer))
-                    .apply_store_export(cx, &export);
+                    .apply_store_export(cx, &export)
+                {
+                    self.last_synced_scene_rev = export.state_rev;
+                }
                 self.persist_nexus_environment();
                 self.update_bound_status();
             }
@@ -1584,10 +1606,14 @@ impl App {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .export_for_ui();
-            self.last_synced_scene_rev = export.state_rev;
-            self.ui
+            if self
+                .ui
                 .scene_editor_pane(cx, ids!(aisle_scene.composer))
-                .apply_store_export(cx, &export);
+                .apply_store_export(cx, &export)
+            {
+                self.last_synced_scene_rev = export.state_rev;
+            }
+            self.persist_nexus_environment();
             self.update_bound_status();
             changed = true;
         }
@@ -2226,11 +2252,14 @@ impl App {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .export_for_ui();
-        self.last_synced_scene_rev = export.state_rev;
         let count = export.scene.instances.len();
-        self.ui
+        if self
+            .ui
             .scene_editor_pane(cx, ids!(aisle_scene.composer))
-            .apply_store_export(cx, &export);
+            .apply_store_export(cx, &export)
+        {
+            self.last_synced_scene_rev = export.state_rev;
+        }
         self.persist_nexus_environment();
         count
     }
@@ -3617,8 +3646,8 @@ impl App {
             let octos_prompt = format!(
                 "{full_prompt}\n\n\
                  OCTOS HARNESS NOTE: This is a persistent multi-turn Octos OUP session. \
-                 AISLE Studio's live MCP tools (`shell.*`, `robot.*`, `scene.*`, `survey.*`, `task.*`, `run.*`, `evidence.*`) \
-                 are registered in your tool catalog when connected; prefer calling them directly or emitting AISLE_ACTION lines as needed."
+                 AISLE Studio's live MCP tools (`shell_*`, `robot_*`, `scene_*`, `survey_*`, `task_*`, `run_*`, `evidence_*` — e.g. `scene_get_state`, `scene_patch`, `scene_save_revision`, `task_bind_scene`, `run_start_simulation`) \
+                 are registered in your tool catalog when connected; prefer calling them directly (and verify state after mutating) or emit AISLE_ACTION lines as needed."
             );
             let harness_slot = Arc::clone(&self.octos_harness);
             let creds = self.bridge_creds.clone();
@@ -3757,8 +3786,8 @@ impl App {
                 "{full_prompt}\n\n\
                  CODEX HARNESS NOTE: This is a persistent multi-turn Codex app-server thread \
                  (retained across turns and resumed across restarts). \
-                 AISLE Studio's live MCP tools (`shell.*`, `robot.*`, `scene.*`, `survey.*`, `task.*`, `run.*`, `evidence.*`) \
-                 are attached under MCP server `aisle_studio` when connected; prefer calling them directly or emitting AISLE_ACTION lines as needed."
+                 AISLE Studio's live MCP tools (`shell_*`, `robot_*`, `scene_*`, `survey_*`, `task_*`, `run_*`, `evidence_*` — e.g. `scene_get_state`, `scene_patch`, `scene_save_revision`, `task_bind_scene`, `run_start_simulation`) \
+                 are attached under MCP server `aisle_studio` when connected; prefer calling them directly (and verify state after mutating) or emit AISLE_ACTION lines as needed."
             );
             let harness_slot = Arc::clone(&self.codex_harness);
             let creds = self.bridge_creds.clone();
@@ -3901,8 +3930,8 @@ impl App {
                 "{full_prompt}\n\n\
                  ANTIGRAVITY HARNESS NOTE: This is a persistent multi-turn Antigravity ACP v1 session \
                  (retained across turns and resumed across restarts). \
-                 AISLE Studio's live MCP tools (`shell.*`, `robot.*`, `scene.*`, `survey.*`, `task.*`, `run.*`, `evidence.*`) \
-                 are attached under MCP server `aisle_studio` when connected; prefer calling them directly or emitting AISLE_ACTION lines as needed."
+                 AISLE Studio's live MCP tools (`shell_*`, `robot_*`, `scene_*`, `survey_*`, `task_*`, `run_*`, `evidence_*` — e.g. `scene_get_state`, `scene_patch`, `scene_save_revision`, `task_bind_scene`, `run_start_simulation`) \
+                 are attached under MCP server `aisle_studio` when connected; prefer calling them directly (and verify state after mutating) or emit AISLE_ACTION lines as needed."
             );
             let harness_slot = Arc::clone(&self.agy_harness);
             let creds = self.bridge_creds.clone();
@@ -4040,8 +4069,8 @@ impl App {
                 warn: false,
             });
             let claude_note = "\n\nCLAUDE CODE HARNESS NOTE: Your conversation is resumed across turns via `--resume`. \
-                 AISLE Studio's live MCP tools (`shell.*`, `robot.*`, `scene.*`, `survey.*`, `task.*`, `run.*`, `evidence.*`) \
-                 are attached under MCP server `aisle_studio` when connected; prefer calling them directly or emitting AISLE_ACTION lines as needed.";
+                 AISLE Studio's live MCP tools (`shell_*`, `robot_*`, `scene_*`, `survey_*`, `task_*`, `run_*`, `evidence_*` — e.g. `scene_get_state`, `scene_patch`, `scene_save_revision`, `task_bind_scene`, `run_start_simulation`) \
+                 are attached under MCP server `aisle_studio` when connected; prefer calling them directly (and verify state after mutating) or emit AISLE_ACTION lines as needed.";
             let claude_prompt = format!("{full_prompt}{claude_note}");
             let claude_fallback_prompt = if !include_history && !recent_history_block.is_empty() {
                 format!("{full_prompt}{recent_history_block}{claude_note}")
@@ -6983,10 +7012,14 @@ impl MatchEvent for App {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .export_for_ui();
-                        self.last_synced_scene_rev = export.state_rev;
-                        self.ui
+                        if self
+                            .ui
                             .scene_editor_pane(cx, ids!(aisle_scene.composer))
-                            .apply_store_export(cx, &export);
+                            .apply_store_export(cx, &export)
+                        {
+                            self.last_synced_scene_rev = export.state_rev;
+                        }
+                        self.persist_nexus_environment();
                     }
                 }
                 self.agent_feed.push(AgentFeedItem::Assistant {

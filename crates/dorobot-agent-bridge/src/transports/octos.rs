@@ -1050,15 +1050,11 @@ fn count_aisle_mcp_tools(val: &Value) -> usize {
                 .and_then(Value::as_str)
                 .or_else(|| t.as_str())
                 .unwrap_or("");
-            name.contains("shell.")
-                || name.contains("robot.")
-                || name.contains("scene.")
-                || name.contains("survey.")
-                || name.contains("task.")
-                || name.contains("run.")
-                || name.contains("evidence.")
-                || name.contains("studio.")
-                || name.contains("aisle")
+            let prefixes = [
+                "shell.", "robot.", "scene.", "survey.", "task.", "run.", "evidence.", "studio.",
+                "shell_", "robot_", "scene_", "survey_", "task_", "run_", "evidence_", "studio_",
+            ];
+            prefixes.iter().any(|p| name.contains(p)) || name.contains("aisle")
         })
         .count()
 }
