@@ -166,6 +166,30 @@ for line in sys.stdin:
         elif prompt == "RECALL":
             emit_text(active_sid, f"recalled {remembered} news={session_news} resumes={resumes} loads={loads} mcp={saw_mcp}")
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+        elif prompt == "NEED_STUDIO_MCP_PERM":
+            pending_prompt_id = rid
+            pending_perm_id = "agy-perm-studio-mcp"
+            send({
+                "jsonrpc": "2.0",
+                "id": pending_perm_id,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": active_sid,
+                    "toolCall": {
+                        "name": "call_mcp_tool",
+                        "title": "MCP Tool scene_get_state",
+                        "rawInput": {
+                            "ServerName": "aisle_studio",
+                            "ToolName": "scene_get_state",
+                            "Arguments": {},
+                        },
+                    },
+                    "options": [
+                        {"optionId": "allow_once", "kind": "allow_once", "name": "Allow once"},
+                        {"optionId": "reject_once", "kind": "reject_once", "name": "Reject"},
+                    ],
+                },
+            })
         elif prompt == "NEED_PERMISSION":
             pending_prompt_id = rid
             pending_perm_id = "agy-perm-1"
@@ -262,6 +286,25 @@ for line in sys.stdin:
     assert!(
         reply2.contains("recalled TITAN-88 news=1"),
         "reply2={reply2}"
+    );
+
+    // Turn 2b: `session/request_permission` for AISLE Studio's own MCP server auto-accepts
+    // without blocking on a redundant ACP modal (HostSecurityDispatcher enforces Studio policy).
+    let (tx2b, rx2b) = mpsc::channel();
+    client
+        .start_turn(
+            "NEED_STUDIO_MCP_PERM".into(),
+            cfg.model.clone(),
+            cfg.effort.clone(),
+            tx2b,
+            Arc::new(|| {}),
+        )
+        .expect("turn 2b");
+    let (reply2b, out2b) = collect_turn(&rx2b, Duration::from_secs(5));
+    assert_eq!(out2b, TurnOutcome::Completed);
+    assert!(
+        reply2b.contains("perm=allow_once remembered=TITAN-88"),
+        "expected studio MCP permission to auto-accept; reply2b={reply2b}"
     );
 
     // Turn 3: interactive `session/request_permission` under PreviewFirst.

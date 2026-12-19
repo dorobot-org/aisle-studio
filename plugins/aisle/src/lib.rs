@@ -649,20 +649,24 @@ script_mod! {
                     Bar{cancel_job := mod.widgets.ux.StopButton{text:"Cancel job"} fetch_job := mod.widgets.ux.ToolButton{text:"Fetch evidence"}}
                 }
             }
-            inspector := Card{width:308 height:Fill padding:0
-                run_inspector_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:14 spacing:8
-                    measure_label := Section{}
-                    detail := Body{max_lines:14}
-                    Section{text:"Live view cadence"}
-                    Bar{
-                        live_cadence_basis := mod.widgets.ux.ToolButton{width:Fill height:32 min_height:32 text:"By FPS"}
-                        live_cadence_rate := mod.widgets.ux.ToolButton{width:Fit height:32 min_height:32 text:"20 fps"}
-                    }
-                    Section{text:"Evidence video trace"}
-                    Bar{
-                        run_record_video := mod.widgets.ux.ToolButton{width:Fill height:32 min_height:32 text:"Video trace · On"}
-                        run_record_fps := mod.widgets.ux.ToolButton{width:Fit height:32 min_height:32 text:"20 fps"}
-                    }
+        }
+        inspector := Card{width:Fill height:Fit padding:Inset{left:14 right:14 top:10 bottom:10} flow:Right align:Align{y:0.5} spacing:16
+            telemetry_col := View{width:Fill height:Fit flow:Down spacing:3
+                measure_label := Section{width:Fit max_lines:1}
+                detail := Body{width:Fill max_lines:3}
+            }
+            cadence_col := View{width:Fit height:Fit flow:Down spacing:4
+                Section{width:Fit max_lines:1 text:"Live view cadence"}
+                Bar{width:Fit spacing:6
+                    live_cadence_basis := mod.widgets.ux.ToolButton{width:Fit height:30 min_height:30 text:"By FPS"}
+                    live_cadence_rate := mod.widgets.ux.ToolButton{width:Fit height:30 min_height:30 text:"20 fps"}
+                }
+            }
+            record_col := View{width:Fit height:Fit flow:Down spacing:4
+                Section{width:Fit max_lines:1 text:"Evidence video trace"}
+                Bar{width:Fit spacing:6
+                    run_record_video := mod.widgets.ux.ToolButton{width:Fit height:30 min_height:30 text:"Video trace · On"}
+                    run_record_fps := mod.widgets.ux.ToolButton{width:Fit height:30 min_height:30 text:"20 fps"}
                 }
             }
         }

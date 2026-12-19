@@ -302,6 +302,32 @@ fn feed_from_chat(items: &[ChatItem]) -> Vec<AgentFeedItem> {
         .collect()
 }
 
+/// Dismisses any open `DropDown` or `CommandPalette` anywhere in the UI tree.
+fn close_open_popups_recursive(
+    cx: &mut Cx,
+    widget: &WidgetRef,
+    visited: &mut std::collections::HashSet<WidgetUid>,
+) {
+    if !visited.insert(widget.widget_uid()) {
+        return;
+    }
+    if let Some(mut dd) = widget.borrow_mut::<DropDown>() {
+        dd.set_closed(cx);
+        return;
+    }
+    if let Some(mut palette) = widget.borrow_mut::<CommandPalette>() {
+        if palette.is_open() {
+            palette.close(cx);
+        }
+        return;
+    }
+    let mut children = Vec::new();
+    widget.children(&mut |_, child| children.push(child));
+    for child in children {
+        close_open_popups_recursive(cx, &child, visited);
+    }
+}
+
 /// Input that belongs to the approval sheet alone while it is on screen.
 fn approval_sheet_owns(event: &Event) -> bool {
     matches!(
@@ -634,7 +660,14 @@ struct App {
     #[rust]
     pending_approval: Option<PendingApprovalView>,
     #[rust]
+    approval_popups_dismissed_for: Option<String>,
+    #[rust]
     pending_runtime_approval: Option<(RuntimeKind, String, String)>,
+    /// When the operator clicks "Always approve (session)" on a runtime sandbox prompt,
+    /// subsequent runtime prompts for this session are auto-approved and logged to audit.
+    /// Hardware/release gates (`SafetyTier::RequiresHumanApproval`) still require explicit approval.
+    #[rust]
+    session_auto_approve_runtime: bool,
     #[rust]
     pending_runtime_question: Option<(RuntimeKind, String, String, Vec<QuestionOption>)>,
     #[rust]
@@ -1426,6 +1459,7 @@ impl App {
             ),
             payload_json: serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()),
             remaining_secs: rem,
+            allow_session_approval: false,
         }
     }
 
@@ -1994,7 +2028,7 @@ impl App {
     }
 
     /// The operator approved: the host records it, then decides again whether the tool may run.
-    fn approve_pending_approval(&mut self) {
+    fn approve_pending_approval(&mut self, always_session: bool) {
         let Some(pending) = self.pending_approval.take() else {
             return;
         };
@@ -2004,12 +2038,45 @@ impl App {
             .take()
             .filter(|(_, id, _)| id == &pending.request_id)
         {
-            self.respond_runtime_approval(rt, &req_id, true, "Approved once in AISLE Studio");
-            self.audit_turn_event("approval", &format!("approved by operator: {tool}"));
-            self.set_approval_status(&pending.request_id, "Approved once");
+            if always_session {
+                self.session_auto_approve_runtime = true;
+            }
+            let reason = if always_session {
+                "Always approved for this session in AISLE Studio"
+            } else {
+                "Approved once in AISLE Studio"
+            };
+            self.respond_runtime_approval(rt, &req_id, true, reason);
+            self.audit_turn_event(
+                "approval",
+                &format!(
+                    "{}: {tool}",
+                    if always_session {
+                        "always approved (session) by operator"
+                    } else {
+                        "approved by operator"
+                    }
+                ),
+            );
+            self.set_approval_status(
+                &pending.request_id,
+                if always_session {
+                    "Always approved (session)"
+                } else {
+                    "Approved once"
+                },
+            );
             self.agent_feed.push(AgentFeedItem::Tool {
                 name: format!("{tool}()"),
-                detail: format!("approved once · {} resumed", rt.display_name()),
+                detail: format!(
+                    "{} · {} resumed",
+                    if always_session {
+                        "always approved (session)"
+                    } else {
+                        "approved once"
+                    },
+                    rt.display_name()
+                ),
                 warn: false,
             });
             self.persist_agent_session();
@@ -5266,9 +5333,35 @@ impl App {
                                 "declined by host"
                             };
                             self.audit_turn_event("approval", &format!("{answer}: {tool} {args_summary}"));
+                        } else if self.session_auto_approve_runtime
+                            && self.agent_profile.policy != AgentPolicy::ReadOnlyAdvisor
+                        {
+                            let rt = self
+                                .turn_started_under
+                                .map(|(_, rt, _)| rt)
+                                .unwrap_or(self.agent_profile.runtime);
+                            self.respond_runtime_approval(
+                                rt,
+                                &id,
+                                true,
+                                "Auto-approved for this session in AISLE Studio",
+                            );
+                            self.audit_turn_event(
+                                "approval",
+                                &format!("auto-approved (session): {tool} {args_summary}"),
+                            );
+                            self.agent_feed.push(AgentFeedItem::Tool {
+                                name: format!("{tool}()"),
+                                detail: format!(
+                                    "{} · {}",
+                                    i18n::text(self.language, "always approved (session)"),
+                                    rt.display_name()
+                                ),
+                                warn: false,
+                            });
                         } else {
-                            // Interactive runtime approval (Octos OUP or Codex app-server): open
-                            // the native Operator Approval Modal and wait for Approve / Deny.
+                            // Interactive runtime approval (Octos OUP, Codex app-server, or
+                            // Antigravity ACP): open the native Operator Approval Modal.
                             let rt = self
                                 .turn_started_under
                                 .map(|(_, rt, _)| rt)
@@ -5298,6 +5391,7 @@ impl App {
                                     args_summary
                                 },
                                 remaining_secs: dorobot_agent_bridge::APPROVAL_DEFAULT_DENY_SECS,
+                                allow_session_approval: true,
                             });
                             let listed = self.agent_feed.iter().any(|item| {
                                 matches!(item, AgentFeedItem::Approval { request_id, .. } if request_id == &id)
@@ -5644,15 +5738,50 @@ impl App {
                 "  ·  ⚠ {}",
                 i18n::text(self.language, "Agent has full access")
             ));
+        } else if self.session_auto_approve_runtime {
+            agent_status.push_str(&format!(
+                "  ·  ✓ {}",
+                i18n::text(self.language, "Session auto-approve")
+            ));
         }
         self.ui.label(cx, ids!(shell_agent_dot)).set_text(cx, &agent_status);
 
+        if let Some(pending) = self.pending_approval.as_ref() {
+            let needs_dismiss = self.approval_popups_dismissed_for.as_deref()
+                != Some(pending.request_id.as_str())
+                || cx.sweep_lock_area().is_some();
+            if needs_dismiss {
+                self.dismiss_open_popups_for_modal(cx);
+                self.approval_popups_dismissed_for = Some(pending.request_id.clone());
+            }
+        } else {
+            self.approval_popups_dismissed_for = None;
+        }
         self.ui
             .widget(cx, ids!(approval_modal_slot))
             .set_visible(cx, self.pending_approval.is_some());
         self.ui
             .approval_modal(cx, ids!(approval_modal))
             .sync_pending(cx, self.pending_approval.as_ref());
+    }
+
+    /// Closes open dropdowns / palettes and releases any pointer sweep lock so a
+    /// modal sheet (`approval_modal_slot`) is never covered or click-deadlocked by
+    /// a menu opened underneath it.
+    fn dismiss_open_popups_for_modal(&self, cx: &mut Cx) {
+        cx.set_key_focus(Area::Empty);
+        let mut visited = std::collections::HashSet::new();
+        close_open_popups_recursive(cx, &self.ui, &mut visited);
+        for _ in 0..32 {
+            let Some(locked) = cx.sweep_lock_area() else {
+                break;
+            };
+            cx.sweep_unlock(locked);
+            if cx.sweep_lock_area() == Some(locked) {
+                break;
+            }
+        }
+        self.ui.redraw(cx);
     }
 
     fn sync(&mut self, cx: &mut Cx) {
@@ -6572,6 +6701,9 @@ impl App {
                         "approval_modal",
                         "approval_modal.btn_deny",
                         "approval_modal.btn_approve",
+                        "approval_modal.btn_approve_session",
+                        "aisle_run.viewport",
+                        "aisle_run.inspector",
                         "shell_stop_all",
                         "shell_agent_dot",
                         "shell_status",
@@ -6733,7 +6865,12 @@ impl MatchEvent for App {
                 return;
             }
             ApprovalModalAction::ApproveOnce => {
-                self.approve_pending_approval();
+                self.approve_pending_approval(false);
+                self.sync(cx);
+                return;
+            }
+            ApprovalModalAction::ApproveSession => {
+                self.approve_pending_approval(true);
                 self.sync(cx);
                 return;
             }
@@ -6903,6 +7040,7 @@ impl MatchEvent for App {
                 {
                     // A turn keeps the sandbox it was started with, so it does not outlive the
                     // policy, permissions, workspace, or agent it was started under.
+                    self.session_auto_approve_runtime = false;
                     self.stop_agent_turn("the safety policy or the agent changed");
                     if self.agent_profile.runtime != RuntimeKind::Octos
                         || yolo_changed
@@ -7296,6 +7434,9 @@ impl AppMain for App {
         if self.started && self.pending_approval.is_some() && approval_sheet_owns(event) {
             // The approval sheet is modal: while it is up, pointer and keyboard input reach the
             // sheet and nothing behind or around it. Esc is the same as Deny.
+            if cx.sweep_lock_area().is_some() {
+                self.dismiss_open_popups_for_modal(cx);
+            }
             if matches!(event, Event::KeyDown(key) if key.key_code == KeyCode::Escape) {
                 self.deny_pending_approval();
                 self.sync(cx);

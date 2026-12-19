@@ -15,6 +15,9 @@ pub struct PendingApprovalView {
     pub origin_label: String,
     pub payload_json: String,
     pub remaining_secs: u64,
+    /// True for runtime-level sandbox approvals (where "Always approve (session)" is safe);
+    /// false for host-enforced hardware/release safety gates (which always require per-action approval).
+    pub allow_session_approval: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,6 +26,7 @@ pub enum ApprovalModalAction {
     None,
     Deny,
     ApproveOnce,
+    ApproveSession,
 }
 
 script_mod! {
@@ -60,7 +64,7 @@ script_mod! {
         }
 
         sheet := View{
-            width: 560 height: Fit flow: Down spacing: 0
+            width: 660 height: Fit flow: Down spacing: 0
             show_bg: true
             draw_bg +: {
                 light: instance(0.0)
@@ -257,6 +261,29 @@ script_mod! {
                         }
                     }
                 }
+                btn_approve_session := mod.widgets.ux.ToolButton{
+                    visible: false
+                    height: 34 min_height: 34
+                    padding: Inset{left: 14 right: 14 top: 0 bottom: 0}
+                    text: "Always approve (session)"
+                    draw_bg +: {
+                        pixel: fn() {
+                            let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                            sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 6.0)
+                            let base = mix(#x173326, #xE7F8EE, self.light)
+                            let hov = mix(#x28B86B, #x15803D, self.light)
+                            sdf.fill_keep(mix(base, hov, self.hover))
+                            sdf.stroke(mix(#x2E8B57, #x16A34A, self.light), 1.1)
+                            return sdf.result
+                        }
+                    }
+                    draw_text +: {
+                        get_color: fn() {
+                            let idle = mix(#x4ADE80, #x166534, self.light)
+                            return mix(idle, #xFFFFFF, self.hover)
+                        }
+                    }
+                }
             }
         }
     }
@@ -310,6 +337,9 @@ impl Widget for ApprovalModal {
         if self.view.button(cx, ids!(btn_approve)).clicked(&actions) {
             cx.widget_action(uid, ApprovalModalAction::ApproveOnce);
         }
+        if self.view.button(cx, ids!(btn_approve_session)).clicked(&actions) {
+            cx.widget_action(uid, ApprovalModalAction::ApproveSession);
+        }
         cx.extend_actions(actions);
     }
 
@@ -346,6 +376,7 @@ impl Widget for ApprovalModal {
                     (ids!(origin_lbl), frame::Themed::Text),
                     (ids!(btn_deny), frame::Themed::Both),
                     (ids!(btn_approve), frame::Themed::Both),
+                    (ids!(btn_approve_session), frame::Themed::Both),
                 ],
                 light,
             );
@@ -391,6 +422,10 @@ impl ApprovalModalRef {
             cx,
             &format!("{}: {}", i18n::tr("Requested by"), p.origin_label),
         );
+        inner
+            .view
+            .widget(cx, ids!(btn_approve_session))
+            .set_visible(cx, p.allow_session_approval);
     }
 
     pub fn force_theme_refresh(&self, cx: &mut Cx) {

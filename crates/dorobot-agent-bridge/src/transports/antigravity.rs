@@ -484,6 +484,29 @@ fn permission_response_json(options: &[Value], approve: bool) -> Value {
     }
 }
 
+/// Returns true when an ACP `session/request_permission` call targets AISLE Studio's
+/// own `aisle_studio` MCP server. Those tool calls always pass through AISLE Studio's
+/// authoritative `HostSecurityDispatcher` (which enforces `ReadOnlyAdvisor`,
+/// `PreviewFirst`, `FullAccess`, CAS, and the Operator Approval Modal for hardware /
+/// release gates), so prompting a second ACP-level approval modal is redundant.
+pub(crate) fn is_aisle_studio_mcp_permission(params: &Value) -> bool {
+    let tc = params.get("toolCall").unwrap_or(params);
+    let name = tc.get("name").and_then(Value::as_str).unwrap_or("");
+    let raw_input = tc.get("rawInput").or_else(|| tc.get("args"));
+    let server_name = raw_input
+        .and_then(|v| {
+            v.get("ServerName")
+                .or_else(|| v.get("serverName"))
+                .or_else(|| v.get("server_name"))
+                .or_else(|| v.get("server"))
+        })
+        .and_then(Value::as_str);
+    if server_name == Some("aisle_studio") {
+        return true;
+    }
+    name.starts_with("mcp__aisle_studio__") || name.starts_with("aisle_studio/")
+}
+
 fn format_permission_request(params: &Value) -> (String, String, String) {
     let tc = params.get("toolCall").unwrap_or(params);
     let name = tc
@@ -1274,7 +1297,7 @@ fn run_agy_harness_actor(
                             .cloned()
                             .unwrap_or_default();
                         let (tool, title, args_summary) = format_permission_request(&params);
-                        if unrestricted {
+                        if unrestricted || is_aisle_studio_mcp_permission(&params) {
                             let resp = permission_response_json(&options, true);
                             let _ = session.send_server_response(req_id, resp);
                             if let Some(a) = active.as_mut() {
@@ -1471,5 +1494,47 @@ pub fn qualify_agy_native(
             };
             Ok((false, None, Some(detail), Vec::new()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn studio_mcp_permission_matches_only_aisle_studio_server() {
+        assert!(is_aisle_studio_mcp_permission(&json!({
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "title": "MCP Tool scene_get_state",
+                "rawInput": {
+                    "ServerName": "aisle_studio",
+                    "ToolName": "scene_get_state",
+                    "Arguments": {}
+                }
+            }
+        })));
+        assert!(is_aisle_studio_mcp_permission(&json!({
+            "toolCall": {
+                "name": "mcp__aisle_studio__scene_patch",
+                "rawInput": {}
+            }
+        })));
+        assert!(!is_aisle_studio_mcp_permission(&json!({
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "title": "MCP Tool drop_table",
+                "rawInput": {
+                    "ServerName": "external_db",
+                    "ToolName": "drop_table"
+                }
+            }
+        })));
+        assert!(!is_aisle_studio_mcp_permission(&json!({
+            "toolCall": {
+                "name": "run_command",
+                "rawInput": { "cmd": "rm -rf /tmp/foo" }
+            }
+        })));
     }
 }

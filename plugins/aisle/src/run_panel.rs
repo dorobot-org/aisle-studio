@@ -187,12 +187,13 @@ impl Panel {
             drop.set_disabled(cx, self.worker_aliases.len() <= 1);
         }
 
+        let needs_controller = !w.workers_open && w.prepared.is_none() && !w.busy() && w.progress.is_null();
         self.root
             .widget(cx, ids!(fleet_controls))
             .set_visible(cx, w.workers_open);
         self.root
             .widget(cx, ids!(inspector))
-            .set_visible(cx, !w.workers_open);
+            .set_visible(cx, !needs_controller && !w.workers_open);
         for id in [
             ids!(live_mode_choice) as &[LiveId],
             ids!(live_window_choice),
@@ -204,7 +205,6 @@ impl Panel {
             self.root.widget(cx, ids!(live_off_hint)).set_visible(cx, false);
             self.root.widget(cx, ids!(camera)).set_visible(cx, true);
         }
-        let needs_controller = !w.workers_open && w.prepared.is_none() && !w.busy() && w.progress.is_null();
         self.root.widget(cx, ids!(row)).set_visible(cx, !needs_controller);
         self.root.widget(cx, ids!(empty_run)).set_visible(cx, needs_controller);
         self.root
@@ -486,15 +486,15 @@ impl Panel {
                     .unwrap_or_default();
                 if zh {
                     format!(
-                        "{state} · 目标 {target}\n引擎：{backend}\n已抓起：{picked}/{total} · 已放稳：{placed}/{total}\n仿真时间：{sim_s:.1} s · 障碍碰撞：{contacts}{tilt_suffix}"
+                        "{state} · 目标 {target} · 引擎：{backend}\n已抓起：{picked}/{total} · 已放稳：{placed}/{total} · 仿真时间：{sim_s:.1} s · 障碍碰撞：{contacts}{tilt_suffix}"
                     )
                 } else {
                     format!(
-                        "{state} · {target}\nEngine: {backend}\nLifted: {picked}/{total} · Placed: {placed}/{total}\nSimulated: {sim_s:.1} s · Obstacle contacts: {contacts}{tilt_suffix}"
+                        "{state} · {target} · Engine: {backend}\nLifted: {picked}/{total} · Placed: {placed}/{total} · Simulated: {sim_s:.1} s · Obstacle contacts: {contacts}{tilt_suffix}"
                     )
                 }
             } else {
-                format!("{target} · {state}\n{sim_s:.1} s simulated")
+                format!("{target} · {state} · {sim_s:.1} s simulated")
             }
         } else if mobile {
             let distance = w.progress["distance_m"]
@@ -502,7 +502,7 @@ impl Panel {
                 .map(|v| format!("{v:.3} m"))
                 .unwrap_or_else(|| "Target out of view".into());
             format!(
-                "{} · {}\nRGB distance {}\nRequested {:.2} m",
+                "{} · {}\nRGB distance {} · Requested {:.2} m",
                 w.progress["color"].as_str().unwrap_or("Target"),
                 w.progress["state"].as_str().unwrap_or(""),
                 distance,
@@ -558,20 +558,20 @@ impl Panel {
                 .unwrap_or(0);
             let env_line = if env_n > 0 || gravity_z.abs() > 0.05 {
                 if lang == dorobot_studio_core::i18n::Language::Chinese {
-                    format!("\n环境：{env_n} 个物体 · g={gravity_z:.2} m/s² · 碰撞 {contacts_n}")
+                    format!(" · 环境：{env_n} 物体 · g={gravity_z:.2} · 碰撞 {contacts_n}")
                 } else {
-                    format!("\nEnv: {env_n} object(s) · g={gravity_z:.2} m/s² · contacts {contacts_n}")
+                    format!(" · Env: {env_n} object(s) · g={gravity_z:.2} · contacts {contacts_n}")
                 }
             } else {
                 String::new()
             };
             if lang == dorobot_studio_core::i18n::Language::Chinese {
                 format!(
-                    "{status_line}\n\n引擎：{backend}\n关节：{joint}\n目标角度：{target:+.4} rad\n实测角度：{angle:+.5} rad\n跟踪误差：{err:+.5} rad\n物理步数：{step} / {total_steps}{env_line}"
+                    "{status_line} · 引擎：{backend} · 关节：{joint} · 步数：{step}/{total_steps}\n目标：{target:+.4} rad · 实测：{angle:+.5} rad · 误差：{err:+.5} rad{env_line}"
                 )
             } else {
                 format!(
-                    "{status_line}\n\nEngine: {backend}\nJoint: {joint}\nTarget: {target:+.4} rad\nMeasured: {angle:+.5} rad\nError: {err:+.5} rad\nPhysics steps: {step} / {total_steps}{env_line}"
+                    "{status_line} · Engine: {backend} · Joint: {joint} · Steps: {step}/{total_steps}\nTarget: {target:+.4} rad · Measured: {angle:+.5} rad · Error: {err:+.5} rad{env_line}"
                 )
             }
         } else if w.plan["kind"] == "table-transfer" {
@@ -596,11 +596,11 @@ impl Panel {
             };
             if lang == dorobot_studio_core::i18n::Language::Chinese {
                 format!(
-                    "就绪 · Nexus3D 纯 Rust 浮点基座抓取放桌\n抓取目标：{objs_s}\n放置桌面：{surf_s}\n点击“开始运行”执行物理底盘导航 + 机械臂抓取仿真。"
+                    "就绪 · Nexus3D 纯 Rust 浮点基座抓取放桌 · 放置桌面：{surf_s}\n抓取目标：{objs_s} · 点击“开始运行”执行物理底盘导航 + 机械臂抓取仿真。"
                 )
             } else {
                 format!(
-                    "Ready · Nexus3D Native Floating-Base Pick & Place\nTargets: {objs_s}\nSurface: {surf_s}\nClick Start run to execute full-body navigation and grasp physics."
+                    "Ready · Nexus3D Native Pick & Place · Surface: {surf_s}\nTargets: {objs_s} · Click Start run to execute full-body navigation and grasp physics."
                 )
             }
         } else {
@@ -608,9 +608,9 @@ impl Panel {
             let joint = w.plan["joint"].as_str().unwrap_or("left_j2_pitch");
             let target = w.plan["delta_rad"].as_f64().unwrap_or(0.1);
             if lang == dorobot_studio_core::i18n::Language::Chinese {
-                format!("就绪 · Nexus3D 原生仿真\n关节：{joint}\n目标角度：{target:+.3} rad\n点击“开始运行”执行闭环物理仿真。")
+                format!("就绪 · Nexus3D 原生仿真 · 关节：{joint} · 目标角度：{target:+.3} rad\n点击“开始运行”执行闭环物理仿真。")
             } else {
-                format!("Ready · Nexus3D Native\nJoint: {joint}\nTarget: {target:+.3} rad\nClick Start run to execute closed-loop physics.")
+                format!("Ready · Nexus3D Native · Joint: {joint} · Target: {target:+.3} rad\nClick Start run to execute closed-loop physics.")
             }
         };
         self.label(cx, ids!(detail), &text);
