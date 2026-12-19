@@ -10,8 +10,9 @@ use approval_modal::{ApprovalModalAction, ApprovalModalWidgetRefExt, PendingAppr
 use dorobot_agent_bridge::ControlSocketServer;
 use dorobot_agent_bridge::{
     probe_all_runtimes, serve_env_mcp_stdio, types::AccountPreference, which_binary,
-    write_owner_only_file, AgentControllable, AgentError, AgentOrigin, AgentPolicy, ApprovalState,
-    BridgeCredentials, BridgeEvent, ChatItem, ChatModel, CodexHarnessClient, CodexHarnessConfig,
+    write_owner_only_file, AgentControllable, AgentError, AgentOrigin, AgentPolicy,
+    AgyHarnessClient, AgyHarnessConfig, ApprovalState, BridgeCredentials, BridgeEvent, ChatItem,
+    ChatModel, ClaudeLaunchConfig, ClaudeTurnRunner, CodexHarnessClient, CodexHarnessConfig,
     CodexSandbox, HostSecurityDispatcher, LocalAgentProfile, OctosHarnessClient,
     OctosHarnessConfig, OctosPermissionProfile, PreviewStatus, ProviderProbe, QuestionOption,
     RuntimeKind, SafetyTier, ToolRunStatus,
@@ -179,10 +180,17 @@ fn format_recent_conversation(
 fn policy_prompt_note(profile: &LocalAgentProfile, cwd: &std::path::Path) -> String {
     match profile.policy {
         AgentPolicy::ReadOnlyAdvisor => " The operator's policy is READ-ONLY: inspect, explain and diagnose only. Do not emit actions that change or start anything; AISLE Studio refuses them.".to_owned(),
-        AgentPolicy::FullAccess if matches!(profile.runtime, RuntimeKind::Codex | RuntimeKind::Octos) => format!(
-            " The operator has granted FULL ACCESS: when the request needs it you may run shell commands, edit files under {} and use the network without asking. Studio changes go through AISLE Studio MCP tools or AISLE_ACTION lines. Hardware and release sign-off always wait for the operator.",
-            cwd.display()
-        ),
+        AgentPolicy::FullAccess
+            if matches!(
+                profile.runtime,
+                RuntimeKind::Codex | RuntimeKind::Antigravity | RuntimeKind::Octos
+            ) =>
+        {
+            format!(
+                " The operator has granted FULL ACCESS: when the request needs it you may run shell commands, edit files under {} and use the network without asking. Studio changes go through AISLE Studio MCP tools or AISLE_ACTION lines. Hardware and release sign-off always wait for the operator.",
+                cwd.display()
+            )
+        }
         AgentPolicy::FullAccess => " The operator has granted FULL ACCESS to AISLE Studio: actions apply without confirmation. Hardware and release sign-off always wait for the operator.".to_owned(),
         _ => String::new(),
     }
@@ -358,6 +366,10 @@ fn turn_sandbox_label(runtime: RuntimeKind, policy: AgentPolicy, yolo: bool) -> 
     match runtime {
         RuntimeKind::Codex if policy.unrestricted_runtime() || yolo => "no sandbox",
         RuntimeKind::Codex => "read-only sandbox",
+        RuntimeKind::Antigravity if policy.unrestricted_runtime() || yolo => {
+            "Antigravity full-access"
+        }
+        RuntimeKind::Antigravity => "Antigravity ACP sandbox",
         RuntimeKind::Octos if policy.unrestricted_runtime() || yolo => "Octos solo full-access",
         RuntimeKind::Octos if policy == AgentPolicy::ReadOnlyAdvisor => "Octos read-only sandbox",
         RuntimeKind::Octos => "Octos workspace-write sandbox",
@@ -608,13 +620,19 @@ struct App {
     #[rust]
     pending_runtime_approval: Option<(RuntimeKind, String, String)>,
     #[rust]
-    pending_octos_question: Option<(String, String, Vec<QuestionOption>)>,
+    pending_runtime_question: Option<(RuntimeKind, String, String, Vec<QuestionOption>)>,
     #[rust]
     octos_harness: Arc<std::sync::Mutex<Option<OctosHarnessClient>>>,
     #[rust]
     codex_harness: Arc<std::sync::Mutex<Option<CodexHarnessClient>>>,
     #[rust]
     codex_thread_id: Option<String>,
+    #[rust]
+    agy_harness: Arc<std::sync::Mutex<Option<AgyHarnessClient>>>,
+    #[rust]
+    agy_session_id: Option<String>,
+    #[rust]
+    claude_session_id: Option<String>,
     #[rust]
     approval_started: Option<std::time::Instant>,
     #[rust]
@@ -1187,6 +1205,8 @@ impl App {
                 self.persisted_feed = self.agent_feed.clone();
             }
             self.codex_thread_id = saved.codex_thread_id;
+            self.agy_session_id = saved.agy_session_id;
+            self.claude_session_id = saved.claude_session_id;
             self.chat_model = saved.chat;
         }
 
@@ -1291,6 +1311,8 @@ impl App {
             rolling_summary: summary,
             chat,
             codex_thread_id: self.codex_thread_id.clone(),
+            agy_session_id: self.agy_session_id.clone(),
+            claude_session_id: self.claude_session_id.clone(),
         };
         let _ = bus.save_session_transcript(&rec);
     }
@@ -1627,6 +1649,17 @@ impl App {
         }
     }
 
+    fn shutdown_agy_harness(&self) {
+        if let Some(client) = self
+            .agy_harness
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            client.shutdown();
+        }
+    }
+
     fn respond_runtime_approval(
         &self,
         runtime: RuntimeKind,
@@ -1652,13 +1685,54 @@ impl App {
                     let _ = client.respond_approval(approval_id.to_owned(), approve);
                 }
             }
+            RuntimeKind::Antigravity => {
+                let guard = self.agy_harness.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(client) = guard.as_ref() {
+                    let _ = client.respond_approval(approval_id.to_owned(), approve);
+                }
+            }
             RuntimeKind::ClaudeCode => {}
         }
     }
 
+    fn respond_runtime_question(
+        &self,
+        runtime: RuntimeKind,
+        question_id: String,
+        selected_labels: Vec<String>,
+        free_text: Option<String>,
+    ) -> Result<(), AgentError> {
+        match runtime {
+            RuntimeKind::Octos => {
+                let guard = self.octos_harness.lock().unwrap_or_else(|e| e.into_inner());
+                match guard.as_ref() {
+                    Some(client) => client.respond_question(question_id, selected_labels, free_text),
+                    None => Err(AgentError::ProcessFailed("Octos harness unavailable".into())),
+                }
+            }
+            RuntimeKind::Codex => {
+                let guard = self.codex_harness.lock().unwrap_or_else(|e| e.into_inner());
+                match guard.as_ref() {
+                    Some(client) => client.respond_question(question_id, selected_labels, free_text),
+                    None => Err(AgentError::ProcessFailed("Codex harness unavailable".into())),
+                }
+            }
+            RuntimeKind::Antigravity => {
+                let guard = self.agy_harness.lock().unwrap_or_else(|e| e.into_inner());
+                match guard.as_ref() {
+                    Some(client) => client.respond_question(question_id, selected_labels, free_text),
+                    None => Err(AgentError::ProcessFailed("Antigravity harness unavailable".into())),
+                }
+            }
+            RuntimeKind::ClaudeCode => Err(AgentError::InvalidArgs(
+                "Claude Code does not support mid-turn questions".into(),
+            )),
+        }
+    }
+
     /// Ends the agent turn in flight, if there is one: Claude subprocesses are killed, while
-    /// persistent Octos OUP and Codex app-server sessions receive graceful `turn/interrupt` so
-    /// native session/thread history stays intact for the next turn.
+    /// persistent Octos OUP, Codex app-server, and Antigravity ACP sessions receive graceful
+    /// `turn/interrupt` / `session/cancel` so native session/thread history stays intact.
     fn stop_agent_turn(&mut self, reason: &str) {
         if let Some((rt, approval_id, _)) = self.pending_runtime_approval.take() {
             self.respond_runtime_approval(rt, &approval_id, false, reason);
@@ -1672,7 +1746,7 @@ impl App {
             }
             self.set_approval_status(&approval_id, "Withdrawn");
         }
-        self.pending_octos_question = None;
+        self.pending_runtime_question = None;
         let Some((stop, finished)) = self.turn_live.take() else {
             return;
         };
@@ -1692,6 +1766,16 @@ impl App {
         }
         if let Some(client) = self
             .codex_harness
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            if client.active_turn_id().is_some() {
+                let _ = client.interrupt_turn();
+            }
+        }
+        if let Some(client) = self
+            .agy_harness
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
@@ -3125,13 +3209,11 @@ impl App {
         self.agent_feed.push(AgentFeedItem::User { text: prompt.clone(), context: focus.caption() });
         let lower = prompt.to_lowercase();
 
-        // If Octos is paused mid-turn waiting for a structured user question reply, send the
-        // operator's answer back via `user_question/respond` instead of starting a new turn.
-        if self.agent_profile.connected
-            && self.agent_profile.runtime == RuntimeKind::Octos
-            && self.agent_turn_in_flight()
-        {
-            if let Some((question_id, _title, options)) = self.pending_octos_question.take() {
+        // If a persistent runtime (Octos / Codex / Antigravity) is paused mid-turn waiting for a
+        // structured user question reply, send the operator's answer back directly instead of
+        // cancelling or starting a new turn.
+        if self.agent_profile.connected && self.agent_turn_in_flight() {
+            if let Some((rt, question_id, _title, options)) = self.pending_runtime_question.take() {
                 let trimmed = prompt.trim();
                 let mut selected_labels = Vec::new();
                 let mut free_text = None;
@@ -3148,17 +3230,12 @@ impl App {
                 } else {
                     free_text = Some(trimmed.to_owned());
                 }
-                let res = {
-                    let guard = self.octos_harness.lock().unwrap_or_else(|e| e.into_inner());
-                    match guard.as_ref() {
-                        Some(client) => client.respond_question(question_id, selected_labels, free_text),
-                        None => Err(AgentError::ProcessFailed("Octos harness unavailable".into())),
-                    }
-                };
-                if let Err(err) = res {
+                if let Err(err) =
+                    self.respond_runtime_question(rt, question_id, selected_labels, free_text)
+                {
                     self.agent_feed.push(AgentFeedItem::Assistant {
                         speaker: "Studio Agent".into(),
-                        text: format!("Could not send answer to Octos: {err}"),
+                        text: format!("Could not send answer to {}: {err}", rt.display_name()),
                     });
                 }
                 self.persist_agent_session();
@@ -3234,10 +3311,42 @@ impl App {
             }
             self.agent_feed.push(AgentFeedItem::Assistant {
                 speaker: "Studio Agent".into(),
-                text: "No local coding agent is connected yet. Click ⚙ Agent setup in the toolbar to sign in and verify Codex, Claude Code, or Octos.".into(),
+                text: "No local coding agent is connected yet. Click ⚙ Agent setup in the toolbar to sign in and verify Codex, Antigravity, Claude Code, or Octos.".into(),
             });
             self.persist_agent_session();
             return;
+        }
+        // Mid-turn steer (Octos OUP & Codex app-server): when a turn is already in flight, try to
+        // inject the follow-up into the running turn without cancelling it. Fall back to stopping
+        // the turn and starting a fresh one if the runtime doesn't support steering or rejects it.
+        if self.agent_turn_in_flight() {
+            let steered = match self.agent_profile.runtime {
+                RuntimeKind::Octos => self
+                    .octos_harness
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .and_then(|client| client.steer_turn(prompt.clone()).ok())
+                    .is_some(),
+                RuntimeKind::Codex => self
+                    .codex_harness
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .and_then(|client| client.steer_turn(prompt.clone()).ok())
+                    .is_some(),
+                RuntimeKind::Antigravity | RuntimeKind::ClaudeCode => false,
+            };
+            if steered {
+                let snippet: String = prompt.chars().take(120).collect();
+                self.agent_feed.push(AgentFeedItem::Tool {
+                    name: "Steered active turn".into(),
+                    detail: format!("{} · {snippet}", self.agent_profile.runtime.display_name()),
+                    warn: false,
+                });
+                self.persist_agent_session();
+                return;
+            }
         }
         // One turn at a time: a turn still in flight ends before the next one starts.
         self.stop_agent_turn("a new request was sent");
@@ -3400,7 +3509,7 @@ impl App {
             _ => "idle",
         };
         let include_history = match runtime {
-            RuntimeKind::ClaudeCode => true,
+            RuntimeKind::ClaudeCode => self.claude_session_id.is_none(),
             RuntimeKind::Octos => self
                 .octos_harness
                 .lock()
@@ -3413,8 +3522,15 @@ impl App {
                     .is_none()
                     && self.codex_thread_id.is_none()
             }
+            RuntimeKind::Antigravity => {
+                self.agy_harness
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_none()
+                    && self.agy_session_id.is_none()
+            }
         };
-        let history_block = if include_history {
+        let recent_history_block = {
             let prior = &self.agent_feed[..self.agent_feed.len().saturating_sub(1)];
             let formatted = format_recent_conversation(prior, 14, 5000);
             if formatted.is_empty() {
@@ -3424,6 +3540,9 @@ impl App {
                     "\n\nRecent conversation history (oldest to newest; use this to resolve follow-ups like 'them', '3x3x3', or 'cm'):\n{formatted}"
                 )
             }
+        };
+        let history_block = if include_history {
+            recent_history_block.clone()
         } else {
             String::new()
         };
@@ -3767,38 +3886,340 @@ impl App {
                     SignalToUI::set_ui_signal();
                 })
                 .ok();
-        } else {
+        } else if runtime == RuntimeKind::Antigravity {
+            let mcp_ready = self.bridge_creds.is_some();
             self.agent_feed.push(AgentFeedItem::Tool {
-                name: format!("{} (native bridge)", runtime.display_name()),
-                detail: format!("{model} · {} · no MCP", focus.caption()),
+                name: "Antigravity (ACP harness)".into(),
+                detail: format!(
+                    "{model} · {} · persistent{}",
+                    focus.caption(),
+                    if mcp_ready { " + MCP" } else { "" }
+                ),
                 warn: false,
             });
+            let agy_prompt = format!(
+                "{full_prompt}\n\n\
+                 ANTIGRAVITY HARNESS NOTE: This is a persistent multi-turn Antigravity ACP v1 session \
+                 (retained across turns and resumed across restarts). \
+                 AISLE Studio's live MCP tools (`shell.*`, `robot.*`, `scene.*`, `survey.*`, `task.*`, `run.*`, `evidence.*`) \
+                 are attached under MCP server `aisle_studio` when connected; prefer calling them directly or emitting AISLE_ACTION lines as needed."
+            );
+            let harness_slot = Arc::clone(&self.agy_harness);
+            let creds = self.bridge_creds.clone();
+            let mcp_bridge_exe = std::env::current_exe().ok();
+            let model_opt = (!model.trim().is_empty()).then_some(model.clone());
+            let effort_opt = (!profile.reasoning_effort.trim().is_empty())
+                .then_some(profile.reasoning_effort.clone());
+            let resume_session_id = self.agy_session_id.clone();
             std::thread::Builder::new()
-                .name("aisle-native-agent-turn".into())
+                .name("aisle-agy-harness-turn".into())
                 .spawn(move || {
-                    match dorobot_agent_bridge::run_native_turn_stoppable(
-                        &profile,
-                        &full_prompt,
-                        &cwd,
-                        &turn_id,
-                        &tx,
-                        || SignalToUI::set_ui_signal(),
-                        &stop,
-                    ) {
-                        // Stopped by its owner, who has said so in the conversation already.
-                        Err(AgentError::Cancelled { .. }) => {}
-                        Ok(reply) => {
-                            if reply.trim().is_empty() {
-                                let _ = tx.send(BridgeEvent::Notice(format!(
-                                    "{} turn finished with empty response.",
-                                    runtime.display_name()
-                                )));
+                    let run_res: Result<(), AgentError> = (|| {
+                        let bin = which_binary("agy").ok_or_else(|| {
+                            AgentError::ProcessFailed("`agy` CLI not found locally".into())
+                        })?;
+                        let desired = AgyHarnessConfig {
+                            binary: bin,
+                            cwd: cwd.clone(),
+                            model: model_opt.clone(),
+                            effort: effort_opt.clone(),
+                            policy: profile.policy,
+                            yolo,
+                            resume_session_id,
+                            creds,
+                            mcp_bridge_exe,
+                            mcp_bridge_args: vec!["--mcp-bridge".into()],
+                            ack_timeout_ms: 60_000,
+                        };
+                        let (turn_tx, turn_rx) = mpsc::channel::<BridgeEvent>();
+                        let session_id;
+                        let resumed;
+                        let mcp_attached;
+                        {
+                            let mut guard = harness_slot.lock().unwrap_or_else(|e| e.into_inner());
+                            let need_reconnect = match guard.as_ref() {
+                                Some(existing) => !existing.compatible_with(&desired),
+                                None => true,
+                            };
+                            if need_reconnect {
+                                if let Some(old) = guard.take() {
+                                    old.shutdown();
+                                }
+                                let connected = AgyHarnessClient::connect(desired.clone())?;
+                                *guard = Some(connected);
+                            }
+                            let client = guard.as_ref().expect("agy harness connected");
+                            session_id = client.session_id().to_owned();
+                            resumed = client.was_resumed();
+                            mcp_attached = client.mcp_attached();
+                            let session_state = if resumed { "resumed" } else { "persistent" };
+                            let _ = tx.send(BridgeEvent::SessionReady {
+                                runtime: RuntimeKind::Antigravity,
+                                protocol: if mcp_attached {
+                                    format!("ACP v1 · {session_state} + MCP")
+                                } else {
+                                    format!("ACP v1 · {session_state}")
+                                },
+                                session_id: Some(session_id.clone()),
+                            });
+                            SignalToUI::set_ui_signal();
+                            client.start_turn(
+                                agy_prompt,
+                                model_opt.clone(),
+                                effort_opt.clone(),
+                                turn_tx,
+                                Arc::new(|| SignalToUI::set_ui_signal()),
+                            )?;
+                        }
+
+                        let mut saw_text = false;
+                        loop {
+                            if stop.is_stopped() {
+                                if let Some(client) =
+                                    harness_slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                                {
+                                    let _ = client.interrupt_turn();
+                                }
+                                return Err(AgentError::Cancelled { outcome_unknown: false });
+                            }
+                            match turn_rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                                Ok(ev) => {
+                                    let done = matches!(ev, BridgeEvent::TurnCompleted { .. });
+                                    match &ev {
+                                        BridgeEvent::AssistantDelta { text, .. }
+                                        | BridgeEvent::AssistantMessage { text, .. }
+                                            if !text.trim().is_empty() =>
+                                        {
+                                            saw_text = true;
+                                        }
+                                        _ => {}
+                                    }
+                                    if tx.send(ev).is_err() {
+                                        return Err(AgentError::Cancelled { outcome_unknown: true });
+                                    }
+                                    SignalToUI::set_ui_signal();
+                                    if done {
+                                        if !saw_text {
+                                            let _ = tx.send(BridgeEvent::Notice(
+                                                "Antigravity turn finished with empty response.".into(),
+                                            ));
+                                        }
+                                        break;
+                                    }
+                                }
+                                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             }
                         }
+                        Ok(())
+                    })();
+                    if let Err(err) = run_res {
+                        if !matches!(err, AgentError::Cancelled { .. }) {
+                            let _ = tx.send(BridgeEvent::Notice(format!(
+                                "Antigravity harness error: {err}"
+                            )));
+                        }
+                    }
+                    finished.store(true, std::sync::atomic::Ordering::Release);
+                    SignalToUI::set_ui_signal();
+                })
+                .ok();
+        } else {
+            // Claude Code (`claude -p --output-format stream-json --verbose`) with `--resume`
+            // session persistence and isolated `0600` `.mcp.json` in `<user_data>/aisle/claude-runtime`.
+            let mcp_ready = self.bridge_creds.is_some();
+            let resuming = self.claude_session_id.is_some();
+            self.agent_feed.push(AgentFeedItem::Tool {
+                name: "Claude Code (resumed + MCP)".into(),
+                detail: format!(
+                    "{model} · {} · {}{}",
+                    focus.caption(),
+                    if resuming { "resumed" } else { "session" },
+                    if mcp_ready { " + MCP" } else { "" }
+                ),
+                warn: false,
+            });
+            let claude_note = "\n\nCLAUDE CODE HARNESS NOTE: Your conversation is resumed across turns via `--resume`. \
+                 AISLE Studio's live MCP tools (`shell.*`, `robot.*`, `scene.*`, `survey.*`, `task.*`, `run.*`, `evidence.*`) \
+                 are attached under MCP server `aisle_studio` when connected; prefer calling them directly or emitting AISLE_ACTION lines as needed.";
+            let claude_prompt = format!("{full_prompt}{claude_note}");
+            let claude_fallback_prompt = if !include_history && !recent_history_block.is_empty() {
+                format!("{full_prompt}{recent_history_block}{claude_note}")
+            } else {
+                claude_prompt.clone()
+            };
+            let creds = self.bridge_creds.clone();
+            let mcp_bridge_exe = std::env::current_exe().ok();
+            let mcp_dir = dorobot_studio_core::runtime::user_data().join("aisle/claude-runtime");
+            let model_opt = (!model.trim().is_empty()).then_some(model.clone());
+            let resume_session_id = self.claude_session_id.clone();
+            let bypass_permissions = profile.policy.unrestricted_runtime() || yolo;
+            std::thread::Builder::new()
+                .name("aisle-claude-turn".into())
+                .spawn(move || {
+                    let run_once = |resume_id: Option<String>,
+                                    prompt_text: &str|
+                     -> Result<(bool, bool), AgentError> {
+                        let bin = which_binary("claude").ok_or_else(|| {
+                            AgentError::ProcessFailed("`claude` CLI not found locally".into())
+                        })?;
+                        let (bridge_bin, bridge_args) = match (&creds, &mcp_bridge_exe) {
+                            (Some(_), Some(exe)) if !exe.as_os_str().is_empty() => {
+                                (exe.clone(), vec!["--mcp-bridge".into()])
+                            }
+                            _ => (std::path::PathBuf::new(), Vec::new()),
+                        };
+                        let has_mcp = !bridge_bin.as_os_str().is_empty();
+                        let was_resumed = resume_id.is_some();
+                        let cfg = ClaudeLaunchConfig {
+                            binary: bin,
+                            workdir: cwd.clone(),
+                            mcp_bridge_binary: bridge_bin,
+                            mcp_bridge_args: bridge_args,
+                            model: model_opt.clone(),
+                            resume_session_id: resume_id,
+                            bypass_permissions,
+                            ack_timeout_ms:
+                                dorobot_agent_bridge::transports::claude::CLAUDE_MIN_ACK_MS,
+                        };
+                        let mut runner = ClaudeTurnRunner::start_with_mcp_dir(
+                            &cfg,
+                            prompt_text,
+                            creds.as_ref(),
+                            Some(&mcp_dir),
+                        )?;
+                        let idle = runner.idle_allowance();
+                        let mut last_activity = std::time::Instant::now();
+                        let mut saw_text = false;
+                        let mut saw_session_ready = false;
+                        let mut errored_turn = false;
+                        let ended: Result<(), AgentError> = (|| {
+                            loop {
+                                if stop.is_stopped() {
+                                    return Err(AgentError::Cancelled {
+                                        outcome_unknown: false,
+                                    });
+                                }
+                                let slice = std::time::Duration::from_millis(200);
+                                match runner.next_event_within(slice) {
+                                    Ok(Some(mut ev)) => {
+                                        last_activity = std::time::Instant::now();
+                                        let done = matches!(ev, BridgeEvent::TurnCompleted { .. });
+                                        match &mut ev {
+                                            BridgeEvent::SessionReady {
+                                                runtime: RuntimeKind::ClaudeCode,
+                                                protocol,
+                                                session_id,
+                                            } => {
+                                                if session_id
+                                                    .as_deref()
+                                                    .is_some_and(|s| !s.trim().is_empty())
+                                                {
+                                                    saw_session_ready = true;
+                                                }
+                                                let state = if was_resumed {
+                                                    "resumed"
+                                                } else {
+                                                    "session"
+                                                };
+                                                *protocol = if has_mcp {
+                                                    format!("stream-json · {state} + MCP")
+                                                } else {
+                                                    format!("stream-json · {state}")
+                                                };
+                                            }
+                                            BridgeEvent::AssistantDelta { text, .. }
+                                            | BridgeEvent::AssistantMessage { text, .. }
+                                                if !text.trim().is_empty() =>
+                                            {
+                                                saw_text = true;
+                                            }
+                                            BridgeEvent::TurnCompleted { turn_id, outcome } => {
+                                                if *outcome
+                                                    == dorobot_agent_bridge::TurnOutcome::Errored
+                                                {
+                                                    errored_turn = true;
+                                                }
+                                                if !saw_session_ready
+                                                    && !turn_id.trim().is_empty()
+                                                    && turn_id != "turn"
+                                                {
+                                                    let state = if was_resumed {
+                                                        "resumed"
+                                                    } else {
+                                                        "session"
+                                                    };
+                                                    let _ = tx.send(BridgeEvent::SessionReady {
+                                                        runtime: RuntimeKind::ClaudeCode,
+                                                        protocol: if has_mcp {
+                                                            format!("stream-json · {state} + MCP")
+                                                        } else {
+                                                            format!("stream-json · {state}")
+                                                        },
+                                                        session_id: Some(turn_id.clone()),
+                                                    });
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                        // If resuming failed immediately without producing text,
+                                        // let the caller retry cleanly without `--resume`.
+                                        if was_resumed && errored_turn && !saw_text {
+                                            return Ok(());
+                                        }
+                                        if tx.send(ev).is_err() {
+                                            return Err(AgentError::Cancelled {
+                                                outcome_unknown: true,
+                                            });
+                                        }
+                                        SignalToUI::set_ui_signal();
+                                        if done {
+                                            break;
+                                        }
+                                    }
+                                    Ok(None) => break,
+                                    Err(AgentError::Timeout(_)) => {
+                                        if last_activity.elapsed() >= idle {
+                                            return Err(AgentError::Timeout(
+                                                idle.as_millis() as u64
+                                            ));
+                                        }
+                                    }
+                                    Err(err) => return Err(err),
+                                }
+                            }
+                            Ok(())
+                        })();
+                        runner.interrupt_and_kill();
+                        ended?;
+                        Ok((saw_text, errored_turn))
+                    };
+
+                    let final_res = match run_once(resume_session_id.clone(), &claude_prompt) {
+                        Ok((true, _)) => Ok(true),
+                        Ok((false, _)) if resume_session_id.is_some() => {
+                            run_once(None, &claude_fallback_prompt).map(|(saw, _)| saw)
+                        }
+                        Err(err)
+                            if resume_session_id.is_some()
+                                && !matches!(err, AgentError::Cancelled { .. }) =>
+                        {
+                            run_once(None, &claude_fallback_prompt).map(|(saw, _)| saw)
+                        }
+                        Ok((false, _)) => Ok(false),
+                        Err(err) => Err(err),
+                    };
+                    match final_res {
+                        Err(AgentError::Cancelled { .. }) => {}
+                        Ok(false) => {
+                            let _ = tx.send(BridgeEvent::Notice(
+                                "Claude Code turn finished with empty response.".into(),
+                            ));
+                        }
+                        Ok(true) => {}
                         Err(err) => {
                             let _ = tx.send(BridgeEvent::Notice(format!(
-                                "{} native bridge error: {err}",
-                                runtime.display_name()
+                                "Claude Code bridge error: {err}"
                             )));
                         }
                     }
@@ -4678,6 +5099,53 @@ impl App {
                             }
                         }
                     }
+                    BridgeEvent::SessionReady {
+                        runtime: RuntimeKind::Antigravity,
+                        protocol,
+                        session_id,
+                    } => {
+                        if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+                            let changed_sid = self.agy_session_id.as_deref() != Some(sid.as_str());
+                            self.agy_session_id = Some(sid);
+                            if changed_sid {
+                                self.persist_agent_session();
+                            }
+                        }
+                        if let Some(AgentFeedItem::Tool { name, detail, .. }) =
+                            self.agent_feed.last_mut()
+                        {
+                            if name == "Antigravity (ACP harness)" {
+                                *detail = format!(
+                                    "{} · {protocol}",
+                                    self.agent_profile.model_or_profile
+                                );
+                            }
+                        }
+                    }
+                    BridgeEvent::SessionReady {
+                        runtime: RuntimeKind::ClaudeCode,
+                        protocol,
+                        session_id,
+                    } => {
+                        if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+                            let changed_sid =
+                                self.claude_session_id.as_deref() != Some(sid.as_str());
+                            self.claude_session_id = Some(sid);
+                            if changed_sid {
+                                self.persist_agent_session();
+                            }
+                        }
+                        if let Some(AgentFeedItem::Tool { name, detail, .. }) =
+                            self.agent_feed.last_mut()
+                        {
+                            if name.starts_with("Claude Code (") {
+                                *detail = format!(
+                                    "{} · {protocol}",
+                                    self.agent_profile.model_or_profile
+                                );
+                            }
+                        }
+                    }
                     BridgeEvent::ToolStarted { name, detail, .. } => {
                         // What the runtime set out to do on this computer, outside the Studio
                         // tools: a command, a file change, a tool of its own. Whether it went
@@ -4725,16 +5193,21 @@ impl App {
                         }
                     }
                     BridgeEvent::PlanUpdated { summary } => {
+                        let rt = self
+                            .turn_started_under
+                            .map(|(_, rt, _)| rt)
+                            .unwrap_or(self.agent_profile.runtime);
+                        let plan_label = format!("{} plan", rt.display_name());
                         if let Some(AgentFeedItem::Tool { detail, .. }) = self
                             .agent_feed
                             .iter_mut()
                             .rev()
-                            .find(|it| matches!(it, AgentFeedItem::Tool { name, .. } if name == "Octos plan"))
+                            .find(|it| matches!(it, AgentFeedItem::Tool { name, .. } if name == &plan_label))
                         {
                             *detail = summary;
                         } else {
                             self.agent_feed.push(AgentFeedItem::Tool {
-                                name: "Octos plan".into(),
+                                name: plan_label,
                                 detail: summary,
                                 warn: false,
                             });
@@ -4841,6 +5314,10 @@ impl App {
                         ..
                     } => {
                         self.agent_streaming_active = false;
+                        let rt = self
+                            .turn_started_under
+                            .map(|(_, rt, _)| rt)
+                            .unwrap_or(self.agent_profile.runtime);
                         let mut body = title.clone();
                         if !options.is_empty() {
                             body.push('\n');
@@ -4849,9 +5326,9 @@ impl App {
                             }
                             body.push_str("\n\nReply with an option number/label or click a quick chip below.");
                         }
-                        self.pending_octos_question = Some((id, title, options));
+                        self.pending_runtime_question = Some((rt, id, title, options));
                         self.agent_feed.push(AgentFeedItem::Assistant {
-                            speaker: "Octos (question)".into(),
+                            speaker: format!("{} (question)", rt.display_name()),
                             text: body,
                         });
                     }
@@ -5072,10 +5549,10 @@ impl App {
                 robot_name
             );
             let policy_text = self.policy_label(self.agent_profile.policy);
-            let (q1, q2) = if let Some((_, _, opts)) = self
-                .pending_octos_question
+            let (q1, q2) = if let Some((_, _, _, opts)) = self
+                .pending_runtime_question
                 .as_ref()
-                .filter(|(_, _, opts)| !opts.is_empty())
+                .filter(|(_, _, _, opts)| !opts.is_empty())
             {
                 (
                     opts.first().map(|o| o.label.clone()).unwrap_or_default(),
@@ -5313,12 +5790,13 @@ impl App {
                 &i18n::text(self.language, "Generate baseline"),
             );
             // Dynamically bind the Stage 3 primary synthesis CTA to the user's connected local
-            // coding agent (Codex / Claude Code / Octos) with crisp non-clipping labels!
+            // coding agent (Codex / Antigravity / Claude Code / Octos) with crisp non-clipping labels!
             let light = frame::light_mode();
             let codex_primary = self.agent_profile.connected;
             let primary_agent_lbl = if self.agent_profile.connected {
                 match self.agent_profile.runtime {
                     RuntimeKind::Codex => i18n::text(self.language, "Ask Codex"),
+                    RuntimeKind::Antigravity => i18n::text(self.language, "Ask Antigravity"),
                     RuntimeKind::ClaudeCode => i18n::text(self.language, "Ask Claude"),
                     RuntimeKind::Octos => i18n::text(self.language, "Ask Octos"),
                 }
@@ -5341,6 +5819,7 @@ impl App {
             let revise_lbl = if self.agent_profile.connected {
                 match self.agent_profile.runtime {
                     RuntimeKind::Codex => i18n::text(self.language, "Revise · Codex"),
+                    RuntimeKind::Antigravity => i18n::text(self.language, "Revise · Antigravity"),
                     RuntimeKind::ClaudeCode => i18n::text(self.language, "Revise · Claude"),
                     RuntimeKind::Octos => i18n::text(self.language, "Revise · Octos"),
                 }
@@ -6361,6 +6840,7 @@ impl MatchEvent for App {
                 self.stop_agent_turn("the agent was disconnected");
                 self.shutdown_octos_harness();
                 self.shutdown_codex_harness();
+                self.shutdown_agy_harness();
                 self.store_agent_profile();
                 self.sync(cx);
                 return;
@@ -6409,8 +6889,17 @@ impl MatchEvent for App {
                     {
                         self.shutdown_codex_harness();
                     }
+                    if self.agent_profile.runtime != RuntimeKind::Antigravity
+                        || after != before
+                        || yolo_changed
+                        || workspace_changed
+                    {
+                        self.shutdown_agy_harness();
+                    }
                     if workspace_changed {
                         self.codex_thread_id = None;
+                        self.agy_session_id = None;
+                        self.claude_session_id = None;
                         self.persist_agent_session();
                     }
                 }

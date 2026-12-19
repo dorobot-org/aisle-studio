@@ -25,6 +25,10 @@ if runtime == "codex":
     prefix = ["--dangerously-bypass-approvals-and-sandbox", "app-server"] if yolo else ["app-server"]
     assert args[:len(prefix)] == prefix
     assert ("--dangerously-bypass-approvals-and-sandbox" in args) == yolo
+elif runtime == "agy":
+    assert args[0:2] == ["acp", "--stdio"]
+    assert ("--dangerously-skip-permissions" in args) == yolo
+    assert ("--sandbox" in args) == (not yolo)
 else:
     assert args[0:2] == ["serve","--stdio"]
     assert ("--solo" in args) == yolo
@@ -33,9 +37,19 @@ for line in sys.stdin:
     msg = json.loads(line)
     if "id" not in msg:
         continue
-    method, params = msg["method"], msg["params"]
+    method, params = msg["method"], msg.get("params", {})
     result = {}
-    if method == "client_hello":
+    if method == "initialize" and runtime == "agy":
+        result = {"protocolVersion": 1, "agentInfo": {"name": "antigravity", "version": "1.6.1"}}
+    elif method == "session/new" and runtime == "agy":
+        result = {"sessionId": "agy-test"}
+    elif method == "session/set_config_option" and runtime == "agy":
+        result = {}
+    elif method == "session/prompt" and runtime == "agy":
+        emit({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-test","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}})
+        emit({"jsonrpc":"2.0","id":msg["id"],"result":{"stopReason":"end_turn"}})
+        break
+    elif method == "client_hello":
         result = {"type":"server_hello","capabilities":{"version":{"protocol":"octos-ui/v1alpha1"}}}
     elif method == "permission/profile/set":
         expected = {"mode":"danger_full_access","network":"allow","approval_policy":"never"} if yolo else {"mode":"read_only","network":"deny","approval_policy":"on-request"}
@@ -81,6 +95,7 @@ fn old_profiles_default_to_standard_and_saved_yolo_applies_only_to_selected_prov
     for enabled in [
         vec![],
         vec![RuntimeKind::Codex, RuntimeKind::Octos],
+        vec![RuntimeKind::Antigravity],
         vec![RuntimeKind::ClaudeCode],
     ] {
         profile.yolo_runtimes = enabled.iter().copied().collect();

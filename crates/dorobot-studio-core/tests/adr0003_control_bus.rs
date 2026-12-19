@@ -574,6 +574,8 @@ fn phase3_cross_page_orchestration_security_audit_and_unix_socket() {
         rolling_summary: "Built living room rev 1 and bound Nano pickup task.".into(),
         chat,
         codex_thread_id: Some("thr-test-123".into()),
+        agy_session_id: Some("agy-sess-456".into()),
+        claude_session_id: Some("claude-sess-789".into()),
     };
     let sess_path = bus.save_session_transcript(&sess).expect("save session");
     assert!(Path::new(&sess_path).is_file());
@@ -582,6 +584,8 @@ fn phase3_cross_page_orchestration_security_audit_and_unix_socket() {
         .expect("load session");
     assert_eq!(loaded.rolling_summary, sess.rolling_summary);
     assert_eq!(loaded.codex_thread_id.as_deref(), Some("thr-test-123"));
+    assert_eq!(loaded.agy_session_id.as_deref(), Some("agy-sess-456"));
+    assert_eq!(loaded.claude_session_id.as_deref(), Some("claude-sess-789"));
 
     // 6. Live authenticated 0600 Unix control socket round-trip against StudioControlBus!
     #[cfg(unix)]

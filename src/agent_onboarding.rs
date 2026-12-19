@@ -220,6 +220,7 @@ script_mod! {
                             ob_runtime := ObChoice{
                                 labels: [
                                     "Codex (OpenAI Codex CLI)"
+                                    "Antigravity (Google CLI)"
                                     "Claude Code (Anthropic CLI)"
                                     "Octos (Local Octos Profiles)"
                                 ]
@@ -421,7 +422,7 @@ pub struct AgentOnboardingPane {
     #[rust]
     effort_ids: Vec<String>,
     #[rust]
-    runtime_statuses: Option<[Option<bool>; 3]>,
+    runtime_statuses: Option<[Option<bool>; 4]>,
     #[rust]
     applied_theme_rev: u64,
     #[rust]
@@ -441,8 +442,9 @@ impl Widget for AgentOnboardingPane {
         }
         if let Some(idx) = self.view.drop_down(cx, ids!(ob_runtime)).selected(&actions) {
             let rt = match idx {
-                1 => RuntimeKind::ClaudeCode,
-                2 => RuntimeKind::Octos,
+                1 => RuntimeKind::Antigravity,
+                2 => RuntimeKind::ClaudeCode,
+                3 => RuntimeKind::Octos,
                 _ => RuntimeKind::Codex,
             };
             cx.widget_action(uid, OnboardingAction::SelectRuntime(rt));
@@ -575,6 +577,12 @@ pub fn runtime_models(runtime: RuntimeKind, probes: &[ProviderProbe]) -> Vec<(St
             ("gpt-5.3-codex".into(), "gpt-5.3-codex (Code & Tooling)".into()),
             ("gpt-5.4-mini".into(), "gpt-5.4-mini (Fast layout turns)".into()),
         ],
+        RuntimeKind::Antigravity => vec![
+            ("gemini-4-neon".into(), "Gemini Neon (Default)".into()),
+            ("gemini-4-carbon".into(), "Gemini Carbon".into()),
+            ("gemini-4-hydrogen".into(), "Gemini Hydrogen".into()),
+            ("gemini-helium".into(), "Gemini Helium".into()),
+        ],
         RuntimeKind::ClaudeCode => vec![
             ("claude-sonnet-4-6".into(), "claude-sonnet-4-6 (Default)".into()),
             ("claude-opus-4-6".into(), "claude-opus-4-6 (Deep reasoning)".into()),
@@ -609,6 +617,13 @@ pub fn runtime_efforts(runtime: RuntimeKind) -> Vec<(String, String)> {
             ("high".into(), "High".into()),
             ("xhigh".into(), "Xhigh".into()),
         ],
+        RuntimeKind::Antigravity => vec![
+            ("low".into(), "Low".into()),
+            ("medium".into(), "Medium".into()),
+            ("high".into(), "High (default)".into()),
+            ("xhigh".into(), "Xhigh".into()),
+            ("max".into(), "Max".into()),
+        ],
         RuntimeKind::ClaudeCode => vec![
             ("low".into(), "Low".into()),
             ("medium".into(), "Medium (default)".into()),
@@ -625,8 +640,9 @@ pub fn runtime_efforts(runtime: RuntimeKind) -> Vec<(String, String)> {
 pub fn full_access_warning(runtime: RuntimeKind) -> &'static str {
     match runtime {
         RuntimeKind::Codex => "⚠ Full access: the agent changes scenes and tasks and starts simulations without asking, with no limit on runs. Codex also runs without its sandbox: it can run any command, change any file your account can change, and use the network. Hardware and release sign-off still ask you. Nothing changes until you save.",
+        RuntimeKind::Antigravity => "⚠ Full access: the agent changes scenes and tasks and starts simulations without asking, with no limit on runs. Antigravity also runs with --dangerously-skip-permissions without approval prompts: it can run any command, edit files, and use the network. Hardware and release sign-off still ask you. Nothing changes until you save.",
         RuntimeKind::Octos => "⚠ Full access: the agent changes scenes and tasks and starts simulations without asking, with no limit on runs. Octos also runs in solo full-access mode without approval prompts: it can run any command, edit files in the workspace, and use the network. Hardware and release sign-off still ask you. Nothing changes until you save.",
-        _ => "⚠ Full access: the agent changes scenes and tasks and starts simulations without asking, with no limit on runs. Only Codex and Octos are started without their sandbox; this runtime keeps its own. Hardware and release sign-off still ask you. Nothing changes until you save.",
+        _ => "⚠ Full access: the agent changes scenes and tasks and starts simulations without asking, with no limit on runs. Only Codex, Antigravity, and Octos are started without their sandbox; this runtime keeps its own. Hardware and release sign-off still ask you. Nothing changes until you save.",
     }
 }
 
@@ -716,8 +732,9 @@ impl AgentOnboardingPaneRef {
         }
         let rt_idx = match profile.runtime {
             RuntimeKind::Codex => 0,
-            RuntimeKind::ClaudeCode => 1,
-            RuntimeKind::Octos => 2,
+            RuntimeKind::Antigravity => 1,
+            RuntimeKind::ClaudeCode => 2,
+            RuntimeKind::Octos => 3,
         };
         if rt_drop.selected_item() != rt_idx {
             rt_drop.set_selected_item(cx, rt_idx);
@@ -731,6 +748,7 @@ impl AgentOnboardingPaneRef {
         let clean_ver = version
             .trim_start_matches("codex-cli ")
             .trim_start_matches("codex ")
+            .trim_start_matches("agy ")
             .trim_start_matches("claude ")
             .trim_start_matches("octos ");
         let auth_verified = probe.is_some_and(|p| p.auth_verified);
@@ -798,6 +816,7 @@ impl AgentOnboardingPaneRef {
         } else {
             match profile.runtime {
                 RuntimeKind::Codex => i18n::tr("Sign in on OpenAI's page (codex login), then click Check local account."),
+                RuntimeKind::Antigravity => i18n::tr("Sign in with Google Antigravity (agy login), then click Check local account."),
                 RuntimeKind::ClaudeCode => i18n::tr("Sign in via Claude Code (claude auth login), then click Check local account."),
                 RuntimeKind::Octos => i18n::tr("Configure a local Octos profile (octos init), then click Check local account."),
             }
@@ -937,7 +956,7 @@ impl AgentOnboardingPaneRef {
         inner.view.label(cx, ids!(adv_transport.val)).set_text(cx, transport_str);
         inner.view.label(cx, ids!(adv_bridge.val)).set_text(
             cx,
-            &i18n::tr("Native Rust stdio bridge (no MCP required · zero credentials stored)"),
+            &i18n::tr("Persistent native stdio harness + AISLE Studio MCP (zero credentials stored)"),
         );
         // Save is offered for a connected account, and for a policy, runtime-permission or
         // workspace change, which need no account (the policy also governs external tool clients).

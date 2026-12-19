@@ -36,6 +36,12 @@ pub struct AgentSessionRecord {
     /// Persistent Codex `app-server` thread ID so restarts resume the same native Codex thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_thread_id: Option<String>,
+    /// Persistent Antigravity (`agy acp --stdio`) session ID for `session/resume` across restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_session_id: Option<String>,
+    /// Persistent Claude Code (`claude --resume`) session ID across turns & restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_session_id: Option<String>,
 }
 
 /// Central UI-decoupled control bus shared between:

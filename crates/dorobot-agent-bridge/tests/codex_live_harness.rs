@@ -56,8 +56,10 @@ thread_starts = 0
 resumes = 0
 turn_n = 0
 pending_approval_id = None
+pending_question_id = None
 pending_turn_id = None
 remembered = ""
+steered_notes = []
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
@@ -68,13 +70,20 @@ for line in sys.stdin:
     if not line:
         continue
     msg = json.loads(line)
-    # Response from client to our server-initiated approval request
+    # Response from client to our server-initiated approval / user-input request
     if "method" not in msg and "id" in msg:
         if msg["id"] == pending_approval_id:
             dec = msg.get("result", {}).get("decision", "decline")
             send({"jsonrpc": "2.0", "method": "item/completed", "params": {"turnId": pending_turn_id, "item": {"type": "agentMessage", "text": f"approval={dec} remembered={remembered}"}}})
             send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": pending_turn_id, "status": "completed"}}})
             pending_approval_id = None
+            pending_turn_id = None
+        elif msg["id"] == pending_question_id:
+            answers = msg.get("result", {}).get("answers", {})
+            chosen = answers.get("q_robot", {}).get("answers", [])
+            send({"jsonrpc": "2.0", "method": "item/completed", "params": {"turnId": pending_turn_id, "item": {"type": "agentMessage", "text": f"question_answers={','.join(chosen)} remembered={remembered}"}}})
+            send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": pending_turn_id, "status": "completed"}}})
+            pending_question_id = None
             pending_turn_id = None
         continue
 
@@ -114,8 +123,22 @@ for line in sys.stdin:
             pending_approval_id = "srv-appr-1"
             pending_turn_id = tid
             send({"jsonrpc": "2.0", "id": pending_approval_id, "method": "item/commandExecution/requestApproval", "params": {"command": "echo hi", "reason": "test"}})
+        elif prompt == "NEED_QUESTION":
+            pending_question_id = "srv-q-1"
+            pending_turn_id = tid
+            send({"jsonrpc": "2.0", "id": pending_question_id, "method": "item/tool/requestUserInput", "params": {"questions": [{"id": "q_robot", "header": "Robot choice", "question": "Pick target robot?", "options": [{"label": "Adora Nano", "description": "Desktop"}, {"label": "Unitree G1", "description": "Humanoid"}]}]}})
+        elif prompt == "WAIT_STEER":
+            pending_turn_id = tid
         elif prompt == "WAIT_INTERRUPT":
             pending_turn_id = tid
+    elif method == "turn/steer":
+        steer_text = params["input"][0]["text"]
+        steered_notes.append(steer_text)
+        tid = params.get("expectedTurnId") or pending_turn_id or "turn-steer"
+        send({"jsonrpc": "2.0", "id": rid, "result": {"turnId": tid}})
+        send({"jsonrpc": "2.0", "method": "item/completed", "params": {"turnId": tid, "item": {"type": "agentMessage", "text": f"steered={steer_text} remembered={remembered}"}}})
+        send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": tid, "status": "completed"}}})
+        pending_turn_id = None
     elif method == "turn/interrupt":
         send({"jsonrpc": "2.0", "id": rid, "result": {}})
         tid = params.get("turnId") or pending_turn_id or "turn-int"
@@ -201,6 +224,60 @@ for line in sys.stdin:
     let (reply3, out3) = collect_turn(&rx3, Duration::from_secs(5));
     assert_eq!(out3, TurnOutcome::Completed);
     assert!(reply3.contains("approval=accept remembered=ORBIT-42"), "reply3={reply3}");
+
+    // Turn 3b: interactive `item/tool/requestUserInput` -> QuestionRequested -> respond_question.
+    let (tx_q, rx_q) = mpsc::channel();
+    client
+        .start_turn(
+            "NEED_QUESTION".into(),
+            cfg.model.clone(),
+            cfg.reasoning_effort.clone(),
+            CodexSandbox::ReadOnly,
+            tx_q,
+            Arc::new(|| {}),
+        )
+        .expect("turn question");
+    let q_id = match rx_q.recv_timeout(Duration::from_secs(5)).expect("question ev") {
+        BridgeEvent::QuestionRequested {
+            id, title, options, ..
+        } => {
+            assert!(title.contains("Pick target robot?"), "title={title}");
+            assert_eq!(options.len(), 2);
+            id
+        }
+        other => panic!("expected QuestionRequested, got {other:?}"),
+    };
+    client
+        .respond_question(q_id, vec!["Unitree G1".into()], None)
+        .expect("respond question");
+    let (reply_q, out_q) = collect_turn(&rx_q, Duration::from_secs(5));
+    assert_eq!(out_q, TurnOutcome::Completed);
+    assert!(
+        reply_q.contains("question_answers=Unitree G1 remembered=ORBIT-42"),
+        "reply_q={reply_q}"
+    );
+
+    // Turn 3c: mid-turn `turn/steer` injects guidance without cancelling the running turn.
+    let (tx_s, rx_s) = mpsc::channel();
+    client
+        .start_turn(
+            "WAIT_STEER".into(),
+            cfg.model.clone(),
+            cfg.reasoning_effort.clone(),
+            CodexSandbox::ReadOnly,
+            tx_s,
+            Arc::new(|| {}),
+        )
+        .expect("turn steer");
+    client
+        .steer_turn("use 3x3x3cm cubes".into())
+        .expect("steer active turn");
+    let (reply_s, out_s) = collect_turn(&rx_s, Duration::from_secs(5));
+    assert_eq!(out_s, TurnOutcome::Completed);
+    assert!(
+        reply_s.contains("steered=use 3x3x3cm cubes remembered=ORBIT-42"),
+        "reply_s={reply_s}"
+    );
 
     // Turn 4: graceful turn/interrupt keeps the persistent process & thread alive.
     let (tx4, rx4) = mpsc::channel();

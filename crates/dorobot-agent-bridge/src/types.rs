@@ -10,16 +10,18 @@ use std::collections::BTreeSet;
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeKind {
     Codex,
+    Antigravity,
     ClaudeCode,
     Octos,
 }
 
 impl RuntimeKind {
-    pub const ALL: [Self; 3] = [Self::Codex, Self::ClaudeCode, Self::Octos];
+    pub const ALL: [Self; 4] = [Self::Codex, Self::Antigravity, Self::ClaudeCode, Self::Octos];
 
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
+            Self::Antigravity => "Antigravity",
             Self::ClaudeCode => "Claude Code",
             Self::Octos => "Octos",
         }
@@ -28,6 +30,7 @@ impl RuntimeKind {
     pub fn default_binary(self) -> &'static str {
         match self {
             Self::Codex => "codex",
+            Self::Antigravity => "agy",
             Self::ClaudeCode => "claude",
             Self::Octos => "octos",
         }
@@ -35,8 +38,9 @@ impl RuntimeKind {
 
     pub fn transport_summary(self) -> &'static str {
         match self {
-            Self::Codex => "codex app-server --listen stdio:// (native bridge)",
-            Self::ClaudeCode => "claude -p --output-format stream-json (native bridge)",
+            Self::Codex => "codex app-server --listen stdio:// (persistent harness + MCP)",
+            Self::Antigravity => "agy acp --stdio (persistent ACP v1 + MCP)",
+            Self::ClaudeCode => "claude -p --output-format stream-json (resumed + MCP)",
             Self::Octos => "octos serve --stdio (persistent OUP harness + MCP)",
         }
     }
@@ -584,7 +588,7 @@ mod account_tests {
 
     #[test]
     fn startup_switching_and_disconnect_use_only_the_selected_verified_session() {
-        use RuntimeKind::{ClaudeCode, Codex, Octos};
+        use RuntimeKind::{Antigravity, ClaudeCode, Codex, Octos};
         let mut probes = RuntimeKind::ALL.map(|runtime| ProviderProbe {
             runtime,
             installed: true,
@@ -600,10 +604,13 @@ mod account_tests {
         let selected = AccountPreference::Selected;
         assert_eq!(auto.verified_runtime(Codex, &probes), None);
         probes[0].auth_detail = Some("signed out".into());
+        probes[1].auth_detail = Some("signed out".into());
         assert_eq!(auto.verified_runtime(Codex, &probes), Some(ClaudeCode));
         assert_eq!(selected.verified_runtime(Octos, &probes), None);
-        probes[2].auth_verified = true;
+        probes[3].auth_verified = true;
         assert_eq!(selected.verified_runtime(Octos, &probes), Some(Octos));
+        probes[1].auth_verified = true;
+        assert_eq!(selected.verified_runtime(Antigravity, &probes), Some(Antigravity));
         probes[0].auth_verified = true;
         assert_eq!(auto.verified_runtime(Codex, &probes), Some(Codex));
         assert_eq!(
@@ -614,7 +621,7 @@ mod account_tests {
             AccountPreference::Disconnected.verified_runtime(ClaudeCode, &probes),
             None
         );
-        probes[1].auth_verified = false;
+        probes[2].auth_verified = false;
         assert_eq!(selected.verified_runtime(ClaudeCode, &probes), None);
     }
 }

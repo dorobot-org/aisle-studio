@@ -15,7 +15,7 @@ use crate::types::{
     AgentError, AgentPolicy, BridgeEvent, QuestionOption, RuntimeKind, TurnOutcome,
 };
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -30,6 +30,7 @@ pub const OUP_FEATURES: &[&str] = &[
     "approval.typed.v1",
     "session.workspace_cwd.v1",
     "user_question.v1",
+    "turn.steer_active_only.v1",
     "runtime.host_scoped_profile.v1",
     "plan.todos.v1",
     "event.turn_steer_dropped.v1",
@@ -1087,6 +1088,9 @@ fn run_harness_actor(
         HashMap::new();
     let mut pending_turn_start: HashMap<String, (String, mpsc::Sender<Result<String, AgentError>>)> =
         HashMap::new();
+    const MAX_SEEN_ENVELOPES: usize = 4096;
+    let mut seen_envelopes: HashSet<String> = HashSet::new();
+    let mut seen_order: VecDeque<String> = VecDeque::new();
 
     let clear_active = |active: &mut Option<ActiveTurnSink>| {
         *active = None;
@@ -1297,6 +1301,31 @@ fn run_harness_actor(
                             let _ = reply.send(Ok(()));
                         }
                         continue;
+                    }
+                }
+
+                // Deduplicate redelivered OUP projection envelopes by event_id / seq (Hagency invariant).
+                if let Some(dedup_key) = frame
+                    .get("params")
+                    .and_then(|p| {
+                        p.get("event_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .or_else(|| {
+                                p.get("seq")
+                                    .and_then(Value::as_u64)
+                                    .map(|s| format!("seq:{s}"))
+                            })
+                    })
+                {
+                    if !seen_envelopes.insert(dedup_key.clone()) {
+                        continue;
+                    }
+                    seen_order.push_back(dedup_key);
+                    if seen_order.len() > MAX_SEEN_ENVELOPES {
+                        if let Some(old) = seen_order.pop_front() {
+                            seen_envelopes.remove(&old);
+                        }
                     }
                 }
 

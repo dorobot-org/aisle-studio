@@ -34,7 +34,13 @@ pub struct ClaudeLaunchConfig {
 impl ClaudeLaunchConfig {
     /// Writes isolated `0600` `.mcp.json` without embedding any secret capability tokens.
     pub fn write_mcp_config(&self) -> std::io::Result<PathBuf> {
-        let path = self.workdir.join(".mcp.json");
+        self.write_mcp_config_in(&self.workdir)
+    }
+
+    /// Writes isolated `0600` `.mcp.json` inside `dir` (so Studio can keep runtime config in
+    /// `<user_data>/aisle/claude-runtime` without dirtying the user's git workspace).
+    pub fn write_mcp_config_in(&self, dir: &Path) -> std::io::Result<PathBuf> {
+        let path = dir.join(".mcp.json");
         let payload = json!({
             "mcpServers": {
                 "aisle_studio": {
@@ -119,13 +125,26 @@ impl ClaudeTurnRunner {
         prompt: &str,
         creds: Option<&BridgeCredentials>,
     ) -> Result<Self, AgentError> {
+        Self::start_with_mcp_dir(cfg, prompt, creds, None)
+    }
+
+    pub fn start_with_mcp_dir(
+        cfg: &ClaudeLaunchConfig,
+        prompt: &str,
+        creds: Option<&BridgeCredentials>,
+        mcp_config_dir: Option<&Path>,
+    ) -> Result<Self, AgentError> {
         let mcp_path = if cfg.mcp_bridge_binary.as_os_str().is_empty() {
             None
         } else {
-            let p = cfg
-                .write_mcp_config()
-                .map_err(|e| AgentError::ProcessFailed(format!("write .mcp.json: {e}")))?;
-            let _ = cfg.write_settings_guard();
+            let p = match mcp_config_dir {
+                Some(dir) => cfg.write_mcp_config_in(dir),
+                None => {
+                    let _ = cfg.write_settings_guard();
+                    cfg.write_mcp_config()
+                }
+            }
+            .map_err(|e| AgentError::ProcessFailed(format!("write .mcp.json: {e}")))?;
             Some(p)
         };
 
@@ -136,6 +155,14 @@ impl ClaudeTurnRunner {
 
         let mut child = ProcessGroupChild::spawn(cmd)
             .map_err(|e| AgentError::ProcessFailed(format!("spawn claude CLI: {e}")))?;
+        if let Some(stderr) = child.inner_mut().stderr.take() {
+            let _ = std::thread::Builder::new()
+                .name("aisle-claude-stderr".into())
+                .spawn(move || {
+                    let reader = BufReader::new(stderr);
+                    for _ in reader.lines() {}
+                });
+        }
         if let Some(mut stdin) = child.inner_mut().stdin.take() {
             stdin
                 .write_all(prompt.as_bytes())

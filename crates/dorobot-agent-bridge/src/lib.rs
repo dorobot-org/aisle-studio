@@ -21,6 +21,8 @@ pub use security::{
     ENV_AGENT_CAPABILITY, ENV_CONTROL_SOCK, ENV_FENCE_GEN, ENV_SESSION_ID,
     INHERITED_RUNNER_ENV_KEYS,
 };
+pub use transports::antigravity::{AgyHarnessClient, AgyHarnessConfig};
+pub use transports::claude::{ClaudeLaunchConfig, ClaudeTurnRunner};
 pub use transports::codex::{CodexHarnessClient, CodexHarnessConfig, CodexSandbox};
 pub use transports::octos::{OctosHarnessClient, OctosHarnessConfig, OctosPermissionProfile};
 pub use transports::{

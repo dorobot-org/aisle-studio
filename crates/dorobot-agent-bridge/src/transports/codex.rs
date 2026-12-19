@@ -14,7 +14,9 @@ use crate::security::{
     apply_sanitized_env, BridgeCredentials, ProcessGroupChild, ENV_AGENT_CAPABILITY,
     ENV_CONTROL_SOCK, ENV_FENCE_GEN, ENV_SESSION_ID,
 };
-use crate::types::{AgentError, AgentPolicy, BridgeEvent, RuntimeKind, TurnOutcome};
+use crate::types::{
+    AgentError, AgentPolicy, BridgeEvent, QuestionOption, RuntimeKind, TurnOutcome,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -762,6 +764,12 @@ enum CodexHarnessCmd {
         approve: bool,
         reply: mpsc::Sender<Result<(), AgentError>>,
     },
+    RespondQuestion {
+        question_id: String,
+        selected_labels: Vec<String>,
+        free_text: Option<String>,
+        reply: mpsc::Sender<Result<(), AgentError>>,
+    },
     Compact {
         reply: mpsc::Sender<Result<(), AgentError>>,
     },
@@ -968,6 +976,26 @@ impl CodexHarnessClient {
             .map_err(|_| AgentError::Timeout(10_000))?
     }
 
+    pub fn respond_question(
+        &self,
+        question_id: String,
+        selected_labels: Vec<String>,
+        free_text: Option<String>,
+    ) -> Result<(), AgentError> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.cmd_tx
+            .send(CodexHarnessCmd::RespondQuestion {
+                question_id,
+                selected_labels,
+                free_text,
+                reply: reply_tx,
+            })
+            .map_err(|_| AgentError::ProcessFailed("Codex harness disconnected".into()))?;
+        reply_rx
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| AgentError::Timeout(10_000))?
+    }
+
     pub fn compact_thread(&self) -> Result<(), AgentError> {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.cmd_tx
@@ -1005,6 +1033,50 @@ struct PendingCodexApproval {
     params: Value,
 }
 
+struct PendingCodexQuestion {
+    raw_id: Value,
+    question_ids: Vec<String>,
+}
+
+fn parse_codex_user_input_request(params: &Value) -> (String, Vec<QuestionOption>, Vec<String>) {
+    let mut titles = Vec::new();
+    let mut options = Vec::new();
+    let mut qids = Vec::new();
+    if let Some(arr) = params.get("questions").and_then(Value::as_array) {
+        for q in arr {
+            if let Some(id) = q.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                qids.push(id.to_owned());
+            }
+            let header = q.get("header").and_then(Value::as_str).unwrap_or("").trim();
+            let text = q.get("question").and_then(Value::as_str).unwrap_or("").trim();
+            match (header.is_empty(), text.is_empty()) {
+                (false, false) => titles.push(format!("{header}: {text}")),
+                (false, true) => titles.push(header.to_owned()),
+                (true, false) => titles.push(text.to_owned()),
+                (true, true) => {}
+            }
+            if options.is_empty() {
+                if let Some(opts) = q.get("options").and_then(Value::as_array) {
+                    for (idx, opt) in opts.iter().enumerate() {
+                        if let Some(label) = opt.get("label").and_then(Value::as_str) {
+                            options.push(QuestionOption {
+                                id: format!("{}", idx + 1),
+                                label: label.to_owned(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let title = if titles.is_empty() {
+        "Codex needs your input".to_owned()
+    } else {
+        titles.join("\n")
+    };
+    (title, options, qids)
+}
+
 fn run_codex_harness_actor(
     mut session: CodexAppServerSession,
     thread_id: String,
@@ -1024,6 +1096,7 @@ fn run_codex_harness_actor(
     let mut pending_turn_start: HashMap<u64, mpsc::Sender<Result<String, AgentError>>> =
         HashMap::new();
     let mut pending_approvals: HashMap<String, PendingCodexApproval> = HashMap::new();
+    let mut pending_questions: HashMap<String, PendingCodexQuestion> = HashMap::new();
 
     let clear_active = |active: &mut Option<CodexActiveTurnSink>| {
         *active = None;
@@ -1107,11 +1180,15 @@ fn run_codex_harness_actor(
                     }
                 }
                 CodexHarnessCmd::InterruptTurn { reply } => {
-                    // Decline any pending approvals so the turn can interrupt immediately.
+                    // Decline any pending approvals/questions so the turn can interrupt immediately.
                     for (_, pending) in pending_approvals.drain() {
                         let resp =
                             codex_approval_response(&pending.method, &pending.params, false);
                         let _ = session.send_server_response(&pending.raw_id, resp);
+                    }
+                    for (_, pending) in pending_questions.drain() {
+                        let _ = session
+                            .send_server_response(&pending.raw_id, json!({ "answers": {} }));
                     }
                     if let Some(a) = active.as_mut() {
                         a.waiting_on_operator = false;
@@ -1147,7 +1224,8 @@ fn run_codex_harness_actor(
                             codex_approval_response(&pending.method, &pending.params, approve);
                         let res = session.send_server_response(&pending.raw_id, resp);
                         if let Some(a) = active.as_mut() {
-                            a.waiting_on_operator = !pending_approvals.is_empty();
+                            a.waiting_on_operator =
+                                !pending_approvals.is_empty() || !pending_questions.is_empty();
                             a.last_activity = Instant::now();
                             let _ = a.event_tx.send(BridgeEvent::ApprovalResolved {
                                 id: request_id,
@@ -1158,6 +1236,35 @@ fn run_codex_harness_actor(
                                 },
                             });
                             (a.on_signal)();
+                        }
+                        let _ = reply.send(res);
+                    } else {
+                        let _ = reply.send(Ok(()));
+                    }
+                }
+                CodexHarnessCmd::RespondQuestion {
+                    question_id,
+                    selected_labels,
+                    free_text,
+                    reply,
+                } => {
+                    if let Some(pending) = pending_questions.remove(&question_id) {
+                        let mut answer_list = selected_labels;
+                        if let Some(text) = free_text.filter(|s| !s.trim().is_empty()) {
+                            answer_list.push(text);
+                        }
+                        let mut answers = serde_json::Map::new();
+                        for qid in pending.question_ids {
+                            answers.insert(qid, json!({ "answers": answer_list }));
+                        }
+                        let res = session.send_server_response(
+                            &pending.raw_id,
+                            json!({ "answers": answers }),
+                        );
+                        if let Some(a) = active.as_mut() {
+                            a.waiting_on_operator =
+                                !pending_approvals.is_empty() || !pending_questions.is_empty();
+                            a.last_activity = Instant::now();
                         }
                         let _ = reply.send(res);
                     } else {
@@ -1280,7 +1387,29 @@ fn run_codex_harness_actor(
                             let _ = session.send_server_response(req_id, resp);
                         }
                     } else if method == "item/tool/requestUserInput" {
-                        let _ = session.send_server_response(req_id, json!({ "answers": {} }));
+                        let req_key = request_id_key(req_id);
+                        if let Some(a) = active.as_mut() {
+                            let (title, options, question_ids) =
+                                parse_codex_user_input_request(&params);
+                            pending_questions.insert(
+                                req_key.clone(),
+                                PendingCodexQuestion {
+                                    raw_id: req_id.clone(),
+                                    question_ids,
+                                },
+                            );
+                            a.waiting_on_operator = true;
+                            a.last_activity = Instant::now();
+                            let _ = a.event_tx.send(BridgeEvent::QuestionRequested {
+                                id: req_key,
+                                turn_id: a.turn_id.clone(),
+                                title,
+                                options,
+                            });
+                            (a.on_signal)();
+                        } else {
+                            let _ = session.send_server_response(req_id, json!({ "answers": {} }));
+                        }
                     }
                     continue;
                 }
@@ -1343,14 +1472,18 @@ fn run_codex_harness_actor(
                         .and_then(|p| p.get("requestId"))
                         .map(request_id_key)
                     {
-                        pending_approvals.remove(&rid);
+                        let was_approval = pending_approvals.remove(&rid).is_some();
+                        pending_questions.remove(&rid);
                         if let Some(a) = active.as_mut() {
-                            a.waiting_on_operator = !pending_approvals.is_empty();
-                            let _ = a.event_tx.send(BridgeEvent::ApprovalResolved {
-                                id: rid,
-                                decision: "cancelled".into(),
-                            });
-                            (a.on_signal)();
+                            a.waiting_on_operator =
+                                !pending_approvals.is_empty() || !pending_questions.is_empty();
+                            if was_approval {
+                                let _ = a.event_tx.send(BridgeEvent::ApprovalResolved {
+                                    id: rid,
+                                    decision: "cancelled".into(),
+                                });
+                                (a.on_signal)();
+                            }
                         }
                     }
                     continue;
@@ -1365,6 +1498,7 @@ fn run_codex_harness_actor(
                     }
                     if is_done {
                         pending_approvals.clear();
+                        pending_questions.clear();
                         clear_active(&mut active);
                     }
                 }

@@ -1,5 +1,6 @@
-//! Pure-Rust native stdio transport adapters for Codex, Claude Code, and Octos (Hagency model).
+//! Pure-Rust native stdio transport adapters for Codex, Antigravity, Claude Code, and Octos.
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod octos;
@@ -118,6 +119,18 @@ pub fn qualify_runtime(kind: RuntimeKind, cwd: &Path) -> ProviderProbe {
                 probe.auth_detail = Some(format!("Codex native handshake failed: {err}"));
             }
         },
+        RuntimeKind::Antigravity => match antigravity::qualify_agy_native(&bin, cwd) {
+            Ok((verified, label, detail, models)) => {
+                probe.auth_verified = verified;
+                probe.account_label = label;
+                probe.auth_detail = detail;
+                probe.live_models = models;
+            }
+            Err(err) => {
+                probe.auth_verified = false;
+                probe.auth_detail = Some(format!("Antigravity ACP handshake failed: {err}"));
+            }
+        },
         RuntimeKind::ClaudeCode => {
             let mut cmd = Command::new(&bin);
             cmd.args(["auth", "status"]).current_dir(cwd);
@@ -209,6 +222,18 @@ pub fn start_provider_login(kind: RuntimeKind, cwd: &Path) -> Result<String, Age
             cmd.spawn()
                 .map_err(|e| AgentError::ProcessFailed(format!("launch `codex login`: {e}")))?;
             Ok("Opened Codex sign-in in your browser. Finish login there, then click Check local account.".into())
+        }
+        RuntimeKind::Antigravity => {
+            let mut cmd = Command::new(&bin);
+            cmd.arg("login")
+                .current_dir(cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            apply_sanitized_env(&mut cmd, None);
+            cmd.spawn()
+                .map_err(|e| AgentError::ProcessFailed(format!("launch `agy login`: {e}")))?;
+            Ok("Opened Antigravity sign-in in your browser. Finish login there, then click Check local account.".into())
         }
         RuntimeKind::ClaudeCode => {
             let mut cmd = Command::new(&bin);
@@ -358,6 +383,68 @@ where
             })();
             session.interrupt_and_kill();
             ended?;
+            Ok(final_msg.unwrap_or(reply))
+        }
+        RuntimeKind::Antigravity => {
+            let effort = (!profile.reasoning_effort.trim().is_empty())
+                .then(|| profile.reasoning_effort.clone());
+            let cfg = antigravity::AgyHarnessConfig {
+                binary: bin,
+                cwd: cwd.to_path_buf(),
+                model: model.clone(),
+                effort: effort.clone(),
+                policy: profile.policy,
+                yolo,
+                resume_session_id: None,
+                creds: None,
+                mcp_bridge_exe: None,
+                mcp_bridge_args: Vec::new(),
+                ack_timeout_ms: antigravity::AGY_ACKNOWLEDGEMENT_MS,
+            };
+            let client = antigravity::AgyHarnessClient::connect(cfg)?;
+            forward_turn_event(
+                tx,
+                BridgeEvent::SessionReady {
+                    runtime: RuntimeKind::Antigravity,
+                    protocol: "agy acp --stdio".into(),
+                    session_id: Some(client.session_id().to_owned()),
+                },
+                &on_signal,
+            )?;
+            let (turn_tx, turn_rx) = mpsc::channel::<BridgeEvent>();
+            client.start_turn(
+                prompt.to_owned(),
+                model,
+                effort,
+                turn_tx,
+                Arc::new(|| {}),
+            )?;
+            let mut reply = String::new();
+            let mut final_msg: Option<String> = None;
+            loop {
+                if stop.is_stopped() {
+                    let _ = client.interrupt_turn();
+                    client.shutdown();
+                    return Err(AgentError::Cancelled { outcome_unknown: false });
+                }
+                match turn_rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(ev) => {
+                        let done = matches!(ev, BridgeEvent::TurnCompleted { .. });
+                        match &ev {
+                            BridgeEvent::AssistantDelta { text, .. } => reply.push_str(text),
+                            BridgeEvent::AssistantMessage { text, .. } => final_msg = Some(text.clone()),
+                            _ => {}
+                        }
+                        forward_turn_event(tx, ev, &on_signal)?;
+                        if done {
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            client.shutdown();
             Ok(final_msg.unwrap_or(reply))
         }
         RuntimeKind::ClaudeCode => {
