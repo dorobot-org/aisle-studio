@@ -561,18 +561,18 @@ impl Survey {
         open_lab.room_m = [4.0, 4.0];
         let open_lab = self.seed_scene(&open_lab, "Workspace reach check")?;
 
-        // 2. Tabletop Workspace (workbench table + 3 graspable cubes)
+        // 2. Tabletop Workspace (workbench table on +Y + 3 graspable 4 cm cubes on clear floor)
         let mut table_phys = PhysicalAsset::default();
         table_phys.shape = Shape::FourLegTable;
         table_phys.movable.edit(false);
         table_phys.graspable.edit(false);
         table_phys.appearance.edit("wood".into());
-        table_phys.friction.edit(0.7);
+        table_phys.friction.edit(0.85);
         table_phys.surface_name.edit("tabletop".into());
         let table_asset = self.seed_asset(Asset {
             name: "Workbench table".into(),
             category: "Furniture".into(),
-            dimensions: [make_dim(1.0), make_dim(0.6), make_dim(0.45)],
+            dimensions: [make_dim(0.78), make_dim(0.54), make_dim(0.44)],
             physics: table_phys,
             ..Default::default()
         })?;
@@ -582,13 +582,13 @@ impl Survey {
             phys.shape = Shape::Box;
             phys.movable.edit(true);
             phys.graspable.edit(true);
-            phys.mass_kg.edit(Some(0.18));
-            phys.friction.edit(0.75);
+            phys.mass_kg.edit(Some(0.08));
+            phys.friction.edit(0.85);
             phys.appearance.edit(color.into());
             self.seed_asset(Asset {
                 name: label.into(),
                 category: "Manipulable".into(),
-                dimensions: [make_dim(0.06), make_dim(0.06), make_dim(0.06)],
+                dimensions: [make_dim(0.04), make_dim(0.04), make_dim(0.04)],
                 physics: phys,
                 ..Default::default()
             })
@@ -600,10 +600,10 @@ impl Survey {
         let mut tabletop = Scene::default();
         tabletop.name = "Tabletop Workspace".into();
         tabletop.room_m = [4.0, 4.0];
-        let _ = tabletop.place(&table_asset, [0.85, 0.0, 0.0])?;
-        let _ = tabletop.place(&red_cube, [0.42, 0.22, 0.0])?;
-        let _ = tabletop.place(&green_cube, [0.46, 0.0, 0.0])?;
-        let _ = tabletop.place(&blue_cube, [0.42, -0.22, 0.0])?;
+        let _ = tabletop.place(&table_asset, [0.22, 0.93, 0.0])?;
+        let _ = tabletop.place(&red_cube, [0.64, 0.12, 0.0])?;
+        let _ = tabletop.place(&green_cube, [0.52, -0.26, 0.0])?;
+        let _ = tabletop.place(&blue_cube, [0.80, 0.28, 0.0])?;
         let tabletop = self.seed_scene(&tabletop, "Tabletop object transfer")?;
 
         Ok(vec![open_lab, tabletop])

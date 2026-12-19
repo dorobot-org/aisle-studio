@@ -131,6 +131,16 @@ pub struct NexusEnvObject {
     pub colliders: Vec<NexusBoxCollider>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NexusEnvMesh {
+    #[serde(default)]
+    pub vertices: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub triangles: Vec<[u32; 3]>,
+    #[serde(default)]
+    pub colors: Vec<[u8; 3]>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NexusEnvironment {
     #[serde(default)]
@@ -139,6 +149,8 @@ pub struct NexusEnvironment {
     pub friction: f32,
     #[serde(default)]
     pub objects: Vec<NexusEnvObject>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub meshes: std::collections::BTreeMap<String, NexusEnvMesh>,
 }
 
 impl Default for NexusEnvironment {
@@ -147,6 +159,7 @@ impl Default for NexusEnvironment {
             gravity_z: 0.0,
             friction: default_friction(),
             objects: Vec::new(),
+            meshes: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -832,14 +845,79 @@ pub fn load_scene_environment(path: &Path) -> io::Result<NexusEnvironment> {
         gravity_z: -9.81,
         friction: default_friction(),
         objects: Vec::new(),
+        meshes: std::collections::BTreeMap::new(),
     };
-    env.objects = bound_scene_objects(&doc, env.friction);
+    let (objects, meshes) = bound_scene_objects_with_meshes(&doc, env.friction);
+    env.objects = objects;
+    env.meshes = meshes;
     Ok(env)
+}
+
+fn parse_asset_env_mesh(mesh_val: &Value) -> Option<NexusEnvMesh> {
+    let verts_arr = mesh_val.get("vertices")?.as_array()?;
+    let faces_arr = mesh_val.get("faces")?.as_array()?;
+    if verts_arr.is_empty() || faces_arr.is_empty() {
+        return None;
+    }
+    let mut vertices = Vec::with_capacity(verts_arr.len());
+    for v in verts_arr {
+        let arr = v.as_array()?;
+        vertices.push([
+            arr.first()?.as_f64()? as f32,
+            arr.get(1)?.as_f64()? as f32,
+            arr.get(2)?.as_f64()? as f32,
+        ]);
+    }
+    let mut triangles = Vec::new();
+    let mut colors = Vec::new();
+    for f in faces_arr {
+        let Some(idx_arr) = f.get("indices").and_then(Value::as_array) else {
+            continue;
+        };
+        if idx_arr.len() < 3 {
+            continue;
+        }
+        let col = f
+            .get("color")
+            .and_then(Value::as_array)
+            .filter(|c| c.len() >= 3)
+            .map(|c| {
+                [
+                    c[0].as_u64().unwrap_or(180) as u8,
+                    c[1].as_u64().unwrap_or(186) as u8,
+                    c[2].as_u64().unwrap_or(196) as u8,
+                ]
+            })
+            .unwrap_or([180, 186, 196]);
+        let idx: Vec<u32> = idx_arr
+            .iter()
+            .filter_map(|v| v.as_u64().map(|u| u as u32))
+            .collect();
+        if idx.len() < 3 || idx.iter().any(|&i| (i as usize) >= vertices.len()) {
+            continue;
+        }
+        for k in 1..(idx.len() - 1) {
+            triangles.push([idx[0], idx[k], idx[k + 1]]);
+            colors.push(col);
+        }
+    }
+    (!triangles.is_empty()).then_some(NexusEnvMesh {
+        vertices,
+        triangles,
+        colors,
+    })
+}
+
+fn bound_scene_objects(doc: &Value, default_friction: f32) -> Vec<NexusEnvObject> {
+    bound_scene_objects_with_meshes(doc, default_friction).0
 }
 
 /// Simulation objects of a bound task document (`scene.instances` + pinned `assets`), sized and
 /// coloured the same way the Scene editor exports its live layout to the environment file.
-fn bound_scene_objects(doc: &Value, default_friction: f32) -> Vec<NexusEnvObject> {
+fn bound_scene_objects_with_meshes(
+    doc: &Value,
+    default_friction: f32,
+) -> (Vec<NexusEnvObject>, std::collections::BTreeMap<String, NexusEnvMesh>) {
     // A scalar stored either bare (`0.7`) or as a survey property (`{"value": 0.7, …}`).
     let prop = |v: &Value| -> Value {
         if v.is_object() {
@@ -853,6 +931,8 @@ fn bound_scene_objects(doc: &Value, default_friction: f32) -> Vec<NexusEnvObject
         (String, u64),
         ([f64; 3], Option<String>, f32, bool, Vec<NexusBoxCollider>),
     > = std::collections::HashMap::new();
+    let mut asset_meshes: std::collections::HashMap<(String, u64), NexusEnvMesh> =
+        std::collections::HashMap::new();
     if let Some(assets) = doc.get("assets").and_then(Value::as_array) {
         for a in assets {
             let id = a["id"].as_str().unwrap_or("").to_owned();
@@ -923,7 +1003,10 @@ fn bound_scene_objects(doc: &Value, default_friction: f32) -> Vec<NexusEnvObject
                     }
                 }
             }
-            asset_dims.insert((id, rev), (dims, col, friction, movable, colliders));
+            asset_dims.insert((id.clone(), rev), (dims, col, friction, movable, colliders));
+            if let Some(m) = a.get("mesh").and_then(parse_asset_env_mesh) {
+                asset_meshes.insert((id, rev), m);
+            }
         }
     }
     let instances = doc
@@ -934,6 +1017,7 @@ fn bound_scene_objects(doc: &Value, default_friction: f32) -> Vec<NexusEnvObject
         .cloned()
         .unwrap_or_default();
     let mut objects = Vec::new();
+    let mut meshes = std::collections::BTreeMap::new();
     for (idx, inst) in instances.iter().enumerate() {
         let Some(p) = inst.get("position_m").and_then(Value::as_array) else {
             continue;
@@ -961,7 +1045,7 @@ fn bound_scene_objects(doc: &Value, default_friction: f32) -> Vec<NexusEnvObject
                     false,
                     Vec::new(),
                 )
-            } else if let Some(found) = asset_dims.get(&(aid, arev)) {
+            } else if let Some(found) = asset_dims.get(&(aid.clone(), arev)) {
                 found.clone()
             } else {
                 ([0.25, 0.25, 0.25], None, default_friction, false, Vec::new())
@@ -971,8 +1055,17 @@ fn bound_scene_objects(doc: &Value, default_friction: f32) -> Vec<NexusEnvObject
             .as_str()
             .and_then(|id| doc["materials"][id]["friction"].as_f64())
             .map_or(friction, |f| f as f32);
+        let obj_id = inst["id"].as_str().unwrap_or("").to_owned();
+        let mesh_key = if !obj_id.is_empty() {
+            obj_id.clone()
+        } else {
+            name.clone()
+        };
+        if let Some(m) = asset_meshes.get(&(aid, arev)) {
+            meshes.insert(mesh_key, m.clone());
+        }
         objects.push(NexusEnvObject {
-            id: inst["id"].as_str().unwrap_or("").to_owned(),
+            id: obj_id,
             name,
             position_m: [px, py, pz],
             dimensions_m: dims,
@@ -983,7 +1076,7 @@ fn bound_scene_objects(doc: &Value, default_friction: f32) -> Vec<NexusEnvObject
             colliders,
         });
     }
-    objects
+    (objects, meshes)
 }
 
 /// A reproducible number in `[0, 1)` for one named draw of one repetition seed. Every feature
@@ -2987,6 +3080,7 @@ mod tests {
                 color: Some("red".into()),
                 colliders: Vec::new(),
             }],
+            ..Default::default()
         };
         fs::write(&env_file, serde_json::to_vec_pretty(&blocked_env).unwrap()).unwrap();
 
@@ -3039,6 +3133,7 @@ mod tests {
                 color: Some("red".into()),
                 colliders: Vec::new(),
             }],
+            ..Default::default()
         };
         fs::write(&env_file, serde_json::to_vec_pretty(&clear_env).unwrap()).unwrap();
 
@@ -3291,6 +3386,7 @@ mod tests {
                 },
                 floor_cube,
             ],
+            ..Default::default()
         };
         fs::write(&env_file, serde_json::to_vec_pretty(&room_env).unwrap()).unwrap();
 
@@ -3411,6 +3507,7 @@ mod tests {
                     colliders: Vec::new(),
                 },
             ],
+            ..Default::default()
         };
         fs::write(&env_file, serde_json::to_vec_pretty(&pickup_env).unwrap()).unwrap();
 
@@ -3544,6 +3641,7 @@ mod tests {
                     colliders: Vec::new(),
                 },
             ],
+            ..Default::default()
         };
         fs::write(&env_file, serde_json::to_vec_pretty(&pickup_env).unwrap()).unwrap();
 
@@ -3704,6 +3802,7 @@ mod tests {
                     colliders: Vec::new(),
                 },
             ],
+            ..Default::default()
         };
         fs::write(&env_file, serde_json::to_vec_pretty(&school02_env).unwrap()).unwrap();
 
@@ -4139,6 +4238,7 @@ mod tests {
                     colliders: Vec::new(),
                 },
             ],
+            ..Default::default()
         };
         fs::write(&env_file, serde_json::to_vec_pretty(&pickup_env).unwrap()).unwrap();
 

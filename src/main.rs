@@ -693,6 +693,11 @@ impl App {
             "aisle_evidence.qa_identity",
             "aisle_evidence.qa_failures",
             "aisle_evidence.failure_detail",
+            "page_play.upper.tree.tree_head",
+            "page_play.upper.tree.tree_body.grp_0",
+            "page_play.upper.tree.tree_body.grp_1",
+            "page_play.upper.tree.tree_body.grp_2",
+            "page_play.upper.side.side_body.task_t",
         ] {
             protect(path);
         }
@@ -1704,13 +1709,14 @@ impl App {
         }
     }
 
-    fn build_nexus_env_json(&self) -> serde_json::Value {
+    fn build_nexus_env_json(&self, include_meshes: bool) -> serde_json::Value {
         let friction_default = if self.nexus_friction > 0.01 {
             self.nexus_friction
         } else {
             0.65
         };
         let mut objects = Vec::new();
+        let mut meshes = serde_json::Map::new();
         if let Some(bus) = &self.control_bus {
             let export = bus
                 .scene
@@ -1772,6 +1778,60 @@ impl App {
                         None
                     }
                 });
+                if include_meshes {
+                    if let Some(mesh) = asset.and_then(|a| a.mesh.as_ref()) {
+                        if let Ok(tess) = mesh.tessellate() {
+                            if !tess.triangles.is_empty() {
+                                let verts: Vec<[f32; 3]> = mesh
+                                    .vertices
+                                    .iter()
+                                    .map(|v| [v[0] as f32, v[1] as f32, v[2] as f32])
+                                    .collect();
+                                let tris: Vec<[u32; 3]> = tess
+                                    .triangles
+                                    .iter()
+                                    .map(|t| [t[0] as u32, t[1] as u32, t[2] as u32])
+                                    .collect();
+                                let cols: Vec<[u8; 3]> = tess
+                                    .faces
+                                    .iter()
+                                    .map(|&fi| {
+                                        mesh.faces.get(fi).map_or([180, 186, 196], |f| f.color)
+                                    })
+                                    .collect();
+                                let key = if !inst.id.is_empty() {
+                                    inst.id.clone()
+                                } else {
+                                    inst.name.clone()
+                                };
+                                meshes.insert(
+                                    key,
+                                    serde_json::json!({
+                                        "vertices": verts,
+                                        "triangles": tris,
+                                        "colors": cols,
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                }
+                let colliders: Vec<serde_json::Value> = asset
+                    .filter(|a| a.geometry.colliders.len() > 1)
+                    .map(|a| {
+                        a.geometry
+                            .colliders
+                            .iter()
+                            .map(|c| {
+                                serde_json::json!({
+                                    "name": c.name,
+                                    "center_m": c.center_m,
+                                    "size_m": c.size_m,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 objects.push(serde_json::json!({
                     "id": inst.id,
                     "name": inst.name,
@@ -1781,18 +1841,23 @@ impl App {
                     "movable": movable,
                     "friction": friction,
                     "color": color,
+                    "colliders": colliders,
                 }));
             }
         }
-        serde_json::json!({
+        let mut out = serde_json::json!({
             "gravity_z": self.nexus_gravity_z,
             "friction": friction_default,
             "objects": objects,
-        })
+        });
+        if include_meshes && !meshes.is_empty() {
+            out["meshes"] = serde_json::Value::Object(meshes);
+        }
+        out
     }
 
     fn persist_nexus_environment(&self) {
-        let env = self.build_nexus_env_json();
+        let env = self.build_nexus_env_json(true);
         let path = dorobot_studio_core::runtime::user_data()
             .join("aisle")
             .join("nexus-env.json");
@@ -2847,7 +2912,7 @@ impl App {
                 )
             })
             .unwrap_or_else(|| "last_run=none".into());
-        let env_json = self.build_nexus_env_json();
+        let env_json = self.build_nexus_env_json(false);
         let scene_summary = format!("nexus_env={env_json}");
         let task_view_name = match self.task_view {
             TaskView::Scene => "scene_binding",
@@ -4331,7 +4396,7 @@ impl App {
                         "agent_feed_len":self.agent_feed.len(),
                         "agent_last":last_agent,
                         "aisle_loop_stage":self.aisle_loop_stage,
-                        "nexus_env":self.build_nexus_env_json()}),
+                        "nexus_env":self.build_nexus_env_json(false)}),
                     &[
                         "tabs.plugin_tab_aisle_robot",
                         "aisle_robot.next_scene",

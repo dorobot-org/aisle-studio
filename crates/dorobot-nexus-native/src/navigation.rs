@@ -265,7 +265,7 @@ impl NavMap {
 /// roll smoothly forward with gentle proportional heading trim.
 pub fn drive_toward(goal: [f64; 2], pose: [f64; 3], final_goal: bool) -> (f64, f64) {
     let d = dist2([pose[0], pose[1]], goal);
-    let stop_tol = if final_goal { 0.025 } else { 0.07 };
+    let stop_tol = if final_goal { 0.025 } else { 0.035 };
     if d < stop_tol {
         return (0.0, 0.0);
     }

@@ -34,7 +34,7 @@ const DT: f32 = 0.01;
 const CONTROL_STRIDE: usize = 5; // 20 Hz navigation / state-machine ticks
 const GRIP_OPEN_RAD: f64 = -0.30;
 const GRIP_CLOSED_RAD: f64 = 0.43;
-const MAX_STEPS_PER_CUBE: usize = 7600;
+const MAX_STEPS_PER_CUBE: usize = 13500;
 const BASE_SPAWN_Z: f32 = 0.036; // Nano wheel bottoms sit at local -0.0341 m
 
 #[derive(Clone, Debug)]
@@ -279,6 +279,12 @@ pub(crate) fn fix_urdf_rpy_frames(
 /// Checks whether a natural-language task description asks for a mobile pick-and-place job.
 pub fn is_pickup_task_text(task: &str) -> bool {
     let lower = task.to_ascii_lowercase();
+    let has_surface = lower.contains("table")
+        || lower.contains("bench")
+        || lower.contains("surface")
+        || lower.contains("desk")
+        || lower.contains("onto");
+    let has_obj = lower.contains("cube") || lower.contains("block") || lower.contains("object");
     let has_verb = lower.contains("pick up")
         || lower.contains("pickup")
         || lower.contains("pick and place")
@@ -286,12 +292,102 @@ pub fn is_pickup_task_text(task: &str) -> bool {
         || lower.contains("grasp")
         || lower.contains("transport")
         || lower.contains("table-transfer")
-        || (lower.contains("carry") && (lower.contains("table") || lower.contains("bench") || lower.contains("surface")))
-        || (lower.contains("place") && lower.contains("cube"))
+        || (lower.contains("carry") && has_surface)
+        || (lower.contains("place") && has_obj)
+        || ((lower.contains("move") || lower.contains("put") || lower.contains("transfer"))
+            && has_obj
+            && has_surface)
         || task.contains("抓取")
         || task.contains("捡")
-        || task.contains("搬运");
+        || task.contains("搬运")
+        || task.contains("分拣")
+        || task.contains("上架")
+        || ((task.contains("搬到") || task.contains("放到"))
+            && (task.contains("方块") || task.contains("桌") || task.contains("台")));
     has_verb
+}
+
+fn is_placement_surface_object(o: &NexusEnvObject, floor_z: f32) -> bool {
+    let l = o.name.to_ascii_lowercase();
+    !is_floor_support_object(o, floor_z)
+        && !o.movable
+        && (l.contains("placement")
+            || l.contains("coffee table")
+            || l.contains("workbench")
+            || l.contains("table")
+            || l.contains("bench")
+            || l.contains("desk")
+            || l.contains("pedestal")
+            || l.contains("stand"))
+}
+
+fn assign_per_cube_surfaces(
+    target_objs: &[&NexusEnvObject],
+    all_objects: &[NexusEnvObject],
+    floor_z: f32,
+    primary: Option<&SurfaceTarget>,
+    pin_primary: bool,
+) -> Vec<Option<(SurfaceTarget, usize, usize)>> {
+    let all_surfaces: Vec<SurfaceTarget> = all_objects
+        .iter()
+        .filter(|o| is_placement_surface_object(o, floor_z))
+        .map(SurfaceTarget::from_obj)
+        .collect();
+    let Some(default_surf) = primary.cloned().or_else(|| all_surfaces.first().cloned()) else {
+        return vec![None; target_objs.len()];
+    };
+    if (pin_primary && primary.is_some()) || all_surfaces.len() < 2 {
+        let total = target_objs.len().max(1);
+        return (0..target_objs.len())
+            .map(|i| Some((default_surf.clone(), i, total)))
+            .collect();
+    }
+    let find_surf_by_kw = |kws: &[&str]| -> Option<SurfaceTarget> {
+        all_surfaces
+            .iter()
+            .find(|s| {
+                let sl = s.name.to_lowercase();
+                kws.iter().any(|k| sl.contains(k))
+            })
+            .cloned()
+    };
+    let chosen: Vec<SurfaceTarget> = target_objs
+        .iter()
+        .map(|cube| {
+            let cl = format!(
+                "{} {}",
+                cube.name.to_lowercase(),
+                cube.color.as_deref().unwrap_or("").to_lowercase()
+            );
+            let matched = if cl.contains("red") || cl.contains("红") {
+                find_surf_by_kw(&["red", "红", "warm", "zone a", "left"])
+            } else if cl.contains("orange") || cl.contains("橙") || cl.contains("yellow") || cl.contains("黄") {
+                find_surf_by_kw(&["orange", "yellow", "red", "红", "warm", "zone a", "left"])
+            } else if cl.contains("blue") || cl.contains("蓝") {
+                find_surf_by_kw(&["blue", "蓝", "cool", "zone b", "right"])
+            } else if cl.contains("green") || cl.contains("绿") {
+                find_surf_by_kw(&["green", "绿", "blue", "蓝", "cool", "zone b", "right"])
+            } else {
+                None
+            };
+            matched.unwrap_or_else(|| default_surf.clone())
+        })
+        .collect();
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for s in &chosen {
+        *counts.entry(s.name.clone()).or_insert(0) += 1;
+    }
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    chosen
+        .into_iter()
+        .map(|s| {
+            let total = counts.get(&s.name).copied().unwrap_or(1).max(1);
+            let idx = seen.entry(s.name.clone()).or_insert(0);
+            let cur_idx = *idx;
+            *idx += 1;
+            Some((s, cur_idx, total))
+        })
+        .collect()
 }
 
 /// Resolves target pickup objects and target placement surface from controller + scene objects.
@@ -321,11 +417,23 @@ fn resolve_pickup_targets<'a>(
         }
     }
     if targets.is_empty() {
-        // Infer ordered colored floor cubes from task text (e.g. "red, blue and green floor cubes")
-        let lower_task = ctrl.task.to_ascii_lowercase();
+        // Infer ordered colored floor cubes from task text (English or Chinese color mentions)
+        let lower_task = ctrl.task.to_lowercase();
         let mut color_mentions: Vec<(usize, &str)> = Vec::new();
-        for col in ["red", "blue", "green", "yellow", "orange"] {
-            if let Some(pos) = lower_task.find(col) {
+        for (col, zh_col) in [
+            ("red", "红"),
+            ("blue", "蓝"),
+            ("green", "绿"),
+            ("yellow", "黄"),
+            ("orange", "橙"),
+        ] {
+            let pos = match (lower_task.find(col), lower_task.find(zh_col)) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            if let Some(pos) = pos {
                 color_mentions.push((pos, col));
             }
         }
@@ -333,7 +441,10 @@ fn resolve_pickup_targets<'a>(
         for (_, col) in color_mentions {
             if let Some(obj) = objects.iter().find(|o| {
                 !is_floor_support_object(o, floor_z)
-                    && o.dimensions_m[2] <= 0.25
+                    && o.movable
+                    && o.dimensions_m[0] <= 0.16
+                    && o.dimensions_m[1] <= 0.16
+                    && o.dimensions_m[2] <= 0.18
                     && (o.name.to_ascii_lowercase().contains(col)
                         || o.color
                             .as_deref()
@@ -348,9 +459,9 @@ fn resolve_pickup_targets<'a>(
         for o in objects {
             if !is_floor_support_object(o, floor_z)
                 && o.movable
-                && o.dimensions_m[0] <= 0.25
-                && o.dimensions_m[1] <= 0.25
-                && o.dimensions_m[2] <= 0.25
+                && o.dimensions_m[0] <= 0.16
+                && o.dimensions_m[1] <= 0.16
+                && o.dimensions_m[2] <= 0.18
             {
                 targets.push(o);
             }
@@ -361,18 +472,7 @@ fn resolve_pickup_targets<'a>(
         .target_surfaces
         .iter()
         .find_map(|s| find_obj(s))
-        .or_else(|| {
-            objects.iter().find(|o| {
-                let l = o.name.to_ascii_lowercase();
-                !is_floor_support_object(o, floor_z)
-                    && (l.contains("placement")
-                        || l.contains("coffee table")
-                        || l.contains("workbench")
-                        || l.contains("table")
-                        || l.contains("bench")
-                        || l.contains("desk"))
-            })
-        });
+        .or_else(|| objects.iter().find(|o| is_placement_surface_object(o, floor_z)));
 
     (targets, surface)
 }
@@ -516,6 +616,17 @@ pub fn run_pickup_simulation(
             .collect();
     }
     let surface = surface_obj.map(SurfaceTarget::from_obj);
+    let cube_surfaces = assign_per_cube_surfaces(
+        &target_objs,
+        &nexus_env.objects,
+        floor_z,
+        surface.as_ref(),
+        ctrl.target_surfaces.len() == 1,
+    );
+    let allow_push_clear = {
+        let lt = ctrl.task.to_lowercase();
+        lt.contains("推开") || lt.contains("顶开") || lt.contains("清障") || lt.contains("push")
+    };
 
     // Physical feasibility audit against Adora Nano's real jaw opening and vertical arm reach.
     let mut feasibility_issues: Vec<String> = Vec::new();
@@ -692,6 +803,10 @@ pub fn run_pickup_simulation(
         let dz = (obj.dimensions_m[2] as f32).max(0.02);
         let yaw_rad = (obj.yaw_deg as f32).to_radians();
         let is_target_cube = target_name_set.contains(&obj.name);
+        let is_pushable_crate = !is_target_cube
+            && allow_push_clear
+            && obj.movable
+            && (obj.dimensions_m[0] > 0.14 || obj.dimensions_m[1] > 0.14);
 
         if is_target_cube {
             let z_init = pz.max(0.0) + dz * 0.5 + 0.002;
@@ -710,6 +825,25 @@ pub fn run_pickup_simulation(
             let col = rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5)
                 .density(120.0)
                 .friction(0.9)
+                .restitution(0.0)
+                .collision_groups(env_groups)
+                .build();
+            let h = state.insert_rigid_body(body, col);
+            dynamic_handles.push((obj.name.clone(), h));
+        } else if is_pushable_crate {
+            let z_init = pz.max(0.0) + dz * 0.5 + 0.002;
+            let obj_pose = pose_z2y(rp::Pose::from_parts(
+                rp::Vector::new(px, py, z_init),
+                rp::Rotation::from_rotation_z(yaw_rad),
+            ));
+            let body = rp::RigidBodyBuilder::dynamic()
+                .pose(obj_pose)
+                .linear_damping(3.2)
+                .angular_damping(5.0)
+                .build();
+            let col = rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5)
+                .density(18.0)
+                .friction(0.16)
                 .restitution(0.0)
                 .collision_groups(env_groups)
                 .build();
@@ -1142,13 +1276,25 @@ pub fn run_pickup_simulation(
     let nav_map = if blind {
         NavMap::from_scene(&[], floor_z, &[], 0.36)
     } else {
-        let ignored: Vec<_> = cubes.iter().map(|c| c.name.as_str()).collect();
-        let mut map = NavMap::from_scene(&nexus_env.objects, floor_z, &ignored, 0.36);
-        if let Some(surf) = &surface {
-            for obs in &mut map.obstacles {
-                if obs.name.eq_ignore_ascii_case(&surf.name) {
-                    obs.clearance = Some(0.32);
+        let mut ignored: Vec<&str> = cubes.iter().map(|c| c.name.as_str()).collect();
+        if allow_push_clear {
+            for o in &nexus_env.objects {
+                if o.movable && (o.dimensions_m[0] > 0.14 || o.dimensions_m[1] > 0.14) {
+                    ignored.push(o.name.as_str());
                 }
+            }
+        }
+        let mut map = NavMap::from_scene(&nexus_env.objects, floor_z, &ignored, 0.42);
+        for obs in &mut map.obstacles {
+            if cube_surfaces
+                .iter()
+                .flatten()
+                .any(|(s, _, _)| obs.name.eq_ignore_ascii_case(&s.name))
+                || surface
+                    .as_ref()
+                    .is_some_and(|s| obs.name.eq_ignore_ascii_case(&s.name))
+            {
+                obs.clearance = Some(0.32);
             }
         }
         map
@@ -1167,6 +1313,21 @@ pub fn run_pickup_simulation(
                 .collect()
         })
         .unwrap_or_default();
+    let cube_surface_body_ids: Vec<HashSet<usize>> = cube_surfaces
+        .iter()
+        .map(|opt| {
+            if let Some((s, _, _)) = opt.as_ref() {
+                let ids: HashSet<usize> = fixed_env_body_names
+                    .iter()
+                    .filter_map(|(&bidx, name)| name.eq_ignore_ascii_case(&s.name).then_some(bidx))
+                    .collect();
+                if !ids.is_empty() {
+                    return ids;
+                }
+            }
+            surface_body_ids.clone()
+        })
+        .collect();
 
     let scene_joint_names: Vec<String> = scene.joints.iter().map(|j| j.name.clone()).collect();
     let record_fps = req.record_fps.clamp(1, 30);
@@ -1181,7 +1342,7 @@ pub fn run_pickup_simulation(
         // gets real 3D footage + exact feasibility diagnostics.
         220usize
     } else {
-        (target_count.max(1) * MAX_STEPS_PER_CUBE).min(24000)
+        (target_count.max(1) * MAX_STEPS_PER_CUBE).min(68000)
     };
 
     let nav_q = kin.nav_posture();
@@ -1422,7 +1583,7 @@ pub fn run_pickup_simulation(
                 }
 
                 // Update per-cube physical judge metrics
-                for cube in &mut cubes {
+                for (ci, cube) in cubes.iter_mut().enumerate() {
                     let Some(cp) = body_poses.get(cube.body_idx).filter(|p| p.translation.z.is_finite()) else {
                         continue;
                     };
@@ -1467,11 +1628,14 @@ pub fn run_pickup_simulation(
                         (a == cube.body_idx && robot_body_ids.contains(&b) && pair_is_live(b))
                             || (b == cube.body_idx && robot_body_ids.contains(&a) && pair_is_live(a))
                     });
-                    let table_touching = !surface_body_ids.is_empty()
+                    let c_surf_ids = cube_surface_body_ids
+                        .get(ci)
+                        .unwrap_or(&surface_body_ids);
+                    let table_touching = !c_surf_ids.is_empty()
                         && contacts.iter().any(|&(_, _, ba, bb, _)| {
                             let (a, b) = (ba as usize, bb as usize);
-                            (a == cube.body_idx && surface_body_ids.contains(&b))
-                                || (b == cube.body_idx && surface_body_ids.contains(&a))
+                            (a == cube.body_idx && c_surf_ids.contains(&b))
+                                || (b == cube.body_idx && c_surf_ids.contains(&a))
                         });
 
                     if cur[2] - cube.initial_pos[2] > 0.055 && finger_touching {
@@ -1487,7 +1651,11 @@ pub fn run_pickup_simulation(
                         + (cur[2] - prev[2]).powi(2))
                     .sqrt();
 
-                    if let Some(surf) = &surface {
+                    let assigned_surf = cube_surfaces
+                        .get(ci)
+                        .and_then(|o| o.as_ref().map(|(s, _, _)| s))
+                        .or(surface.as_ref());
+                    if let Some(surf) = assigned_surf {
                         let [lx, ly] = surf.local_from_world(cur[0], cur[1]);
                         let edge_inset = (surf.half[0] - lx.abs()).min(surf.half[1] - ly.abs());
                         let expected_z = surf.top_z + cube.dims[2] * 0.5;
@@ -1861,11 +2029,12 @@ pub fn run_pickup_simulation(
                                 let goal = route[*wp];
                                 let is_last = *wp + 1 >= route.len();
                                 let d = dist2(base_xy, goal);
-                                if d < if is_last { 0.030 } else { 0.10 }
-                                    || (is_last && *ticks > 360)
+                                if d < if is_last { 0.030 } else { 0.055 }
+                                    || (is_last && *ticks > 1200)
                                 {
                                     if !is_last {
                                         *wp += 1;
+                                        *ticks = 0;
                                     } else {
                                         *aligning = true;
                                         *ticks = 0;
@@ -1880,10 +2049,18 @@ pub fn run_pickup_simulation(
                                     wheel_cmd = wheel_rates(spd, 0.0, turn);
                                 }
                             } else {
+                                let wheels_stopped =
+                                    wheel_applied.iter().all(|w| w.abs() < 0.015);
+                                if !wheels_stopped {
+                                    let bearing = (object_pos[1] - base_xy[1])
+                                        .atan2(object_pos[0] - base_xy[0]);
+                                    *standoff_yaw = wrap_angle(bearing - 0.71);
+                                }
                                 let (spd, turn) = turn_toward(*standoff_yaw, base_yaw);
                                 wheel_cmd = wheel_rates(spd, 0.0, turn);
-                                if turn.abs() < 1e-4 || *ticks > 280 {
+                                if (turn.abs() < 1e-4 && wheels_stopped) || *ticks > 280 {
                                     wheel_cmd = [0.0; 3];
+                                    wheel_applied = [0.0; 3];
                                     if !blind && !feasibility_issues.is_empty() {
                                         stage = Stage::Done;
                                     } else {
@@ -2096,6 +2273,10 @@ pub fn run_pickup_simulation(
                         wheel_cmd = [0.0; 3];
                         let dock = if blind {
                             rgb_dock
+                        } else if let Some((surf, slot_idx, slot_total)) =
+                            cube_surfaces.get(active_cube_idx).and_then(|o| o.as_ref())
+                        {
+                            surf.slot_and_dock(*slot_idx, *slot_total, base_xy, &nav_map)
                         } else {
                             surface.as_ref().and_then(|surf| {
                                 surf.slot_and_dock(active_cube_idx, target_count, base_xy, &nav_map)
@@ -2136,11 +2317,12 @@ pub fn run_pickup_simulation(
                                 let goal = route[*wp];
                                 let is_last = *wp + 1 >= route.len();
                                 let d = dist2(base_xy, goal);
-                                if d < if is_last { 0.030 } else { 0.11 }
-                                    || (is_last && *ticks > 650)
+                                if d < if is_last { 0.030 } else { 0.055 }
+                                    || (is_last && *ticks > 1200)
                                 {
                                     if !is_last {
                                         *wp += 1;
+                                        *ticks = 0;
                                     } else {
                                         *aligning = true;
                                         *ticks = 0;
@@ -2154,10 +2336,13 @@ pub fn run_pickup_simulation(
                                     wheel_cmd = wheel_rates(spd.min(0.14), 0.0, turn.clamp(-0.32, 0.32));
                                 }
                             } else {
+                                let wheels_stopped =
+                                    wheel_applied.iter().all(|w| w.abs() < 0.015);
                                 let (spd, turn) = turn_toward(*dock_yaw, base_yaw);
                                 wheel_cmd = wheel_rates(spd, 0.0, turn.clamp(-0.32, 0.32));
-                                if turn.abs() < 1e-4 || *ticks > 280 {
+                                if (turn.abs() < 1e-4 && wheels_stopped) || *ticks > 280 {
                                     wheel_cmd = [0.0; 3];
+                                    wheel_applied = [0.0; 3];
                                     let slot = *slot_world;
                                     stage = Stage::ComputePlace { slot_world: slot };
                                 }
@@ -2172,6 +2357,10 @@ pub fn run_pickup_simulation(
                             left_grip_offset_for_cube(object_dims[0].min(object_dims[1]));
                         let top_z = if blind {
                             perception.table_height.expect("visually planned dock")
+                        } else if let Some((surf, _, _)) =
+                            cube_surfaces.get(active_cube_idx).and_then(|o| o.as_ref())
+                        {
+                            surf.top_z
                         } else {
                             surface.as_ref().map_or(0.44, |s| s.top_z)
                         };
@@ -2867,4 +3056,111 @@ pub fn run_pickup_simulation(
         frames,
         result_json,
     })
+}
+
+#[cfg(test)]
+mod pickup_target_tests {
+    use super::*;
+
+    fn cube_obj(id: &str, name: &str, color: &str) -> NexusEnvObject {
+        NexusEnvObject {
+            id: id.into(),
+            name: name.into(),
+            position_m: [0.6, 0.0, 0.0],
+            dimensions_m: [0.04, 0.04, 0.04],
+            yaw_deg: 0.0,
+            movable: true,
+            friction: 0.85,
+            color: Some(color.into()),
+            colliders: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn resolve_pickup_targets_orders_chinese_color_mentions() {
+        let ctrl = NativeController {
+            robot: "Nano".into(),
+            kind: "table-transfer".into(),
+            task: "按绿、蓝、红顺序将地面方块搬到工作台上。".into(),
+            provider: "reference".into(),
+            model_hash: String::new(),
+            joint: "left_j2_pitch".into(),
+            delta_rad: 1.0,
+            kp: 18.0,
+            kd: 0.55,
+            steps: 1600,
+            target_objects: Vec::new(),
+            target_surfaces: Vec::new(),
+            agent_rationale: None,
+        };
+        let objs = vec![
+            cube_obj("c1", "Red cube", "red"),
+            cube_obj("c2", "Green cube", "green"),
+            cube_obj("c3", "Blue cube", "blue"),
+            NexusEnvObject {
+                id: "t1".into(),
+                name: "Workbench table".into(),
+                position_m: [0.22, 0.98, 0.0],
+                dimensions_m: [0.76, 0.50, 0.44],
+                yaw_deg: 0.0,
+                movable: false,
+                friction: 0.85,
+                color: Some("wood".into()),
+                colliders: Vec::new(),
+            },
+        ];
+        let (targets, surface) = resolve_pickup_targets(&ctrl, &objs, 0.0);
+        let names: Vec<&str> = targets.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, vec!["Green cube", "Blue cube", "Red cube"]);
+        assert_eq!(surface.map(|s| s.name.as_str()), Some("Workbench table"));
+    }
+
+    #[test]
+    fn assign_per_cube_surfaces_routes_colors_to_matching_dual_tables() {
+        let red_c = cube_obj("c1", "Red cube", "red");
+        let blue_c = cube_obj("c2", "Blue cube", "blue");
+        let green_c = cube_obj("c3", "Green cube", "green");
+        let all = vec![
+            red_c.clone(),
+            blue_c.clone(),
+            green_c.clone(),
+            NexusEnvObject {
+                id: "ta".into(),
+                name: "Red sorting table".into(),
+                position_m: [-0.45, 0.92, 0.0],
+                dimensions_m: [0.68, 0.50, 0.44],
+                yaw_deg: -12.0,
+                movable: false,
+                friction: 0.85,
+                color: Some("red".into()),
+                colliders: Vec::new(),
+            },
+            NexusEnvObject {
+                id: "tb".into(),
+                name: "Blue sorting table".into(),
+                position_m: [0.45, 0.92, 0.0],
+                dimensions_m: [0.68, 0.50, 0.44],
+                yaw_deg: 12.0,
+                movable: false,
+                friction: 0.85,
+                color: Some("blue".into()),
+                colliders: Vec::new(),
+            },
+        ];
+        let targets = vec![&all[0], &all[1], &all[2]];
+        let primary = SurfaceTarget::from_obj(&all[3]);
+        let assigned = assign_per_cube_surfaces(&targets, &all, 0.0, Some(&primary), false);
+        assert_eq!(assigned[0].as_ref().unwrap().0.name, "Red sorting table");
+        assert_eq!(assigned[0].as_ref().unwrap().2, 1);
+        assert_eq!(assigned[1].as_ref().unwrap().0.name, "Blue sorting table");
+        assert_eq!((assigned[1].as_ref().unwrap().1, assigned[1].as_ref().unwrap().2), (0, 2));
+        assert_eq!(assigned[2].as_ref().unwrap().0.name, "Blue sorting table");
+        assert_eq!((assigned[2].as_ref().unwrap().1, assigned[2].as_ref().unwrap().2), (1, 2));
+
+        // Explicit single-surface binding should not be hijacked by another table's name.
+        let pinned = assign_per_cube_surfaces(&targets, &all, 0.0, Some(&primary), true);
+        assert!(pinned
+            .iter()
+            .all(|s| s.as_ref().unwrap().0.name == "Red sorting table"));
+    }
 }
