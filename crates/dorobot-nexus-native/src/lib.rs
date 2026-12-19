@@ -871,7 +871,9 @@ fn parse_asset_env_mesh(mesh_val: &Value) -> Option<NexusEnvMesh> {
     let mut triangles = Vec::new();
     let mut colors = Vec::new();
     for f in faces_arr {
-        let idx_arr = f.get("indices").and_then(Value::as_array)?;
+        let Some(idx_arr) = f.get("indices").and_then(Value::as_array) else {
+            continue;
+        };
         if idx_arr.len() < 3 {
             continue;
         }
@@ -4236,6 +4238,7 @@ mod tests {
                     colliders: Vec::new(),
                 },
             ],
+            ..Default::default()
         };
         fs::write(&env_file, serde_json::to_vec_pretty(&pickup_env).unwrap()).unwrap();
 

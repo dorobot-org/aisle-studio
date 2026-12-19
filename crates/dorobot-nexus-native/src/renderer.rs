@@ -1884,13 +1884,9 @@ fn draw_env_mesh(
     let is_photo_shell = is_floor || (is_architectural_wall(obj) && mesh.triangles.len() > 64);
     let spec = if is_photo_shell { -1.0 } else { 0.22 };
 
-    let mut edge_normals: HashMap<(u32, u32), ([f32; 3], Option<[f32; 3]>, [u8; 3])> =
-        if !is_photo_shell && mesh.triangles.len() <= 512 {
-            HashMap::new()
-        } else {
-            HashMap::new()
-        };
     let track_creases = !is_photo_shell && mesh.triangles.len() <= 512;
+    let mut edge_normals: HashMap<(u32, u32), ([f32; 3], Option<[f32; 3]>, [u8; 3])> =
+        HashMap::new();
 
     for (ti, tri) in mesh.triangles.iter().enumerate() {
         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);

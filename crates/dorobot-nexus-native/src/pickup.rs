@@ -326,6 +326,7 @@ fn assign_per_cube_surfaces(
     all_objects: &[NexusEnvObject],
     floor_z: f32,
     primary: Option<&SurfaceTarget>,
+    pin_primary: bool,
 ) -> Vec<Option<(SurfaceTarget, usize, usize)>> {
     let all_surfaces: Vec<SurfaceTarget> = all_objects
         .iter()
@@ -335,7 +336,7 @@ fn assign_per_cube_surfaces(
     let Some(default_surf) = primary.cloned().or_else(|| all_surfaces.first().cloned()) else {
         return vec![None; target_objs.len()];
     };
-    if all_surfaces.len() < 2 {
+    if (pin_primary && primary.is_some()) || all_surfaces.len() < 2 {
         let total = target_objs.len().max(1);
         return (0..target_objs.len())
             .map(|i| Some((default_surf.clone(), i, total)))
@@ -615,8 +616,13 @@ pub fn run_pickup_simulation(
             .collect();
     }
     let surface = surface_obj.map(SurfaceTarget::from_obj);
-    let cube_surfaces =
-        assign_per_cube_surfaces(&target_objs, &nexus_env.objects, floor_z, surface.as_ref());
+    let cube_surfaces = assign_per_cube_surfaces(
+        &target_objs,
+        &nexus_env.objects,
+        floor_z,
+        surface.as_ref(),
+        ctrl.target_surfaces.len() == 1,
+    );
     let allow_push_clear = {
         let lt = ctrl.task.to_lowercase();
         lt.contains("推开") || lt.contains("顶开") || lt.contains("清障") || lt.contains("push")
@@ -3143,12 +3149,18 @@ mod pickup_target_tests {
         ];
         let targets = vec![&all[0], &all[1], &all[2]];
         let primary = SurfaceTarget::from_obj(&all[3]);
-        let assigned = assign_per_cube_surfaces(&targets, &all, 0.0, Some(&primary));
+        let assigned = assign_per_cube_surfaces(&targets, &all, 0.0, Some(&primary), false);
         assert_eq!(assigned[0].as_ref().unwrap().0.name, "Red sorting table");
         assert_eq!(assigned[0].as_ref().unwrap().2, 1);
         assert_eq!(assigned[1].as_ref().unwrap().0.name, "Blue sorting table");
         assert_eq!((assigned[1].as_ref().unwrap().1, assigned[1].as_ref().unwrap().2), (0, 2));
         assert_eq!(assigned[2].as_ref().unwrap().0.name, "Blue sorting table");
         assert_eq!((assigned[2].as_ref().unwrap().1, assigned[2].as_ref().unwrap().2), (1, 2));
+
+        // Explicit single-surface binding should not be hijacked by another table's name.
+        let pinned = assign_per_cube_surfaces(&targets, &all, 0.0, Some(&primary), true);
+        assert!(pinned
+            .iter()
+            .all(|s| s.as_ref().unwrap().0.name == "Red sorting table"));
     }
 }
