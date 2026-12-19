@@ -692,3 +692,106 @@ fn the_scene_selection_brief_names_the_selected_object_like_the_full_export() {
     sync(&mut store, Some("gone"));
     assert_eq!(store.selection_brief().selected, None);
 }
+
+#[test]
+fn scene_patch_resize_asset_updates_dimensions_and_handles_shared_assets() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bus = Arc::new(StudioControlBus::new(tmp.path().join("aisle")));
+    let dispatcher = StudioControlBus::build_dispatcher(Arc::clone(&bus), AgentPolicy::PreviewFirst);
+
+    let mut rev = dispatcher.handler.current_state_rev("scene");
+    (_, rev) = dispatcher
+        .dispatch_tool(
+            "scene.create_asset",
+            &json!({
+                "name": "Red Cube",
+                "shape": "box",
+                "dimensions_m": [0.08, 0.08, 0.08],
+                "appearance": "red",
+                "physics": { "movable": true, "graspable": true, "mass_kg": 0.1 },
+                "expected_state_rev": rev,
+            }),
+            Some(rev),
+            None,
+        )
+        .expect("create Red Cube asset");
+
+    // Place two instances sharing the same base asset ID.
+    (_, rev) = dispatcher
+        .dispatch_tool(
+            "scene.patch",
+            &json!({
+                "ops": [
+                    { "op": "add", "asset": "Red Cube", "name": "Red Cube 1", "position_m": [-0.3, 0.2, 0.0], "yaw_deg": 41.0 },
+                    { "op": "add", "asset": "Red Cube", "name": "Red Cube 2", "position_m": [0.4, -0.5, 0.0], "yaw_deg": 15.0 }
+                ],
+                "expected_state_rev": rev,
+            }),
+            Some(rev),
+            None,
+        )
+        .expect("add two cubes");
+
+    // Batch resize both instances to exact 3x3x3 cm in one patch (must not hit AlreadyExists).
+    (_, rev) = dispatcher
+        .dispatch_tool(
+            "scene.patch",
+            &json!({
+                "ops": [
+                    { "op": "resize_asset", "target": "Red Cube 1", "dimensions_m": [0.03, 0.03, 0.03] },
+                    { "op": "resize_asset", "target": "Red Cube 2", "dimensions_m": [0.03, 0.03, 0.03] }
+                ],
+                "expected_state_rev": rev,
+            }),
+            Some(rev),
+            None,
+        )
+        .expect("batch resize shared-asset cubes to 3cm");
+
+    let export = bus.scene.lock().unwrap().export_for_ui();
+    assert_eq!(export.scene.instances.len(), 2);
+    for (name, expected_pos, expected_yaw) in [
+        ("Red Cube 1", [-0.3, 0.2, 0.0], 41.0),
+        ("Red Cube 2", [0.4, -0.5, 0.0], 15.0),
+    ] {
+        let inst = export
+            .scene
+            .instances
+            .iter()
+            .find(|i| i.name == name)
+            .expect("cube instance");
+        assert_eq!(inst.position_m, expected_pos, "pose must be preserved");
+        assert_eq!(inst.yaw_deg, expected_yaw, "yaw must be preserved");
+        let asset = export.pinned.get(&inst.asset).expect("pinned resized asset");
+        let size = asset.geometry.colliders[0].size_m;
+        for axis in 0..3 {
+            assert!((size[axis] - 0.03).abs() < 1e-6, "{name} axis {axis} size={}", size[axis]);
+        }
+        assert!(
+            (asset.geometry.colliders[0].center_m[2] - 0.015).abs() < 1e-6,
+            "bottom stays resting on floor z=0"
+        );
+    }
+
+    // Also verify scalar scale works on scale_asset and SelectionBrief exposes dimensions_m.
+    (_, _) = dispatcher
+        .dispatch_tool(
+            "scene.patch",
+            &json!({
+                "ops": [
+                    { "op": "scale_asset", "target": "Red Cube 2", "scale": 2.0 }
+                ],
+                "expected_state_rev": rev,
+            }),
+            Some(rev),
+            None,
+        )
+        .expect("scalar scale_asset");
+    let brief = bus.scene.lock().unwrap().selection_brief();
+    let sel = brief.selected.expect("selected Red Cube 2");
+    assert_eq!(sel.name, "Red Cube 2");
+    let dims = sel.dimensions_m.expect("dimensions_m populated");
+    for axis in 0..3 {
+        assert!((dims[axis] - 0.06).abs() < 1e-6, "scaled axis {axis}={}", dims[axis]);
+    }
+}

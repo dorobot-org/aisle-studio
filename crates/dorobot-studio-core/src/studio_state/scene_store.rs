@@ -84,6 +84,8 @@ pub struct SelectedObject {
     pub yaw_deg: f64,
     /// `None` when the asset the object uses is not loaded.
     pub asset_name: Option<String>,
+    /// Current asset bounding dimensions in metres `[width, depth, height]`.
+    pub dimensions_m: Option<[f64; 3]>,
 }
 
 /// UI-decoupled lifted store for the `Scene` stage (ADR 0003 D4.1).
@@ -190,11 +192,15 @@ impl SceneStore {
             .selected_id
             .as_ref()
             .and_then(|id| scene.instances.iter().find(|i| &i.id == id))
-            .map(|inst| SelectedObject {
-                name: inst.name.clone(),
-                position_m: inst.position_m,
-                yaw_deg: inst.yaw_deg,
-                asset_name: self.pinned.get(&inst.asset).map(|a| a.name.clone()),
+            .map(|inst| {
+                let asset = self.pinned.get(&inst.asset);
+                SelectedObject {
+                    name: inst.name.clone(),
+                    position_m: inst.position_m,
+                    yaw_deg: inst.yaw_deg,
+                    asset_name: asset.map(|a| a.name.clone()),
+                    dimensions_m: asset.and_then(asset_dimensions_m),
+                }
             });
         SelectionBrief { scene_name: scene.name.clone(), object_count: scene.instances.len(), selected }
     }
@@ -830,19 +836,76 @@ impl SceneStore {
                         .map_err(|e| AgentError::InvalidArgs(e.to_string()))?;
                     op_notes.push(format!("set_collection {}", next.instances[idx].name));
                 }
-                "scale_asset" => {
+                "scale_asset" | "resize_asset" | "resize" | "resize_object" | "scale_object" => {
                     let sel = op_v
                         .get("target")
                         .or_else(|| op_v.get("instance"))
+                        .or_else(|| op_v.get("name"))
                         .and_then(Value::as_str)
-                        .ok_or_else(|| AgentError::InvalidArgs("`scale_asset` requires `target`".into()))?;
+                        .ok_or_else(|| AgentError::InvalidArgs(format!("`{kind}` requires `target`")))?;
                     let idx = Self::resolve_instance_idx(&next, sel)?;
-                    let factor = parse_vec3(op_v.get("scale"), [1.0, 1.0, 1.0])?;
                     let mut asset = self.ensure_pinned(&next.instances[idx].asset)?;
-                    for (axis, dim) in asset.dimensions.iter_mut().enumerate() {
-                        if let Some(d) = dim {
-                            d.value *= factor[axis];
+                    // Keep revision synced with the latest on disk so resizing multiple instances
+                    // that share an asset ID in one batch never collides on revision + 1.
+                    if let Some(latest_rev) = self
+                        .catalog
+                        .iter()
+                        .find(|a| a.id == asset.id)
+                        .map(|a| a.revision)
+                        .or_else(|| {
+                            self.survey
+                                .assets()
+                                .ok()?
+                                .into_iter()
+                                .find(|a| a.id == asset.id)
+                                .map(|a| a.revision)
+                        })
+                    {
+                        if latest_rev > asset.revision {
+                            asset.revision = latest_rev;
                         }
+                    }
+                    let cur_m = asset_dimensions_m(&asset).unwrap_or([0.1, 0.1, 0.1]);
+                    let target_dims = parse_positive_vec3_or_scalar(
+                        op_v.get("dimensions_m").or_else(|| op_v.get("size_m")),
+                        "dimensions_m",
+                    )?;
+                    let scale_factor = parse_positive_vec3_or_scalar(op_v.get("scale"), "scale")?;
+                    let (new_dims_m, factor) = if let Some(raw_dims) = target_dims {
+                        let clamped = [
+                            raw_dims[0].clamp(0.005, 20.0),
+                            raw_dims[1].clamp(0.005, 20.0),
+                            raw_dims[2].clamp(0.005, 20.0),
+                        ];
+                        let f = [
+                            if cur_m[0] > 1e-6 { clamped[0] / cur_m[0] } else { 1.0 },
+                            if cur_m[1] > 1e-6 { clamped[1] / cur_m[1] } else { 1.0 },
+                            if cur_m[2] > 1e-6 { clamped[2] / cur_m[2] } else { 1.0 },
+                        ];
+                        (clamped, f)
+                    } else if let Some(f) = scale_factor {
+                        let clamped = [
+                            (cur_m[0] * f[0]).clamp(0.005, 20.0),
+                            (cur_m[1] * f[1]).clamp(0.005, 20.0),
+                            (cur_m[2] * f[2]).clamp(0.005, 20.0),
+                        ];
+                        let eff_f = [
+                            if cur_m[0] > 1e-6 { clamped[0] / cur_m[0] } else { f[0] },
+                            if cur_m[1] > 1e-6 { clamped[1] / cur_m[1] } else { f[1] },
+                            if cur_m[2] > 1e-6 { clamped[2] / cur_m[2] } else { f[2] },
+                        ];
+                        (clamped, eff_f)
+                    } else {
+                        return Err(AgentError::InvalidArgs(format!(
+                            "`{kind}` requires `dimensions_m` ([w,d,h] or scalar) or `scale` ([sx,sy,sz] or scalar)"
+                        )));
+                    };
+                    for axis in 0..3 {
+                        asset.dimensions[axis] = Some(Dimension {
+                            value: new_dims_m[axis],
+                            unit: Unit::M,
+                            provenance: Origin::Operator,
+                        });
                     }
                     if let Some(mesh) = &mut asset.mesh {
                         for v in &mut mesh.vertices {
@@ -862,7 +925,10 @@ impl SceneStore {
                     self.pinned.insert(new_pin.clone(), saved);
                     next.instances[idx].asset = new_pin;
                     self.reload_catalog();
-                    op_notes.push(format!("scale_asset {}", next.instances[idx].name));
+                    op_notes.push(format!(
+                        "{kind} {} ({:.3}x{:.3}x{:.3}m)",
+                        next.instances[idx].name, new_dims_m[0], new_dims_m[1], new_dims_m[2]
+                    ));
                 }
                 "set_asset_physics" => {
                     let sel = op_v
@@ -1087,7 +1153,7 @@ impl AgentControllable for SceneStore {
             spec_ro("scene.render_view", "scene", "Render a PNG viewport snapshot (`top`, `iso`, `robot_head`, or fixed camera name) for multimodal visual inspection.", json!({"type":"object","properties":{"view":{"type":"string"},"overlays":{"type":"array","items":{"type":"string"}}}})),
             spec_mut("scene.create_asset", "scene", "Create and persist a parametric Box or FourLegTable asset revision in the survey library.", json!({"type":"object","properties":{"name":{"type":"string"},"shape":{"type":"string"},"dimensions_m":{"type":"array"},"physics":{"type":"object"},"surface_name":{"type":"string"},"appearance":{"type":"string"},"expected_state_rev":{"type":"integer"}},"required":["name","expected_state_rev"]})),
             spec_mut("scene.import_mesh", "scene", "Import a local OBJ/STL/GLB mesh into the survey asset library.", json!({"type":"object","properties":{"path":{"type":"string"},"name":{"type":"string"},"physics":{"type":"object"},"expected_state_rev":{"type":"integer"}},"required":["path","expected_state_rev"]})),
-            spec_mut("scene.patch", "scene", "Apply typed scene mutations (add, translate, rotate, pose, relative, snap, remove, rename, set_collection, scale_asset, set_asset_physics, edit_mesh) with automatic validation.", json!({"type":"object","properties":{"ops":{"type":"array"},"instruction":{"type":"string"},"apply_mode":{"type":"string"},"expected_state_rev":{"type":"integer"}},"required":["ops","expected_state_rev"]})),
+            spec_mut("scene.patch", "scene", "Apply typed scene mutations (add, translate, rotate, pose, relative, snap, remove, rename, set_collection, resize_asset, scale_asset, set_asset_physics, edit_mesh) with automatic validation. `resize_asset`/`scale_asset` accept `target` and either `dimensions_m` ([w,d,h] or scalar) or `scale` ([sx,sy,sz] or scalar).", json!({"type":"object","properties":{"ops":{"type":"array"},"instruction":{"type":"string"},"apply_mode":{"type":"string"},"expected_state_rev":{"type":"integer"}},"required":["ops","expected_state_rev"]})),
             spec_mut("scene.resolve_preview", "scene", "Commit or discard a staged scene preview transaction by tx_id.", json!({"type":"object","properties":{"tx_id":{"type":"string"},"commit":{"type":"boolean"},"expected_state_rev":{"type":"integer"}},"required":["tx_id","commit","expected_state_rev"]})),
             spec_mut("scene.set_viewport_overlays", "scene", "Toggle XYZ Axes, Colliders, and Camera FOV 3D viewport overlays.", json!({"type":"object","properties":{"axes":{"type":"boolean"},"colliders":{"type":"boolean"},"camera_fov":{"type":"boolean"},"expected_state_rev":{"type":"integer"}},"required":["expected_state_rev"]})),
             spec_mut("scene.resize_room", "scene", "Resize room floor dimensions in metres.", json!({"type":"object","properties":{"width_m":{"type":"number"},"depth_m":{"type":"number"},"expected_state_rev":{"type":"integer"}},"required":["width_m","depth_m","expected_state_rev"]})),
@@ -1626,6 +1692,46 @@ impl AgentControllable for SurveyStore {
             invalidation: UiInvalidation::default(),
         })
     }
+}
+
+pub(super) fn asset_dimensions_m(asset: &Asset) -> Option<[f64; 3]> {
+    if let [Some(dx), Some(dy), Some(dz)] = &asset.dimensions {
+        return Some([dx.metres(), dy.metres(), dz.metres()]);
+    }
+    asset.geometry.colliders.first().map(|c| c.size_m)
+}
+
+pub(super) fn parse_positive_vec3_or_scalar(
+    value: Option<&Value>,
+    field: &str,
+) -> Result<Option<[f64; 3]>, AgentError> {
+    let Some(v) = value else {
+        return Ok(None);
+    };
+    if let Some(s) = v.as_f64() {
+        if !s.is_finite() || s <= 0.0 {
+            return Err(AgentError::InvalidArgs(format!(
+                "`{field}` must be a positive finite number"
+            )));
+        }
+        return Ok(Some([s, s, s]));
+    }
+    let arr = v
+        .as_array()
+        .filter(|a| a.len() == 3)
+        .ok_or_else(|| {
+            AgentError::InvalidArgs(format!(
+                "`{field}` must be a positive number or 3-element numeric array"
+            ))
+        })?;
+    let mut out = [0.0; 3];
+    for (i, item) in arr.iter().enumerate() {
+        let n = item.as_f64().filter(|n| n.is_finite() && *n > 0.0).ok_or_else(|| {
+            AgentError::InvalidArgs(format!("`{field}` elements must be positive finite numbers"))
+        })?;
+        out[i] = n;
+    }
+    Ok(Some(out))
 }
 
 pub(super) fn parse_vec3(value: Option<&Value>, default: [f64; 3]) -> Result<[f64; 3], AgentError> {

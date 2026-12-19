@@ -56,12 +56,122 @@ app_main!(App, font_assets: [INTER_FONT_ASSET], configure: |_cx: &mut Cx| {
 fn native_action_tier(op: &str) -> SafetyTier {
     match op {
         "highlight_joint" | "diagnose_evidence" => SafetyTier::ReadOnly,
-        "prepare_task" | "start_simulation" | "repair_and_rerun" | "run_aisle_loop" => {
-            SafetyTier::ComputeJob
-        }
+        "prepare_task"
+        | "start_simulation"
+        | "stop_simulation"
+        | "repair_and_rerun"
+        | "run_aisle_loop" => SafetyTier::ComputeJob,
         "hardware_preflight" => SafetyTier::RequiresHumanApproval,
         _ => SafetyTier::DraftMutation,
     }
+}
+
+/// Pure scene / survey / task metadata mutations that do not need a running local simulation
+/// trial to finish before they can execute.
+fn is_scene_or_metadata_op(op: &str) -> bool {
+    matches!(
+        op,
+        "add_object"
+            | "move_object"
+            | "resize_object"
+            | "scale_object"
+            | "resize_asset"
+            | "scale_asset"
+            | "remove_object"
+            | "clear_scene"
+            | "resize_room"
+            | "save_scene"
+            | "delete_scene"
+            | "save_task"
+            | "create_task"
+            | "select_task"
+            | "delete_task"
+            | "bind_task"
+            | "set_environment"
+            | "hardware_preflight"
+    )
+}
+
+fn is_known_native_op(op: &str) -> bool {
+    is_scene_or_metadata_op(op)
+        || matches!(
+            op,
+            "run_aisle_loop"
+                | "select_robot"
+                | "prepare_task"
+                | "start_simulation"
+                | "stop_simulation"
+                | "highlight_joint"
+                | "repair_and_rerun"
+                | "diagnose_evidence"
+        )
+}
+
+/// Format recent operator/agent turns for stateless per-turn bridges (Codex / Claude Code)
+/// and freshly reconnected Octos sessions so follow-ups ("3x3x3" -> "cm") keep context.
+fn format_recent_conversation(
+    feed: &[AgentFeedItem],
+    max_entries: usize,
+    max_chars: usize,
+) -> String {
+    fn clip(text: &str, max_len: usize) -> String {
+        let single = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if single.chars().count() <= max_len {
+            single
+        } else {
+            let mut out: String = single.chars().take(max_len.saturating_sub(1)).collect();
+            out.push('…');
+            out
+        }
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for item in feed.iter().rev() {
+        if lines.len() >= max_entries {
+            break;
+        }
+        let line = match item {
+            AgentFeedItem::User { text, context } => {
+                let body = clip(text, 360);
+                if body.is_empty() {
+                    continue;
+                }
+                if context.trim().is_empty() {
+                    format!("User: {body}")
+                } else {
+                    format!("User ({}): {body}", context.trim())
+                }
+            }
+            AgentFeedItem::Assistant { text, .. } => {
+                let body = clip(text, 420);
+                if body.is_empty() {
+                    continue;
+                }
+                format!("Assistant: {body}")
+            }
+            AgentFeedItem::Preview { summary, applied } => {
+                let body = clip(summary, 240);
+                if body.is_empty() {
+                    continue;
+                }
+                let state = if *applied { "applied" } else { "pending" };
+                format!("Studio action ({state}): {body}")
+            }
+            AgentFeedItem::Tool { name, detail, warn: true } => {
+                let body = clip(detail, 200);
+                format!("Studio warning ({name}): {body}")
+            }
+            _ => continue,
+        };
+        let add = line.len() + 1;
+        if used + add > max_chars && !lines.is_empty() {
+            break;
+        }
+        used += add;
+        lines.push(line);
+    }
+    lines.reverse();
+    lines.join("\n")
 }
 
 /// What the operator's policy means for the agent, said to the agent itself.
@@ -1335,6 +1445,7 @@ impl App {
                 self.ui
                     .scene_editor_pane(cx, ids!(aisle_scene.composer))
                     .apply_store_export(cx, &export);
+                self.persist_nexus_environment();
                 self.update_bound_status();
             }
 
@@ -1365,6 +1476,7 @@ impl App {
                 if act == "start" {
                     self.backend.dispatch(Intent::Aisle(AisleAction::Run));
                 } else if act == "stop" {
+                    self.reset_aisle_loop_state();
                     self.backend.dispatch(Intent::Aisle(AisleAction::Stop));
                 } else if act == "pause" {
                     self.backend.dispatch(Intent::Aisle(AisleAction::Pause));
@@ -1577,12 +1689,20 @@ impl App {
         })
     }
 
+    /// Clear any staged prepare->run->evidence state so cancelled/stopped runs never block
+    /// future native `AISLE_ACTION` commands.
+    fn reset_aisle_loop_state(&mut self) {
+        self.aisle_loop_stage = 0;
+        self.pending_task_ready_notify = None;
+    }
+
     /// Stop All: the turn in flight ends, and every request still waiting for the operator is
     /// withdrawn (the host logs each one) and says so in its row.
     fn stop_agent_work(&mut self) {
         self.stop_agent_turn("Stop All");
         self.agent_rx = None;
         self.pending_native_actions.clear();
+        self.reset_aisle_loop_state();
         self.pending_approval = None;
         self.approval_started = None;
         if let Some(disp) = self.security_dispatcher.clone() {
@@ -2150,6 +2270,97 @@ impl App {
             warn: false,
         });
         Ok(format!("Moved {target} to ({:.2}, {:.2}, {:.2}) m in Nexus 3D.", p[0], p[1], p[2]))
+    }
+
+    fn agent_resize_object(&mut self, cx: &mut Cx, act: &serde_json::Value) -> Result<String, String> {
+        let disp = self
+            .security_dispatcher
+            .clone()
+            .ok_or_else(|| "Control bus not initialized".to_string())?;
+        let mut targets: Vec<String> = Vec::new();
+        if let Some(arr) = act.get("targets").and_then(serde_json::Value::as_array) {
+            for item in arr {
+                if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    targets.push(s.to_owned());
+                }
+            }
+        }
+        if targets.is_empty() {
+            if let Some(single) = act
+                .get("target")
+                .or_else(|| act.get("name"))
+                .or_else(|| act.get("instance"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                targets.push(single.to_owned());
+            }
+        }
+        if targets.is_empty() {
+            return Err("resize_object requires `target` or `targets`".to_string());
+        }
+        let dims_val = act.get("dimensions_m").or_else(|| act.get("size_m")).cloned();
+        let scale_val = act.get("scale").cloned();
+        if dims_val.is_none() && scale_val.is_none() {
+            return Err("resize_object requires `dimensions_m` ([w,d,h] or scalar) or `scale`".to_string());
+        }
+        let (_, rev) = disp
+            .dispatch_tool("scene.get_state", &serde_json::json!({}), None, None)
+            .map_err(|e| e.to_string())?;
+        let ops: Vec<serde_json::Value> = targets
+            .iter()
+            .map(|target| {
+                let mut op = serde_json::json!({
+                    "op": "resize_asset",
+                    "target": target,
+                });
+                if let Some(d) = &dims_val {
+                    op["dimensions_m"] = d.clone();
+                } else if let Some(s) = &scale_val {
+                    op["scale"] = s.clone();
+                }
+                op
+            })
+            .collect();
+        let desc = if let Some(d) = &dims_val {
+            if let Some(arr) = d.as_array().filter(|a| a.len() == 3) {
+                let w = arr[0].as_f64().unwrap_or(0.0);
+                let dp = arr[1].as_f64().unwrap_or(0.0);
+                let h = arr[2].as_f64().unwrap_or(0.0);
+                format!("{w:.3}×{dp:.3}×{h:.3} m")
+            } else if let Some(s) = d.as_f64() {
+                format!("{s:.3}×{s:.3}×{s:.3} m")
+            } else {
+                d.to_string()
+            }
+        } else {
+            format!("scale {}", scale_val.as_ref().unwrap())
+        };
+        let _ = disp
+            .dispatch_tool(
+                "scene.patch",
+                &serde_json::json!({
+                    "instruction": format!("Resize {} to {desc}", targets.join(", ")),
+                    "ops": ops,
+                    "expected_state_rev": rev,
+                }),
+                Some(rev),
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        let _ = self.sync_scene_export_to_ui(cx);
+        let label = if targets.len() == 1 {
+            targets[0].clone()
+        } else {
+            format!("{} objects ({})", targets.len(), targets.join(", "))
+        };
+        self.agent_feed.push(AgentFeedItem::Tool {
+            name: "nexus.resize_object()".into(),
+            detail: format!("{label} → {desc}"),
+            warn: false,
+        });
+        Ok(format!("Resized {label} to {desc} in Nexus 3D."))
     }
 
     fn agent_remove_object(&mut self, cx: &mut Cx, act: &serde_json::Value) -> Result<String, String> {
@@ -2804,6 +3015,10 @@ impl App {
                             .fact("position_m", &format!("[{x:.3}, {y:.3}, {z:.3}]"))
                             .fact("yaw_deg", &format!("{:.1}", object.yaw_deg))
                             .fact("asset", object.asset_name.as_deref().unwrap_or_default());
+                        if let Some([sx, sy, sz]) = object.dimensions_m {
+                            focus = focus
+                                .fact("dimensions_m", &format!("[{sx:.3}, {sy:.3}, {sz:.3}]"));
+                        }
                     }
                 }
             }
@@ -3072,7 +3287,26 @@ impl App {
                 .scene
                 .instances
                 .iter()
-                .map(|i| format!("{} @ ({:.2}, {:.2}, {:.2})", i.name, i.position_m[0], i.position_m[1], i.position_m[2]))
+                .map(|i| {
+                    let size = exp.pinned.get(&i.asset).and_then(|a| {
+                        if let [Some(dx), Some(dy), Some(dz)] = &a.dimensions {
+                            Some([dx.metres(), dy.metres(), dz.metres()])
+                        } else {
+                            a.geometry.colliders.first().map(|c| c.size_m)
+                        }
+                    });
+                    if let Some([sx, sy, sz]) = size {
+                        format!(
+                            "{} ({sx:.3}×{sy:.3}×{sz:.3}m) @ ({:.2}, {:.2}, {:.2})",
+                            i.name, i.position_m[0], i.position_m[1], i.position_m[2]
+                        )
+                    } else {
+                        format!(
+                            "{} @ ({:.2}, {:.2}, {:.2})",
+                            i.name, i.position_m[0], i.position_m[1], i.position_m[2]
+                        )
+                    }
+                })
                 .collect();
             let room = format!("room_m=[{w:.2}, {d:.2}] (floor centred on the origin), scene_objects={objects:?}");
             for inst in &exp.scene.instances {
@@ -3115,11 +3349,35 @@ impl App {
             .map(|t| format!("{} (v{})", t.name, t.revision))
             .collect();
 
+        let sim_state = match self.backend.aisle() {
+            Some(w) if w.running_local_trial() => "running",
+            Some(w) if w.busy() => "preparing",
+            _ => "idle",
+        };
+        let include_history = runtime != RuntimeKind::Octos
+            || self
+                .octos_harness
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none();
+        let history_block = if include_history {
+            let prior = &self.agent_feed[..self.agent_feed.len().saturating_sub(1)];
+            let formatted = format_recent_conversation(prior, 14, 5000);
+            if formatted.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\n\nRecent conversation history (oldest to newest; use this to resolve follow-ups like 'them', '3x3x3', or 'cm'):\n{formatted}"
+                )
+            }
+        } else {
+            String::new()
+        };
         let access_note = policy_prompt_note(&profile, &cwd);
         let full_prompt = format!(
             "You are the embedded robotics coding assistant inside AISLE Studio \
              (AI-driven Simulation & Learning Environment — a local Rust robotics workbench with local Nexus 3D multibody physics for URDF robots). \
-             Current studio state: page={page}, task_view={task_view_name}, robot={robot}, urdf={urdf_rel}, {bound_summary}, \
+             Current studio state: page={page}, task_view={task_view_name}, sim_state={sim_state}, robot={robot}, urdf={urdf_rel}, {bound_summary}, \
              saved_scenes={saved_scene_names:?}, saved_tasks={saved_task_names:?}, \
              graspable_objects={graspable_summary}, placement_surfaces={surface_summary}, {room_summary}, {scene_summary}, {sim_summary}. \
              Do NOT ask unnecessary clarifying questions; respond in concise plain prose (no Markdown tables, no **asterisks**, no code fences).{access_note}\n\
@@ -3131,6 +3389,8 @@ impl App {
                2) Emit bind_task to save & bind the task to the active scene (target_objects, target_surfaces, and criteria are all optional), AND emit prepare_task to synthesize the robot controller so the UI reports 'Ready to run'.\n\
                3) Only emit start_simulation if the user explicitly asked to run/start the simulation now; otherwise stop after prepare_task.\n\
              - Use move_object ONLY when the user explicitly asks to edit/reposition props or obstacles in the scene layout.\n\
+             - To resize existing objects without deleting them, ALWAYS use resize_object (supports either \"target\":\"Name\" or \"targets\":[\"A\",\"B\",...] with \"dimensions_m\":[w,d,h] or \"scale\":factor). Emit save_scene afterward if the user wants the updated scene persisted.\n\
+             - If sim_state=running and the user asks to restart the simulation, emit stop_simulation before prepare_task or start_simulation.\n\
              - Tasks and Scenes both support full CRUD (create, edit/save revision, select, delete) with unique names.\n\
              BUILDING A ROOM: positions are metres from the room centre, +Z up; the floor spans ±width/2 in X and ±depth/2 in Y.\n\
              - First size the room with resize_room to fit its purpose at real scale (for example a bedroom about 4 x 3.5 m, a meeting room about 6 x 4 m). If the request does not say what the room is for, choose a common purpose that fits and say which.\n\
@@ -3147,16 +3407,19 @@ impl App {
              AISLE_ACTION: {{\"op\":\"delete_scene\",\"name\":\"Scene name\"}}\n\
              AISLE_ACTION: {{\"op\":\"add_object\",\"name\":\"Object name\",\"dimensions_m\":[0.1,0.1,0.1],\"position_m\":[0.5,0.0,0.0],\"yaw_deg\":0,\"appearance\":\"blue\",\"shape\":\"box\",\"movable\":true,\"graspable\":true,\"friction\":0.7}}\n\
              AISLE_ACTION: {{\"op\":\"move_object\",\"target\":\"Object name\",\"position_m\":[1.2,0.0,0.0],\"yaw_deg\":0}}\n\
+             AISLE_ACTION: {{\"op\":\"resize_object\",\"target\":\"Object name\",\"dimensions_m\":[0.03,0.03,0.03]}}\n\
+             AISLE_ACTION: {{\"op\":\"resize_object\",\"targets\":[\"Object A\",\"Object B\"],\"dimensions_m\":[0.03,0.03,0.03]}}\n\
              AISLE_ACTION: {{\"op\":\"remove_object\",\"target\":\"Object name\"}}\n\
              AISLE_ACTION: {{\"op\":\"clear_scene\"}}\n\
              AISLE_ACTION: {{\"op\":\"resize_room\",\"width_m\":6.0,\"depth_m\":4.0}}\n\
              AISLE_ACTION: {{\"op\":\"set_environment\",\"gravity_z\":-9.81,\"friction\":0.75,\"fixture\":\"standard\"}}\n\
+             AISLE_ACTION: {{\"op\":\"stop_simulation\"}}\n\
              AISLE_ACTION: {{\"op\":\"start_simulation\"}}\n\
              AISLE_ACTION: {{\"op\":\"repair_and_rerun\"}}\n\
              AISLE_ACTION: {{\"op\":\"highlight_joint\",\"joint\":\"left_j2_pitch\"}}\n\
              AISLE_ACTION: {{\"op\":\"diagnose_evidence\"}}\n\
              AISLE_ACTION: {{\"op\":\"hardware_preflight\",\"endpoint\":\"en0@0\"}}\n\n\
-             {focus_block}\n\n\
+             {focus_block}{history_block}\n\n\
              User request: {prompt}"
         );
 
@@ -3426,11 +3689,174 @@ impl App {
         self.sync_bus_profile();
     }
 
+    fn next_native_action_ready(&self) -> bool {
+        let Some(next) = self.pending_native_actions.first() else {
+            return false;
+        };
+        let op = next.get("op").and_then(|v| v.as_str()).unwrap_or("");
+        if op == "stop_simulation" {
+            return true;
+        }
+        if self.aisle_loop_stage != 0 {
+            return false;
+        }
+        if is_scene_or_metadata_op(op) || !is_known_native_op(op) {
+            // Scene/metadata edits (and unknown-op warnings) can run immediately even while a
+            // local simulation trial is active, while still waiting for an active prepare job.
+            !self
+                .backend
+                .aisle()
+                .is_some_and(|w| w.busy() && !w.running_local_trial())
+        } else {
+            !self.backend.aisle().is_some_and(|w| w.busy())
+        }
+    }
+
+    fn parse_and_enqueue_aisle_actions(
+        &mut self,
+        text: &str,
+    ) -> (String, bool, Vec<AgentFeedItem>) {
+        let mut extracted_action = false;
+        let mut warnings = Vec::new();
+        for line in text.lines() {
+            if let Some(json_str) = line.trim().strip_prefix("AISLE_ACTION:") {
+                let payload = json_str.trim();
+                match serde_json::from_str::<serde_json::Value>(payload) {
+                    Ok(v) => {
+                        if !self.turn_dispatched_actions.contains(&v) {
+                            self.turn_dispatched_actions.push(v.clone());
+                            self.pending_native_actions.push(v);
+                        }
+                        extracted_action = true;
+                    }
+                    Err(err) => {
+                        let snippet: String = payload.chars().take(120).collect();
+                        warnings.push(AgentFeedItem::Tool {
+                            name: "AISLE_ACTION parse error".into(),
+                            detail: format!("{err} · {snippet}"),
+                            warn: true,
+                        });
+                    }
+                }
+            }
+        }
+        let clean: String = text
+            .lines()
+            .filter(|l| !l.trim().starts_with("AISLE_ACTION:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_owned();
+        (clean, extracted_action, warnings)
+    }
+
     fn execute_native_agent_actions(&mut self, cx: &mut Cx) {
-        while !self.backend.aisle().is_some_and(|w| w.busy())
-            && self.aisle_loop_stage == 0
-            && !self.pending_native_actions.is_empty()
-        {
+        // First advance or self-heal staged prepare -> run -> evidence loop state so that a
+        // manually stopped or failed prepare/run never leaves `aisle_loop_stage` stuck non-zero
+        // blocking all subsequent `AISLE_ACTION` commands.
+        if let Some((prev_prepared, task_text)) = self.pending_task_ready_notify.clone() {
+            if let Some(w) = self.backend.aisle() {
+                if !w.busy() {
+                    self.pending_task_ready_notify = None;
+                    if w.prepared.is_some() && w.prepared != prev_prepared {
+                        let joint = w.plan["joint"].as_str().unwrap_or("left_j2_pitch");
+                        let delta = w.plan["delta_rad"].as_f64().unwrap_or(0.0);
+                        let kp = w.plan["kp"].as_f64().unwrap_or(14.0);
+                        let kd = w.plan["kd"].as_f64().unwrap_or(0.45);
+                        let bound_note = self
+                            .bound_status
+                            .as_ref()
+                            .map(|(lbl, _)| lbl.clone())
+                            .unwrap_or_else(|| i18n::text(self.language, "Active workspace"));
+                        let ready_msg = if self.language == Language::Chinese {
+                            format!(
+                                "✓ 任务已就绪，可运行仿真（Ready to run）· 场景：{bound_note} · 控制器：{joint} ({delta:+.3} rad, Kp {kp:.1}, Kd {kd:.2})。点击「打开运行」或让我「启动仿真」即可开始。"
+                            )
+                        } else {
+                            format!(
+                                "✓ Ready to run · Scene: {bound_note} · Controller: {joint} ({delta:+.3} rad, Kp {kp:.1}, Kd {kd:.2}) for '{task_text}'. Click Open Run or ask me to start simulation."
+                            )
+                        };
+                        if let Some(AgentFeedItem::Assistant { text, .. }) = self
+                            .agent_feed
+                            .iter_mut()
+                            .rev()
+                            .find(|i| matches!(i, AgentFeedItem::Assistant { text, .. } if text.contains("Running requested") || text.contains("正在执行")))
+                        {
+                            *text = ready_msg.clone();
+                        } else {
+                            self.agent_feed.push(AgentFeedItem::Assistant {
+                                speaker: "Studio Agent".into(),
+                                text: ready_msg,
+                            });
+                        }
+                        self.persist_agent_session();
+                    }
+                }
+            }
+        }
+        if let Some(w) = self.backend.aisle() {
+            if self.aisle_loop_stage == 1 && !w.busy() {
+                if w.prepared.is_some() && w.prepared != self.aisle_loop_prev_prepared {
+                    self.aisle_loop_prev_selected = w.selected.clone();
+                    self.aisle_loop_stage = 2;
+                    self.navigate("aisle_run");
+                    self.backend.dispatch(Intent::Aisle(AisleAction::Run));
+                    if !self.backend.aisle().is_some_and(|w| w.busy()) {
+                        self.aisle_loop_stage = 0;
+                    }
+                } else {
+                    // Prepare was stopped or failed without producing a new controller revision.
+                    self.aisle_loop_stage = 0;
+                }
+            } else if self.aisle_loop_stage == 2 && !w.busy() {
+                if w.selected != self.aisle_loop_prev_selected
+                    && w.evidence.get("task_success").is_some()
+                {
+                    let passed = w.evidence["task_success"].as_bool().unwrap_or(false);
+                    let measured = w.evidence["measured_delta"]
+                        .as_f64()
+                        .or_else(|| w.evidence["measured_rad"].as_f64())
+                        .unwrap_or(0.0);
+                    let steps = w.evidence["steps"].as_u64().unwrap_or(0);
+                    self.aisle_loop_stage = 0;
+                    self.navigate("aisle_evidence");
+                    let summary = if self.language == Language::Chinese {
+                        format!(
+                            "AISLE 闭环完成 · {} · 实测 {:+.5} rad（{} 步）",
+                            if passed { "通过" } else { "未通过" },
+                            measured,
+                            steps
+                        )
+                    } else {
+                        format!(
+                            "AISLE loop complete · {} · measured {:+.5} rad ({} steps)",
+                            if passed { "Passed" } else { "Failed" },
+                            measured,
+                            steps
+                        )
+                    };
+                    if let Some(AgentFeedItem::Assistant { text, .. }) = self
+                        .agent_feed
+                        .iter_mut()
+                        .rev()
+                        .find(|i| matches!(i, AgentFeedItem::Assistant { text, .. } if text.contains("Running requested") || text.contains("正在执行")))
+                    {
+                        *text = summary.clone();
+                    } else {
+                        self.agent_feed.push(AgentFeedItem::Assistant {
+                            speaker: "Studio Agent".into(),
+                            text: summary,
+                        });
+                    }
+                } else {
+                    // Simulation was stopped or exited before publishing evidence.
+                    self.aisle_loop_stage = 0;
+                }
+            }
+        }
+
+        while self.next_native_action_ready() {
             let act = self.pending_native_actions.remove(0);
             let op = act.get("op").and_then(|v| v.as_str()).unwrap_or("");
             let tier = native_action_tier(op);
@@ -3464,7 +3890,19 @@ impl App {
                         planner: AislePlanner::Reference,
                         revise: false,
                     }));
+                    if !self.backend.aisle().is_some_and(|w| w.busy()) {
+                        self.aisle_loop_stage = 0;
+                    }
                     return;
+                }
+                "stop_simulation" => {
+                    self.reset_aisle_loop_state();
+                    self.backend.dispatch(Intent::Aisle(AisleAction::Stop));
+                    self.agent_feed.push(AgentFeedItem::Tool {
+                        name: "run.stop_simulation()".into(),
+                        detail: "stopped active simulation".into(),
+                        warn: false,
+                    });
                 }
                 "select_robot" => {
                     let req_robot = act["robot"].as_str().unwrap_or("Nano");
@@ -3645,6 +4083,9 @@ impl App {
                             planner,
                             revise: false,
                         }));
+                        if !self.backend.aisle().is_some_and(|w| w.busy()) {
+                            self.aisle_loop_stage = 0;
+                        }
                     }
                     return;
                 }
@@ -3678,6 +4119,24 @@ impl App {
                         Err(err) => {
                             self.agent_feed.push(AgentFeedItem::Tool {
                                 name: "nexus.move_object()".into(),
+                                detail: err,
+                                warn: true,
+                            });
+                        }
+                    }
+                }
+                "resize_object" | "scale_object" | "resize_asset" | "scale_asset" => {
+                    self.navigate("aisle_scene");
+                    match self.agent_resize_object(cx, &act) {
+                        Ok(summary) => {
+                            self.agent_feed.push(AgentFeedItem::Preview {
+                                summary,
+                                applied: true,
+                            });
+                        }
+                        Err(err) => {
+                            self.agent_feed.push(AgentFeedItem::Tool {
+                                name: "nexus.resize_object()".into(),
                                 detail: err,
                                 warn: true,
                             });
@@ -3786,6 +4245,9 @@ impl App {
                         planner,
                         revise: true,
                     }));
+                    if !self.backend.aisle().is_some_and(|w| w.busy()) {
+                        self.aisle_loop_stage = 0;
+                    }
                     return;
                 }
                 "diagnose_evidence" => {
@@ -3833,105 +4295,19 @@ impl App {
                             planner,
                             revise: true,
                         }));
+                        if !self.backend.aisle().is_some_and(|w| w.busy()) {
+                            self.aisle_loop_stage = 0;
+                        }
                         return;
                     } else {
                         self.navigate("aisle_evidence");
                     }
                 }
-                _ => {}
-            }
-        }
-        // Notify user clearly in Studio Agent once a requested task controller finishes preparing -> Ready to run!
-        if let Some((prev_prepared, task_text)) = self.pending_task_ready_notify.clone() {
-            if let Some(w) = self.backend.aisle() {
-                if !w.busy() && w.prepared.is_some() && w.prepared != prev_prepared {
-                    self.pending_task_ready_notify = None;
-                    let joint = w.plan["joint"].as_str().unwrap_or("left_j2_pitch");
-                    let delta = w.plan["delta_rad"].as_f64().unwrap_or(0.0);
-                    let kp = w.plan["kp"].as_f64().unwrap_or(14.0);
-                    let kd = w.plan["kd"].as_f64().unwrap_or(0.45);
-                    let bound_note = self
-                        .bound_status
-                        .as_ref()
-                        .map(|(lbl, _)| lbl.clone())
-                        .unwrap_or_else(|| i18n::text(self.language, "Active workspace"));
-                    let ready_msg = if self.language == Language::Chinese {
-                        format!(
-                            "✓ 任务已就绪，可运行仿真（Ready to run）· 场景：{bound_note} · 控制器：{joint} ({delta:+.3} rad, Kp {kp:.1}, Kd {kd:.2})。点击「打开运行」或让我「启动仿真」即可开始。"
-                        )
-                    } else {
-                        format!(
-                            "✓ Ready to run · Scene: {bound_note} · Controller: {joint} ({delta:+.3} rad, Kp {kp:.1}, Kd {kd:.2}) for '{task_text}'. Click Open Run or ask me to start simulation."
-                        )
-                    };
-                    if let Some(AgentFeedItem::Assistant { text, .. }) = self
-                        .agent_feed
-                        .iter_mut()
-                        .rev()
-                        .find(|i| matches!(i, AgentFeedItem::Assistant { text, .. } if text.contains("Running requested") || text.contains("正在执行")))
-                    {
-                        *text = ready_msg.clone();
-                    } else {
-                        self.agent_feed.push(AgentFeedItem::Assistant {
-                            speaker: "Studio Agent".into(),
-                            text: ready_msg,
-                        });
-                    }
-                    self.persist_agent_session();
-                }
-            }
-        }
-        // Advance staged native AISLE loop deterministically ONLY after the new Prepare revision
-        // and new Run directory are published (eliminating stale-state races).
-        if let Some(w) = self.backend.aisle() {
-            if self.aisle_loop_stage == 1
-                && !w.busy()
-                && w.prepared.is_some()
-                && w.prepared != self.aisle_loop_prev_prepared
-            {
-                self.aisle_loop_prev_selected = w.selected.clone();
-                self.aisle_loop_stage = 2;
-                self.navigate("aisle_run");
-                self.backend.dispatch(Intent::Aisle(AisleAction::Run));
-            } else if self.aisle_loop_stage == 2
-                && !w.busy()
-                && w.selected != self.aisle_loop_prev_selected
-                && w.evidence.get("task_success").is_some()
-            {
-                let passed = w.evidence["task_success"].as_bool().unwrap_or(false);
-                let measured = w.evidence["measured_delta"]
-                    .as_f64()
-                    .or_else(|| w.evidence["measured_rad"].as_f64())
-                    .unwrap_or(0.0);
-                let steps = w.evidence["steps"].as_u64().unwrap_or(0);
-                self.aisle_loop_stage = 0;
-                self.navigate("aisle_evidence");
-                let summary = if self.language == Language::Chinese {
-                    format!(
-                        "AISLE 闭环完成 · {} · 实测 {:+.5} rad（{} 步）",
-                        if passed { "通过" } else { "未通过" },
-                        measured,
-                        steps
-                    )
-                } else {
-                    format!(
-                        "AISLE loop complete · {} · measured {:+.5} rad ({} steps)",
-                        if passed { "Passed" } else { "Failed" },
-                        measured,
-                        steps
-                    )
-                };
-                if let Some(AgentFeedItem::Assistant { text, .. }) = self
-                    .agent_feed
-                    .iter_mut()
-                    .rev()
-                    .find(|i| matches!(i, AgentFeedItem::Assistant { text, .. } if text.contains("Running requested") || text.contains("正在执行")))
-                {
-                    *text = summary.clone();
-                } else {
-                    self.agent_feed.push(AgentFeedItem::Assistant {
-                        speaker: "Studio Agent".into(),
-                        text: summary,
+                other => {
+                    self.agent_feed.push(AgentFeedItem::Tool {
+                        name: format!("Unsupported action: {}", if other.is_empty() { "(missing op)" } else { other }),
+                        detail: format!("Ignored unsupported AISLE_ACTION op: {act}"),
+                        warn: true,
                     });
                 }
             }
@@ -4008,25 +4384,8 @@ impl App {
                         });
                     }
                     BridgeEvent::AssistantMessage { text, .. } => {
-                        let mut extracted_action = false;
-                        for line in text.lines() {
-                            if let Some(json_str) = line.trim().strip_prefix("AISLE_ACTION:") {
-                                if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
-                                    if !self.turn_dispatched_actions.contains(&v) {
-                                        self.turn_dispatched_actions.push(v.clone());
-                                        self.pending_native_actions.push(v);
-                                    }
-                                    extracted_action = true;
-                                }
-                            }
-                        }
-                        let clean: String = text
-                            .lines()
-                            .filter(|l| !l.trim().starts_with("AISLE_ACTION:"))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                            .trim()
-                            .to_owned();
+                        let (clean, extracted_action, warnings) =
+                            self.parse_and_enqueue_aisle_actions(&text);
                         let display = if !clean.is_empty() {
                             clean
                         } else if extracted_action {
@@ -4042,6 +4401,7 @@ impl App {
                                     *cur = display;
                                 }
                                 self.agent_streaming_active = false;
+                                self.agent_feed.extend(warnings);
                                 continue;
                             }
                         }
@@ -4052,36 +4412,27 @@ impl App {
                                 text: display,
                             });
                         }
+                        self.agent_feed.extend(warnings);
                     }
                     BridgeEvent::TurnCompleted { .. } => {
                         if self.agent_streaming_active {
-                            if let Some(AgentFeedItem::Assistant { text: cur, .. }) =
-                                self.agent_feed.last_mut()
-                            {
-                                let mut extracted_action = false;
-                                for line in cur.lines() {
-                                    if let Some(json_str) = line.trim().strip_prefix("AISLE_ACTION:") {
-                                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
-                                            if !self.turn_dispatched_actions.contains(&v) {
-                                                self.turn_dispatched_actions.push(v.clone());
-                                                self.pending_native_actions.push(v);
-                                            }
-                                            extracted_action = true;
-                                        }
+                            let streamed = self.agent_feed.last().and_then(|item| match item {
+                                AgentFeedItem::Assistant { text, .. } => Some(text.clone()),
+                                _ => None,
+                            });
+                            if let Some(raw) = streamed {
+                                let (cleaned, extracted_action, warnings) =
+                                    self.parse_and_enqueue_aisle_actions(&raw);
+                                if let Some(AgentFeedItem::Assistant { text: cur, .. }) =
+                                    self.agent_feed.last_mut()
+                                {
+                                    if !cleaned.is_empty() {
+                                        *cur = cleaned;
+                                    } else if extracted_action {
+                                        *cur = "Running requested AISLE Studio action…".to_owned();
                                     }
                                 }
-                                let cleaned: String = cur
-                                    .lines()
-                                    .filter(|l| !l.trim().starts_with("AISLE_ACTION:"))
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                                    .trim()
-                                    .to_owned();
-                                if !cleaned.is_empty() {
-                                    *cur = cleaned;
-                                } else if extracted_action {
-                                    *cur = "Running requested AISLE Studio action…".to_owned();
-                                }
+                                self.agent_feed.extend(warnings);
                             }
                         }
                         self.agent_streaming_active = false;
@@ -6169,9 +6520,7 @@ impl AppMain for App {
         }
         if matches!(event, Event::Signal) && self.started {
             let agent_changed = self.poll_agent_bridge();
-            let pending_ready = !self.pending_native_actions.is_empty()
-                && !self.backend.aisle().is_some_and(|w| w.busy())
-                && self.aisle_loop_stage == 0;
+            let pending_ready = self.next_native_action_ready();
             if self.drain_control_bus(cx) || agent_changed || pending_ready {
                 self.sync(cx);
             }
@@ -6254,5 +6603,63 @@ impl AppMain for App {
         }
         self.match_event(cx, event);
         self.ui.handle_event(cx, event, &mut Scope::empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_recent_conversation_keeps_follow_up_context_and_filters_noise() {
+        let feed = vec![
+            AgentFeedItem::User {
+                text: "change all cube to 3cm".into(),
+                context: "Scene · Red Cube 3".into(),
+            },
+            AgentFeedItem::Tool {
+                name: "Codex (native bridge)".into(),
+                detail: "gpt-6.3-astra · no MCP".into(),
+                warn: false,
+            },
+            AgentFeedItem::Assistant {
+                speaker: "Codex".into(),
+                text: "Do you want 3x3x3 cm or 3x3x3 m?".into(),
+            },
+            AgentFeedItem::Preview {
+                summary: "Resized Red Cube 3 to 0.030×0.030×0.030 m.".into(),
+                applied: true,
+            },
+            AgentFeedItem::Tool {
+                name: "Unsupported action: bogus".into(),
+                detail: "Ignored unsupported AISLE_ACTION op".into(),
+                warn: true,
+            },
+            AgentFeedItem::User {
+                text: "cm".into(),
+                context: "Scene · Red Cube 3".into(),
+            },
+        ];
+        // Exclude the latest user prompt (mirrors submit_agent_prompt).
+        let history = format_recent_conversation(&feed[..feed.len() - 1], 14, 5000);
+        assert!(history.contains("User (Scene · Red Cube 3): change all cube to 3cm"));
+        assert!(history.contains("Assistant: Do you want 3x3x3 cm or 3x3x3 m?"));
+        assert!(history.contains("Studio action (applied): Resized Red Cube 3"));
+        assert!(history.contains("Studio warning (Unsupported action: bogus)"));
+        assert!(!history.contains("Codex (native bridge)"), "non-warning bridge telemetry should be filtered");
+    }
+
+    #[test]
+    fn scene_and_stop_ops_classify_correctly() {
+        assert!(is_scene_or_metadata_op("resize_object"));
+        assert!(is_scene_or_metadata_op("scale_object"));
+        assert!(is_scene_or_metadata_op("save_scene"));
+        assert!(!is_scene_or_metadata_op("start_simulation"));
+        assert!(!is_scene_or_metadata_op("prepare_task"));
+        assert!(is_known_native_op("resize_object"));
+        assert!(is_known_native_op("stop_simulation"));
+        assert!(!is_known_native_op("nonexistent_op"));
+        assert_eq!(native_action_tier("stop_simulation"), SafetyTier::ComputeJob);
+        assert_eq!(native_action_tier("resize_object"), SafetyTier::DraftMutation);
     }
 }
