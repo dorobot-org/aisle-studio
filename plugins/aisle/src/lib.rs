@@ -24,6 +24,7 @@ mod experiment;
 mod joint_inspector;
 mod qualification;
 pub mod replay_scrubber;
+mod run_gpu;
 mod run_panel;
 pub mod scene_editor;
 mod skills;
@@ -127,6 +128,7 @@ impl StudioPlugin for AislePlugin {
             run_video_shown: None,
             run_video_scan_at: None,
             live_labels_lang_rev: u64::MAX,
+            live_gpu_state: Default::default(),
             skills:Default::default(),
             qualification:Default::default(),
         }))
@@ -632,7 +634,8 @@ script_mod! {
                     sneak_btn := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Sneak peek"}
                 }
                 live_off_hint := Body{visible:false max_lines:3 text:""}
-                camera := VideoPlayer{width:Fill height:Fill}
+                live_gpu := PreviewRobot{width:Fill height:Fill}
+                camera := VideoPlayer{visible:false width:Fill height:Fill}
             }
             fleet_controls := Card{width:310 height:Fill padding:0
                 fleet_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:12 spacing:6
@@ -838,6 +841,7 @@ struct Panel {
     run_video_shown: Option<(PathBuf, usize)>,
     run_video_scan_at: Option<std::time::Instant>,
     live_labels_lang_rev: u64,
+    live_gpu_state: run_gpu::LiveGpuState,
     skills:skills::Skills,
     qualification:qualification::Qualification,
 }

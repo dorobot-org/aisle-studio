@@ -1176,7 +1176,11 @@ impl Workbench {
             observation_clock: ObservationClock::Simulation,
             record_video: true,
             record_video_fps: 20,
-            live_view: Arc::new(LiveViewControl::default()),
+            live_view: {
+                let lv = Arc::new(LiveViewControl::default());
+                lv.set_gpu_live(true);
+                lv
+            },
             worker_sample: None,
             workers_open: false,
             fleet: read(&root, "worker-selection.json").unwrap_or_default(),
@@ -2159,6 +2163,8 @@ impl Workbench {
                     p.is_file().then_some(p)
                 };
                 let cancel = Arc::new(dorobot_nexus_native::SimCancel::default());
+                self.live_view.set_gpu_live(true);
+                self.live_view.clear_scene_frame();
                 let req = dorobot_nexus_native::NativeSimRequest {
                     robot,
                     urdf_path,

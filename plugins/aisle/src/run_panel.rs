@@ -203,6 +203,7 @@ impl Panel {
         if w.workers_open {
             self.root.widget(cx, ids!(sneak_btn)).set_visible(cx, false);
             self.root.widget(cx, ids!(live_off_hint)).set_visible(cx, false);
+            self.root.widget(cx, ids!(live_gpu)).set_visible(cx, false);
             self.root.widget(cx, ids!(camera)).set_visible(cx, true);
         }
         self.root.widget(cx, ids!(row)).set_visible(cx, !needs_controller);
@@ -405,6 +406,7 @@ impl Panel {
                 self.root.video_player(cx, ids!(camera)).clear(cx);
                 self.frame = None;
             }
+            self.root.widget(cx, ids!(live_gpu)).set_visible(cx, false);
             self.root.widget(cx, ids!(camera)).set_visible(cx, false);
             self.root.widget(cx, ids!(live_off_hint)).set_visible(cx, true);
             self.label(
@@ -418,9 +420,9 @@ impl Panel {
             );
             self.camera_title(cx, &camera_title_text, false);
         } else {
-            self.show_camera(cx, w.live.as_ref(), false);
-            let has_preview = self.frame.is_some();
-            self.root.widget(cx, ids!(camera)).set_visible(cx, true);
+            self.root.widget(cx, ids!(camera)).set_visible(cx, false);
+            self.root.widget(cx, ids!(live_gpu)).set_visible(cx, true);
+            let has_preview = self.sync_live_gpu(cx, w, win);
             let show_sneak_hint = mode == LiveViewMode::Sneak && !has_preview;
             self.root
                 .widget(cx, ids!(live_off_hint))
@@ -436,11 +438,17 @@ impl Panel {
                     },
                 );
             }
-            self.camera_title(
-                cx,
-                &camera_title_text,
-                w.running_local_trial() && !is_paused && mode == LiveViewMode::Live,
-            );
+            let streaming = w.running_local_trial() && !is_paused && mode == LiveViewMode::Live;
+            if streaming {
+                let cadence = self.live_gpu_state.cadence_label();
+                self.label(
+                    cx,
+                    ids!(camera_label),
+                    &format!("{camera_title_text} · {cadence}"),
+                );
+            } else {
+                self.label(cx, ids!(camera_label), &camera_title_text);
+            }
         }
         self.label(
             cx,

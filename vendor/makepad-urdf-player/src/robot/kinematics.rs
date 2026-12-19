@@ -94,6 +94,62 @@ impl ForwardKinematics {
         robot.link_map.get(link_name).map(|&idx| robot.link_transforms[idx])
     }
 
+    /// Apply authoritative per-link world transforms (Z-up meters, `xyzw` quaternions)
+    /// directly from a live physics engine, and propagate any unlisted/fixed child links
+    /// from their nearest provided ancestor so every link renders in exact physics alignment.
+    pub fn apply_world_poses(robot: &mut Robot, poses: &[(String, [f32; 3], [f32; 4])]) {
+        let mut processed = HashSet::new();
+        for (name, pos, quat) in poses {
+            if !pos.iter().all(|v| v.is_finite()) || !quat.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let Some(&idx) = robot.link_map.get(name) else {
+                continue;
+            };
+            let q = glam::Quat::from_xyzw(quat[0], quat[1], quat[2], quat[3]);
+            let q = if q.length_squared() > 1e-12 {
+                q.normalize()
+            } else {
+                glam::Quat::IDENTITY
+            };
+            let mat = glam::Mat4::from_rotation_translation(
+                q,
+                glam::Vec3::new(pos[0], pos[1], pos[2]),
+            );
+            robot.link_transforms[idx] = mat;
+            if *name == robot.root_link {
+                robot.base_pose = mat;
+            }
+            processed.insert(name.clone());
+        }
+        if processed.is_empty() {
+            return;
+        }
+        for _ in 0..robot.joints.len() {
+            let mut progressed = false;
+            for joint in &robot.joints {
+                if !processed.contains(&joint.parent_link)
+                    || processed.contains(&joint.child_link)
+                {
+                    continue;
+                }
+                let Some(&parent_idx) = robot.link_map.get(&joint.parent_link) else {
+                    continue;
+                };
+                let child_transform =
+                    robot.link_transforms[parent_idx] * Self::compute_joint_transform(joint);
+                if let Some(&child_idx) = robot.link_map.get(&joint.child_link) {
+                    robot.link_transforms[child_idx] = child_transform;
+                }
+                processed.insert(joint.child_link.clone());
+                progressed = true;
+            }
+            if !progressed {
+                break;
+            }
+        }
+    }
+
     /// Get the world position of a specific link
     pub fn get_link_position(robot: &Robot, link_name: &str) -> Option<glam::Vec3> {
         Self::get_link_transform(robot, link_name).map(|transform| {

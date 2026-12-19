@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use khal::backend::Backend as _;
@@ -704,6 +705,11 @@ pub fn run_g1_standing_simulation(
         });
     }
 
+    let env_id = req.live_view.as_ref().map_or(1, |lv| lv.next_env_id());
+    let env_arc = Arc::new(render_env.clone());
+    let edges_arc = Arc::new(body_edges.clone());
+    let bindings_arc = Arc::new(link_bindings.clone());
+    let mut frame_recorder = renderer::AsyncFrameRecorder::new();
     let mut pipeline = NexusPipeline::default();
     let (
         trajectory,
@@ -1069,55 +1075,71 @@ pub fn run_g1_standing_simulation(
                 if need_record {
                     let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
                     let latest_path = req.out_dir.join("frame.png");
-                    renderer::render_sim_frame(
-                        &body_poses,
-                        &body_edges,
-                        &link_bindings,
-                        &robot_render_model,
-                        &render_env,
-                        &dyn_poses,
-                        &frame_contacted,
-                        (q_meas[shoulder_idx] - controller.initial_angle.unwrap_or(0.0)) as f32,
+                    frame_recorder.enqueue(renderer::FrameRecordJob {
+                        body_poses: body_poses.clone(),
+                        body_edges: Arc::clone(&edges_arc),
+                        link_bindings: Arc::clone(&bindings_arc),
+                        robot_render_model: Arc::clone(&robot_render_model),
+                        env: Arc::clone(&env_arc),
+                        dynamic_poses: dyn_poses.clone(),
+                        contacted: frame_contacted.clone(),
+                        q_rel: (q_meas[shoulder_idx] - controller.initial_angle.unwrap_or(0.0)) as f32,
                         floor_z,
-                        &req.robot,
-                        backend_name,
-                        scored_tick,
-                        video_frame_idx,
+                        robot: req.robot.clone(),
+                        backend_name: backend_name.to_owned(),
+                        step: scored_tick,
+                        frame_idx: video_frame_idx,
                         preview_tick,
-                        SimViewWindow::Operator,
-                        Some(hud),
-                        Some(&cam_png),
-                        Some(&latest_path),
-                        None,
-                    )?;
+                        view: SimViewWindow::Operator,
+                        hud_note: Some(hud.to_owned()),
+                        cam_png: Some(cam_png),
+                        latest_png: Some(latest_path),
+                        preview_rgb: None,
+                    })?;
                     video_steps.push(scored_tick);
                     video_frame_idx += 1;
                 }
                 if let Some(lv) = &req.live_view {
                     if lv.mode() != LiveViewMode::Off {
                         preview_tick = preview_tick.saturating_add(1);
-                        let preview_path = req.out_dir.join("preview.rgb");
-                        renderer::render_sim_frame(
-                            &body_poses,
-                            &body_edges,
-                            &link_bindings,
-                            &robot_render_model,
-                            &render_env,
-                            &dyn_poses,
-                            &frame_contacted,
-                            0.0,
-                            floor_z,
-                            &req.robot,
-                            backend_name,
-                            scored_tick,
-                            video_frame_idx.saturating_sub(1),
-                            preview_tick,
-                            lv.window(),
-                            Some(hud),
-                            None,
-                            None,
-                            Some(&preview_path),
-                        )?;
+                        if lv.gpu_live() {
+                            lv.publish_scene_frame(crate::LiveSceneFrame::from_nexus(
+                                &body_poses,
+                                &link_bindings,
+                                Arc::clone(&env_arc),
+                                &dyn_poses,
+                                &frame_contacted,
+                                &req.robot,
+                                floor_z,
+                                scored_tick,
+                                preview_tick as u64,
+                                env_id,
+                                Some(hud.to_owned()),
+                            ));
+                        } else {
+                            let preview_path = req.out_dir.join("preview.rgb");
+                            frame_recorder.enqueue(renderer::FrameRecordJob {
+                                body_poses: body_poses.clone(),
+                                body_edges: Arc::clone(&edges_arc),
+                                link_bindings: Arc::clone(&bindings_arc),
+                                robot_render_model: Arc::clone(&robot_render_model),
+                                env: Arc::clone(&env_arc),
+                                dynamic_poses: dyn_poses,
+                                contacted: frame_contacted.clone(),
+                                q_rel: 0.0,
+                                floor_z,
+                                robot: req.robot.clone(),
+                                backend_name: backend_name.to_owned(),
+                                step: scored_tick,
+                                frame_idx: video_frame_idx.saturating_sub(1),
+                                preview_tick,
+                                view: lv.window(),
+                                hud_note: Some(hud.to_owned()),
+                                cam_png: None,
+                                latest_png: None,
+                                preview_rgb: Some(preview_path),
+                            })?;
+                        }
                         if lv.mode() == LiveViewMode::Live
                             && lv.cadence_basis() == LiveCadenceBasis::Fps
                         {
@@ -1154,6 +1176,7 @@ pub fn run_g1_standing_simulation(
         ))
     })?;
 
+    frame_recorder.finish()?;
     if req.cancel.as_ref().is_some_and(|c| !c.begin_publishing()) {
         return Err(stopped());
     }

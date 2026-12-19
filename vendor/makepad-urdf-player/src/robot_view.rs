@@ -682,6 +682,19 @@ impl RobotView {
         self.area.redraw(cx);
     }
 
+    /// Apply exact per-link world poses (`link_name`, `pos` in Z-up meters, `quat` xyzw)
+    /// from a live physics engine without FK drift; unlisted fixed child links propagate
+    /// cleanly from their provided ancestor.
+    pub fn set_link_world_poses(
+        &mut self,
+        cx: &mut Cx,
+        poses: &[(String, [f32; 3], [f32; 4])],
+    ) {
+        let Some(robot) = &mut self.robot else { return };
+        ForwardKinematics::apply_world_poses(robot, poses);
+        self.area.redraw(cx);
+    }
+
     /// Load static world geometry (terrain) from a binary STL, drawn under the
     /// robot in world coordinates.
     ///

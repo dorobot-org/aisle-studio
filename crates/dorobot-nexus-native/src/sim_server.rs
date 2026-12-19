@@ -2713,6 +2713,11 @@ pub fn run_visual_approach_simulation(
     let mut preview_tick = 0u32;
     let mut settled_cycles = 0usize;
     let max_cycles = 55usize;
+    let env_id = req.live_view.as_ref().map_or(1, |lv| lv.next_env_id());
+    let env_arc = Arc::new(sim.env.clone());
+    let edges_arc = Arc::new(sim.body_edges.clone());
+    let bindings_arc = Arc::new(sim.link_bindings.clone());
+    let mut frame_recorder = renderer::AsyncFrameRecorder::new();
 
     for cycle in 0..max_cycles {
         if req.cancel.as_ref().is_some_and(|c| c.wait_while_paused()) {
@@ -2796,55 +2801,71 @@ pub fn run_visual_approach_simulation(
             if req.record_video {
                 let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
                 let latest = req.out_dir.join("frame.png");
-                renderer::render_sim_frame(
-                    &sim.body_poses,
-                    &sim.body_edges,
-                    &sim.link_bindings,
-                    &sim.robot_render_model,
-                    &sim.env,
-                    &dyn_poses,
-                    &sim.last_frame_contacts,
-                    0.0,
-                    0.0,
-                    &req.robot,
-                    backend_name,
-                    sim.tick,
-                    video_frame_idx,
+                frame_recorder.enqueue(renderer::FrameRecordJob {
+                    body_poses: sim.body_poses.clone(),
+                    body_edges: Arc::clone(&edges_arc),
+                    link_bindings: Arc::clone(&bindings_arc),
+                    robot_render_model: Arc::clone(&sim.robot_render_model),
+                    env: Arc::clone(&env_arc),
+                    dynamic_poses: dyn_poses.clone(),
+                    contacted: sim.last_frame_contacts.clone(),
+                    q_rel: 0.0,
+                    floor_z: 0.0,
+                    robot: req.robot.clone(),
+                    backend_name: backend_name.to_owned(),
+                    step: sim.tick,
+                    frame_idx: video_frame_idx,
                     preview_tick,
-                    SimViewWindow::Operator,
-                    Some(&hud),
-                    Some(&cam_png),
-                    Some(&latest),
-                    None,
-                )?;
+                    view: SimViewWindow::Operator,
+                    hud_note: Some(hud.clone()),
+                    cam_png: Some(cam_png),
+                    latest_png: Some(latest),
+                    preview_rgb: None,
+                })?;
                 video_steps.push(sim.tick);
                 video_frame_idx += 1;
             }
             if let Some(lv) = &req.live_view {
                 if lv.mode() != crate::LiveViewMode::Off {
                     preview_tick = preview_tick.saturating_add(1);
-                    let preview_path = req.out_dir.join("preview.rgb");
-                    renderer::render_sim_frame(
-                        &sim.body_poses,
-                        &sim.body_edges,
-                        &sim.link_bindings,
-                        &sim.robot_render_model,
-                        &sim.env,
-                        &dyn_poses,
-                        &sim.last_frame_contacts,
-                        0.0,
-                        0.0,
-                        &req.robot,
-                        backend_name,
-                        sim.tick,
-                        video_frame_idx.saturating_sub(1),
-                        preview_tick,
-                        lv.window(),
-                        Some(&hud),
-                        None,
-                        None,
-                        Some(&preview_path),
-                    )?;
+                    if lv.gpu_live() {
+                        lv.publish_scene_frame(crate::LiveSceneFrame::from_nexus(
+                            &sim.body_poses,
+                            &sim.link_bindings,
+                            Arc::clone(&env_arc),
+                            &dyn_poses,
+                            &sim.last_frame_contacts,
+                            &req.robot,
+                            0.0,
+                            sim.tick,
+                            preview_tick as u64,
+                            env_id,
+                            Some(hud),
+                        ));
+                    } else {
+                        let preview_path = req.out_dir.join("preview.rgb");
+                        frame_recorder.enqueue(renderer::FrameRecordJob {
+                            body_poses: sim.body_poses.clone(),
+                            body_edges: Arc::clone(&edges_arc),
+                            link_bindings: Arc::clone(&bindings_arc),
+                            robot_render_model: Arc::clone(&sim.robot_render_model),
+                            env: Arc::clone(&env_arc),
+                            dynamic_poses: dyn_poses,
+                            contacted: sim.last_frame_contacts.clone(),
+                            q_rel: 0.0,
+                            floor_z: 0.0,
+                            robot: req.robot.clone(),
+                            backend_name: backend_name.to_owned(),
+                            step: sim.tick,
+                            frame_idx: video_frame_idx.saturating_sub(1),
+                            preview_tick,
+                            view: lv.window(),
+                            hud_note: Some(hud),
+                            cam_png: None,
+                            latest_png: None,
+                            preview_rgb: Some(preview_path),
+                        })?;
+                    }
                 }
             }
         }
@@ -2854,6 +2875,7 @@ pub fn run_visual_approach_simulation(
         }
     }
 
+    frame_recorder.finish()?;
     if req.cancel.as_ref().is_some_and(|c| !c.begin_publishing()) {
         return Err(stopped());
     }

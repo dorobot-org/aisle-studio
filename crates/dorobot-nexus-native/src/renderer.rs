@@ -930,7 +930,7 @@ pub fn parse_env_color(color: Option<&str>) -> [u8; 3] {
 }
 
 /// Returns `true` when an environment object is a tall, thin architectural wall.
-fn is_architectural_wall(obj: &NexusEnvObject) -> bool {
+pub fn is_architectural_wall(obj: &NexusEnvObject) -> bool {
     let dx = obj.dimensions_m[0] as f32;
     let dy = obj.dimensions_m[1] as f32;
     let dz = obj.dimensions_m[2] as f32;
@@ -942,7 +942,7 @@ fn is_architectural_wall(obj: &NexusEnvObject) -> bool {
 }
 
 /// Segment-vs-OBB test: checks if the ray from `p0` to `p1` intersects the object's oriented box.
-fn segment_intersects_env_obj(p0: [f32; 3], p1: [f32; 3], obj: &NexusEnvObject, pad: f32) -> bool {
+pub fn segment_intersects_env_obj(p0: [f32; 3], p1: [f32; 3], obj: &NexusEnvObject, pad: f32) -> bool {
     let cx = obj.position_m[0] as f32;
     let cy = obj.position_m[1] as f32;
     let cz = (obj.position_m[2] + obj.dimensions_m[2] * 0.5) as f32;
@@ -1377,14 +1377,118 @@ pub fn render_sim_frame(
 
 /// Encodes an RGB24 buffer (`w * h * 3`) into an in-memory PNG byte vector.
 pub fn encode_png(w: u32, h: u32, rgb: &[u8]) -> std::io::Result<Vec<u8>> {
-    use image::codecs::png::PngEncoder;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
     use image::ImageEncoder;
     let mut buf = Vec::with_capacity((w as usize * h as usize) / 2);
-    let encoder = PngEncoder::new(&mut buf);
+    let encoder = PngEncoder::new_with_quality(&mut buf, CompressionType::Fast, FilterType::Sub);
     encoder
         .write_image(rgb, w, h, image::ExtendedColorType::Rgb8)
         .map_err(|e| std::io::Error::other(format!("PNG encode failed: {e}")))?;
     Ok(buf)
+}
+
+/// Owned payload for off-thread software rendering + PNG / preview.rgb persistence.
+pub struct FrameRecordJob {
+    pub body_poses: Vec<nexus3d::rbd::math::Pose>,
+    pub body_edges: Arc<Vec<(usize, usize, bool)>>,
+    pub link_bindings: Arc<Vec<LinkBodyBinding>>,
+    pub robot_render_model: Arc<RobotRenderModel>,
+    pub env: Arc<NexusEnvironment>,
+    pub dynamic_poses: HashMap<String, nexus3d::rbd::math::Pose>,
+    pub contacted: HashSet<String>,
+    pub q_rel: f32,
+    pub floor_z: f32,
+    pub robot: String,
+    pub backend_name: String,
+    pub step: usize,
+    pub frame_idx: usize,
+    pub preview_tick: u32,
+    pub view: SimViewWindow,
+    pub hud_note: Option<String>,
+    pub cam_png: Option<PathBuf>,
+    pub latest_png: Option<PathBuf>,
+    pub preview_rgb: Option<PathBuf>,
+}
+
+/// Bounded background worker for off-thread Evidence PNG recording so physics and the
+/// live Metal GPU viewport never block on CPU software rasterization or PNG compression.
+#[derive(Default)]
+pub struct AsyncFrameRecorder {
+    tx: Option<std::sync::mpsc::SyncSender<FrameRecordJob>>,
+    handle: Option<std::thread::JoinHandle<std::io::Result<()>>>,
+}
+
+impl AsyncFrameRecorder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn enqueue(&mut self, job: FrameRecordJob) -> std::io::Result<()> {
+        if self.tx.is_none() {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<FrameRecordJob>(24);
+            let handle = std::thread::Builder::new()
+                .name("nexus-video-recorder".into())
+                .spawn(move || -> std::io::Result<()> {
+                    while let Ok(job) = rx.recv() {
+                        render_sim_frame(
+                            &job.body_poses,
+                            &job.body_edges,
+                            &job.link_bindings,
+                            &job.robot_render_model,
+                            &job.env,
+                            &job.dynamic_poses,
+                            &job.contacted,
+                            job.q_rel,
+                            job.floor_z,
+                            &job.robot,
+                            &job.backend_name,
+                            job.step,
+                            job.frame_idx,
+                            job.preview_tick,
+                            job.view,
+                            job.hud_note.as_deref(),
+                            job.cam_png.as_deref(),
+                            job.latest_png.as_deref(),
+                            job.preview_rgb.as_deref(),
+                        )?;
+                    }
+                    Ok(())
+                })
+                .map_err(|e| std::io::Error::other(format!("spawn video recorder: {e}")))?;
+            self.tx = Some(tx);
+            self.handle = Some(handle);
+        }
+        if let Some(tx) = self.tx.as_ref() {
+            if tx.send(job).is_err() {
+                if let Some(handle) = self.handle.take() {
+                    if let Ok(Err(err)) = handle.join() {
+                        return Err(err);
+                    }
+                }
+                return Err(std::io::Error::other("video recorder worker stopped unexpectedly"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits for all queued frames to finish writing to disk and propagates any I/O error.
+    pub fn finish(mut self) -> std::io::Result<()> {
+        self.tx.take();
+        if let Some(handle) = self.handle.take() {
+            match handle.join() {
+                Ok(res) => res?,
+                Err(_) => return Err(std::io::Error::other("video recorder thread panicked")),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for AsyncFrameRecorder {
+    fn drop(&mut self) {
+        // Closing the channel lets the worker drain/exit cleanly without blocking cancellation.
+        self.tx.take();
+    }
 }
 
 /// Renders an external monitoring view (`Operator`, `TopDown`, `SideProfile`, `RobotHead`) straight

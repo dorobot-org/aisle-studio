@@ -1,0 +1,758 @@
+//! Native Metal GPU live 3D simulation viewport driven by in-memory `LiveSceneFrame`
+//! snapshots from Nexus3D (full Retina DPI, PBR lighting, CSM shadows, smooth URDF meshes,
+//! and interactive mouse orbit/zoom).
+
+use super::*;
+use dorobot_nexus_native::{
+    is_floor_support_object,
+    renderer::{is_architectural_wall, parse_env_color, segment_intersects_env_obj},
+    LiveSceneFrame, NexusEnvMesh, NexusEnvObject, SimViewWindow,
+};
+use makepad_urdf_player::robot_view::{ExternalItem, RobotView};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+const UNIT_BOX_KEY: u64 = 1;
+const CUSTOM_MESH_BASE_KEY: u64 = 100;
+
+#[derive(Default)]
+pub(crate) struct LiveGpuState {
+    loaded_robot: Option<Robot>,
+    uploaded_env_id: Option<u64>,
+    mesh_keys: HashMap<String, u64>,
+    last_tick: Option<u64>,
+    last_camera_key: Option<(u64, SimViewWindow)>,
+    last_eye_key: Option<([i32; 3], SimViewWindow)>,
+    fps_samples: VecDeque<Instant>,
+    last_fps_tick: Option<u64>,
+}
+
+impl LiveGpuState {
+    pub(crate) fn record_tick(&mut self, tick: u64) {
+        let now = Instant::now();
+        if self.last_fps_tick.is_some_and(|prev| tick < prev) {
+            self.fps_samples.clear();
+        }
+        if self.last_fps_tick != Some(tick) {
+            self.last_fps_tick = Some(tick);
+            self.fps_samples.push_back(now);
+        }
+        let window = Duration::from_millis(1500);
+        while self
+            .fps_samples
+            .front()
+            .is_some_and(|first| now.saturating_duration_since(*first) >= window)
+        {
+            self.fps_samples.pop_front();
+        }
+    }
+
+    pub(crate) fn cadence_label(&self) -> String {
+        let now = Instant::now();
+        if let (Some(first), Some(last)) = (self.fps_samples.front(), self.fps_samples.back()) {
+            if now.saturating_duration_since(*last) < Duration::from_millis(1500) {
+                let span = last.saturating_duration_since(*first);
+                if span >= Duration::from_millis(400) && self.fps_samples.len() >= 2 {
+                    let fps = (self.fps_samples.len() - 1) as f64 / span.as_secs_f64();
+                    return format!("{fps:.1} FPS · Metal 3D");
+                }
+            }
+        }
+        "Metal 3D".into()
+    }
+}
+
+fn mat4_from_pos_quat(pos: [f32; 3], quat: [f32; 4]) -> [f32; 16] {
+    let len_sq = quat[0] * quat[0] + quat[1] * quat[1] + quat[2] * quat[2] + quat[3] * quat[3];
+    let (x, y, z, w) = if len_sq > 1e-12 {
+        let inv = len_sq.sqrt().recip();
+        (quat[0] * inv, quat[1] * inv, quat[2] * inv, quat[3] * inv)
+    } else {
+        (0.0, 0.0, 0.0, 1.0)
+    };
+    let xx = x * x;
+    let yy = y * y;
+    let zz = z * z;
+    let xy = x * y;
+    let xz = x * z;
+    let yz = y * z;
+    let wx = w * x;
+    let wy = w * y;
+    let wz = w * z;
+    [
+        1.0 - 2.0 * (yy + zz),
+        2.0 * (xy + wz),
+        2.0 * (xz - wy),
+        0.0,
+        2.0 * (xy - wz),
+        1.0 - 2.0 * (xx + zz),
+        2.0 * (yz + wx),
+        0.0,
+        2.0 * (xz + wy),
+        2.0 * (yz - wx),
+        1.0 - 2.0 * (xx + yy),
+        0.0,
+        pos[0],
+        pos[1],
+        pos[2],
+        1.0,
+    ]
+}
+
+fn quat_from_yaw(yaw: f32) -> [f32; 4] {
+    let half = yaw * 0.5;
+    [0.0, 0.0, half.sin(), half.cos()]
+}
+
+fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let (qx, qy, qz, qw) = (q[0], q[1], q[2], q[3]);
+    let tx = 2.0 * (qy * v[2] - qz * v[1]);
+    let ty = 2.0 * (qz * v[0] - qx * v[2]);
+    let tz = 2.0 * (qx * v[1] - qy * v[0]);
+    [
+        v[0] + qw * tx + (qy * tz - qz * ty),
+        v[1] + qw * ty + (qz * tx - qx * tz),
+        v[2] + qw * tz + (qx * ty - qy * tx),
+    ]
+}
+
+/// Converts a Z-up `(eye, target)` camera pair to `RobotView`'s `(yaw, pitch, distance)`.
+fn look_at_to_orbit(eye: [f32; 3], target: [f32; 3]) -> (f32, f32, f32) {
+    let dx = target[0] - eye[0];
+    let dy = target[1] - eye[1];
+    let dz = target[2] - eye[2];
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt().max(0.15);
+    let fx = dx / dist;
+    let fy = dy / dist;
+    let fz = (dz / dist).clamp(-0.992, 0.992);
+    let pitch = fz.asin();
+    let yaw = fx.atan2(fy);
+    (yaw, pitch, dist)
+}
+
+fn orbit_to_eye_z_up(target: [f32; 3], yaw: f32, pitch: f32, dist: f32) -> [f32; 3] {
+    let cp = pitch.cos();
+    let fx = yaw.sin() * cp;
+    let fy = yaw.cos() * cp;
+    let fz = pitch.sin();
+    [
+        target[0] - fx * dist,
+        target[1] - fy * dist,
+        target[2] - fz * dist,
+    ]
+}
+
+fn unit_box_mesh() -> (Vec<f32>, Vec<f32>, Vec<u32>) {
+    // 6 faces x 4 vertices with sharp face normals in [-0.5, +0.5]^3.
+    let faces: [([[f32; 3]; 4], [f32; 3]); 6] = [
+        // +Z top
+        (
+            [[-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5]],
+            [0.0, 0.0, 1.0],
+        ),
+        // -Z bottom
+        (
+            [[-0.5, 0.5, -0.5], [0.5, 0.5, -0.5], [0.5, -0.5, -0.5], [-0.5, -0.5, -0.5]],
+            [0.0, 0.0, -1.0],
+        ),
+        // +X right
+        (
+            [[0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [0.5, 0.5, 0.5], [0.5, -0.5, 0.5]],
+            [1.0, 0.0, 0.0],
+        ),
+        // -X left
+        (
+            [[-0.5, 0.5, -0.5], [-0.5, -0.5, -0.5], [-0.5, -0.5, 0.5], [-0.5, 0.5, 0.5]],
+            [-1.0, 0.0, 0.0],
+        ),
+        // +Y front
+        (
+            [[0.5, 0.5, -0.5], [-0.5, 0.5, -0.5], [-0.5, 0.5, 0.5], [0.5, 0.5, 0.5]],
+            [0.0, 1.0, 0.0],
+        ),
+        // -Y back
+        (
+            [[-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, -0.5, 0.5], [-0.5, -0.5, 0.5]],
+            [0.0, -1.0, 0.0],
+        ),
+    ];
+    let mut positions = Vec::with_capacity(24 * 3);
+    let mut normals = Vec::with_capacity(24 * 3);
+    let mut indices = Vec::with_capacity(36);
+    for (fi, (corners, nrm)) in faces.iter().enumerate() {
+        let base = (fi * 4) as u32;
+        for c in corners {
+            positions.extend_from_slice(c);
+            normals.extend_from_slice(nrm);
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    (positions, normals, indices)
+}
+
+fn build_normalized_env_mesh(mesh: &NexusEnvMesh) -> Option<(Vec<f32>, Vec<f32>, Vec<u32>)> {
+    if mesh.vertices.is_empty() || mesh.triangles.is_empty() {
+        return None;
+    }
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for v in &mesh.vertices {
+        for k in 0..3 {
+            lo[k] = lo[k].min(v[k]);
+            hi[k] = hi[k].max(v[k]);
+        }
+    }
+    if !lo.iter().all(|v| v.is_finite()) || !hi.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let mid_x = (lo[0] + hi[0]) * 0.5;
+    let mid_y = (lo[1] + hi[1]) * 0.5;
+    let base_z = lo[2];
+    let inv_x = if hi[0] - lo[0] > 1e-5 { 1.0 / (hi[0] - lo[0]) } else { 1.0 };
+    let inv_y = if hi[1] - lo[1] > 1e-5 { 1.0 / (hi[1] - lo[1]) } else { 1.0 };
+    let inv_z = if hi[2] - lo[2] > 1e-5 { 1.0 / (hi[2] - lo[2]) } else { 1.0 };
+
+    let norm_v = |v: [f32; 3]| -> [f32; 3] {
+        [
+            (v[0] - mid_x) * inv_x,
+            (v[1] - mid_y) * inv_y,
+            (v[2] - base_z) * inv_z - 0.5,
+        ]
+    };
+
+    // High-poly meshes get smooth area-weighted vertex normals; low-poly faceted shapes get crisp flat faces.
+    if mesh.triangles.len() > 200 {
+        let n = mesh.vertices.len();
+        let mut positions = Vec::with_capacity(n * 3);
+        let mut accum = vec![[0.0f32; 3]; n];
+        let mut indices = Vec::with_capacity(mesh.triangles.len() * 3);
+        for v in &mesh.vertices {
+            positions.extend_from_slice(&norm_v(*v));
+        }
+        for &[i0, i1, i2] in &mesh.triangles {
+            let (u0, u1, u2) = (i0 as usize, i1 as usize, i2 as usize);
+            if u0 >= n || u1 >= n || u2 >= n {
+                continue;
+            }
+            let p0 = norm_v(mesh.vertices[u0]);
+            let p1 = norm_v(mesh.vertices[u1]);
+            let p2 = norm_v(mesh.vertices[u2]);
+            let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+            let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+            let cr = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            for idx in [u0, u1, u2] {
+                accum[idx][0] += cr[0];
+                accum[idx][1] += cr[1];
+                accum[idx][2] += cr[2];
+            }
+            indices.extend_from_slice(&[i0, i1, i2]);
+        }
+        let mut normals = Vec::with_capacity(n * 3);
+        for a in accum {
+            let len = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+            if len > 1e-6 {
+                normals.extend_from_slice(&[a[0] / len, a[1] / len, a[2] / len]);
+            } else {
+                normals.extend_from_slice(&[0.0, 0.0, 1.0]);
+            }
+        }
+        Some((positions, normals, indices))
+    } else {
+        let mut positions = Vec::with_capacity(mesh.triangles.len() * 9);
+        let mut normals = Vec::with_capacity(mesh.triangles.len() * 9);
+        let mut indices = Vec::with_capacity(mesh.triangles.len() * 3);
+        for &[i0, i1, i2] in &mesh.triangles {
+            let (Some(&v0), Some(&v1), Some(&v2)) = (
+                mesh.vertices.get(i0 as usize),
+                mesh.vertices.get(i1 as usize),
+                mesh.vertices.get(i2 as usize),
+            ) else {
+                continue;
+            };
+            let p0 = norm_v(v0);
+            let p1 = norm_v(v1);
+            let p2 = norm_v(v2);
+            let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+            let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+            let cr = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            let len = (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt();
+            let nrm = if len > 1e-6 {
+                [cr[0] / len, cr[1] / len, cr[2] / len]
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+            let base = (positions.len() / 3) as u32;
+            positions.extend_from_slice(&p0);
+            positions.extend_from_slice(&p1);
+            positions.extend_from_slice(&p2);
+            normals.extend_from_slice(&nrm);
+            normals.extend_from_slice(&nrm);
+            normals.extend_from_slice(&nrm);
+            indices.extend_from_slice(&[base, base + 1, base + 2]);
+        }
+        Some((positions, normals, indices))
+    }
+}
+
+fn rgb_u8_to_f4(c: [u8; 3]) -> [f32; 4] {
+    [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0]
+}
+
+fn mesh_average_color(mesh: &NexusEnvMesh, fallback: [u8; 3]) -> [u8; 3] {
+    if mesh.colors.is_empty() {
+        return fallback;
+    }
+    let (mut r, mut g, mut b) = (0u64, 0u64, 0u64);
+    for c in &mesh.colors {
+        r += c[0] as u64;
+        g += c[1] as u64;
+        b += c[2] as u64;
+    }
+    let n = mesh.colors.len() as u64;
+    [(r / n) as u8, (g / n) as u8, (b / n) as u8]
+}
+
+fn preset_eye_and_target(frame: &LiveSceneFrame, win: SimViewWindow) -> ([f32; 3], [f32; 3]) {
+    let is_g1 = frame.robot.eq_ignore_ascii_case("G1");
+    let has_env_objects = frame
+        .env
+        .objects
+        .iter()
+        .any(|o| !is_floor_support_object(o, frame.floor_z));
+    let [bx, by, bz] = frame.base_pos;
+    let fwd = quat_rotate(frame.base_quat, [1.0, 0.0, 0.0]);
+    let yaw = fwd[1].atan2(fwd[0]);
+    let (sy, cy) = yaw.sin_cos();
+    let local_to_world = |lx: f32, ly: f32, lz: f32| -> [f32; 3] {
+        let r = quat_rotate(frame.base_quat, [lx, ly, lz]);
+        [bx + r[0], by + r[1], bz + r[2]]
+    };
+
+    match win {
+        SimViewWindow::Operator => {
+            if is_g1 {
+                (
+                    [bx + 1.55, by + 1.20, bz + 0.47],
+                    [bx + 0.05, by, bz - 0.10],
+                )
+            } else {
+                let (ox, oy, oz) = if has_env_objects {
+                    (1.38, -1.24, 1.06)
+                } else {
+                    (0.92, 0.88, 0.72)
+                };
+                (
+                    [bx + ox, by + oy, bz + oz],
+                    [bx + 0.12 * cy, by + 0.12 * sy, bz + 0.27],
+                )
+            }
+        }
+        SimViewWindow::TopDown => {
+            let z = if is_g1 {
+                3.35
+            } else if has_env_objects {
+                3.70
+            } else {
+                1.95
+            };
+            let cx = if has_env_objects { bx + 0.35 } else { bx + 0.12 };
+            ([cx, by - 0.12, z], [cx, by, 0.0])
+        }
+        SimViewWindow::SideProfile => {
+            if is_g1 {
+                (
+                    [bx + 0.08, by - 2.15, bz + 0.06],
+                    [bx + 0.08, by, bz - 0.10],
+                )
+            } else {
+                let y = if has_env_objects { -1.65 } else { -1.30 };
+                (
+                    [bx + 0.14, by + y, bz + 0.42],
+                    [bx + 0.14, by, bz + 0.26],
+                )
+            }
+        }
+        SimViewWindow::RobotHead => {
+            if is_g1 {
+                (
+                    local_to_world(-0.14, -0.04, 0.64),
+                    local_to_world(1.10, 0.06, 0.05),
+                )
+            } else {
+                (
+                    local_to_world(-0.22, -0.06, 0.64),
+                    local_to_world(0.95, 0.06, 0.24),
+                )
+            }
+        }
+    }
+}
+
+fn resolve_obj_mesh_key(
+    obj: &NexusEnvObject,
+    mesh_keys: &HashMap<String, u64>,
+) -> Option<u64> {
+    if !obj.id.is_empty() {
+        if let Some(&k) = mesh_keys.get(&obj.id) {
+            return Some(k);
+        }
+    }
+    mesh_keys.get(&obj.name).copied()
+}
+
+fn build_external_items(
+    frame: &LiveSceneFrame,
+    win: SimViewWindow,
+    eye_z_up: [f32; 3],
+    target_z_up: [f32; 3],
+    mesh_keys: &HashMap<String, u64>,
+) -> Vec<ExternalItem> {
+    let is_g1 = frame.robot.eq_ignore_ascii_case("G1");
+    let dyn_map: HashMap<&str, ([f32; 3], [f32; 4])> = frame
+        .dynamic_poses
+        .iter()
+        .map(|(n, p, q)| (n.as_str(), (*p, *q)))
+        .collect();
+    let contacted: HashSet<&str> = frame.contacted.iter().map(String::as_str).collect();
+
+    let mut items = Vec::with_capacity(frame.env.objects.len() + 6);
+    let mut has_floor = false;
+
+    for obj in &frame.env.objects {
+        if is_floor_support_object(obj, frame.floor_z) {
+            has_floor = true;
+            let col = parse_env_color(obj.color.as_deref());
+            let mesh_key = resolve_obj_mesh_key(obj, mesh_keys);
+            let dz = obj.dimensions_m[2].max(0.01) as f32;
+            let center = [
+                obj.position_m[0] as f32,
+                obj.position_m[1] as f32,
+                obj.position_m[2] as f32 + dz * 0.5,
+            ];
+            let q = quat_from_yaw((obj.yaw_deg as f32).to_radians());
+            let final_col = mesh_key
+                .and_then(|_| {
+                    frame
+                        .env
+                        .meshes
+                        .get(&obj.id)
+                        .or_else(|| frame.env.meshes.get(&obj.name))
+                        .map(|m| mesh_average_color(m, col))
+                })
+                .unwrap_or(col);
+            items.push(ExternalItem {
+                mesh_key: mesh_key.unwrap_or(UNIT_BOX_KEY),
+                transform: mat4_from_pos_quat(center, q),
+                scale: [
+                    obj.dimensions_m[0].max(0.01) as f32,
+                    obj.dimensions_m[1].max(0.01) as f32,
+                    dz,
+                ],
+                color: rgb_u8_to_f4(final_col),
+                roughness: 0.88,
+                metallic: 0.02,
+            });
+        }
+    }
+
+    if !has_floor {
+        let floor_col = if is_g1 {
+            [0.78, 0.81, 0.86, 1.0]
+        } else {
+            [0.24, 0.27, 0.33, 1.0]
+        };
+        items.push(ExternalItem {
+            mesh_key: UNIT_BOX_KEY,
+            transform: mat4_from_pos_quat([0.0, 0.0, frame.floor_z - 0.01], [0.0, 0.0, 0.0, 1.0]),
+            scale: [8.0, 8.0, 0.02],
+            color: floor_col,
+            roughness: 0.90,
+            metallic: 0.0,
+        });
+    }
+
+    for obj in &frame.env.objects {
+        if is_floor_support_object(obj, frame.floor_z) {
+            continue;
+        }
+        if win == SimViewWindow::TopDown && obj.position_m[2] as f32 >= 1.70 {
+            continue;
+        }
+        if win != SimViewWindow::TopDown
+            && is_architectural_wall(obj)
+            && segment_intersects_env_obj(eye_z_up, target_z_up, obj, 0.08)
+        {
+            continue;
+        }
+
+        let is_hit = contacted.contains(obj.name.as_str());
+        let base_col = if is_hit && obj.name != "disturbance_block" {
+            [236, 68, 62]
+        } else {
+            parse_env_color(obj.color.as_deref())
+        };
+        let live_pose = dyn_map.get(obj.name.as_str()).copied();
+        let mesh_key = resolve_obj_mesh_key(obj, mesh_keys);
+
+        if live_pose.is_none() && mesh_key.is_none() && !obj.colliders.is_empty() {
+            let cx = obj.position_m[0] as f32;
+            let cy = obj.position_m[1] as f32;
+            let pz = obj.position_m[2] as f32;
+            let yaw = (obj.yaw_deg as f32).to_radians();
+            let (sy, cy_rot) = yaw.sin_cos();
+            let q = quat_from_yaw(yaw);
+            for sub in &obj.colliders {
+                let lx = sub.center_m[0] as f32;
+                let ly = sub.center_m[1] as f32;
+                let lz = sub.center_m[2] as f32;
+                let wx = cx + lx * cy_rot - ly * sy;
+                let wy = cy + lx * sy + ly * cy_rot;
+                let wz = pz + lz;
+                let sub_col = if !is_hit && sub.name.to_ascii_lowercase().contains("leg") {
+                    [
+                        ((base_col[0] as u16 * 84) / 100) as u8,
+                        ((base_col[1] as u16 * 84) / 100) as u8,
+                        ((base_col[2] as u16 * 84) / 100) as u8,
+                    ]
+                } else {
+                    base_col
+                };
+                items.push(ExternalItem {
+                    mesh_key: UNIT_BOX_KEY,
+                    transform: mat4_from_pos_quat([wx, wy, wz], q),
+                    scale: [
+                        sub.size_m[0].max(0.005) as f32,
+                        sub.size_m[1].max(0.005) as f32,
+                        sub.size_m[2].max(0.005) as f32,
+                    ],
+                    color: rgb_u8_to_f4(sub_col),
+                    roughness: 0.62,
+                    metallic: 0.04,
+                });
+            }
+            continue;
+        }
+
+        let (center, q) = if let Some((p, q)) = live_pose {
+            (p, q)
+        } else {
+            let dz = obj.dimensions_m[2].max(0.005) as f32;
+            (
+                [
+                    obj.position_m[0] as f32,
+                    obj.position_m[1] as f32,
+                    obj.position_m[2] as f32 + dz * 0.5,
+                ],
+                quat_from_yaw((obj.yaw_deg as f32).to_radians()),
+            )
+        };
+        let final_col = if is_hit && obj.name != "disturbance_block" {
+            base_col
+        } else if mesh_key.is_some() {
+            frame
+                .env
+                .meshes
+                .get(&obj.id)
+                .or_else(|| frame.env.meshes.get(&obj.name))
+                .map(|m| mesh_average_color(m, base_col))
+                .unwrap_or(base_col)
+        } else {
+            base_col
+        };
+        let (roughness, metallic) = if obj.movable {
+            (0.36, 0.06)
+        } else if is_architectural_wall(obj) {
+            (0.90, 0.0)
+        } else {
+            (0.62, 0.04)
+        };
+        items.push(ExternalItem {
+            mesh_key: mesh_key.unwrap_or(UNIT_BOX_KEY),
+            transform: mat4_from_pos_quat(center, q),
+            scale: [
+                obj.dimensions_m[0].max(0.005) as f32,
+                obj.dimensions_m[1].max(0.005) as f32,
+                obj.dimensions_m[2].max(0.005) as f32,
+            ],
+            color: rgb_u8_to_f4(final_col),
+            roughness,
+            metallic,
+        });
+    }
+
+    items
+}
+
+fn ensure_env_meshes_uploaded(
+    cx: &mut Cx,
+    viewer: &mut RobotView,
+    state: &mut LiveGpuState,
+    frame: &LiveSceneFrame,
+) {
+    if state.uploaded_env_id == Some(frame.env_id) {
+        return;
+    }
+    viewer.clear_external(cx);
+    state.mesh_keys.clear();
+    let (pos, nrm, idx) = unit_box_mesh();
+    viewer.upsert_external_mesh(cx, UNIT_BOX_KEY, &pos, &nrm, &idx);
+    let mut next_key = CUSTOM_MESH_BASE_KEY;
+    for (name, mesh) in &frame.env.meshes {
+        if let Some((m_pos, m_nrm, m_idx)) = build_normalized_env_mesh(mesh) {
+            viewer.upsert_external_mesh(cx, next_key, &m_pos, &m_nrm, &m_idx);
+            state.mesh_keys.insert(name.clone(), next_key);
+            next_key += 1;
+        }
+    }
+    state.uploaded_env_id = Some(frame.env_id);
+}
+
+impl Panel {
+    /// Synchronizes the Run tab's native Metal GPU `RobotView` (`live_gpu`) with the
+    /// active robot URDF and live in-memory `LiveSceneFrame` from Nexus3D.
+    /// Returns `true` once at least one live simulation frame has been applied.
+    pub(crate) fn sync_live_gpu(
+        &mut self,
+        cx: &mut Cx,
+        w: &Workbench,
+        win: SimViewWindow,
+    ) -> bool {
+        let viewer_ref = self.root.robot_view(cx, ids!(live_gpu));
+
+        // 1. Load or swap the full high-res URDF mesh asynchronously on robot switch.
+        let robot_path = w.robot.model();
+        let needs_robot = self.live_gpu_state.loaded_robot != Some(w.robot);
+        if needs_robot {
+            self.model.request(Some((
+                robot_path.clone(),
+                robot_path.parent().unwrap().into(),
+            )));
+        }
+        if let Some(Ok(robot)) = self.model.take_ready() {
+            if let Some(mut viewer) = viewer_ref.borrow_mut() {
+                viewer.set_robot(cx, robot);
+                self.live_gpu_state.loaded_robot = Some(w.robot);
+                self.live_gpu_state.last_tick = None;
+                self.live_gpu_state.last_camera_key = None;
+            }
+        }
+
+        let Some(frame) = w.live_view.latest_scene_frame() else {
+            if self.live_gpu_state.uploaded_env_id.is_some() {
+                if let Some(mut viewer) = viewer_ref.borrow_mut() {
+                    viewer.clear_external(cx);
+                }
+                self.live_gpu_state.uploaded_env_id = None;
+                self.live_gpu_state.last_tick = None;
+                self.live_gpu_state.last_camera_key = None;
+                self.live_gpu_state.last_eye_key = None;
+            }
+            return false;
+        };
+
+        let Some(mut viewer) = viewer_ref.borrow_mut() else {
+            return false;
+        };
+
+        ensure_env_meshes_uploaded(cx, &mut viewer, &mut self.live_gpu_state, &frame);
+
+        let tick_changed = self.live_gpu_state.last_tick != Some(frame.tick);
+        let cam_key = (frame.env_id, win);
+        let cam_preset_changed = self.live_gpu_state.last_camera_key != Some(cam_key);
+
+        let (preset_eye, preset_target) = preset_eye_and_target(&frame, win);
+        if cam_preset_changed || (win == SimViewWindow::RobotHead && tick_changed) {
+            let (yaw, pitch, dist) = look_at_to_orbit(preset_eye, preset_target);
+            viewer.set_camera_target(cx, preset_target);
+            viewer.set_view_angles(cx, yaw, pitch);
+            viewer.set_view_distance(cx, dist);
+            self.live_gpu_state.last_camera_key = Some(cam_key);
+        } else if tick_changed {
+            // Track the moving robot target while preserving the user's live mouse orbit & zoom.
+            viewer.set_camera_target(cx, preset_target);
+        }
+
+        let target_now = viewer.camera_target();
+        let [yaw_now, pitch_now] = viewer.view_angles();
+        let dist_now = viewer.view_distance();
+        let eye_now = orbit_to_eye_z_up(target_now, yaw_now, pitch_now, dist_now);
+        let eye_key = (
+            [
+                (eye_now[0] * 20.0).round() as i32,
+                (eye_now[1] * 20.0).round() as i32,
+                (eye_now[2] * 20.0).round() as i32,
+            ],
+            win,
+        );
+        let eye_changed = self.live_gpu_state.last_eye_key != Some(eye_key);
+
+        if tick_changed {
+            viewer.set_link_world_poses(cx, &frame.link_poses);
+            self.live_gpu_state.last_tick = Some(frame.tick);
+            self.live_gpu_state.record_tick(frame.tick);
+        }
+
+        if tick_changed || cam_preset_changed || eye_changed {
+            let items = build_external_items(
+                &frame,
+                win,
+                eye_now,
+                target_now,
+                &self.live_gpu_state.mesh_keys,
+            );
+            viewer.set_external_items(cx, items);
+            self.live_gpu_state.last_eye_key = Some(eye_key);
+        }
+
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn look_at_orbit_round_trips_eye_position() {
+        let eye = [1.38, -1.24, 1.06];
+        let target = [0.12, 0.0, 0.27];
+        let (yaw, pitch, dist) = look_at_to_orbit(eye, target);
+        let back = orbit_to_eye_z_up(target, yaw, pitch, dist);
+        for k in 0..3 {
+            assert!(
+                (back[k] - eye[k]).abs() < 1e-4,
+                "axis {k}: expected {}, got {}",
+                eye[k],
+                back[k]
+            );
+        }
+    }
+
+    #[test]
+    fn mat4_from_pos_quat_matches_90_deg_z_rotation() {
+        let q = quat_from_yaw(std::f32::consts::FRAC_PI_2);
+        let m = mat4_from_pos_quat([1.0, 2.0, 3.0], q);
+        // Column 0 should be [0, 1, 0, 0] (+X -> +Y)
+        assert!(m[0].abs() < 1e-5 && (m[1] - 1.0).abs() < 1e-5);
+        // Column 1 should be [-1, 0, 0, 0] (+Y -> -X)
+        assert!((m[4] + 1.0).abs() < 1e-5 && m[5].abs() < 1e-5);
+        // Column 3 should be translation [1, 2, 3, 1]
+        assert_eq!([m[12], m[13], m[14], m[15]], [1.0, 2.0, 3.0, 1.0]);
+    }
+
+    #[test]
+    fn unit_box_mesh_has_24_verts_and_36_indices() {
+        let (pos, nrm, idx) = unit_box_mesh();
+        assert_eq!(pos.len(), 24 * 3);
+        assert_eq!(nrm.len(), 24 * 3);
+        assert_eq!(idx.len(), 36);
+    }
+}

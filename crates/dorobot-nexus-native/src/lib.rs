@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub mod evidence_json;
@@ -22,7 +22,7 @@ pub mod g1_standing;
 pub mod kinematics;
 pub mod navigation;
 pub mod pickup;
-mod renderer;
+pub mod renderer;
 pub mod sim_server;
 pub mod trainers;
 pub mod vision;
@@ -253,6 +253,99 @@ impl LiveCadenceBasis {
     }
 }
 
+/// Authoritative live 3D scene snapshot published in-memory by Nexus physics loops for
+/// native GPU rendering (zero software rasterization and zero disk I/O for live preview).
+#[derive(Clone, Debug)]
+pub struct LiveSceneFrame {
+    pub tick: u64,
+    pub step: usize,
+    pub robot: String,
+    pub floor_z: f32,
+    /// Floating-base pose in Z-up world meters (`pos`, `quat` xyzw) for camera tracking.
+    pub base_pos: [f32; 3],
+    pub base_quat: [f32; 4],
+    /// Exact world poses `(link_name, pos_m, quat_xyzw)` for every Nexus-simulated URDF link.
+    pub link_poses: Vec<(String, [f32; 3], [f32; 4])>,
+    /// Live world poses `(object_name, center_pos_m, quat_xyzw)` for movable scene objects.
+    pub dynamic_poses: Vec<(String, [f32; 3], [f32; 4])>,
+    /// Static environment geometry shared across all frames of a run.
+    pub env: Arc<NexusEnvironment>,
+    /// Monotonic identity per run/environment so GPU meshes only upload once per run.
+    pub env_id: u64,
+    /// Names of currently contacted environment objects (highlighted in red).
+    pub contacted: Vec<String>,
+    pub hud_note: Option<String>,
+}
+
+impl LiveSceneFrame {
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_nexus(
+        poses: &[nexus3d::rbd::math::Pose],
+        link_bindings: &[renderer::LinkBodyBinding],
+        env: Arc<NexusEnvironment>,
+        dynamic_env_poses: &std::collections::HashMap<String, nexus3d::rbd::math::Pose>,
+        contacted: &std::collections::HashSet<String>,
+        robot: &str,
+        floor_z: f32,
+        step: usize,
+        tick: u64,
+        env_id: u64,
+        hud_note: Option<String>,
+    ) -> Self {
+        let mut base_pos = [0.0f32, 0.0, floor_z];
+        let mut base_quat = [0.0f32, 0.0, 0.0, 1.0];
+        let mut link_poses = Vec::with_capacity(link_bindings.len());
+        for b in link_bindings {
+            let Some(p) = poses.get(b.body_idx) else {
+                continue;
+            };
+            if !p.translation.x.is_finite()
+                || !p.translation.y.is_finite()
+                || !p.translation.z.is_finite()
+            {
+                continue;
+            }
+            let pos = [p.translation.x, p.translation.y, p.translation.z];
+            let quat = [p.rotation.x, p.rotation.y, p.rotation.z, p.rotation.w];
+            if b.link_name == "base_link" || b.link_name == "pelvis" {
+                base_pos = pos;
+                base_quat = quat;
+            }
+            link_poses.push((b.link_name.clone(), pos, quat));
+        }
+        let dynamic_poses = dynamic_env_poses
+            .iter()
+            .filter(|(_, p)| {
+                p.translation.x.is_finite()
+                    && p.translation.y.is_finite()
+                    && p.translation.z.is_finite()
+            })
+            .map(|(name, p)| {
+                (
+                    name.clone(),
+                    [p.translation.x, p.translation.y, p.translation.z],
+                    [p.rotation.x, p.rotation.y, p.rotation.z, p.rotation.w],
+                )
+            })
+            .collect();
+        let contacted = contacted.iter().cloned().collect();
+        Self {
+            tick,
+            step,
+            robot: robot.to_owned(),
+            floor_z,
+            base_pos,
+            base_quat,
+            link_poses,
+            dynamic_poses,
+            env,
+            env_id,
+            contacted,
+            hud_note,
+        }
+    }
+}
+
 /// Thread-safe live simulation viewport controls shared between the UI and running Nexus thread.
 /// Any change takes effect immediately on the next physics step without restarting the run.
 #[derive(Debug)]
@@ -263,6 +356,9 @@ pub struct LiveViewControl {
     target_fps: AtomicU32,
     sim_step_stride: AtomicU32,
     sneak_requested: AtomicBool,
+    gpu_live_active: AtomicBool,
+    next_env_id: AtomicU64,
+    latest_scene: Mutex<Option<Arc<LiveSceneFrame>>>,
 }
 
 impl Default for LiveViewControl {
@@ -274,11 +370,36 @@ impl Default for LiveViewControl {
             target_fps: AtomicU32::new(20),
             sim_step_stride: AtomicU32::new(5),
             sneak_requested: AtomicBool::new(false),
+            gpu_live_active: AtomicBool::new(false),
+            next_env_id: AtomicU64::new(1),
+            latest_scene: Mutex::new(None),
         }
     }
 }
 
 impl LiveViewControl {
+    pub fn set_gpu_live(&self, on: bool) {
+        self.gpu_live_active.store(on, Ordering::Release);
+    }
+    pub fn gpu_live(&self) -> bool {
+        self.gpu_live_active.load(Ordering::Acquire)
+    }
+    pub fn next_env_id(&self) -> u64 {
+        self.next_env_id.fetch_add(1, Ordering::AcqRel)
+    }
+    pub fn publish_scene_frame(&self, frame: LiveSceneFrame) {
+        if let Ok(mut guard) = self.latest_scene.lock() {
+            *guard = Some(Arc::new(frame));
+        }
+    }
+    pub fn latest_scene_frame(&self) -> Option<Arc<LiveSceneFrame>> {
+        self.latest_scene.lock().ok().and_then(|g| g.clone())
+    }
+    pub fn clear_scene_frame(&self) {
+        if let Ok(mut guard) = self.latest_scene.lock() {
+            *guard = None;
+        }
+    }
     pub fn mode(&self) -> LiveViewMode {
         LiveViewMode::from_u8(self.mode.load(Ordering::Relaxed))
     }
@@ -1983,6 +2104,11 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     let target_link_id = target_link_id
         .ok_or_else(|| io::Error::other(format!("No articulated motor for {}", ctrl.joint)))?;
     let dt = 0.01f32;
+    let env_id = req.live_view.as_ref().map_or(1, |lv| lv.next_env_id());
+    let env_arc = Arc::new(nexus_env.clone());
+    let edges_arc = Arc::new(body_edges.clone());
+    let bindings_arc = Arc::new(link_bindings.clone());
+    let mut frame_recorder = renderer::AsyncFrameRecorder::new();
     let mut pipeline = NexusPipeline::default();
     let total_steps = ctrl.steps.max(61);
     let ramp_steps = (total_steps / 2).max(20) as f32;
@@ -2236,59 +2362,106 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
             let preview_path = req.out_dir.join("preview.rgb");
             let latest_path = req.out_dir.join("frame.png");
             let empty_dyn_poses = std::collections::HashMap::new();
-            if need_record_frame && need_live_preview && live_window == SimViewWindow::Operator {
+            let gpu_live = req.live_view.as_ref().is_some_and(|lv| lv.gpu_live());
+            if need_live_preview && gpu_live {
+                preview_tick = preview_tick.saturating_add(1);
+                if let Some(lv) = &req.live_view {
+                    if lv.mode() == LiveViewMode::Sneak {
+                        sneak_rendered += 1;
+                    }
+                    lv.publish_scene_frame(LiveSceneFrame::from_nexus(
+                        &body_poses,
+                        &link_bindings,
+                        Arc::clone(&env_arc),
+                        &empty_dyn_poses,
+                        &frame_contacted,
+                        &req.robot,
+                        robot_floor_z,
+                        step,
+                        preview_tick as u64,
+                        env_id,
+                        None,
+                    ));
+                }
+                if need_record_frame {
+                    let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
+                    frame_recorder.enqueue(renderer::FrameRecordJob {
+                        body_poses: body_poses.clone(),
+                        body_edges: Arc::clone(&edges_arc),
+                        link_bindings: Arc::clone(&bindings_arc),
+                        robot_render_model: Arc::clone(&robot_render_model),
+                        env: Arc::clone(&env_arc),
+                        dynamic_poses: empty_dyn_poses,
+                        contacted: frame_contacted.clone(),
+                        q_rel,
+                        floor_z: robot_floor_z,
+                        robot: req.robot.clone(),
+                        backend_name: backend_name.to_owned(),
+                        step,
+                        frame_idx: video_frame_idx,
+                        preview_tick,
+                        view: SimViewWindow::Operator,
+                        hud_note: None,
+                        cam_png: Some(cam_png),
+                        latest_png: Some(latest_path),
+                        preview_rgb: None,
+                    })?;
+                    video_steps.push(step);
+                    video_frame_idx += 1;
+                }
+            } else if need_record_frame && need_live_preview && live_window == SimViewWindow::Operator {
                 preview_tick = preview_tick.saturating_add(1);
                 if req.live_view.as_ref().is_some_and(|l| l.mode() == LiveViewMode::Sneak) {
                     sneak_rendered += 1;
                 }
                 let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
-                renderer::render_sim_frame(
-                    &body_poses,
-                    &body_edges,
-                    &link_bindings,
-                    &robot_render_model,
-                    &nexus_env,
-                    &empty_dyn_poses,
-                    &frame_contacted,
+                frame_recorder.enqueue(renderer::FrameRecordJob {
+                    body_poses: body_poses.clone(),
+                    body_edges: Arc::clone(&edges_arc),
+                    link_bindings: Arc::clone(&bindings_arc),
+                    robot_render_model: Arc::clone(&robot_render_model),
+                    env: Arc::clone(&env_arc),
+                    dynamic_poses: empty_dyn_poses,
+                    contacted: frame_contacted.clone(),
                     q_rel,
-                    robot_floor_z,
-                    &req.robot,
-                    backend_name,
+                    floor_z: robot_floor_z,
+                    robot: req.robot.clone(),
+                    backend_name: backend_name.to_owned(),
                     step,
-                    video_frame_idx,
+                    frame_idx: video_frame_idx,
                     preview_tick,
-                    SimViewWindow::Operator,
-                    None,
-                    Some(&cam_png),
-                    Some(&latest_path),
-                    Some(&preview_path),
-                )?;
+                    view: SimViewWindow::Operator,
+                    hud_note: None,
+                    cam_png: Some(cam_png),
+                    latest_png: Some(latest_path),
+                    preview_rgb: Some(preview_path),
+                })?;
                 video_steps.push(step);
                 video_frame_idx += 1;
             } else {
                 if need_record_frame {
                     let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
-                    renderer::render_sim_frame(
-                        &body_poses,
-                        &body_edges,
-                        &link_bindings,
-                        &robot_render_model,
-                        &nexus_env,
-                        &empty_dyn_poses,
-                        &frame_contacted,
+                    frame_recorder.enqueue(renderer::FrameRecordJob {
+                        body_poses: body_poses.clone(),
+                        body_edges: Arc::clone(&edges_arc),
+                        link_bindings: Arc::clone(&bindings_arc),
+                        robot_render_model: Arc::clone(&robot_render_model),
+                        env: Arc::clone(&env_arc),
+                        dynamic_poses: empty_dyn_poses.clone(),
+                        contacted: frame_contacted.clone(),
                         q_rel,
-                        robot_floor_z,
-                        &req.robot,
-                        backend_name,
+                        floor_z: robot_floor_z,
+                        robot: req.robot.clone(),
+                        backend_name: backend_name.to_owned(),
                         step,
-                        video_frame_idx,
+                        frame_idx: video_frame_idx,
                         preview_tick,
-                        SimViewWindow::Operator,
-                        None,
-                        Some(&cam_png),
-                        Some(&latest_path),
-                        None,
-                    )?;
+                        view: SimViewWindow::Operator,
+                        hud_note: None,
+                        cam_png: Some(cam_png),
+                        latest_png: Some(latest_path),
+                        preview_rgb: None,
+                    })?;
                     video_steps.push(step);
                     video_frame_idx += 1;
                 }
@@ -2297,27 +2470,27 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                     if req.live_view.as_ref().is_some_and(|l| l.mode() == LiveViewMode::Sneak) {
                         sneak_rendered += 1;
                     }
-                    renderer::render_sim_frame(
-                        &body_poses,
-                        &body_edges,
-                        &link_bindings,
-                        &robot_render_model,
-                        &nexus_env,
-                        &empty_dyn_poses,
-                        &frame_contacted,
+                    frame_recorder.enqueue(renderer::FrameRecordJob {
+                        body_poses: body_poses.clone(),
+                        body_edges: Arc::clone(&edges_arc),
+                        link_bindings: Arc::clone(&bindings_arc),
+                        robot_render_model: Arc::clone(&robot_render_model),
+                        env: Arc::clone(&env_arc),
+                        dynamic_poses: empty_dyn_poses,
+                        contacted: frame_contacted.clone(),
                         q_rel,
-                        robot_floor_z,
-                        &req.robot,
-                        backend_name,
+                        floor_z: robot_floor_z,
+                        robot: req.robot.clone(),
+                        backend_name: backend_name.to_owned(),
                         step,
-                        video_frame_idx.saturating_sub(1),
+                        frame_idx: video_frame_idx.saturating_sub(1),
                         preview_tick,
-                        live_window,
-                        None,
-                        None,
-                        None,
-                        Some(&preview_path),
-                    )?;
+                        view: live_window,
+                        hud_note: None,
+                        cam_png: None,
+                        latest_png: None,
+                        preview_rgb: Some(preview_path),
+                    })?;
                 }
             }
 
@@ -2386,6 +2559,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                 "The {backend_name} physics backend returned invalid joint velocities from step {first} on ({invalid_steps} of {total_steps} steps). The run was not scored."
             )));
         }
+        frame_recorder.finish()?;
         Ok::<_, io::Error>((
             traj,
             samples,
@@ -4395,6 +4569,77 @@ mod tests {
             .find(|o| o["name"] == "Coffee table")
             .unwrap();
         assert_eq!(table_summary["colliders_count"], json!(5));
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn gpu_live_publishes_in_memory_scene_and_records_async_evidence_pngs() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let urdf = root.join("data/adora_nano/adora_nano.urdf");
+        if !urdf.is_file() {
+            return;
+        }
+        let out_dir = std::env::temp_dir().join(format!(
+            "aisle-gpu-live-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let prep_dir = out_dir.join("prep");
+        let run_dir = out_dir.join("run");
+        fs::create_dir_all(&prep_dir).unwrap();
+        fs::create_dir_all(&run_dir).unwrap();
+
+        let _ = prepare_controller(
+            "Nano",
+            &urdf,
+            "move left_j2_pitch by +0.10 rad",
+            "reference",
+            &prep_dir,
+            None,
+            Some(0.1),
+            None,
+            None,
+            None,
+        )
+        .expect("prepare");
+
+        let lv = Arc::new(LiveViewControl::default());
+        lv.set_gpu_live(true);
+        lv.set_mode(LiveViewMode::Live);
+        lv.set_cadence_basis(LiveCadenceBasis::SimSteps);
+        lv.set_sim_step_stride(10);
+
+        let res = run_native_simulation(&NativeSimRequest {
+            robot: "Nano".into(),
+            urdf_path: urdf,
+            controller_path: prep_dir.join("controller.json"),
+            fixture: "standard".into(),
+            out_dir: run_dir.clone(),
+            bound_scene_path: None,
+            env_path: None,
+            record_video: true,
+            record_fps: 10,
+            live_view: Some(lv.clone()),
+            cancel: None,
+            robot_trace: false,
+        })
+        .expect("gpu live run");
+
+        assert!(res.task_success);
+        // GPU live skips writing preview.rgb to disk and publishes LiveSceneFrame in memory!
+        assert!(!run_dir.join("preview.rgb").exists());
+        let frame = lv.latest_scene_frame().expect("published LiveSceneFrame");
+        assert!(frame.tick >= 1);
+        assert!(!frame.link_poses.is_empty());
+        // Async Evidence PNG recorder flushed all recorded camera PNGs cleanly before returning!
+        let cam_pngs: Vec<_> = fs::read_dir(run_dir.join("camera"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(!cam_pngs.is_empty(), "expected async recorded camera PNGs");
+        assert!(run_dir.join("frame.png").is_file());
         let _ = fs::remove_dir_all(&out_dir);
     }
 }
