@@ -481,11 +481,11 @@ script_mod! {
                         }
                         header_right := View{width:Fill height:Fill flow:Right spacing:6 align:Align{x:1.0 y:0.5}
                             shell_stop_all := mod.widgets.ux.StopButton{height:28 min_height:28 padding:Inset{left:10 right:10} text:"Stop All" visible:false}
-                            agent_setup_btn := mod.widgets.ux.ToolButton{height:28 min_height:28 padding:Inset{left:9 right:9} text:"⚙ Agent setup" a11y_name:"Local Agent Onboarding"}
+                            agent_setup_btn := mod.widgets.ux.IconButton{width:30 height:28 min_height:28 a11y_name:"Local Agent Onboarding" draw_icon.svg:crate_resource("self:resources/icons/gear.svg")}
                             agent_toggle_btn := mod.widgets.ux.AgentPillButton{text:"Agent ⌘J" a11y_name:"Toggle Studio Agent panel"}
                             back := mod.widgets.ux.ToolButton{height:28 min_height:28 padding:Inset{left:10 right:10} text:"Back to evidence" visible:false}
                             lang_toggle := mod.widgets.ux.ToolButton{height:28 min_height:28 padding:Inset{left:9 right:9} text:"中文" a11y_name:"Switch language"}
-                            theme_toggle := mod.widgets.ux.ToolButton{height:28 min_height:28 padding:Inset{left:9 right:9} text:"Light" a11y_name:"Toggle theme"}
+                            theme_toggle := mod.widgets.ux.IconButton{width:30 height:28 min_height:28 a11y_name:"Toggle theme" draw_icon.svg:crate_resource("self:resources/icons/theme.svg")}
                         }
                     }
                 }
@@ -525,6 +525,63 @@ script_mod! {
                     approval_modal_slot := View{
                         visible: false width: Fill height: Fill
                         approval_modal := ApprovalModal{width: Fill height: Fill}
+                    }
+                    studio_tooltip := CalloutTooltip{
+                        content +: {
+                            padding: Inset{left: 14 right: 14 top: 10 bottom: 10}
+                            draw_bg +: {
+                                border_radius: 6.0
+                                background_color: #x222936
+                                border_color: instance(#x526078)
+                                triangle_height: 6.0
+                                pixel: fn() {
+                                    let sdf = Sdf2d.viewport(self.pos * self.rect_size);
+                                    let rect_size = self.rect_size;
+                                    let th = self.triangle_height;
+                                    sdf.box(th, th, rect_size.x - (th * 2.0), rect_size.y - (th * 2.0), max(1.0, self.border_radius));
+                                    let mut v1 = vec2(0.0, 0.0);
+                                    let mut v2 = vec2(0.0, 0.0);
+                                    let mut v3 = vec2(0.0, 0.0);
+                                    if self.callout_position == 0.0 {
+                                        let tip = min(max(self.callout_offset, th * 2.0 + 2.0), rect_size.x - th * 2.0 - 2.0);
+                                        v1 = vec2(tip - th, th + 2.0);
+                                        v2 = vec2(tip, 2.0);
+                                        v3 = vec2(tip + th, th + 2.0);
+                                    } else if self.callout_position == 90.0 {
+                                        let tip = min(max(self.callout_offset, th * 2.0 + 2.0), rect_size.y - th * 2.0 - 2.0);
+                                        v1 = vec2(rect_size.x - 2.0, tip);
+                                        v2 = vec2(v1.x - th, tip + th);
+                                        v3 = vec2(v1.x - th, tip - th);
+                                    } else if self.callout_position == 180.0 {
+                                        let tip = min(max(self.callout_offset, th * 2.0 + 2.0), rect_size.x - th * 2.0 - 2.0);
+                                        v1 = vec2(tip + th, rect_size.y - th - 2.0);
+                                        v2 = vec2(tip, rect_size.y - 2.0);
+                                        v3 = vec2(tip - th, rect_size.y - th - 2.0);
+                                    } else {
+                                        let tip = min(max(self.callout_offset, th * 2.0 + 2.0), rect_size.y - th * 2.0 - 2.0);
+                                        v1 = vec2(2.0, tip);
+                                        v2 = vec2(2.0 + th, tip - th);
+                                        v3 = vec2(2.0 + th, tip + th);
+                                    }
+                                    let mut base = (v1 + v3) * 0.5;
+                                    let mut point = v2;
+                                    if self.callout_position != 0.0 && self.callout_position != 180.0 {
+                                        base = (v2 + v3) * 0.5;
+                                        point = v1;
+                                    }
+                                    sdf.pointer(base.x, base.y, point.x, point.y);
+                                    sdf.fill_keep(self.background_color);
+                                    sdf.stroke(self.border_color, 1.0);
+                                    return sdf.result;
+                                }
+                            }
+                            tooltip_label +: {
+                                draw_text +: {
+                                    text_style: mod.widgets.ux.FONT_REGULAR{font_size: 11.5}
+                                    color: #xFFFFFF
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -732,6 +789,10 @@ struct App {
     nexus_friction: f32,
     #[rust]
     last_nav_page: String,
+    #[rust]
+    last_nav_sub_mode: String,
+    #[rust]
+    hover_tip_key: Option<String>,
     #[rust]
     chat_model: ChatModel,
     #[rust]
@@ -1070,17 +1131,14 @@ impl App {
                 (ids!(pages), frame::Themed::Bg),
                 (ids!(studio_status_bar), frame::Themed::Bg),
                 (ids!(shell_stop_all), frame::Themed::Both),
-                (ids!(agent_setup_btn), frame::Themed::Both),
                 (ids!(agent_toggle_btn), frame::Themed::Both),
                 (ids!(back), frame::Themed::Both),
                 (ids!(lang_toggle), frame::Themed::Both),
-                (ids!(theme_toggle), frame::Themed::Both),
             ],
             light,
         );
-        self.ui
-            .button(cx, ids!(theme_toggle))
-            .set_text(cx, if self.dark { "Light" } else { "Dark" });
+        frame::sync_icon_button(cx, &self.ui.widget(cx, ids!(agent_setup_btn)), light);
+        frame::sync_icon_button(cx, &self.ui.widget(cx, ids!(theme_toggle)), light);
         self.ui.redraw(cx);
     }
 
@@ -1100,9 +1158,14 @@ impl App {
                     serde_json::from_slice::<dorobot_studio_core::survey::task::BoundTask>(&d).ok()
                 })
                 .map(|t| {
+                    let rev_word = if self.language == i18n::Language::Chinese {
+                        "版本"
+                    } else {
+                        "revision"
+                    };
                     (
                         format!(
-                            "{} · revision {} · {}",
+                            "{} · {rev_word} {} · {}",
                             t.scene.name, t.scene.revision, t.instruction
                         ),
                         t.instruction,
@@ -1510,16 +1573,38 @@ impl App {
                 self.backend.dispatch(Intent::Aisle(AisleAction::Stop));
             }
 
-            // Navigation requested via `shell.navigate`
-            let desired_page = bus
-                .shell
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .active_page
-                .clone();
+            // Navigation requested via `shell.navigate` (page + optional sub_mode)
+            let (desired_page, desired_sub) = {
+                let sh = bus.shell.lock().unwrap_or_else(|e| e.into_inner());
+                (sh.active_page.clone(), sh.active_sub_mode.clone())
+            };
             if desired_page != self.last_nav_page && !desired_page.is_empty() {
                 self.last_nav_page = desired_page.clone();
                 self.navigate(&desired_page);
+            }
+            if !desired_sub.is_empty() && desired_sub != self.last_nav_sub_mode {
+                self.last_nav_sub_mode = desired_sub.clone();
+                let sub_lc = desired_sub.to_ascii_lowercase();
+                if desired_page == "aisle_run" || self.pages.selected() == Some("aisle_run") {
+                    dorobot_studio_core::studio_state::request_run_sub_mode(&sub_lc);
+                } else if desired_page == "aisle_task" || self.pages.selected() == Some("aisle_task") {
+                    match sub_lc.as_str() {
+                        "scene" | "scene_binding" | "binding" => {
+                            self.select_task_view(cx, TaskView::Scene);
+                            self.sync(cx);
+                            self.ui
+                                .task_binding(cx, ids!(aisle_task.project_task))
+                                .browse(cx, None, self.bound_robot.unwrap_or(Robot::Nano));
+                        }
+                        "controller" => {
+                            self.select_task_view(cx, TaskView::Controller);
+                        }
+                        "skills" | "skill" | "skill_library" => {
+                            self.select_task_view(cx, TaskView::Skills);
+                        }
+                        _ => {}
+                    }
+                }
             }
 
             // SceneStore updates -> push live into Makepad 3D SceneEditorPane
@@ -1605,6 +1690,7 @@ impl App {
             // Sync manual UI edits back into lifted stores so optimistic CAS detects manual edits!
             if let Some(page) = self.pages.selected() {
                 self.last_nav_page = page.to_owned();
+                self.last_nav_sub_mode.clear();
                 bus.shell
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -2942,6 +3028,11 @@ impl App {
             target_objects: target_objects.clone(),
             target_surfaces: target_surfaces.clone(),
             success_criteria: criteria.clone(),
+            judge_predicates: existing
+                .map(|t| t.judge_predicates.clone())
+                .unwrap_or_default(),
+            robot_start: existing.and_then(|t| t.robot_start),
+            timeout_s: existing.and_then(|t| t.timeout_s),
             record_video: existing.map(|t| t.record_video).unwrap_or(true),
             video_fps: existing.map(|t| t.video_fps).unwrap_or(20),
         };
@@ -3062,6 +3153,11 @@ impl App {
             target_objects,
             target_surfaces,
             success_criteria: criteria,
+            judge_predicates: existing
+                .map(|t| t.judge_predicates.clone())
+                .unwrap_or_default(),
+            robot_start: existing.and_then(|t| t.robot_start),
+            timeout_s: existing.and_then(|t| t.timeout_s),
             record_video: existing.map(|t| t.record_video).unwrap_or(true),
             video_fps: existing.map(|t| t.video_fps).unwrap_or(20),
         };
@@ -5599,22 +5695,13 @@ impl App {
         let connected = self.agent_profile.connected;
         let conn_f = if connected { 1.0 } else { 0.0 };
         let open = self.agent_visible();
-        let wide_header = self.window_width >= 1160.0;
 
         self.ui
             .widget(cx, ids!(agent_setup_btn))
             .set_visible(cx, !self.replay);
-        // Under Full access the button that leads to the policy says so: unlike the status
-        // bar it is on every page (the Scene editor hides the status bar).
-        let full_access = self.agent_profile.policy == AgentPolicy::FullAccess;
-        let setup_label = match (full_access, wide_header) {
-            (true, true) => format!("⚠ {}", i18n::text(self.language, "Full access")),
-            (true, false) => "⚠".to_owned(),
-            (false, true) => i18n::text(self.language, "⚙ Agent setup"),
-            (false, false) => "⚙".to_owned(),
-        };
-        self.ui.button(cx, ids!(agent_setup_btn)).set_text(cx, &setup_label);
+        frame::sync_icon_button(cx, &self.ui.widget(cx, ids!(agent_setup_btn)), light);
         frame::sync_nav_button(cx, &self.ui.widget(cx, ids!(agent_setup_btn)), self.onboarding_open, light);
+        frame::sync_icon_button(cx, &self.ui.widget(cx, ids!(theme_toggle)), light);
 
         let toggle_label = if self.window_width >= 1180.0 {
             format!("{} ⌘J", i18n::text(self.language, "Agent"))
@@ -5772,6 +5859,19 @@ impl App {
                 i18n::text(self.language, "Session auto-approve")
             ));
         }
+        let dot_col = if connected {
+            if self.dark {
+                vec4(0.204, 0.827, 0.600, 1.0)
+            } else {
+                vec4(0.082, 0.502, 0.239, 1.0)
+            }
+        } else if self.dark {
+            vec4(0.557, 0.584, 0.627, 1.0)
+        } else {
+            vec4(0.431, 0.455, 0.502, 1.0)
+        };
+        let mut dot_w = self.ui.widget(cx, ids!(shell_agent_dot));
+        script_apply_eval!(cx, dot_w, { draw_text +: { color: #(dot_col) } });
         self.ui.label(cx, ids!(shell_agent_dot)).set_text(cx, &agent_status);
 
         if let Some(pending) = self.pending_approval.as_ref() {
@@ -7297,7 +7397,8 @@ impl MatchEvent for App {
         if self.ui.button(cx, ids!(aisle_task.next_run)).clicked(actions)
             || self.ui.button(cx, ids!(aisle_robot.run_preflight_trial)).clicked(actions) {
             self.navigate("aisle_run");
-        } else if self.ui.button(cx, ids!(aisle_run.open_evidence)).clicked(actions) {
+        } else if self.ui.button(cx, ids!(aisle_run.open_evidence)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_run.dora_open_evidence)).clicked(actions) {
             self.navigate("aisle_evidence");
         } else if self.ui.button(cx, ids!(aisle_evidence.ev_catalog.ev_edit_scene)).clicked(actions) {
             if let Some(name) = self
@@ -7318,6 +7419,13 @@ impl MatchEvent for App {
         } else if self.ui.button(cx, ids!(aisle_run.check_robot)).clicked(actions)
             || self.ui.button(cx, ids!(aisle_run.review_robot_empty)).clicked(actions) {
             self.navigate("aisle_robot");
+        } else if self.ui.button(cx, ids!(aisle_run.dora_factory_pane.df_edit_task_btn)).clicked(actions) {
+            self.navigate("aisle_task");
+            self.select_task_view(cx, TaskView::Scene);
+            self.sync(cx);
+            self.ui
+                .task_binding(cx, ids!(aisle_task.project_task))
+                .browse(cx, None, self.bound_robot.unwrap_or(Robot::Nano));
         } else if self.ui.button(cx, ids!(aisle_run.prepare_run)).clicked(actions)
             || self.ui.button(cx, ids!(aisle_scene.next_task)).clicked(actions) {
             self.select_task_view(cx, TaskView::Controller);
@@ -7570,8 +7678,187 @@ impl AppMain for App {
                 return;
             }
         }
+        self.update_hover_tooltip(cx, event);
         self.match_event(cx, event);
         self.ui.handle_event(cx, event, &mut Scope::empty());
+    }
+}
+
+impl App {
+    /// Drives native floating `CalloutTooltip` explanations on hover for every SVG icon button
+    /// and key action button across all AISLE Studio workspaces (including disabled controls).
+    fn update_hover_tooltip(&mut self, cx: &mut Cx, event: &Event) {
+        match event {
+            Event::MouseDown(_) | Event::Scroll(_) | Event::ClearHover | Event::KeyDown(_) => {
+                if self.hover_tip_key.take().is_some() {
+                    self.ui.callout_tooltip(cx, ids!(studio_tooltip)).hide(cx);
+                }
+                return;
+            }
+            Event::MouseMove(e) => {
+                if self.ui.widget(cx, ids!(approval_modal_slot)).visible() {
+                    if self.hover_tip_key.take().is_some() {
+                        self.ui.callout_tooltip(cx, ids!(studio_tooltip)).hide(cx);
+                    }
+                    return;
+                }
+                let zh = self.language == Language::Chinese;
+                let page = self.pages.selected().unwrap_or("");
+                let mut candidates: Vec<(&[LiveId], &str, &str, TooltipPosition)> = vec![
+                    // Top App Header
+                    (ids!(agent_setup_btn), "智能体配置与权限策略（Codex / Antigravity / Octos）", "Agent setup & permission policy", TooltipPosition::Bottom),
+                    (ids!(agent_toggle_btn), "打开 / 收起侧边智能体对话（⌘J）", "Toggle Studio Agent panel (⌘J)", TooltipPosition::Bottom),
+                    (ids!(lang_toggle), "切换界面语言（中文 / English）", "Switch UI language (中文 / English)", TooltipPosition::Bottom),
+                    (ids!(theme_toggle), "切换深色 / 浅色外观（⌘⇧L）", "Toggle dark / light theme (⌘⇧L)", TooltipPosition::Bottom),
+                    (ids!(shell_stop_all), "紧急停止当前所有运行中的任务与仿真", "Stop all active simulations & jobs", TooltipPosition::Bottom),
+                ];
+                match page {
+                    "aisle_scene" => {
+                        candidates.extend([
+                            (ids!(aisle_scene.composer.save) as &[LiveId], "保存当前场景版本（⌘S）", "Save scene revision (⌘S)", TooltipPosition::Bottom),
+                            (ids!(aisle_scene.composer.open_scene), "载入下拉框选中的已保存场景", "Load selected scene from library", TooltipPosition::Bottom),
+                            (ids!(aisle_scene.composer.open_scene_file), "从本地打开场景 JSON 文件…", "Open scene JSON file…", TooltipPosition::Bottom),
+                            (ids!(aisle_scene.composer.new_scene), "新建空白房间场景", "Create new empty scene", TooltipPosition::Bottom),
+                            (ids!(aisle_scene.composer.save_scene_btn), "保存当前场景修订版（⌘S）", "Save scene revision (⌘S)", TooltipPosition::Bottom),
+                            (ids!(aisle_scene.composer.save_as), "另存为新场景文件…", "Save scene as…", TooltipPosition::Bottom),
+                            (ids!(aisle_scene.composer.delete_scene), "删除当前已保存场景", "Delete saved scene", TooltipPosition::Bottom),
+                            (ids!(aisle_scene.composer.grid_lock), "网格吸附（按 10 cm 步进对齐移动）", "Snap moves to 10 cm grid", TooltipPosition::Bottom),
+                            (ids!(aisle_scene.composer.wire_overlay), "显示 / 隐藏线框叠加", "Toggle wireframe overlay", TooltipPosition::Bottom),
+                            (ids!(aisle_scene.composer.solid_shading), "工作室 PBR 光照渲染模式", "Studio lighting mode", TooltipPosition::Bottom),
+                            (ids!(aisle_scene.composer.flat_shading), "纯色材质视图（无阴影）", "Flat material color mode", TooltipPosition::Bottom),
+                            (ids!(aisle_scene.composer.undo), "撤销上一步场景操作（⌘Z）", "Undo scene edit (⌘Z)", TooltipPosition::Bottom),
+                            (ids!(aisle_scene.composer.redo), "重做已撤销的操作（⌘⇧Z）", "Redo scene edit (⌘⇧Z)", TooltipPosition::Bottom),
+                            (ids!(aisle_scene.composer.tool_select), "选择物体工具（左键点击或框选）", "Select tool", TooltipPosition::Right),
+                            (ids!(aisle_scene.composer.tool_move), "平移物体工具（G）", "Move tool (G)", TooltipPosition::Right),
+                            (ids!(aisle_scene.composer.tool_rotate), "旋转物体工具（R）", "Rotate tool (R)", TooltipPosition::Right),
+                            (ids!(aisle_scene.composer.tool_scale), "缩放物体尺寸工具（S）", "Scale tool (S)", TooltipPosition::Right),
+                            (ids!(aisle_scene.composer.nav_zoom), "缩放 3D 视口镜头", "Zoom viewport", TooltipPosition::Left),
+                            (ids!(aisle_scene.composer.tool_pan), "平移 3D 视口镜头", "Pan viewport", TooltipPosition::Left),
+                            (ids!(aisle_scene.composer.tool_orbit), "绕目标旋转 3D 视口", "Orbit viewport", TooltipPosition::Left),
+                            (ids!(aisle_scene.composer.tool_frame), "镜头聚焦到当前选中物体", "Frame selection", TooltipPosition::Left),
+                            (ids!(aisle_scene.composer.outliner_options), "筛选大纲视图显示与拾取列", "Filter outliner columns", TooltipPosition::Left),
+                            (ids!(aisle_scene.composer.move_collection), "移动选中物体到其他集合", "Move selection to collection", TooltipPosition::Left),
+                            (ids!(aisle_scene.composer.focus_object), "将 3D 相机聚焦到当前选中物体", "Frame selected object in viewport", TooltipPosition::Left),
+                            (ids!(aisle_scene.composer.hide_object), "隐藏或重新显示当前选中物体", "Hide or show selected object", TooltipPosition::Left),
+                            (ids!(aisle_scene.composer.duplicate), "复制当前选中物体", "Duplicate selected object", TooltipPosition::Left),
+                            (ids!(aisle_scene.composer.remove), "删除当前选中物体", "Delete selected object", TooltipPosition::Left),
+                        ]);
+                    }
+                    "aisle_task" => {
+                        if self.task_view == TaskView::Scene {
+                            candidates.extend([
+                                (ids!(aisle_task.project_task.open_task_file) as &[LiveId], "从本地打开任务 JSON 文件", "Open task JSON file…", TooltipPosition::Bottom),
+                                (ids!(aisle_task.project_task.new_task), "新建空白任务模板", "Create new task", TooltipPosition::Bottom),
+                                (ids!(aisle_task.project_task.save_task), "保存当前任务修订版（⌘S）", "Save task revision (⌘S)", TooltipPosition::Bottom),
+                                (ids!(aisle_task.project_task.save_task_as), "另存为新的任务文件", "Save task as…", TooltipPosition::Bottom),
+                                (ids!(aisle_task.project_task.delete_task), "删除当前任务", "Delete task", TooltipPosition::Bottom),
+                                (ids!(aisle_task.project_task.reload_library), "重新扫描本地已保存场景列表", "Reload saved scenes", TooltipPosition::Bottom),
+                                (ids!(aisle_task.project_task.earlier_scene), "切换到上一版场景修订", "Earlier scene revision", TooltipPosition::Bottom),
+                                (ids!(aisle_task.project_task.later_scene), "切换到下一版场景修订", "Later scene revision", TooltipPosition::Bottom),
+                                (ids!(aisle_task.project_task.expand_text_btn), "展开任务全文（全宽编辑） / 返回 3D 预览", "Toggle full-width task text editor / 3D preview", TooltipPosition::Left),
+                                (ids!(aisle_task.project_task.task_record_video), "开关本次任务的证据 3D 轨迹录制", "Toggle Evidence 3D trace recording for this task", TooltipPosition::Top),
+                                (ids!(aisle_task.project_task.task_video_fps), "切换证据轨迹录制帧率（10 / 20 / 30 fps）", "Cycle Evidence trace FPS (10 / 20 / 30 fps)", TooltipPosition::Top),
+                                (ids!(aisle_task.project_task.activate), "激活此任务并自动同步到「实时仿真」与「技能工厂」", "Activate task and sync to Live Run & Skill Factory", TooltipPosition::Top),
+                            ]);
+                        } else if self.task_view == TaskView::Controller {
+                            candidates.extend([
+                                (ids!(aisle_task.edit_binding_btn) as &[LiveId], "返回「场景绑定」修改绑定场景、目标与判据", "Return to Scene binding to edit scene or criteria", TooltipPosition::Bottom),
+                                (ids!(aisle_task.task_open_file_btn), "打开本地任务文件…", "Open task file…", TooltipPosition::Bottom),
+                                (ids!(aisle_task.task_save_file_btn), "将当前任务另存为 JSON 文件…", "Save task as…", TooltipPosition::Bottom),
+                                (ids!(aisle_task.expand_instruction_btn), "展开任务全文（全宽阅读/编辑） / 返回 3D 预览", "Toggle full-width task text editor / 3D preview", TooltipPosition::Bottom),
+                                (ids!(aisle_task.older), "切换到上一版控制器修订", "Earlier controller revision", TooltipPosition::Top),
+                                (ids!(aisle_task.newer), "切换到下一版控制器修订", "Later controller revision", TooltipPosition::Top),
+                                (ids!(aisle_task.codex), "让已连接的智能体根据任务指令生成控制器代码", "Synthesize controller with connected Agent", TooltipPosition::Right),
+                                (ids!(aisle_task.reference), "离线快速生成确定性基线控制器（无需 LLM）", "Generate deterministic baseline controller offline", TooltipPosition::Right),
+                            ]);
+                        }
+                    }
+                    "aisle_run" => {
+                        candidates.extend([
+                            // Live Simulation transport
+                            (ids!(aisle_run.start_run) as &[LiveId], "开始 / 重新运行本地物理仿真", "Start or re-run local physics simulation", TooltipPosition::Bottom),
+                            (ids!(aisle_run.pause_run), "暂停 / 继续当前物理仿真", "Pause or resume simulation", TooltipPosition::Bottom),
+                            (ids!(aisle_run.restart_run), "重置场景并从头重新仿真", "Restart simulation from tick 0", TooltipPosition::Bottom),
+                            (ids!(aisle_run.stop_run), "立即停止当前仿真进程", "Stop active simulation", TooltipPosition::Bottom),
+                            (ids!(aisle_run.open_evidence), "前往「证据」页查看本次运行的 3D 回放与判据详情", "Open Evidence to inspect replay & verdict", TooltipPosition::Bottom),
+                            (ids!(aisle_run.workers), "切换到远程计算节点（SSH Worker）执行仿真", "Switch between local and remote SSH worker", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_open_evidence), "前往「证据」页查看历史回放、曲线与验收结论", "Open Evidence to review replays & verdicts", TooltipPosition::Bottom),
+                            (ids!(aisle_run.live_cadence_basis), "切换实时画面刷新策略：按帧率 (FPS) 或按物理步长", "Switch live render cadence: by FPS or by physics steps", TooltipPosition::Top),
+                            (ids!(aisle_run.live_cadence_rate), "切换实时画面刷新频率", "Cycle live refresh rate", TooltipPosition::Top),
+                            (ids!(aisle_run.run_record_video), "开关证据 3D 轨迹录制", "Toggle Evidence 3D trace recording", TooltipPosition::Top),
+                            (ids!(aisle_run.run_record_fps), "切换证据轨迹录制帧率", "Cycle Evidence recording FPS", TooltipPosition::Top),
+                            // Dora Skill Factory
+                            (ids!(aisle_run.dora_factory_pane.df_refresh), "刷新主流程任务列表与冻结技能状态", "Refresh synced tasks & frozen skills", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_open_folder), "在 Finder 中打开当前任务的冻结 Dora 技能目录", "Open frozen Dora skill folder in Finder", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_edit_task_btn), "跳转到「任务 → 场景绑定」新建或编辑任务（自动同步回技能工厂）", "Jump to Task -> Scene binding to create/edit tasks", TooltipPosition::Right),
+                            (ids!(aisle_run.dora_factory_pane.df_check_arena), "检测 Metal 3D 实时物理考场连接状态（nano_sim_server）", "Probe Metal 3D physics arena health", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_start_arena), "手动启动 Metal 3D 物理考场（在线时已自动就绪）", "Start Metal 3D physics arena (disabled when online)", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_rsi_btn), "全自动闭环：ARP 探索轨迹 → 蒸馏 5 节点 Dora 技能 → 多轮扰动门禁验收并冻结", "Full Auto-RSI: ARP explore → 5-node Dora skill → Multi-trial Gate & freeze", TooltipPosition::Right),
+                            (ids!(aisle_run.dora_factory_pane.df_stop_btn), "停止当前正在运行的 Auto-RSI / 门禁任务", "Stop running Auto-RSI or Gate job", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_replay_btn), "0 LLM 离线复验：用已冻结的 5 节点 Dora 技能重跑 N 轮扰动门禁测试", "Offline 0-LLM verification: re-run N perturbed Gate trials on frozen skill", TooltipPosition::Top),
+                            (ids!(aisle_run.dora_factory_pane.df_codex_btn), "跳过轨迹蒸馏，直接让智能体编写并反复迭代纯 Rust Dora 技能节点", "Direct agent loop: let the agent write & iterate pure-Rust Dora skill directly", TooltipPosition::Top),
+                            (ids!(aisle_run.dora_factory_pane.df_tab_video), "查看实时 Metal 3D 物理考场与回放视口", "View live Metal 3D arena & replay viewport", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_tab_code), "查看当前任务已生成的 5 节点 Dora 技能源码", "Inspect generated 5-node Dora skill source code", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_tab_log), "查看 Auto-RSI 与多轮门禁验收的实时终端日志", "Inspect live Auto-RSI & Gate verification log", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_cam_0), "操作员 3/4 透视视角（支持鼠标拖拽旋转、滚轮缩放）", "Operator 3/4 camera (drag to orbit, scroll to zoom)", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_cam_1), "正上方俯视视角，便于观察全局路径与障碍物", "Top-down overview camera", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_cam_2), "侧面轮廓视角，便于观察抓放高度与底盘倾角", "Side profile camera", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_cam_3), "机器人头部第一人称 RGB 相机视角", "Robot head first-person camera", TooltipPosition::Bottom),
+                        ]);
+                    }
+                    "aisle_evidence" => {
+                        candidates.extend([
+                            (ids!(aisle_evidence.ev_view_both) as &[LiveId], "同屏并排显示 3D 回放与目标接触曲线", "Show 3D replay and curve side by side", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_view_video), "全宽显示 3D 回放画面", "Full-width 3D replay view", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_view_curve), "全宽显示目标表面接触曲线", "Full-width metric curve view", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.run_scrubber.play), "播放 / 暂停仿真回放", "Play / Pause replay", TooltipPosition::Top),
+                            (ids!(aisle_evidence.run_scrubber.back), "单步回退到上一帧", "Step back one frame", TooltipPosition::Top),
+                            (ids!(aisle_evidence.run_scrubber.forward), "单步前进到下一帧", "Step forward one frame", TooltipPosition::Top),
+                            (ids!(aisle_evidence.previous), "查看上一次历史仿真运行", "Previous simulation run", TooltipPosition::Top),
+                            (ids!(aisle_evidence.next), "查看下一次历史仿真运行", "Next simulation run", TooltipPosition::Top),
+                            (ids!(aisle_evidence.folder), "在 Finder 中打开本次运行目录（result.json / gpu_frames.json）", "Open run folder in Finder", TooltipPosition::Top),
+                            (ids!(aisle_evidence.diagnose_ev), "让智能体分析失败原因并自动修复控制器或场景", "Let Agent diagnose failure and propose a fix", TooltipPosition::Top),
+                            (ids!(aisle_evidence.export), "导出为 LeRobot 标准数据集片段用于策略训练", "Export as LeRobot dataset episode", TooltipPosition::Top),
+                        ]);
+                    }
+                    _ => {}
+                }
+
+                for (path, tip_zh, tip_en, side) in candidates {
+                    let w = self.ui.widget(cx, path);
+                    if w.is_empty() || !w.visible() {
+                        continue;
+                    }
+                    let rect = w.area().rect(cx);
+                    if rect.size.x > 1.0 && rect.size.y > 1.0 && rect.contains(e.abs) {
+                        let text = if zh { tip_zh } else { tip_en };
+                        let key = format!("{page}:{text}");
+                        if self.hover_tip_key.as_deref() != Some(key.as_str()) {
+                            self.hover_tip_key = Some(key);
+                            let opts = CalloutTooltipOptions {
+                                position: side,
+                                bg_color: Some(if self.dark {
+                                    vec4(0.149, 0.176, 0.231, 0.99)
+                                } else {
+                                    vec4(0.118, 0.145, 0.192, 0.98)
+                                }),
+                                text_color: Some(vec4(0.98, 0.99, 1.0, 1.0)),
+                                triangle_height: 6.0,
+                                ..Default::default()
+                            };
+                            self.ui
+                                .callout_tooltip(cx, ids!(studio_tooltip))
+                                .show_with_options(cx, text, rect, opts);
+                        }
+                        return;
+                    }
+                }
+                if self.hover_tip_key.take().is_some() {
+                    self.ui.callout_tooltip(cx, ids!(studio_tooltip)).hide(cx);
+                }
+            }
+            _ => {}
+        }
     }
 }
 

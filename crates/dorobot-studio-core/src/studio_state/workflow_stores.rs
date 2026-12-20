@@ -903,6 +903,21 @@ impl AgentControllable for TaskStore {
                     target_objects: str_list("target_objects"),
                     target_surfaces: str_list("target_surfaces"),
                     success_criteria: str_list("criteria"),
+                    judge_predicates: cmd
+                        .args
+                        .get("judge_predicates")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                    robot_start: cmd.args.get("robot_start").and_then(|v| {
+                        let a = v.as_array()?;
+                        Some([
+                            a.first()?.as_f64()?,
+                            a.get(1)?.as_f64()?,
+                            a.get(2).and_then(Value::as_f64).unwrap_or(0.0),
+                        ])
+                    }),
+                    timeout_s: cmd.args.get("timeout_s").and_then(Value::as_u64),
                     record_video: cmd
                         .args
                         .get("record_video")

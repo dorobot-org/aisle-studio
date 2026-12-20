@@ -33,6 +33,17 @@ pub struct BoundTask {
     pub goal: SceneGoal,
     pub observations: Vec<String>,
     pub success_criteria: Vec<String>,
+    /// Optional structured physical judge predicates shared across main Simulation, Experiments,
+    /// ARP execution, and Dora Skill Factory Auto-RSI / Gate verification. When empty, predicates
+    /// are automatically inferred from the scene objects and task instruction.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub judge_predicates: Vec<serde_json::Value>,
+    /// Optional robot start pose `[x_m, y_m, yaw_rad]` in world coordinates (defaults to `[0, 0, 0]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robot_start: Option<[f64; 3]>,
+    /// Optional episode timeout in seconds (defaults to 300s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_s: Option<u64>,
     #[serde(default = "default_record_video")]
     pub record_video: bool,
     #[serde(default = "default_video_fps")]
@@ -76,6 +87,15 @@ pub struct SavedTask {
     pub target_surfaces: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub success_criteria: Vec<String>,
+    /// Optional structured physical judge predicates (empty = auto-inferred from scene + task).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub judge_predicates: Vec<serde_json::Value>,
+    /// Optional robot start pose `[x_m, y_m, yaw_rad]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robot_start: Option<[f64; 3]>,
+    /// Optional episode timeout in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_s: Option<u64>,
     #[serde(default = "default_record_video")]
     pub record_video: bool,
     #[serde(default = "default_video_fps")]
@@ -131,6 +151,9 @@ impl Default for SavedTask {
             success_criteria: vec![
                 "Track the target trajectory within tolerance with zero obstacle contacts.".into(),
             ],
+            judge_predicates: Vec::new(),
+            robot_start: None,
+            timeout_s: None,
             record_video: true,
             video_fps: 20,
         }
@@ -267,6 +290,9 @@ impl Survey {
             success_criteria:["Opposing fingers carry the selected object clear of support for at least 20 physics steps",
                 "Release on the selected surface with 100 consecutive loaded contact steps and less than 3 mm settling motion",
                 "Wheel support throughout with no prohibited collisions, joint excursions over 0.005 radians or rejected motor writes"].map(String::from).to_vec(),
+            judge_predicates: Vec::new(),
+            robot_start: None,
+            timeout_s: None,
             record_video: true,
             video_fps: 20,
         })
@@ -305,6 +331,9 @@ impl Survey {
         Ok(BoundTask{schema:"aisle-studio-g1-standing-v1".into(),robot:"G1".into(),instruction:instruction.trim().into(),scene,assets,goal:SceneGoal::Standing{standing:reach},
             observations:vec!["joint encoders".into(),"IMU orientation".into()],
             success_criteria:vec!["Both feet loaded throughout the scored reach and no contact with furniture".into(),"Wrist within 10 mm during the final 100 steps, impact on torso and stable recovery within two seconds".into(),"Pelvis drift below 0.10 m, peak tilt below 12 degrees and joint excursion at most 0.005 rad".into()],
+            judge_predicates: Vec::new(),
+            robot_start: None,
+            timeout_s: None,
             record_video: true,
             video_fps: 20})
     }
@@ -346,6 +375,9 @@ impl Survey {
             },
             observations: vec!["joint encoders".into(), "scene rigid bodies".into()],
             success_criteria: criteria,
+            judge_predicates: Vec::new(),
+            robot_start: None,
+            timeout_s: None,
             record_video: true,
             video_fps: 20,
         })

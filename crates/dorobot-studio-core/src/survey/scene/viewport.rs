@@ -92,12 +92,39 @@ impl Camera {
                 height = height.max(i.position_m[2] + b.center_m[2] + b.size_m[2] / 2.);
             }
         }
+        let span_x = if low[0].is_finite() { high[0] - low[0] } else { 0.0 };
+        let span_y = if low[1].is_finite() { high[1] - low[1] } else { 0.0 };
+        if !low[0].is_finite() || (support.is_none() && span_x < 1.0 && span_y < 1.0) {
+            for i in &scene.instances {
+                let lc = i.name.to_ascii_lowercase();
+                if lc.contains("wall") || lc.contains("floor") || lc.contains("ceiling") {
+                    continue;
+                }
+                let Some(asset) = assets.get(&i.asset) else {
+                    continue;
+                };
+                let (sin, cos) = i.yaw_deg.to_radians().sin_cos();
+                for b in &asset.geometry.colliders {
+                    let x = i.position_m[0] + cos * b.center_m[0] - sin * b.center_m[1];
+                    let y = i.position_m[1] + sin * b.center_m[0] + cos * b.center_m[1];
+                    let ext = [
+                        (cos.abs() * b.size_m[0] + sin.abs() * b.size_m[1]) / 2.,
+                        (sin.abs() * b.size_m[0] + cos.abs() * b.size_m[1]) / 2.,
+                    ];
+                    for (k, n) in [x, y].into_iter().enumerate() {
+                        low[k] = low[k].min(n - ext[k]);
+                        high[k] = high[k].max(n + ext[k]);
+                    }
+                    height = height.max(i.position_m[2] + b.center_m[2] + b.size_m[2] / 2.);
+                }
+            }
+        }
         if !low[0].is_finite() {
             return Self::new(scene.room_m, false);
         }
         let size = [
-            (high[0] - low[0] + 0.65).max(1.5),
-            (high[1] - low[1] + 0.65 + height).max(1.5),
+            (high[0] - low[0] + 0.65).max(1.8),
+            (high[1] - low[1] + 0.65 + height).max(1.8),
         ];
         let mut cam = Self::new(size, false);
         cam.origin = [
@@ -1195,12 +1222,27 @@ impl Viewport {
                 continue;
             }
             let active = Some(item.id.as_str()) == selected;
+            let lc_name = item.name.to_ascii_lowercase();
             let base: [u8; 3] = if active {
                 if support.is_some() {
                     [212, 105, 45]
                 } else {
                     [50, 148, 195]
                 }
+            } else if lc_name.contains("red") {
+                [218, 66, 60]
+            } else if lc_name.contains("blue") {
+                [52, 134, 232]
+            } else if lc_name.contains("green") {
+                [54, 178, 108]
+            } else if lc_name.contains("table") || lc_name.contains("desk") {
+                [186, 146, 98]
+            } else if lc_name.contains("chair") || lc_name.contains("seat") {
+                [92, 134, 210]
+            } else if lc_name.contains("wall") {
+                [206, 212, 220]
+            } else if lc_name.contains("floor") {
+                [226, 231, 238]
             } else {
                 [136, 158, 170]
             };
@@ -1320,20 +1362,38 @@ impl Viewport {
                 }
             }
         }
-        if support.is_some() {
-            if let Some(obj) = scene
-                .instances
-                .iter()
-                .find(|i| Some(i.id.as_str()) == selected)
-            {
-                let [x, y, _] = camera.project(obj.position_m);
-                for (sx, sy) in [(-1, -1), (-1, 1), (1, -1), (1, 1)] {
-                    for d in 4..=10 {
-                        for (dx, dy) in [(sx * 10, sy * d), (sx * d, sy * 10)] {
-                            let (cx, cy) = (x as i32 + dx, y as i32 + dy);
-                            if cx >= 0 && cy >= 0 && cx < WIDTH as i32 && cy < HEIGHT as i32 {
-                                image.put_pixel(cx as u32, cy as u32, Rgb([199, 88, 23]));
-                            }
+        // Highlight small target cubes / movable objects with high-visibility rings so
+        // 3-4 cm cubes stay immediately legible in room-scale task previews.
+        for obj in &scene.instances {
+            let lc = obj.name.to_ascii_lowercase();
+            let is_selected = Some(obj.id.as_str()) == selected;
+            let is_cube_target = lc.contains("cube") || lc.contains("block") || lc.contains("beacon");
+            if !is_cube_target && !is_selected {
+                continue;
+            }
+            let [x, y, _] = camera.project(obj.position_m);
+            let ring_col = if is_selected && support.is_some() {
+                Rgb([214, 92, 24])
+            } else if lc.contains("red") {
+                Rgb([220, 48, 44])
+            } else if lc.contains("blue") {
+                Rgb([28, 110, 228])
+            } else if lc.contains("green") {
+                Rgb([34, 168, 92])
+            } else {
+                Rgb([214, 112, 32])
+            };
+            let cx0 = x.round() as i32;
+            let cy0 = y.round() as i32;
+            for dy in -7_i32..=7 {
+                for dx in -7_i32..=7 {
+                    let r2 = dx * dx + dy * dy;
+                    if (25..=49).contains(&r2) || (is_cube_target && r2 <= 9) {
+                        let (px, py) = (cx0 + dx, cy0 + dy);
+                        if px >= 0 && py >= 0 && px < WIDTH as i32 && py < HEIGHT as i32 {
+                            let col = if r2 <= 9 { ring_col } else { Rgb([255, 255, 255]) };
+                            let col = if (30..=49).contains(&r2) { ring_col } else { col };
+                            image.put_pixel(px as u32, py as u32, col);
                         }
                     }
                 }

@@ -114,9 +114,13 @@ impl Panel {
         );
         let trial = !decision && !w.show_evaluation && !w.show_device;
         self.root.widget(cx, ids!(summary)).set_visible(cx, trial);
+        let show_prepare = trial && w.selected.is_none();
+        self.root
+            .widget(cx, ids!(prepare_evidence_bar))
+            .set_visible(cx, show_prepare);
         self.root
             .widget(cx, ids!(prepare_evidence))
-            .set_visible(cx, trial && w.selected.is_none());
+            .set_visible(cx, show_prepare);
         self.root.button(cx, ids!(prepare_evidence)).set_text(
             cx,
             if w.prepared.is_some() {
@@ -172,7 +176,32 @@ impl Panel {
             ids!(summary_title),
             title.as_deref().unwrap_or("Task outcome"),
         );
-        self.label(cx, ids!(verdict), room.map_or(verdict, |r| r.outcome.as_str()));
+        let verdict_text = room.map_or(verdict, |r| r.outcome.as_str());
+        self.label(cx, ids!(verdict), verdict_text);
+        let verdict_col = if verdict_text.eq_ignore_ascii_case("Passed")
+            || verdict_text.contains("通过")
+        {
+            if light > 0.5 {
+                vec4(0.082, 0.502, 0.239, 1.0)
+            } else {
+                vec4(0.204, 0.827, 0.600, 1.0)
+            }
+        } else if verdict_text.eq_ignore_ascii_case("Failed")
+            || verdict_text.contains("失败")
+            || verdict_text.contains("未通过")
+        {
+            if light > 0.5 {
+                vec4(0.863, 0.149, 0.149, 1.0)
+            } else {
+                vec4(0.973, 0.443, 0.443, 1.0)
+            }
+        } else if light > 0.5 {
+            vec4(0.110, 0.118, 0.137, 1.0)
+        } else {
+            vec4(0.950, 0.960, 0.980, 1.0)
+        };
+        let mut verdict_w = self.root.widget(cx, ids!(verdict));
+        script_apply_eval!(cx, verdict_w, { draw_text +: { color: #(verdict_col) } });
         let text = if transfer {
             let mut lines = vec![];
             if w.evidence["wrist_clearance"] == true {
@@ -218,6 +247,51 @@ impl Panel {
                     checkpoint.get(..8).unwrap_or(checkpoint)
                 ));
             }
+            let zh_t = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
+            if let Some(reason) = w.evidence["error"].as_str() {
+                let tilt_summary = w.evidence["peak_tilt_deg"]
+                    .as_f64()
+                    .map(|t| {
+                        if zh_t {
+                            format!(" · 峰值倾角 {t:.2}°")
+                        } else {
+                            format!(" · peak tilt {t:.2}°")
+                        }
+                    })
+                    .unwrap_or_default();
+                let collision_summary = w.evidence["robot_furniture_contacts"]
+                    .as_object()
+                    .map(|c| {
+                        if zh_t {
+                            format!(" · 障碍碰撞 {} 次", c.len())
+                        } else {
+                            format!(" · {} obstacle contacts", c.len())
+                        }
+                    })
+                    .unwrap_or_default();
+                if zh_t {
+                    let translated = if let Some(rest) = reason.strip_prefix("Placed ") {
+                        if let Some((ratio, tail)) = rest.split_once(" cubes on target surface") {
+                            let lifted = tail
+                                .split('(')
+                                .nth(1)
+                                .and_then(|s| s.split_whitespace().next())
+                                .map(|n| format!("（已抓起 {n} 个）"))
+                                .unwrap_or_default();
+                            format!("总览：目标表面已放稳 {ratio} 个目标物体{lifted}{tilt_summary}{collision_summary}")
+                        } else {
+                            format!("总览：{reason}{tilt_summary}{collision_summary}")
+                        }
+                    } else {
+                        format!("总览：{reason}{tilt_summary}{collision_summary}")
+                    };
+                    lines.push(translated);
+                } else {
+                    lines.push(format!("Summary: {reason}{tilt_summary}{collision_summary}"));
+                }
+            }
+            let mut failed_cube_lines = Vec::new();
+            let mut passed_cube_lines = Vec::new();
             for color in w.evidence["requested"]
                 .as_array()
                 .into_iter()
@@ -226,26 +300,59 @@ impl Panel {
             {
                 let record = &w.evidence["cubes"][color];
                 let contacts = record["table_contact_tail_ticks"].as_u64().unwrap_or(0);
-                let state = if record["passed"] == true {
-                    "settled"
+                let ok = record["passed"] == true;
+                if zh_t {
+                    let prefix = if ok { "✓" } else { "✗" };
+                    let state = if ok { "已放稳" } else { "未完成" };
+                    let inset = record["nearest_table_edge_m"]
+                        .as_f64()
+                        .map_or_else(String::new, |m| {
+                            format!(" · 距边缘内侧 {:.0} mm", m * 1000.0)
+                        });
+                    let row = format!(
+                        "{prefix} {color} · {state} · 目标表面接触 {contacts}/100 帧{inset}"
+                    );
+                    if ok {
+                        passed_cube_lines.push(row);
+                    } else {
+                        failed_cube_lines.push(row);
+                    }
                 } else {
-                    "incomplete"
-                };
-                let inset = record["nearest_table_edge_m"]
-                    .as_f64()
-                    .map_or_else(String::new, |m| {
-                        format!(" · {:.0} mm inside rim", m * 1000.0)
-                    });
+                    let prefix = if ok { "✓" } else { "✗" };
+                    let state = if ok { "settled" } else { "incomplete" };
+                    let inset = record["nearest_table_edge_m"]
+                        .as_f64()
+                        .map_or_else(String::new, |m| {
+                            format!(" · {:.0} mm inside rim", m * 1000.0)
+                        });
+                    let row = format!(
+                        "{prefix} {color} · {state} · {contacts}/100 target contacts{inset}"
+                    );
+                    if ok {
+                        passed_cube_lines.push(row);
+                    } else {
+                        failed_cube_lines.push(row);
+                    }
+                }
+            }
+            // Show failed / incomplete targets first so root cause is immediately visible without scrolling.
+            lines.extend(failed_cube_lines);
+            lines.extend(passed_cube_lines);
+            if zh_t {
                 lines.push(format!(
-                    "{color} · {state} · {contacts}/100 table contacts{inset}"
+                    "布局 {} · 轮地稳定支撑 {}/{} 步",
+                    w.evidence["seed"],
+                    w.evidence["wheel_supported_ticks"],
+                    w.evidence["physics_ticks"]
+                ));
+            } else {
+                lines.push(format!(
+                    "Layout {} · wheel support {}/{} steps",
+                    w.evidence["seed"],
+                    w.evidence["wheel_supported_ticks"],
+                    w.evidence["physics_ticks"]
                 ));
             }
-            lines.push(format!(
-                "Layout {} · wheel support {}/{} steps",
-                w.evidence["seed"],
-                w.evidence["wheel_supported_ticks"],
-                w.evidence["physics_ticks"]
-            ));
             if let Some(gaps) = w.evidence["unsupported_wheel_ranges"].as_array() {
                 for gap in gaps.iter().take(2) {
                     if let (Some(start), Some(end), Some(phase)) = (
@@ -258,45 +365,76 @@ impl Panel {
                         } else {
                             format!("{start}–{end}")
                         };
-                        lines.push(format!("Wheel support lost · {phase} · tick {ticks}"));
+                        if zh_t {
+                            lines.push(format!("轮地支撑丢失 · {phase} · 步数 {ticks}"));
+                        } else {
+                            lines.push(format!("Wheel support lost · {phase} · tick {ticks}"));
+                        }
                     }
                 }
                 if gaps.len() > 2 {
-                    lines.push(format!("{} more intervals in result.json", gaps.len() - 2));
+                    if zh_t {
+                        lines.push(format!("另有 {} 处间隔详见 result.json", gaps.len() - 2));
+                    } else {
+                        lines.push(format!("{} more intervals in result.json", gaps.len() - 2));
+                    }
                 }
             }
             let audit = &w.evidence["actuator_audit"];
             if audit.is_object() {
-                lines.push(format!(
-                    "Motor audit {} · {} recorded writes",
-                    if audit["passed"] == true {
-                        "passed"
-                    } else {
-                        "failed"
-                    },
-                    audit["applied_rows"],
-                ));
+                if zh_t {
+                    lines.push(format!(
+                        "电机控制审计 {} · {} 条有效写入",
+                        if audit["passed"] == true { "通过" } else { "未通过" },
+                        audit["applied_rows"],
+                    ));
+                } else {
+                    lines.push(format!(
+                        "Motor audit {} · {} recorded writes",
+                        if audit["passed"] == true {
+                            "passed"
+                        } else {
+                            "failed"
+                        },
+                        audit["applied_rows"],
+                    ));
+                }
             }
             if let Some(peak_tilt) = w.evidence["peak_tilt_deg"].as_f64() {
-                let status = if peak_tilt < 5.0 { "OK" } else { "exceeded" };
-                lines.push(format!(
-                    "Peak chassis tilt {peak_tilt:.2}° (< 5.0° limit · {status})"
-                ));
+                if zh_t {
+                    let status = if peak_tilt < 5.0 { "通过" } else { "超限" };
+                    lines.push(format!(
+                        "底盘峰值倾角 {peak_tilt:.2}°（< 5.0° 限制 · {status}）"
+                    ));
+                } else {
+                    let status = if peak_tilt < 5.0 { "OK" } else { "exceeded" };
+                    lines.push(format!(
+                        "Peak chassis tilt {peak_tilt:.2}° (< 5.0° limit · {status})"
+                    ));
+                }
             }
             if let Some(contacts) = w.evidence["robot_furniture_contacts"].as_object() {
                 if contacts.is_empty() {
-                    lines.push("No furniture contacts".into());
+                    lines.push(if zh_t {
+                        "无家具障碍碰撞（0 次）".into()
+                    } else {
+                        "No furniture contacts".into()
+                    });
                 } else {
                     for (pair, ticks) in contacts {
-                        lines.push(format!(
-                            "Contact during {} · {ticks} steps",
-                            pair.replace('/', " / ")
-                        ));
+                        if zh_t {
+                            lines.push(format!(
+                                "碰撞发生于 {} · {ticks} 步",
+                                pair.replace('/', " / ")
+                            ));
+                        } else {
+                            lines.push(format!(
+                                "Contact during {} · {ticks} steps",
+                                pair.replace('/', " / ")
+                            ));
+                        }
                     }
                 }
-            }
-            if let Some(reason) = w.evidence["error"].as_str() {
-                lines.push(reason.to_owned());
             }
             lines.join("\n")
         } else if mobile {
@@ -607,12 +745,23 @@ impl Panel {
         self.root.widget(cx, ids!(ev_video_box)).set_visible(cx, show_video);
         self.root.widget(cx, ids!(ev_gpu_view)).set_visible(cx, show_video && has_gpu_video);
         self.root.widget(cx, ids!(ev_video)).set_visible(cx, show_video && !has_gpu_video);
-        for (btn, win) in [
-            (ids!(ev_cam_0) as &[LiveId], SimViewWindow::Operator),
-            (ids!(ev_cam_1), SimViewWindow::TopDown),
-            (ids!(ev_cam_2), SimViewWindow::SideProfile),
-            (ids!(ev_cam_3), SimViewWindow::RobotHead),
+        let zh_ev = lang == dorobot_studio_core::i18n::Language::Chinese;
+        self.root
+            .button(cx, ids!(ev_view_both))
+            .set_text(cx, if zh_ev { "3D + 曲线" } else { "3D + Curve" });
+        self.root
+            .button(cx, ids!(ev_view_video))
+            .set_text(cx, if zh_ev { "仅 3D 回放" } else { "3D Replay" });
+        self.root
+            .button(cx, ids!(ev_view_curve))
+            .set_text(cx, if zh_ev { "仅曲线" } else { "Curve" });
+        for (btn, win, en_lbl, zh_lbl) in [
+            (ids!(ev_cam_0) as &[LiveId], SimViewWindow::Operator, "3/4", "3/4"),
+            (ids!(ev_cam_1), SimViewWindow::TopDown, "Top", "俯视"),
+            (ids!(ev_cam_2), SimViewWindow::SideProfile, "Side", "侧视"),
+            (ids!(ev_cam_3), SimViewWindow::RobotHead, "Head", "头部"),
         ] {
+            self.root.button(cx, btn).set_text(cx, if zh_ev { zh_lbl } else { en_lbl });
             let wgt = self.root.widget(cx, btn);
             wgt.set_visible(cx, show_video && has_gpu_video);
             frame::sync_nav_button(cx, &wgt, self.ev_gpu_win == win, light);
@@ -676,10 +825,18 @@ impl Panel {
             },
         );
         let (scale_left, scale_right) = if transfer && !trace.is_empty() {
-            (
-                format!("Final table contacts {:.0}", trace[trace.len() - 1]),
-                format!("{:.1} s simulated", w.evidence["physics_ticks"].as_f64().unwrap_or_default() * 0.01),
-            )
+            let sim_s = w.evidence["physics_ticks"].as_f64().unwrap_or_default() * 0.01;
+            if zh_ev {
+                (
+                    format!("最终目标接触数 {:.0}", trace[trace.len() - 1]),
+                    format!("已仿真 {sim_s:.1} 秒"),
+                )
+            } else {
+                (
+                    format!("Final target contacts {:.0}", trace[trace.len() - 1]),
+                    format!("{sim_s:.1} s simulated"),
+                )
+            }
         } else if mobile && !trace.is_empty() {
             (
                 format!("First {:.3} m", trace[0]),
@@ -814,11 +971,27 @@ impl Panel {
                     } else {
                         total_s
                     };
-                    format!("{frame_prefix}{t:.2} s   ·   sample {} / {}   ·   {val:.0} on table", idx + 1, trace.len())
+                    if zh_ev {
+                        format!(
+                            "{frame_prefix}{t:.2} 秒   ·   样本 {} / {}   ·   目标表面已放稳 {val:.0} 个",
+                            idx + 1,
+                            trace.len()
+                        )
+                    } else {
+                        format!("{frame_prefix}{t:.2} s   ·   sample {} / {}   ·   {val:.0} on target", idx + 1, trace.len())
+                    }
                 } else if mobile {
-                    format!("{frame_prefix}sample {} / {}   ·   range {val:.3} m", idx + 1, trace.len())
+                    if zh_ev {
+                        format!("{frame_prefix}样本 {} / {}   ·   距离 {val:.3} m", idx + 1, trace.len())
+                    } else {
+                        format!("{frame_prefix}sample {} / {}   ·   range {val:.3} m", idx + 1, trace.len())
+                    }
                 } else if standing {
-                    format!("{frame_prefix}sample {} / {}   ·   shoulder {val:+.4} rad", idx + 1, trace.len())
+                    if zh_ev {
+                        format!("{frame_prefix}样本 {} / {}   ·   肩关节 {val:+.4} rad", idx + 1, trace.len())
+                    } else {
+                        format!("{frame_prefix}sample {} / {}   ·   shoulder {val:+.4} rad", idx + 1, trace.len())
+                    }
                 } else if lang == dorobot_studio_core::i18n::Language::Chinese {
                     format!("{frame_prefix}样本 {} / {}   ·   {val:+.5} rad", idx + 1, trace.len())
                 } else {
@@ -883,6 +1056,9 @@ impl Panel {
                 drop.set_selected_item(cx, pos.unwrap_or(0));
                 drop.set_disabled(cx, false);
             }
+        }
+        for id in [ids!(previous) as &[LiveId], ids!(next), ids!(folder)] {
+            frame::sync_icon_button(cx, &self.root.widget(cx, id), light);
         }
         self.root
             .button(cx, ids!(previous))

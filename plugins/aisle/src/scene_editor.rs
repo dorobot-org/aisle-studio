@@ -269,9 +269,11 @@ script_mod! {
             focus_editor := Tool{text:"Fullscreen" a11y_name:"Toggle fullscreen modeling workspace" draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9)) draw_text +:{color:#(theme_rgb(0xF5F5F7, 0x1C1C1E)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:11}}}
             SolidView{width:1 height:18 draw_bg.color:#(theme_rgb(0x363942, 0xD1D1D6))}
             file_menu := Menu{width:44 labels:["File" "Scene library…" "Open scene file…" "Save scene" "Save As…" "Import 3D model…" "Room from photo…"]}
-            Icon{width:16 height:16 icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#(theme_rgb(0xD4C19E, 0x9E7E46))}}
-            doc_name := Choice{width:220 height:26 padding:Inset{left:8 right:20} draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5} color:#(theme_rgb(0xF5F5F7, 0x1C1C1E))}}
-            save := Glyph{width:28 height:26 a11y_name:"Save scene" draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9)) draw_icon.svg:crate_resource("self:resources/modeling/save.svg")}
+            View{visible:false width:0 height:0
+                Icon{width:16 height:16 icon_walk:Walk{width:14 height:14} draw_icon +:{svg:crate_resource("self:resources/modeling/collection.svg") color:#(theme_rgb(0xD4C19E, 0x9E7E46))}}
+                doc_name := Choice{width:220 height:26 padding:Inset{left:8 right:20} draw_text +:{text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5} color:#(theme_rgb(0xF5F5F7, 0x1C1C1E))}}
+                save := Glyph{width:28 height:26 a11y_name:"Save scene" draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9)) draw_icon.svg:crate_resource("self:resources/modeling/save.svg")}
+            }
             mode_switch := Choice{width:148 height:26 padding:Inset{left:8 right:20}
                 labels:["Object Mode" "Edit Mode"]
                 icons:[crate_resource("self:resources/modeling/object.svg") crate_resource("self:resources/modeling/edit-mode.svg")]
@@ -331,9 +333,13 @@ script_mod! {
             draw_label +:{color:#(theme_rgb(0xE5E7EC, 0x1C1C1E)) color_active:#(theme_rgb(0xFFFFFF, 0x0055B8)) color_match:#(theme_rgb(0x64B5FF, 0x007AFF))}
             draw_row +:{color_active:#(theme_rgb(0x19334D, 0xE5F0FF)) color_hover:#(theme_rgb(0x2D313A, 0xF0F4FA))}
             draw_heading.color:#(theme_rgb(0xA8B2C1, 0x5B6270)) draw_meta.color:#(theme_rgb(0x98A0AD, 0x6E7480))}
-        library_bar := Row{padding:Inset{left:8 right:8 top:4 bottom:4} library := Choice{width:185} open_scene := Tool{text:"Open"}
-            open_scene_file := Tool{text:"Open file…"} new_scene := Tool{text:"New"} scene_name := Field{empty_text:"Scene name"}
-            save_scene_btn := Tool{text:"Save"} save_as := Tool{text:"Save As…"} delete_scene := Tool{text:"Delete"}}
+        library_bar := Row{padding:Inset{left:8 right:8 top:4 bottom:4} spacing:5 library := Choice{width:190} open_scene := Tool{text:"Open"}
+            open_scene_file := Glyph{width:28 height:26 a11y_name:"Open scene file" draw_icon.svg:crate_resource("self:resources/modeling/folder.svg")}
+            new_scene := Glyph{width:28 height:26 a11y_name:"New scene" draw_icon.svg:crate_resource("self:resources/modeling/plus.svg")}
+            scene_name := Field{empty_text:"Scene name"}
+            save_scene_btn := Glyph{width:28 height:26 a11y_name:"Save scene" draw_icon.svg:crate_resource("self:resources/modeling/save.svg")}
+            save_as := Glyph{width:28 height:26 a11y_name:"Save scene as" draw_icon.svg:crate_resource("self:resources/modeling/save-as.svg")}
+            delete_scene := Glyph{width:28 height:26 a11y_name:"Delete scene" draw_icon.svg:crate_resource("self:resources/modeling/delete.svg")}}
 
         room_photo_panel := Panel{visible:false width:Fill height:Fill flow:Down spacing:1 draw_bg.color:#(theme_rgb(0x18191D, 0xF2F2F7))
             Strip{height:40 padding:Inset{left:14 right:14} draw_bg.color:#(theme_rgb(0x202227, 0xF6F7F9))

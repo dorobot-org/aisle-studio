@@ -47,12 +47,24 @@ pub struct FrozenDoraSkill {
     pub keyframes: Vec<(String, PathBuf)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScenarioSource {
+    /// Currently active bound task in AISLE Studio's main Scene + Task workflow.
+    ActiveStudioTask,
+    /// Saved task in AISLE Studio's main Task Library (`survey/saved_tasks/`).
+    SavedStudioTask,
+    /// Built-in starter demonstration or legacy standalone scenario.
+    BuiltinDemo,
+}
+
 #[derive(Clone, Debug)]
 pub struct DoraScenarioSummary {
     pub id: String,
     pub title: String,
     pub instruction: String,
     pub scenario_path: PathBuf,
+    pub source: ScenarioSource,
+    pub scene_name: Option<String>,
     pub object_count: usize,
     pub dynamic_objects: Vec<String>,
     pub predicate_names: Vec<String>,
@@ -371,6 +383,12 @@ fn collect_scenarios_from_base(
             .filter_map(|p| p["name"].as_str().map(str::to_owned))
             .collect();
         let frozen = load_frozen_skill_in(base_dir, &id);
+        let scene_name = v["scene_name"].as_str().map(str::to_owned);
+        let source = match v["source"].as_str() {
+            Some("studio-task-active") => ScenarioSource::ActiveStudioTask,
+            Some("studio-task") => ScenarioSource::SavedStudioTask,
+            _ => ScenarioSource::BuiltinDemo,
+        };
         out.insert(
             id.clone(),
             DoraScenarioSummary {
@@ -378,6 +396,8 @@ fn collect_scenarios_from_base(
                 title,
                 instruction,
                 scenario_path: path,
+                source,
+                scene_name,
                 object_count,
                 dynamic_objects,
                 predicate_names,
@@ -386,6 +406,232 @@ fn collect_scenarios_from_base(
         );
     }
     Ok(())
+}
+
+fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Ok(existing) = fs::read(path) {
+        if existing == bytes {
+            return Ok(());
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, bytes)?;
+    fs::rename(tmp, path)
+}
+
+fn studio_task_scenario_id(task_id: &str, fallback_title: &str) -> String {
+    let raw = if !task_id.trim().is_empty() {
+        task_id.trim()
+    } else {
+        fallback_title.trim()
+    };
+    let clean = sanitize_scenario_id(raw);
+    if clean.is_empty() {
+        "studio_active_task".into()
+    } else if clean.starts_with("task_") || clean.starts_with("task-") {
+        clean.replace('-', "_")
+    } else {
+        format!("task_{clean}")
+    }
+}
+
+fn build_studio_task_scenario_entry(
+    user_dir: &Path,
+    id: String,
+    title: String,
+    scene_name: Option<String>,
+    instruction: String,
+    scene_env_val: Value,
+    explicit_predicates: &[Value],
+    robot_start: Option<[f64; 3]>,
+    timeout_s: Option<u64>,
+    source: ScenarioSource,
+) -> io::Result<DoraScenarioSummary> {
+    let dyn_objs: Vec<String> = scene_env_val["objects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|o| o["movable"].as_bool().unwrap_or(false))
+        .filter_map(|o| o["name"].as_str().map(str::to_owned))
+        .collect();
+    let predicates = if !explicit_predicates.is_empty() {
+        explicit_predicates.to_vec()
+    } else {
+        infer_scene_task_predicates(&scene_env_val, &instruction, None)
+    };
+    let predicate_names: Vec<String> = predicates
+        .iter()
+        .filter_map(|p| p["name"].as_str().map(str::to_owned))
+        .collect();
+    let object_count = scene_env_val["objects"].as_array().map_or(0, Vec::len);
+    let rstart = robot_start.unwrap_or([0.0, 0.0, 0.0]);
+    let timeout = timeout_s.unwrap_or(300);
+    let source_tag = match source {
+        ScenarioSource::ActiveStudioTask => "studio-task-active",
+        ScenarioSource::SavedStudioTask => "studio-task",
+        ScenarioSource::BuiltinDemo => "builtin-demo",
+    };
+    let doc = json!({
+        "id": id,
+        "title": title,
+        "source": source_tag,
+        "scene_name": scene_name,
+        "max_rounds": 4,
+        "timeout_s": timeout,
+        "robot_start": rstart,
+        "dynamic_objects": dyn_objs,
+        "scene": scene_env_val,
+        "instruction": instruction,
+        "judge_predicates": predicates,
+    });
+    let sc_path = user_dir.join("scenarios").join(format!("{id}.json"));
+    let bytes = serde_json::to_vec_pretty(&doc).map_err(io::Error::other)?;
+    write_if_changed(&sc_path, &bytes)?;
+    let frozen = load_frozen_skill_in(user_dir, &id);
+    Ok(DoraScenarioSummary {
+        id,
+        title,
+        instruction,
+        scenario_path: sc_path,
+        source,
+        scene_name,
+        object_count,
+        dynamic_objects: dyn_objs,
+        predicate_names,
+        frozen,
+    })
+}
+
+/// Unified catalog merging AISLE Studio's main `Scene + Task` workflow (`<aisle_root>/survey/`)
+/// directly with Dora Skill Factory — zero separate scenario authoring or manual import required!
+///
+/// Order:
+/// 1. Active main-workflow `Scene + Task` (`ScenarioSource::ActiveStudioTask`)
+/// 2. Other saved main-workflow tasks (`ScenarioSource::SavedStudioTask`)
+/// 3. Built-in starter demos & distilled ARP skills (`ScenarioSource::BuiltinDemo`)
+pub fn list_unified_tasks_and_demos(
+    studio_root: &Path,
+    aisle_root: &Path,
+) -> io::Result<Vec<DoraScenarioSummary>> {
+    let user_dir = user_factory_dir_in(aisle_root);
+    let survey = crate::survey::Survey::new(aisle_root.join("survey"));
+    let fallback_env = read_json(&aisle_root.join("nexus-env.json"));
+
+    let mut studio_entries: Vec<DoraScenarioSummary> = Vec::new();
+    let mut studio_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    // 1. Active Studio Task (from main Scene + Task binding)
+    let active_saved = survey.active_saved_task_for("Nano");
+    if let Ok(Some(bound)) = survey.active_bound_task_for("Nano") {
+        let task_id = active_saved
+            .as_ref()
+            .map(|t| t.id.as_str())
+            .unwrap_or("");
+        let title = active_saved
+            .as_ref()
+            .map(|t| t.name.clone())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| bound.scene.name.clone());
+        let id = studio_task_scenario_id(task_id, &title);
+        let bound_val = serde_json::to_value(&bound).unwrap_or(Value::Null);
+        let env = dorobot_nexus_native::nexus_environment_from_bound_task_value(&bound_val);
+        let env_val = if !env.objects.is_empty() {
+            serde_json::to_value(&env).unwrap_or(Value::Null)
+        } else {
+            fallback_env.clone().unwrap_or_else(|| json!({"objects": []}))
+        };
+        let explicit_preds = if !bound.judge_predicates.is_empty() {
+            bound.judge_predicates.clone()
+        } else {
+            active_saved
+                .as_ref()
+                .map(|t| t.judge_predicates.clone())
+                .unwrap_or_default()
+        };
+        let robot_start = bound
+            .robot_start
+            .or_else(|| active_saved.as_ref().and_then(|t| t.robot_start));
+        let timeout_s = bound
+            .timeout_s
+            .or_else(|| active_saved.as_ref().and_then(|t| t.timeout_s));
+        if let Ok(entry) = build_studio_task_scenario_entry(
+            &user_dir,
+            id.clone(),
+            title,
+            Some(bound.scene.name.clone()),
+            bound.instruction.clone(),
+            env_val,
+            &explicit_preds,
+            robot_start,
+            timeout_s,
+            ScenarioSource::ActiveStudioTask,
+        ) {
+            studio_ids.insert(id);
+            studio_entries.push(entry);
+        }
+    }
+
+    // 2. All other saved main-workflow Tasks in Survey Task Library
+    if let Ok(saved_tasks) = survey.saved_tasks() {
+        for task in saved_tasks {
+            if !task.robot.eq_ignore_ascii_case("Nano") && !task.robot.eq_ignore_ascii_case("Any") {
+                continue;
+            }
+            let id = studio_task_scenario_id(&task.id, &task.name);
+            if studio_ids.contains(&id) {
+                continue;
+            }
+            let (scene_name, env_val) = if let Some(pin) = &task.scene {
+                if let Ok(scene) = survey.scene_revision(pin) {
+                    let assets_map = survey.pinned_assets(&scene).unwrap_or_default();
+                    let mut assets: Vec<_> = assets_map.into_values().collect();
+                    assets.sort_by(|a, b| (&a.id, a.revision).cmp(&(&b.id, b.revision)));
+                    let doc = json!({ "scene": scene, "assets": assets });
+                    let env = dorobot_nexus_native::nexus_environment_from_bound_task_value(&doc);
+                    let v = serde_json::to_value(&env).unwrap_or_else(|_| json!({"objects": []}));
+                    (Some(scene.name), v)
+                } else if let Some(fb) = &fallback_env {
+                    (None, fb.clone())
+                } else {
+                    continue;
+                }
+            } else if let Some(fb) = &fallback_env {
+                (None, fb.clone())
+            } else {
+                continue;
+            };
+            if let Ok(entry) = build_studio_task_scenario_entry(
+                &user_dir,
+                id.clone(),
+                task.name.clone(),
+                scene_name,
+                task.instruction.clone(),
+                env_val,
+                &task.judge_predicates,
+                task.robot_start,
+                task.timeout_s,
+                ScenarioSource::SavedStudioTask,
+            ) {
+                studio_ids.insert(id);
+                studio_entries.push(entry);
+            }
+        }
+    }
+
+    // 3. Built-in starter demos + any user-distilled ARP skills (excluding stale studio-task files)
+    let mut legacy = list_scenarios_with_user(studio_root, Some(&user_dir))?;
+    legacy.retain(|s| {
+        !studio_ids.contains(&s.id)
+            && !matches!(
+                s.source,
+                ScenarioSource::ActiveStudioTask | ScenarioSource::SavedStudioTask
+            )
+    });
+    studio_entries.extend(legacy);
+    Ok(studio_entries)
 }
 
 /// Scans both built-in `tools/dora_skill_factory/` and optional writable `user_dir`
@@ -2141,5 +2387,56 @@ mod tests {
         assert_eq!(f2.gate_passed_count, Some(4));
         assert_eq!(f2.gate_trials, Some(5));
         assert_eq!(f2.atomic_services.len(), 3);
+    }
+
+    #[test]
+    fn unified_catalog_auto_syncs_active_and_saved_studio_tasks_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let aisle_root = tmp.path().join("aisle");
+        let survey = crate::survey::Survey::new(aisle_root.join("survey"));
+        let scenes = survey.ensure_default_scenes().unwrap();
+        let tabletop_pin = scenes
+            .iter()
+            .find(|s| s.name.contains("Tabletop"))
+            .unwrap()
+            .reference()
+            .unwrap();
+        let saved = survey
+            .save_task_doc(
+                &crate::survey::task::SavedTask {
+                    name: "Red cube to bench".into(),
+                    robot: "Nano".into(),
+                    scene: Some(tabletop_pin.clone()),
+                    instruction: "Pick up the red cube and place it on the workbench table.".into(),
+                    robot_start: Some([0.1, -0.05, 0.0]),
+                    timeout_s: Some(240),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let mut bound = survey
+            .bind_general_task(
+                &tabletop_pin,
+                "Nano",
+                &saved.instruction,
+                vec!["Red cube".into()],
+                vec!["Workbench table".into()],
+                vec![],
+            )
+            .unwrap();
+        bound.robot_start = saved.robot_start;
+        bound.timeout_s = saved.timeout_s;
+        survey.activate_task_from(&bound, &saved.id).unwrap();
+
+        let catalog = list_unified_tasks_and_demos(tmp.path(), &aisle_root).unwrap();
+        assert!(!catalog.is_empty());
+        assert_eq!(catalog[0].source, ScenarioSource::ActiveStudioTask);
+        assert_eq!(catalog[0].title, "Red cube to bench");
+        assert!(catalog[0].scene_name.as_deref().unwrap_or("").contains("Tabletop"));
+        assert!(catalog[0].object_count > 0);
+        let synced = read_json(&catalog[0].scenario_path).unwrap();
+        assert_eq!(synced["timeout_s"], json!(240));
+        assert_eq!(synced["robot_start"], json!([0.1, -0.05, 0.0]));
     }
 }

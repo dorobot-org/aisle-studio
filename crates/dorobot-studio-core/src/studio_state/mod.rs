@@ -518,3 +518,20 @@ impl ToolHandler for StudioControlBus {
         }
     }
 }
+
+static PENDING_RUN_SUB_MODE: std::sync::OnceLock<Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+/// Requests a sub-mode switch on the Run tab (`live`, `batch`, or `dora_factory`).
+pub fn request_run_sub_mode(sub_mode: &str) {
+    let slot = PENDING_RUN_SUB_MODE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = slot.lock() {
+        *g = Some(sub_mode.trim().to_ascii_lowercase());
+    }
+}
+
+/// Drains any pending Run tab sub-mode switch requested by `shell.navigate`.
+pub fn take_pending_run_sub_mode() -> Option<String> {
+    let slot = PENDING_RUN_SUB_MODE.get_or_init(|| Mutex::new(None));
+    slot.lock().ok().and_then(|mut g| g.take())
+}

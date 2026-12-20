@@ -38,6 +38,30 @@ impl Panel {
             light,
         );
         let zh = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
+        for id in [
+            ids!(expand_instruction_btn) as &[LiveId],
+            ids!(task_open_file_btn),
+            ids!(task_save_file_btn),
+            ids!(older),
+            ids!(newer),
+        ] {
+            frame::sync_icon_button(cx, &self.root.widget(cx, id), light);
+        }
+        frame::sync_nav_button(
+            cx,
+            &self.root.widget(cx, ids!(expand_instruction_btn)),
+            self.task_full_text_open,
+            light,
+        );
+        self.root
+            .widget(cx, ids!(model_card))
+            .set_visible(cx, !self.task_full_text_open);
+        let mut ed = self.root.widget(cx, ids!(editor));
+        if self.task_full_text_open {
+            script_apply_eval!(cx, ed, { width: Fill });
+        } else {
+            script_apply_eval!(cx, ed, { width: 394 });
+        }
         self.root.button(cx, ids!(task_record_toggle)).set_text(
             cx,
             match (zh, w.record_video) {
@@ -118,8 +142,14 @@ impl Panel {
             }
             self.draft = Some(draft);
         }
+        let lang_now = dorobot_studio_core::i18n::language();
+        let zh_now = lang_now == dorobot_studio_core::i18n::Language::Chinese;
         let mut detail = if w.plan.is_null() {
-            "Describe a task or select one from Scene binding, then synthesize or generate a controller.".into()
+            if zh_now {
+                "请在上方描述任务或从「场景绑定」中选择任务，然后生成控制器。".into()
+            } else {
+                "Describe a task or select one from Scene binding, then synthesize or generate a controller.".into()
+            }
         } else if transfer {
             let targets = w.plan["color_order"]
                 .as_str()
@@ -131,26 +161,51 @@ impl Panel {
                         (!names.is_empty()).then(|| names.join(" → "))
                     })
                 });
-            let model = w.plan["policy_model"].as_str().unwrap_or("Baseline");
+            let raw_model = w.plan["policy_model"].as_str().unwrap_or("Baseline");
+            let model = if zh_now && raw_model.eq_ignore_ascii_case("Baseline") {
+                "基线控制器"
+            } else {
+                raw_model
+            };
             let rev_i = w.revision_index().unwrap_or(0) + 1;
             let rev_n = w.revisions.len();
             let prefix = targets.map(|t| format!("{t} · ")).unwrap_or_default();
-            format!(
-                "Workspace transfer policy{}\n{prefix}{model} · revision {rev_i}/{rev_n}",
-                if w.plan["wrist_clearance"] == true {
-                    " · Wrist clearance"
-                } else {
-                    ""
-                },
-            )
+            if zh_now {
+                format!(
+                    "工作区搬运策略{}\n{prefix}{model} · 版本 {rev_i}/{rev_n}",
+                    if w.plan["wrist_clearance"] == true {
+                        " · 腕部净空保护"
+                    } else {
+                        ""
+                    },
+                )
+            } else {
+                format!(
+                    "Workspace transfer policy{}\n{prefix}{model} · revision {rev_i}/{rev_n}",
+                    if w.plan["wrist_clearance"] == true {
+                        " · Wrist clearance"
+                    } else {
+                        ""
+                    },
+                )
+            }
         } else if mobile {
-            format!(
-                "Visual approach · stop at {:.2} m\n{} · revision {}/{}",
-                w.plan["standoff_m"].as_f64().unwrap_or_default(),
-                w.plan["policy_model"].as_str().unwrap_or(""),
-                w.revision_index().unwrap_or(0) + 1,
-                w.revisions.len()
-            )
+            let raw_model = w.plan["policy_model"].as_str().unwrap_or("");
+            if zh_now {
+                format!(
+                    "视觉接近 · 停止距离 {:.2} m\n{raw_model} · 版本 {}/{}",
+                    w.plan["standoff_m"].as_f64().unwrap_or_default(),
+                    w.revision_index().unwrap_or(0) + 1,
+                    w.revisions.len()
+                )
+            } else {
+                format!(
+                    "Visual approach · stop at {:.2} m\n{raw_model} · revision {}/{}",
+                    w.plan["standoff_m"].as_f64().unwrap_or_default(),
+                    w.revision_index().unwrap_or(0) + 1,
+                    w.revisions.len()
+                )
+            }
         } else {
             let lang = dorobot_studio_core::i18n::language();
             let ready_lbl = dorobot_studio_core::i18n::text(lang, "✓ Ready to run");

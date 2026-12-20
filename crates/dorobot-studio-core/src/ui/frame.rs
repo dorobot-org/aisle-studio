@@ -271,6 +271,22 @@ script_mod! {
         draw_text +: {get_color: fn() {return mix(#xFFFFFF, mix(#x7E8490, #x636366, self.light), self.disabled)}}
     }
     mod.widgets.ux.StopButton = mod.widgets.ux.PrimaryButton{draw_bg +: {danger: 1.0}}
+    mod.widgets.ux.IconButton = mod.widgets.ux.ToolButton{
+        width: 32 height: 32 min_height: 32
+        padding: 0.0 spacing: 0.0
+        text: ""
+        align: Align{x: 0.5 y: 0.5}
+        icon_walk: Walk{width: 15 height: 15}
+        draw_icon +: { color: #(theme_rgb(0xE5E7EC, 0x232933)) }
+    }
+    mod.widgets.ux.StopIconButton = mod.widgets.ux.StopButton{
+        width: 34 height: 32 min_height: 32
+        padding: 0.0 spacing: 0.0
+        text: ""
+        align: Align{x: 0.5 y: 0.5}
+        icon_walk: Walk{width: 14 height: 14}
+        draw_icon +: { color: #xFFFFFF }
+    }
     mod.widgets.ux.MockupChip = View{
         width: Fit height: 24 align: Align{x: 0.5 y: 0.5}
         padding: Inset{left: 9 right: 9 top: 0 bottom: 0}
@@ -983,6 +999,20 @@ pub fn view_clicked(actions: &Actions, uid: WidgetUid) -> bool {
     actions
         .filter_widget_actions(uid)
         .any(|a| matches!(a.cast::<ViewAction>(), ViewAction::FingerUp(fe) if fe.is_over))
+}
+
+/// Update an `IconButton`'s background and SVG tint color when theme polarity changes.
+pub fn sync_icon_button(cx: &mut Cx, w: &WidgetRef, light: f64) {
+    let mut w = w.clone();
+    let icon_col = if light > 0.5 {
+        vec4(0.137, 0.161, 0.200, 1.0)
+    } else {
+        vec4(0.898, 0.906, 0.925, 1.0)
+    };
+    script_apply_eval!(cx, w, {
+        draw_bg +: { light: #(light) }
+        draw_icon +: { color: #(icon_col) }
+    });
 }
 
 /// Which draws on a widget carry the `light` instance.

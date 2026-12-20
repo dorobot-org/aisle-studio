@@ -561,6 +561,111 @@ impl ArpExecStore {
                     "wheel_guard": sense1["wheel_guard"],
                 }))
             }
+            ("base", "follow_waypoints") => {
+                let waypoints: Vec<[f64; 2]> = motion["waypoints"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| Some([p.get(0)?.as_f64()?, p.get(1)?.as_f64()?]))
+                    .collect();
+                if waypoints.is_empty() {
+                    return Err("follow_waypoints requires non-empty `waypoints`".into());
+                }
+                if plan_only {
+                    return Ok(json!({ "plan_only": true, "waypoints": waypoints }));
+                }
+                let speed = motion["speed_m_s"].as_f64().unwrap_or(0.16).clamp(0.05, 0.30);
+                let tol = motion["tol_m"].as_f64().unwrap_or(0.055).clamp(0.02, 0.15);
+                for wp in &waypoints {
+                    self.drive_to_xy_closed_loop(*wp, speed, tol)?;
+                }
+                let _ = http_json(&self.arena_url, "POST", "/act/stop", Some(&json!({})));
+                let sense1 = http_json(&self.arena_url, "GET", "/sense", None)
+                    .map_err(|e| format!("GET /sense failed: {e}"))?;
+                Ok(json!({
+                    "waypoints_followed": waypoints.len(),
+                    "final_odometry": sense1["odometry"],
+                    "wheel_guard": sense1["wheel_guard"],
+                }))
+            }
+            ("base", "turn_to_yaw") => {
+                let yaw_rad = motion["yaw_rad"]
+                    .as_f64()
+                    .or_else(|| motion["yaw_deg"].as_f64().map(|d| d.to_radians()))
+                    .ok_or_else(|| "turn_to_yaw requires `yaw_deg` or `yaw_rad`".to_owned())?;
+                if plan_only {
+                    return Ok(json!({ "plan_only": true, "yaw_rad": yaw_rad }));
+                }
+                let rate = motion["turn_rate"].as_f64().unwrap_or(0.65).clamp(0.15, 1.0);
+                self.turn_to_yaw_closed_loop(yaw_rad, rate)?;
+                let sense1 = http_json(&self.arena_url, "GET", "/sense", None)
+                    .map_err(|e| format!("GET /sense failed: {e}"))?;
+                Ok(json!({ "final_odometry": sense1["odometry"] }))
+            }
+            ("base", "turn_by") => {
+                let delta_rad = motion["delta_rad"]
+                    .as_f64()
+                    .or_else(|| motion["delta_deg"].as_f64().map(|d| d.to_radians()))
+                    .ok_or_else(|| "turn_by requires `delta_deg` or `delta_rad`".to_owned())?;
+                let sense0 = http_json(&self.arena_url, "GET", "/sense", None)
+                    .map_err(|e| format!("GET /sense failed: {e}"))?;
+                let cur_yaw = sense0["odometry"]["yaw_rad"].as_f64().unwrap_or(0.0);
+                let target_yaw = wrap_angle(cur_yaw + delta_rad);
+                if plan_only {
+                    return Ok(json!({ "plan_only": true, "target_yaw_rad": target_yaw }));
+                }
+                self.turn_to_yaw_closed_loop(target_yaw, 0.65)?;
+                let sense1 = http_json(&self.arena_url, "GET", "/sense", None)
+                    .map_err(|e| format!("GET /sense failed: {e}"))?;
+                Ok(json!({ "final_odometry": sense1["odometry"] }))
+            }
+            ("base", "drive_distance") => {
+                let dist = motion["distance_m"]
+                    .as_f64()
+                    .ok_or_else(|| "drive_distance requires `distance_m`".to_owned())?;
+                let speed = motion["speed_m_s"].as_f64().unwrap_or(0.12).clamp(0.04, 0.28);
+                let sense0 = http_json(&self.arena_url, "GET", "/sense", None)
+                    .map_err(|e| format!("GET /sense failed: {e}"))?;
+                let x0 = sense0["odometry"]["x_m"].as_f64().unwrap_or(0.0);
+                let y0 = sense0["odometry"]["y_m"].as_f64().unwrap_or(0.0);
+                let yaw0 = sense0["odometry"]["yaw_rad"].as_f64().unwrap_or(0.0);
+                let goal = [x0 + dist * yaw0.cos(), y0 + dist * yaw0.sin()];
+                if plan_only {
+                    return Ok(json!({ "plan_only": true, "goal_xy": goal }));
+                }
+                if dist >= 0.0 {
+                    self.drive_to_xy_closed_loop(goal, speed, 0.03)?;
+                } else {
+                    let steps = ((dist.abs() / speed) * 100.0).clamp(10.0, 220.0) as u64;
+                    http_json(
+                        &self.arena_url,
+                        "POST",
+                        "/act/wheel",
+                        Some(&json!({ "speed_m_s": -speed, "turn_rad_s": 0.0, "steps": steps, "brake": true })),
+                    )
+                    .map_err(|e| format!("POST /act/wheel failed: {e}"))?;
+                }
+                let _ = http_json(&self.arena_url, "POST", "/act/stop", Some(&json!({})));
+                let sense1 = http_json(&self.arena_url, "GET", "/sense", None)
+                    .map_err(|e| format!("GET /sense failed: {e}"))?;
+                Ok(json!({ "final_odometry": sense1["odometry"], "wheel_guard": sense1["wheel_guard"] }))
+            }
+            ("arm", "head_look") => {
+                let pan = motion["pan"].as_f64().unwrap_or(0.0);
+                let tilt = motion["tilt"].as_f64().unwrap_or(0.55);
+                if plan_only {
+                    return Ok(json!({ "plan_only": true, "pan": pan, "tilt": tilt }));
+                }
+                let steps = motion["steps"].as_u64().unwrap_or(35).clamp(10, 120);
+                let res = http_json(
+                    &self.arena_url,
+                    "POST",
+                    "/act/joint",
+                    Some(&json!({ "values": { "head_pan_joint": pan, "head_tilt_joint": tilt }, "steps": steps })),
+                )
+                .map_err(|e| format!("POST /act/joint failed: {e}"))?;
+                Ok(json!({ "pan": pan, "tilt": tilt, "ack": res }))
+            }
             ("arm", "arm_named") => {
                 let pose = motion["pose"]
                     .as_str()
@@ -836,6 +941,46 @@ impl ArpExecStore {
                             "    skill.turn_to_yaw({yaw_deg:.2}, 0.65)?;\n"
                         ));
                     }
+                }
+                "follow_waypoints" => {
+                    if let Some(arr) = rec.motion["waypoints"].as_array() {
+                        let pts: Vec<String> = arr
+                            .iter()
+                            .filter_map(|p| Some(format!("[{:.4}, {:.4}]", p[0].as_f64()?, p[1].as_f64()?)))
+                            .collect();
+                        if !pts.is_empty() {
+                            let spd = rec.motion["speed_m_s"].as_f64().unwrap_or(0.15);
+                            let tol = rec.motion["tol_m"].as_f64().unwrap_or(0.055);
+                            body.push_str(&format!(
+                                "    skill.follow_waypoints(&[{}], {spd:.3}, {tol:.3})?;\n",
+                                pts.join(", ")
+                            ));
+                        }
+                    }
+                }
+                "turn_to_yaw" => {
+                    let yaw_deg = rec.motion["yaw_deg"]
+                        .as_f64()
+                        .or_else(|| rec.motion["yaw_rad"].as_f64().map(|r| r.to_degrees()))
+                        .unwrap_or(0.0);
+                    body.push_str(&format!("    skill.turn_to_yaw({yaw_deg:.2}, 0.65)?;\n"));
+                }
+                "turn_by" => {
+                    let deg = rec.motion["delta_deg"]
+                        .as_f64()
+                        .or_else(|| rec.motion["delta_rad"].as_f64().map(|r| r.to_degrees()))
+                        .unwrap_or(0.0);
+                    body.push_str(&format!("    skill.turn_by({deg:.2}, 0.65)?;\n"));
+                }
+                "drive_distance" => {
+                    let d = rec.motion["distance_m"].as_f64().unwrap_or(0.15);
+                    let spd = rec.motion["speed_m_s"].as_f64().unwrap_or(0.12);
+                    body.push_str(&format!("    skill.drive_distance({d:.4}, {spd:.3})?;\n"));
+                }
+                "head_look" => {
+                    let pan = rec.motion["pan"].as_f64().unwrap_or(0.0);
+                    let tilt = rec.motion["tilt"].as_f64().unwrap_or(0.55);
+                    body.push_str(&format!("    skill.head_look({pan:.3}, {tilt:.3})?;\n"));
                 }
                 "arm_named" => {
                     let pose = rec.motion["pose"]
@@ -1879,8 +2024,17 @@ impl AgentControllable for ArpExecStore {
                     .args
                     .get("id")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| AgentError::InvalidArgs("missing `id`".into()))?;
-                let id = dora_factory::sanitize_scenario_id(raw_id);
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        let survey = Survey::new(self.aisle_root.join("survey"));
+                        survey
+                            .active_saved_task_for("Nano")
+                            .map(|t| format!("task_{}", t.id.replace('-', "_")))
+                    })
+                    .ok_or_else(|| AgentError::InvalidArgs("missing `id` (and no active Studio task found)".into()))?;
+                let id = dora_factory::sanitize_scenario_id(&raw_id);
                 if id.is_empty() {
                     return Err(AgentError::InvalidArgs("Invalid scenario `id`".into()));
                 }

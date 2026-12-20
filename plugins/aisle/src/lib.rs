@@ -120,6 +120,7 @@ impl StudioPlugin for AislePlugin {
             experiment_open:false,
             dora_factory_open:false,
             trial_catalog_open:false,
+            task_full_text_open:false,
             run_replay: ReplayCursor::default(),
             run_replay_key: None,
             ev_view_mode: EvidenceViewMode::Both,
@@ -136,6 +137,7 @@ impl StudioPlugin for AislePlugin {
             ev_gpu_shown: None,
             live_labels_lang_rev: u64::MAX,
             live_gpu_state: Default::default(),
+            arena_bridge: Default::default(),
             skills:Default::default(),
             qualification:Default::default(),
         }))
@@ -319,8 +321,8 @@ script_mod! {
         grid_color:#(if frame::light_mode() > 0.5 { vec4(0.624, 0.667, 0.741, 1.0) } else { vec4(0.243, 0.271, 0.325, 1.0) })
     }
     let InstructionInputBase=TextInput{
-        width:Fill height:108 is_multiline:true
-        padding:12 draw_text.text_style.font_size:14
+        width:Fill height:Fit is_multiline:true
+        padding:Inset{left:10 right:10 top:8 bottom:8} draw_text.text_style.font_size:13.0
         draw_bg +:{
             light:instance(0.0)
             pixel:fn(){
@@ -370,23 +372,25 @@ script_mod! {
         project_task := TaskBinding{visible:false}
         row := View{width:Fill height:Fill flow:Right spacing:12.0
             editor := Card{width:394 height:Fill padding:0
-                form_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:18 spacing:12
-                    FormTitle{text:"Task instruction" margin:Inset{top:4}}
+                form_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:12 spacing:5
+                    scroll_bars +:{scroll_bar_y +:{bar_size:8.0 bar_side_margin:2.0}}
+                    Bar{spacing:5
+                        FormTitle{width:Fill text:"Task instruction" margin:Inset{top:0}}
+                        task_open_file_btn := mod.widgets.ux.IconButton{width:28 height:24 min_height:24 a11y_name:"Open task file" draw_icon.svg:crate_resource("self:resources/modeling/folder.svg")}
+                        task_save_file_btn := mod.widgets.ux.IconButton{width:28 height:24 min_height:24 a11y_name:"Save task as" draw_icon.svg:crate_resource("self:resources/modeling/save-as.svg")}
+                        expand_instruction_btn := mod.widgets.ux.IconButton{width:28 height:24 min_height:24 a11y_name:"Expand full task text" draw_icon.svg:crate_resource("self:resources/modeling/expand.svg")}
+                    }
                     instruction := InstructionInputBase{
                         draw_bg +:{light:mod.widgets.ux.LIGHT}
                         empty_text:"Describe the robot task"}
-                    onboard := SwitchRow{text:"Onboard RGB off"}
+                    onboard := SwitchRow{height:32 text:"Onboard RGB off"}
                     task_video_bar := Bar{
-                        task_record_toggle := SwitchRow{width:Fill text:"Video trace · On"}
-                        task_video_fps_btn := FormButton{width:Fit height:44 text:"20 fps"}
-                    }
-                    task_file_bar := Bar{
-                        task_open_file_btn := mod.widgets.ux.ToolButton{width:Fill text:"Open task…"}
-                        task_save_file_btn := mod.widgets.ux.ToolButton{width:Fill text:"Save task as…"}
+                        task_record_toggle := SwitchRow{width:Fill height:32 text:"Video trace · On"}
+                        task_video_fps_btn := FormButton{width:Fit height:32 text:"20 fps"}
                     }
                     task_file_note := Body{visible:false max_lines:4}
                     author_hint := Section{visible:false text:""}
-                    codex := FormButton{width:Fill height:44 text:"Ask Codex"
+                    codex := FormButton{width:Fill height:36 text:"Ask Codex"
                         draw_bg +:{promote:instance(1.0) pixel:fn(){
                             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
                             sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
@@ -408,7 +412,7 @@ script_mod! {
                             return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
                         }}
                     }
-                    reference := FormButton{width:Fill height:44 text:"Generate baseline"
+                    reference := FormButton{width:Fill height:36 text:"Generate baseline"
                         draw_bg +:{promote:instance(0.0) pixel:fn(){
                             let sdf=Sdf2d.viewport(self.pos*self.rect_size)
                             sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
@@ -430,11 +434,16 @@ script_mod! {
                             return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
                         }}
                     }
-                    controller_section := View{width:Fill height:Fit flow:Down spacing:8
-                        FormTitle{text:"Prepared controller"}
+                    controller_section := View{width:Fill height:Fit flow:Down spacing:5
+                        Bar{spacing:5
+                            FormTitle{width:Fill text:"Prepared controller"}
+                            revision_history := Bar{width:Fit spacing:4
+                                older := mod.widgets.ux.IconButton{width:28 height:26 min_height:26 a11y_name:"Earlier controller revision" draw_icon.svg:crate_resource("self:resources/modeling/chevron-left.svg")}
+                                newer := mod.widgets.ux.IconButton{width:28 height:26 min_height:26 a11y_name:"Later controller revision" draw_icon.svg:crate_resource("self:resources/modeling/chevron-right.svg")}
+                            }
+                        }
                         detail := Body{max_lines:0}
-                        revision_history := Bar{older := FormButton{width:Fill text:"Earlier revision"} newer := FormButton{width:Fill text:"Later revision"}}
-                        revision_actions := Bar{revise_codex := mod.widgets.ux.ToolButton{width:Fill text:"Revise · Codex"}}
+                        revision_actions := Bar{revise_codex := mod.widgets.ux.ToolButton{width:Fill height:30 min_height:30 text:"Revise · Codex"}}
                     }
                 }
             }
@@ -574,6 +583,7 @@ script_mod! {
             ModeBar{local_run := Mode{text:"Simulation"} experiment_mode := Mode{text:"Experiments"} dora_mode := Mode{text:"Dora Skill Factory"}}
             run_heading := InlineHeading{text:"Live simulation"}
             workers := SubTool{text:"Remote worker"}
+            dora_open_evidence := SubTool{visible:false text:"Open Evidence →"}
         }
         context_label := Section{visible:false}
         PageBody{
@@ -601,7 +611,8 @@ script_mod! {
                 draw_bg +:{tone:0.0}
                 chip_text +:{text:"Ready" draw_text +:{tone:0.0}}
             }
-            start_run := mod.widgets.ux.ToolButton{height:34 min_height:34 text:"Start run"
+            start_run := mod.widgets.ux.IconButton{width:34 height:34 min_height:34 a11y_name:"Start or re-run simulation"
+                draw_icon.svg:crate_resource("self:resources/modeling/play.svg")
                 draw_bg +:{promote:instance(1.0) pixel:fn(){
                     let sdf=Sdf2d.viewport(self.pos*self.rect_size)
                     sdf.box(0.5,0.5,self.rect_size.x-1.0,self.rect_size.y-1.0,4.0)
@@ -618,14 +629,10 @@ script_mod! {
                     sdf.stroke(mix(mix(edge0,accent_base,self.promote),mix(#x64B5FF,#x0060CC,self.light),self.focus),1.0)
                     return sdf.result
                 }}
-                draw_text +:{promote:instance(1.0) get_color:fn(){
-                    let idle=mix(mix(#xE5E7EC,#x232933,self.light),#xFFFFFF,self.promote)
-                    return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
-                }}
             }
-            pause_run := mod.widgets.ux.ToolButton{height:34 min_height:34 text:"Pause"}
-            restart_run := mod.widgets.ux.ToolButton{height:34 min_height:34 text:"Restart"}
-            stop_run := mod.widgets.ux.StopButton{height:34 min_height:34 text:"Stop"}
+            pause_run := mod.widgets.ux.IconButton{width:34 height:34 min_height:34 a11y_name:"Pause or resume simulation" draw_icon.svg:crate_resource("self:resources/modeling/pause.svg")}
+            restart_run := mod.widgets.ux.IconButton{width:34 height:34 min_height:34 a11y_name:"Restart simulation from beginning" draw_icon.svg:crate_resource("self:resources/modeling/refresh.svg")}
+            stop_run := mod.widgets.ux.StopIconButton{width:34 height:34 min_height:34 a11y_name:"Stop simulation" draw_icon.svg:crate_resource("self:resources/modeling/stop.svg")}
             View{width:Fill height:1}
             readiness := Bar{width:Fit check_robot := FormButton{height:34 min_height:34 text:"Review robot"} check_scene := FormButton{height:34 min_height:34 text:"Review scene"}}
             open_evidence := mod.widgets.ux.PrimaryButton{visible:false height:34 min_height:34 text:"Open Evidence →"}
@@ -753,8 +760,16 @@ script_mod! {
             failure_bar := Bar{earlier_failure := mod.widgets.ux.ToolButton{text:"Previous failure"} later_failure := mod.widgets.ux.ToolButton{text:"Next failure"}}
             ScrollYView{width:Fill height:Fill flow:Down failure_detail := Body{max_lines:64}}
         }
-        summary := Card{width:Fill height:Fit summary_title := Section{text:"Task outcome"} verdict := Title{} detail := Body{}
-            Bar{prepare_evidence := mod.widgets.ux.PrimaryButton{visible:false height:44 text:"Open Task"}}}
+        summary := Card{width:Fill height:Fit padding:Inset{left:14 right:14 top:8 bottom:8} spacing:4
+            Bar{
+                summary_title := Section{width:Fit text:"Task outcome"}
+                verdict := Title{width:Fill}
+            }
+            detail_scroll := ScrollYView{width:Fill height:142 flow:Down
+                scroll_bars +:{scroll_bar_y +:{bar_size:8.0 bar_side_margin:2.0}}
+                detail := Body{max_lines:0}
+            }
+            prepare_evidence_bar := Bar{visible:false prepare_evidence := mod.widgets.ux.PrimaryButton{visible:false height:36 text:"Open Task"}}}
         plot := Card{width:Fill height:Fill spacing:8
             ev_view_bar := Bar{
                 ev_view_both := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Video + Curve"}
@@ -794,7 +809,9 @@ script_mod! {
             previous_change := mod.widgets.ux.ToolButton{text:"Previous revision"}
             current_change := mod.widgets.ux.ToolButton{text:"Current revision"}
         }
-        trial_bar := Bar{trial_selector := AisleChoice{width:200} previous := mod.widgets.ux.ToolButton{text:"Previous run"} next := mod.widgets.ux.ToolButton{text:"Next run"}
+        trial_bar := Bar{trial_selector := AisleChoice{width:248 draw_text +:{max_lines:1 text_overflow:Ellipsis}}
+            previous := mod.widgets.ux.IconButton{width:32 height:32 min_height:32 a11y_name:"Previous run" draw_icon.svg:crate_resource("self:resources/modeling/chevron-left.svg")}
+            next := mod.widgets.ux.IconButton{width:32 height:32 min_height:32 a11y_name:"Next run" draw_icon.svg:crate_resource("self:resources/modeling/chevron-right.svg")}
             diagnose_ev := mod.widgets.ux.ToolButton{text:"✦ Diagnose & Fix"
                 draw_bg +:{promote:instance(0.0) pixel:fn(){
                     let sdf=Sdf2d.viewport(self.pos*self.rect_size)
@@ -817,7 +834,7 @@ script_mod! {
                     return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
                 }}
             }
-            folder := mod.widgets.ux.ToolButton{text:"Open run folder"}
+            folder := mod.widgets.ux.IconButton{width:32 height:32 min_height:32 a11y_name:"Open run folder" draw_icon.svg:crate_resource("self:resources/modeling/folder.svg")}
             export := mod.widgets.ux.PrimaryButton{text:"Export episode"} replay := mod.widgets.ux.PrimaryButton{text:"Open in Replay"}}
         status := Body{visible:false}
         }
@@ -856,6 +873,7 @@ struct Panel {
     experiment_open:bool,
     dora_factory_open:bool,
     trial_catalog_open:bool,
+    task_full_text_open:bool,
     run_replay: ReplayCursor,
     run_replay_key: Option<(Option<PathBuf>, usize)>,
     ev_view_mode: EvidenceViewMode,
@@ -872,6 +890,7 @@ struct Panel {
     ev_gpu_shown: Option<(usize, SimViewWindow)>,
     live_labels_lang_rev: u64,
     live_gpu_state: run_gpu::LiveGpuState,
+    arena_bridge: run_gpu::ArenaLiveBridge,
     skills:skills::Skills,
     qualification:qualification::Qualification,
 }
@@ -1321,6 +1340,15 @@ impl PluginPanel for Panel {
             {
                 let next = b.aisle().is_some_and(|w| !w.record_video);
                 b.dispatch(Intent::Aisle(Action::SetRecordVideo(next)));
+                return true;
+            }
+            if self
+                .root
+                .button(cx, ids!(expand_instruction_btn))
+                .clicked(actions)
+            {
+                self.task_full_text_open = !self.task_full_text_open;
+                self.root.redraw(cx);
                 return true;
             }
             if self

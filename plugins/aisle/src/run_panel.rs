@@ -131,10 +131,37 @@ impl Panel {
     }
 
     pub(crate) fn run(&mut self, cx: &mut Cx, w: &Workbench) {
+        if let Some(sub) = dorobot_studio_core::studio_state::take_pending_run_sub_mode() {
+            match sub.as_str() {
+                "dora" | "dora_factory" | "dora_mode" | "skill_factory" | "auto_rsi" => {
+                    self.dora_factory_open = true;
+                    self.experiment_open = false;
+                }
+                "batch" | "experiment" | "experiments" | "experiment_mode" => {
+                    self.experiment_open = true;
+                    self.dora_factory_open = false;
+                }
+                "live" | "sim" | "simulation" | "local" | "local_run" => {
+                    self.experiment_open = false;
+                    self.dora_factory_open = false;
+                }
+                _ => {}
+            }
+        }
         let normal = !self.experiment_open && !self.dora_factory_open;
         self.root.widget(cx, ids!(normal_run)).set_visible(cx, normal);
         self.root.widget(cx, ids!(experiment_pane)).set_visible(cx, self.experiment_open);
         self.root.widget(cx, ids!(dora_factory_pane)).set_visible(cx, self.dora_factory_open);
+        let zh_nav = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
+        self.root
+            .button(cx, ids!(local_run))
+            .set_text(cx, if zh_nav { "实时仿真" } else { "Simulation" });
+        self.root
+            .button(cx, ids!(experiment_mode))
+            .set_text(cx, if zh_nav { "批量实验" } else { "Experiments" });
+        self.root
+            .button(cx, ids!(dora_mode))
+            .set_text(cx, if zh_nav { "技能工厂 (Auto-RSI)" } else { "Skill Factory (Auto-RSI)" });
         for (id, selected) in [
             (ids!(local_run) as &[LiveId], normal),
             (ids!(experiment_mode), self.experiment_open),
@@ -143,9 +170,22 @@ impl Panel {
             frame::sync_nav_button(cx, &self.root.widget(cx, id), selected, frame::light_mode());
         }
         self.root.widget(cx, ids!(workers)).set_visible(cx, normal);
+        self.root
+            .widget(cx, ids!(dora_open_evidence))
+            .set_visible(cx, self.dora_factory_open);
+        self.root.button(cx, ids!(dora_open_evidence)).set_text(
+            cx,
+            if zh_nav { "查看证据 →" } else { "Open Evidence →" },
+        );
         self.root.button(cx, ids!(workers)).set_text(
             cx,
-            if w.workers_open { "Local simulation" } else { "Remote worker" },
+            if w.workers_open {
+                if zh_nav { "返回本地仿真" } else { "Local simulation" }
+            } else if zh_nav {
+                "远程计算节点"
+            } else {
+                "Remote worker"
+            },
         );
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(workers)), !w.busy());
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(local_run)), true);
@@ -153,11 +193,13 @@ impl Panel {
             cx,
             ids!(run_heading),
             if self.dora_factory_open {
-                "Dora Skill Factory"
+                if zh_nav { "Dora 技能工厂" } else { "Dora Skill Factory" }
             } else if self.experiment_open {
-                "Repeat experiment"
+                if zh_nav { "批量实验" } else { "Repeat experiment" }
             } else if w.workers_open {
-                "Remote worker"
+                if zh_nav { "远程计算节点" } else { "Remote worker" }
+            } else if zh_nav {
+                "实时仿真"
             } else {
                 "Live simulation"
             },
@@ -187,7 +229,23 @@ impl Panel {
             drop.set_disabled(cx, self.worker_aliases.len() <= 1);
         }
 
-        let needs_controller = !w.workers_open && w.prepared.is_none() && !w.busy() && w.progress.is_null();
+        // Keep the live Metal 3D arena bridge enabled when viewing local Run so ARP chat control
+        // and Dora Skill Factory runs animate directly in the main Run 3D viewport!
+        self.arena_bridge.set_enabled(
+            normal
+                && !w.workers_open
+                && !w.running_local_trial()
+                && w.live_view.mode() != LiveViewMode::Off,
+        );
+        let arena_live_frame = (!w.workers_open && !w.running_local_trial())
+            .then(|| self.arena_bridge.latest_frame().map(|(f, _)| f))
+            .flatten();
+
+        let needs_controller = !w.workers_open
+            && w.prepared.is_none()
+            && !w.busy()
+            && w.progress.is_null()
+            && arena_live_frame.is_none();
         self.root
             .widget(cx, ids!(fleet_controls))
             .set_visible(cx, w.workers_open);
@@ -401,6 +459,7 @@ impl Panel {
             camera_title_text
         };
 
+        let mut using_arena_live = false;
         if mode == LiveViewMode::Off {
             if self.frame.is_some() {
                 self.root.video_player(cx, ids!(camera)).clear(cx);
@@ -422,7 +481,8 @@ impl Panel {
         } else {
             self.root.widget(cx, ids!(camera)).set_visible(cx, false);
             self.root.widget(cx, ids!(live_gpu)).set_visible(cx, true);
-            let has_preview = self.sync_live_gpu(cx, w, win);
+            let (has_preview, arena_active) = self.sync_live_gpu(cx, w, win);
+            using_arena_live = arena_active;
             let show_sneak_hint = mode == LiveViewMode::Sneak && !has_preview;
             self.root
                 .widget(cx, ids!(live_off_hint))
@@ -438,25 +498,63 @@ impl Panel {
                     },
                 );
             }
-            let streaming = w.running_local_trial() && !is_paused && mode == LiveViewMode::Live;
-            if streaming {
+            let streaming =
+                (w.running_local_trial() && !is_paused && mode == LiveViewMode::Live) || arena_active;
+            let light = frame::light_mode();
+            let label_col = if arena_active || streaming {
+                if light > 0.5 {
+                    vec4(0.082, 0.502, 0.239, 1.0)
+                } else {
+                    vec4(0.204, 0.827, 0.600, 1.0)
+                }
+            } else if light > 0.5 {
+                vec4(0.431, 0.455, 0.502, 1.0)
+            } else {
+                vec4(0.659, 0.698, 0.757, 1.0)
+            };
+            let mut cam_lbl_w = self.root.widget(cx, ids!(camera_label));
+            script_apply_eval!(cx, cam_lbl_w, { draw_text +: { color: #(label_col) } });
+            if arena_active {
                 let cadence = self.live_gpu_state.cadence_label();
+                let fps_part = if cadence.contains("FPS") {
+                    format!(" · {cadence}")
+                } else {
+                    String::new()
+                };
+                let title = if zh {
+                    format!("● 实时联动 · Metal 3D 考场（ARP / Dora 同步）{fps_part} · 可拖拽旋转/缩放")
+                } else {
+                    format!("● Live Metal 3D Arena (ARP / Dora synced){fps_part} · drag to orbit")
+                };
+                self.label(cx, ids!(camera_label), &title);
+            } else if streaming {
+                let cadence = self.live_gpu_state.cadence_label();
+                let hint = if zh { "可拖拽旋转/缩放" } else { "drag to orbit" };
                 self.label(
                     cx,
                     ids!(camera_label),
-                    &format!("{camera_title_text} · {cadence}"),
+                    &format!("{camera_title_text} · {cadence} · {hint}"),
                 );
             } else {
-                self.label(cx, ids!(camera_label), &camera_title_text);
+                let hint = if zh { "可拖拽旋转/缩放" } else { "drag to orbit" };
+                self.label(cx, ids!(camera_label), &format!("{camera_title_text} · {hint}"));
             }
         }
         self.label(
             cx,
             ids!(measure_label),
-            if transfer || mobile {
-                "Task telemetry"
+            if using_arena_live && !w.running_local_trial() && (transfer || mobile) {
+                if zh {
+                    "上次离线仿真遥测（上方视口已同步实时 ARP / Dora 考场）"
+                } else {
+                    "Last local run telemetry (viewport synced to live ARP / Dora arena)"
+                }
+            } else if transfer || mobile || using_arena_live {
+                if zh { "任务遥测" } else { "Task telemetry" }
             } else if standing {
-                "Balance & joint telemetry"
+                if zh { "平衡与关节遥测" } else { "Balance & joint telemetry" }
+            } else if zh {
+                "关节响应遥测"
             } else {
                 "Measured joint response"
             },
@@ -466,10 +564,18 @@ impl Panel {
             let zh = lang == dorobot_studio_core::i18n::Language::Chinese;
             let step = w.progress["step"].as_u64().unwrap_or(1);
             let sim_s = step.saturating_sub(1) as f64 * 0.01;
+            let raw_state = w.progress["state"].as_str().unwrap_or("Starting");
             let state = if is_paused {
                 if zh { "已暂停" } else { "Paused" }
+            } else if zh {
+                match raw_state {
+                    "COMPLETE" | "Complete" | "complete" => "已完成",
+                    "Starting" => "启动中",
+                    "FAILED" | "Failed" => "未通过",
+                    other => other,
+                }
             } else {
-                w.progress["state"].as_str().unwrap_or("Starting")
+                raw_state
             };
             let target = w.progress["color"].as_str().unwrap_or("Target");
             let picked = w.progress["cubes_picked"].as_u64();
@@ -611,6 +717,34 @@ impl Panel {
                     "Ready · Nexus3D Native Pick & Place · Surface: {surf_s}\nTargets: {objs_s} · Click Start run to execute full-body navigation and grasp physics."
                 )
             }
+        } else if using_arena_live {
+            if let Some(af) = arena_live_frame.as_ref() {
+                let q = af.base_quat;
+                let yaw_deg = (2.0 * (q[3] * q[2] + q[0] * q[1]))
+                    .atan2(1.0 - 2.0 * (q[1] * q[1] + q[2] * q[2]))
+                    .to_degrees();
+                let hud = af.hud_note.as_deref().unwrap_or("ARP / Dora Live Arena");
+                let sim_s = af.step as f64 * 0.01;
+                if zh {
+                    format!(
+                        "实时联动 · {hud} · 步数 {} ({sim_s:.1}s) · 物体 {}\n底盘位姿 ({:+.2}, {:+.2}) m · 航向 {yaw_deg:+.1}° · 聊天窗口 ARP 与 Dora 技能工厂共享此 3D 世界",
+                        af.step,
+                        af.env.objects.len(),
+                        af.base_pos[0],
+                        af.base_pos[1],
+                    )
+                } else {
+                    format!(
+                        "Live Arena · {hud} · step {} ({sim_s:.1}s) · {} objects\nBase ({:+.2}, {:+.2}) m · yaw {yaw_deg:+.1}° · shared across Agent ARP chat & Dora Skill Factory",
+                        af.step,
+                        af.env.objects.len(),
+                        af.base_pos[0],
+                        af.base_pos[1],
+                    )
+                }
+            } else {
+                String::new()
+            }
         } else {
             let lang = dorobot_studio_core::i18n::language();
             let joint = w.plan["joint"].as_str().unwrap_or("left_j2_pitch");
@@ -633,6 +767,8 @@ impl Panel {
             (3.0, if zh { "已暂停" } else { "Paused" })
         } else if w.running_local_trial() {
             (2.0, if zh { "● 运行中" } else { "● Running" })
+        } else if using_arena_live && w.prepared.is_none() {
+            (1.0, if zh { "● ARP / Dora 实时联动" } else { "● Live ARP / Dora" })
         } else if w.busy() {
             (2.0, if zh { "执行中" } else { "Busy" })
         } else if has_result && w.evidence["task_success"] == true {
@@ -642,6 +778,15 @@ impl Panel {
         } else {
             (1.0, if zh { "就绪" } else { "Ready" })
         };
+        let show_local_btns = w.prepared.is_some() || w.busy() || has_result;
+        for id in [
+            ids!(start_run) as &[LiveId],
+            ids!(pause_run),
+            ids!(restart_run),
+            ids!(stop_run),
+        ] {
+            self.root.widget(cx, id).set_visible(cx, show_local_btns);
+        }
         let mut chip = self.root.widget(cx, ids!(sim_state_chip));
         script_apply_eval!(cx, chip, { draw_bg +: { light: #(light), tone: #(chip_tone) } });
         let mut chip_lbl = self.root.widget(cx, ids!(sim_state_chip.chip_text));
@@ -651,28 +796,27 @@ impl Panel {
             .set_text(cx, chip_text);
 
         let promote_start: f64 = if can_start && !has_result { 1.0 } else { 0.0 };
+        let start_icon_col = if promote_start > 0.5 {
+            vec4(1.0, 1.0, 1.0, 1.0)
+        } else if light > 0.5 {
+            vec4(0.137, 0.161, 0.200, 1.0)
+        } else {
+            vec4(0.898, 0.906, 0.925, 1.0)
+        };
         let mut start_w = self.root.widget(cx, ids!(start_run));
         script_apply_eval!(cx, start_w, {
             draw_bg +: { light: #(light), promote: #(promote_start) }
-            draw_text +: { light: #(light), promote: #(promote_start) }
+            draw_icon +: { color: #(start_icon_col) }
         });
-        self.root.button(cx, ids!(start_run)).set_text(
-            cx,
-            if has_result { "Run again" } else { "Start run" },
-        );
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(start_run)), can_start);
 
-        self.root.button(cx, ids!(pause_run)).set_text(
-            cx,
-            if is_paused { "Resume" } else { "Pause" },
-        );
+        frame::sync_icon_button(cx, &self.root.widget(cx, ids!(pause_run)), light);
         frame::sync_nav_button(cx, &self.root.widget(cx, ids!(pause_run)), is_paused, light);
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(pause_run)), can_pause);
 
-        self.root.button(cx, ids!(restart_run)).set_text(cx, "Restart");
+        frame::sync_icon_button(cx, &self.root.widget(cx, ids!(restart_run)), light);
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(restart_run)), can_restart);
 
-        self.root.widget(cx, ids!(stop_run)).set_visible(cx, true);
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(stop_run)), can_stop);
 
         self.root

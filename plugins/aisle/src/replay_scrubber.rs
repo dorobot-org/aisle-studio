@@ -165,9 +165,9 @@ script_mod! {
             }
         }
         View { width: Fill height: Fit flow: Right spacing: 6 align: Align { y: 0.5 }
-            play := mod.widgets.ux.ToolButton { text: "Play" }
-            back := mod.widgets.ux.ToolButton { text: "Previous" }
-            forward := mod.widgets.ux.ToolButton { text: "Next" }
+            play := mod.widgets.ux.IconButton { width: 32 height: 30 min_height: 30 a11y_name: "Play / Pause replay" draw_icon.svg: crate_resource("self:resources/modeling/play.svg") }
+            back := mod.widgets.ux.IconButton { width: 32 height: 30 min_height: 30 a11y_name: "Previous frame" draw_icon.svg: crate_resource("self:resources/modeling/step-back.svg") }
+            forward := mod.widgets.ux.IconButton { width: 32 height: 30 min_height: 30 a11y_name: "Next frame" draw_icon.svg: crate_resource("self:resources/modeling/step-fwd.svg") }
             clock := Label { width: Fill height: Fit max_lines: 1 text_overflow: Ellipsis }
         }
     }
@@ -212,14 +212,13 @@ impl ReplayScrubberRef {
             return;
         };
         let has_data = cursor.len > 0;
+        let light = frame::light_mode();
         inner.view.slider(cx, ids!(scrub)).set_value(cx, cursor.normalized());
-        inner
-            .view
-            .button(cx, ids!(play))
-            .set_text(cx, if cursor.is_playing() { "Pause" } else { "Play" });
         for id in [ids!(play) as &[LiveId], ids!(back), ids!(forward)] {
+            frame::sync_icon_button(cx, &inner.view.widget(cx, id), light);
             frame::set_button_enabled(cx, &inner.view.widget(cx, id), has_data);
         }
+        frame::sync_nav_button(cx, &inner.view.widget(cx, ids!(play)), cursor.is_playing(), light);
         inner.view.label(cx, ids!(clock)).set_text(cx, clock_text);
     }
 

@@ -10,17 +10,300 @@ use dorobot_nexus_native::{
 };
 use makepad_urdf_player::robot_view::{ExternalItem, RobotView};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use std::time::{Duration, Instant};
 
 const UNIT_BOX_KEY: u64 = 1;
 const CUSTOM_MESH_BASE_KEY: u64 = 100;
+const ARENA_ENV_ID_MASK: u64 = 0xA2E4_0000_0000_0000;
+const PREVIEW_ENV_ID_MASK: u64 = 0x5CE4_0000_0000_0000;
+
+/// Builds a lightweight interactive Metal 3D `LiveSceneFrame` directly from a Dora Skill Factory
+/// scenario JSON (`scene` + `robot_start`) so unfrozen tasks immediately display their full 3D room
+/// and objects even before an Auto-RSI run begins.
+pub(crate) fn preview_frame_from_scenario_json(
+    path: &std::path::Path,
+    id: &str,
+) -> Option<LiveSceneFrame> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let doc: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let scene_val = doc.get("scene")?;
+    let mut env: dorobot_nexus_native::NexusEnvironment =
+        serde_json::from_value(scene_val.clone()).ok()?;
+    let start = doc
+        .get("robot_start")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            [
+                a.first().and_then(|v| v.as_f64()).unwrap_or(0.0),
+                a.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0),
+                a.get(2).and_then(|v| v.as_f64()).unwrap_or(0.0),
+            ]
+        })
+        .unwrap_or([0.0, 0.0, 0.0]);
+    if start[0].abs() > 1e-4 || start[1].abs() > 1e-4 || start[2].abs() > 1e-4 {
+        // Static preview leaves URDF links at local origin (0, 0, 0); transform env into robot-start frame.
+        let (sy, cy) = (-start[2]).sin_cos();
+        let yaw_deg_delta = (-start[2]).to_degrees();
+        for obj in &mut env.objects {
+            let dx = obj.position_m[0] - start[0];
+            let dy = obj.position_m[1] - start[1];
+            obj.position_m[0] = dx * cy - dy * sy;
+            obj.position_m[1] = dx * sy + dy * cy;
+            obj.yaw_deg += yaw_deg_delta;
+        }
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in id.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for b in raw.len().to_le_bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let env_id = (hash & 0x0000_FFFF_FFFF_FFFF) | PREVIEW_ENV_ID_MASK;
+    Some(LiveSceneFrame {
+        tick: 0,
+        step: 0,
+        robot: "Adora Nano".to_owned(),
+        floor_z: 0.0,
+        base_pos: [0.0, 0.0, 0.036],
+        base_quat: [0.0, 0.0, 0.0, 1.0],
+        link_poses: Vec::new(),
+        dynamic_poses: Vec::new(),
+        env: Arc::new(env),
+        env_id,
+        contacted: Vec::new(),
+        hud_note: doc
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+    })
+}
+
+/// Fetches a lightweight native Metal GPU `LiveSceneFrame` snapshot from a running
+/// `nano_sim_server` (`GET /scene/frame?have_env_id=...`), caching the static `NexusEnvironment`
+/// across ticks so steady-state polling only transfers ~2 KB of link & object poses.
+pub(crate) fn fetch_scene_frame_http(
+    arena_url: &str,
+    cached_env: &mut Option<(u64, Arc<dorobot_nexus_native::NexusEnvironment>)>,
+) -> Option<LiveSceneFrame> {
+    let host_port = arena_url
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or("127.0.0.1:8766");
+    let addr = host_port.to_socket_addrs().ok()?.next()?;
+    let path = match cached_env {
+        Some((id, _)) => format!("/scene/frame?have_env_id={id}"),
+        None => "/scene/frame".to_owned(),
+    };
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(120)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let req = format!("GET {path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).ok()?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).ok()?;
+    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let v: serde_json::Value = serde_json::from_slice(&raw[sep + 4..]).ok()?;
+    if v["ok"].as_bool() == Some(false) {
+        return None;
+    }
+    let raw_env_id = v["env_id"].as_u64().unwrap_or(1);
+    let env_arc = if v["env"].is_object() {
+        let parsed: dorobot_nexus_native::NexusEnvironment =
+            serde_json::from_value(v["env"].clone()).ok()?;
+        let arc = Arc::new(parsed);
+        *cached_env = Some((raw_env_id, Arc::clone(&arc)));
+        arc
+    } else if let Some((cid, arc)) = cached_env.as_ref() {
+        if *cid == raw_env_id {
+            Arc::clone(arc)
+        } else {
+            *cached_env = None;
+            return None;
+        }
+    } else {
+        return None;
+    };
+    let parse_3 = |val: &serde_json::Value, def: [f32; 3]| -> [f32; 3] {
+        val.as_array()
+            .filter(|a| a.len() >= 3)
+            .map(|a| {
+                [
+                    a[0].as_f64().unwrap_or(def[0] as f64) as f32,
+                    a[1].as_f64().unwrap_or(def[1] as f64) as f32,
+                    a[2].as_f64().unwrap_or(def[2] as f64) as f32,
+                ]
+            })
+            .unwrap_or(def)
+    };
+    let parse_4 = |val: &serde_json::Value, def: [f32; 4]| -> [f32; 4] {
+        val.as_array()
+            .filter(|a| a.len() >= 4)
+            .map(|a| {
+                [
+                    a[0].as_f64().unwrap_or(def[0] as f64) as f32,
+                    a[1].as_f64().unwrap_or(def[1] as f64) as f32,
+                    a[2].as_f64().unwrap_or(def[2] as f64) as f32,
+                    a[3].as_f64().unwrap_or(def[3] as f64) as f32,
+                ]
+            })
+            .unwrap_or(def)
+    };
+    let parse_poses = |val: &serde_json::Value| -> Vec<(String, [f32; 3], [f32; 4])> {
+        let Some(arr) = val.as_array() else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let Some(tup) = item.as_array() else { continue };
+            if tup.len() < 3 {
+                continue;
+            }
+            let Some(name) = tup[0].as_str() else { continue };
+            let Some(p) = tup[1].as_array() else { continue };
+            let Some(q) = tup[2].as_array() else { continue };
+            if p.len() < 3 || q.len() < 4 {
+                continue;
+            }
+            out.push((
+                name.to_owned(),
+                [
+                    p[0].as_f64().unwrap_or(0.0) as f32,
+                    p[1].as_f64().unwrap_or(0.0) as f32,
+                    p[2].as_f64().unwrap_or(0.0) as f32,
+                ],
+                [
+                    q[0].as_f64().unwrap_or(0.0) as f32,
+                    q[1].as_f64().unwrap_or(0.0) as f32,
+                    q[2].as_f64().unwrap_or(0.0) as f32,
+                    q[3].as_f64().unwrap_or(1.0) as f32,
+                ],
+            ));
+        }
+        out
+    };
+    let contacted: Vec<String> = v["contacted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_owned))
+        .collect();
+    Some(LiveSceneFrame {
+        tick: v["tick"].as_u64().unwrap_or(0),
+        step: v["step"].as_u64().unwrap_or(0) as usize,
+        robot: v["robot"].as_str().unwrap_or("Adora Nano").to_owned(),
+        floor_z: v["floor_z"].as_f64().unwrap_or(0.0) as f32,
+        base_pos: parse_3(&v["base_pos"], [0.0, 0.0, 0.036]),
+        base_quat: parse_4(&v["base_quat"], [0.0, 0.0, 0.0, 1.0]),
+        link_poses: parse_poses(&v["link_poses"]),
+        dynamic_poses: parse_poses(&v["dynamic_poses"]),
+        env: env_arc,
+        env_id: raw_env_id | ARENA_ENV_ID_MASK,
+        contacted,
+        hud_note: v["hud_note"].as_str().map(str::to_owned),
+    })
+}
+
+/// Lightweight background bridge unifying AISLE Studio's main Run Metal 3D viewport with
+/// the live `nano_sim_server` physics arena (driven by ARP chat tools or Dora Skill Factory).
+pub(crate) struct ArenaLiveBridge {
+    enabled: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    latest: Arc<Mutex<Option<(Arc<LiveSceneFrame>, Instant)>>>,
+    started: bool,
+}
+
+impl Default for ArenaLiveBridge {
+    fn default() -> Self {
+        Self {
+            enabled: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(AtomicBool::new(false)),
+            latest: Arc::new(Mutex::new(None)),
+            started: false,
+        }
+    }
+}
+
+impl ArenaLiveBridge {
+    pub(crate) fn set_enabled(&mut self, on: bool) {
+        self.enabled.store(on, Ordering::Release);
+        if on && !self.started {
+            self.started = true;
+            let enabled = Arc::clone(&self.enabled);
+            let stop = Arc::clone(&self.stop);
+            let latest = Arc::clone(&self.latest);
+            let url = std::env::var("AISLE_ARP_ARENA_URL")
+                .or_else(|_| std::env::var("ARENA_URL"))
+                .unwrap_or_else(|_| "http://127.0.0.1:8766".to_owned());
+            let _ = std::thread::Builder::new()
+                .name("aisle-arena-live-bridge".into())
+                .spawn(move || {
+                    let mut cached_env: Option<(u64, Arc<dorobot_nexus_native::NexusEnvironment>)> =
+                        None;
+                    let mut last_key: Option<(u64, u64)> = None;
+                    while !stop.load(Ordering::Acquire) {
+                        if !enabled.load(Ordering::Acquire) {
+                            std::thread::sleep(Duration::from_millis(250));
+                            continue;
+                        }
+                        match fetch_scene_frame_http(&url, &mut cached_env) {
+                            Some(frame) => {
+                                let key = (frame.env_id, frame.tick);
+                                let changed = last_key != Some(key);
+                                if changed {
+                                    last_key = Some(key);
+                                    if let Ok(mut g) = latest.lock() {
+                                        *g = Some((Arc::new(frame), Instant::now()));
+                                    }
+                                    SignalToUI::set_ui_signal();
+                                }
+                                std::thread::sleep(Duration::from_millis(80));
+                            }
+                            None => {
+                                if last_key.take().is_some() {
+                                    cached_env = None;
+                                    if let Ok(mut g) = latest.lock() {
+                                        *g = None;
+                                    }
+                                    SignalToUI::set_ui_signal();
+                                }
+                                std::thread::sleep(Duration::from_millis(1200));
+                            }
+                        }
+                    }
+                });
+        }
+    }
+
+    pub(crate) fn latest_frame(&self) -> Option<(Arc<LiveSceneFrame>, Instant)> {
+        self.latest.lock().ok().and_then(|g| g.clone())
+    }
+}
+
+impl Drop for ArenaLiveBridge {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct LiveGpuState {
     loaded_robot: Option<Robot>,
     uploaded_env_id: Option<u64>,
     mesh_keys: HashMap<String, u64>,
-    last_tick: Option<u64>,
+    last_frame_key: Option<(u64, u64)>,
     last_camera_key: Option<(u64, SimViewWindow)>,
     last_eye_key: Option<([i32; 3], SimViewWindow)>,
     fps_samples: VecDeque<Instant>,
@@ -29,7 +312,7 @@ pub(crate) struct LiveGpuState {
 
 impl LiveGpuState {
     pub(crate) fn reset_pose_cache(&mut self) {
-        self.last_tick = None;
+        self.last_frame_key = None;
         self.last_camera_key = None;
     }
 
@@ -679,7 +962,8 @@ pub(crate) fn apply_live_scene_frame(
 ) {
     ensure_env_meshes_uploaded(cx, viewer, state, frame);
 
-    let tick_changed = state.last_tick != Some(frame.tick);
+    let frame_key = (frame.env_id, frame.tick);
+    let tick_changed = state.last_frame_key != Some(frame_key);
     let cam_key = (frame.env_id, win);
     let cam_preset_changed = state.last_camera_key != Some(cam_key);
 
@@ -711,7 +995,7 @@ pub(crate) fn apply_live_scene_frame(
 
     if tick_changed {
         viewer.set_link_world_poses(cx, &frame.link_poses);
-        state.last_tick = Some(frame.tick);
+        state.last_frame_key = Some(frame_key);
         state.record_tick(frame.tick);
     }
 
@@ -723,20 +1007,43 @@ pub(crate) fn apply_live_scene_frame(
 }
 
 impl Panel {
-    /// Synchronizes the Run tab's native Metal GPU `RobotView` (`live_gpu`) with the
-    /// active robot URDF and live in-memory `LiveSceneFrame` from Nexus3D.
-    /// Returns `true` once at least one live simulation frame has been applied.
+    /// Synchronizes the Run tab's native Metal GPU `RobotView` (`live_gpu`) with either the
+    /// active in-process Nexus simulation OR the live `nano_sim_server` arena (ARP / Dora).
+    /// Returns `(has_frame, using_arena_live)`.
     pub(crate) fn sync_live_gpu(
         &mut self,
         cx: &mut Cx,
         w: &Workbench,
         win: SimViewWindow,
-    ) -> bool {
+    ) -> (bool, bool) {
         let viewer_ref = self.root.robot_view(cx, ids!(live_gpu));
 
+        let local_frame = w.live_view.latest_scene_frame();
+        let arena_entry = (!w.running_local_trial())
+            .then(|| self.arena_bridge.latest_frame())
+            .flatten();
+        // Prefer in-process simulation while actively running; otherwise switch seamlessly
+        // to the live Metal arena (`nano_sim_server`) whenever ARP/Dora is active or no local frame exists.
+        let (frame_opt, using_arena) = if w.running_local_trial() {
+            (local_frame, false)
+        } else if let Some((a_frame, updated_at)) = arena_entry {
+            if local_frame.is_none() || updated_at.elapsed() <= Duration::from_secs(6) {
+                (Some(a_frame), true)
+            } else {
+                (local_frame, false)
+            }
+        } else {
+            (local_frame, false)
+        };
+
         // 1. Load or swap the full high-res URDF mesh asynchronously on robot switch.
-        let robot_path = w.robot.model();
-        let needs_robot = self.live_gpu_state.loaded_robot != Some(w.robot);
+        let wanted_robot = if using_arena {
+            Robot::Nano
+        } else {
+            w.robot
+        };
+        let robot_path = wanted_robot.model();
+        let needs_robot = self.live_gpu_state.loaded_robot != Some(wanted_robot);
         if needs_robot {
             self.model.request(Some((
                 robot_path.clone(),
@@ -747,30 +1054,30 @@ impl Panel {
             if let Some(mut viewer) = viewer_ref.borrow_mut() {
                 viewer.set_robot(cx, robot);
                 init_studio_light(cx, &mut viewer);
-                self.live_gpu_state.loaded_robot = Some(w.robot);
-                self.live_gpu_state.last_tick = None;
+                self.live_gpu_state.loaded_robot = Some(wanted_robot);
+                self.live_gpu_state.last_frame_key = None;
                 self.live_gpu_state.last_camera_key = None;
             }
         }
 
-        let Some(frame) = w.live_view.latest_scene_frame() else {
+        let Some(frame) = frame_opt else {
             if self.live_gpu_state.uploaded_env_id.is_some() {
                 if let Some(mut viewer) = viewer_ref.borrow_mut() {
                     viewer.clear_external(cx);
                 }
                 self.live_gpu_state.uploaded_env_id = None;
-                self.live_gpu_state.last_tick = None;
+                self.live_gpu_state.last_frame_key = None;
                 self.live_gpu_state.last_camera_key = None;
                 self.live_gpu_state.last_eye_key = None;
             }
-            return false;
+            return (false, false);
         };
 
         let Some(mut viewer) = viewer_ref.borrow_mut() else {
-            return false;
+            return (false, using_arena);
         };
         apply_live_scene_frame(cx, &mut viewer, &mut self.live_gpu_state, &frame, win);
-        true
+        (true, using_arena)
     }
 }
 

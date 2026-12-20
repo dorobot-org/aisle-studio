@@ -821,24 +821,22 @@ fn run_phase1_explore_trajectory(
 
         let mut prompt = format!(
             "You are running Phase 1 (Autonomous Trajectory Exploration) of AISLE Studio's Gate RSI loop for Adora Nano.\n\
-             Drive the live robot step-by-step using `curl` against the anti-cheat Exploration Proxy at `{proxy_url}` until the task succeeds!\n\
-             Every call you make is automatically recorded into `trajectory.json` for Phase 2 Dora 1.1.0 atomic skill distillation.\n\n\
+             Drive the live robot step-by-step using the unified **ARP `robot-exec/2`** anti-cheat control plane at `{proxy_url}` until the task succeeds!\n\
+             Every ARP observation & motion is automatically recorded into canonical `dorobot.rsi.trajectory/1` for Phase 2 Dora 1.1.0 atomic skill distillation.\n\n\
              ### Scenario: {sid} — {}\n\
              ### Task Instruction:\n{}\n\n\
              ### Judge Success Criteria (for awareness; `/debug/*` is strictly blocked by proxy):\n{}\n\n\
-             ### Available Exploration Proxy Endpoints (`{proxy_url}`):\n\
-             - `GET  {proxy_url}/sense` -> odometry, encoders, wheel_guard\n\
-             - `POST {proxy_url}/perceive` -> onboard RGB detection (e.g. `{{\"colors\":[\"yellow\"],\"cube_height_m\":0.04,\"object_heights_m\":{{\"yellow\":0.18}},\"detect_table\":false,\"scan_obstacles\":false}}`); also saves live PNGs to `{}`\n\
-             - `POST {proxy_url}/nav/plan` -> A* planner (`{{\"start\":[x,y],\"goal\":[gx,gy],\"obstacles\":[...],\"clearance_m\":0.28}}`)\n\
-             - `POST {proxy_url}/atomic/nav_posture` / `/atomic/observe_posture` / `/atomic/carry_posture` / `/atomic/head_look`\n\
-             - `POST {proxy_url}/atomic/follow_waypoints` (`{{\"waypoints\":[[x,y],...],\"speed_m_s\":0.14,\"tol_m\":0.06}}`)\n\
-             - `POST {proxy_url}/atomic/drive_to_xy` (`{{\"target_xy\":[x,y],\"speed_m_s\":0.14,\"tol_m\":0.05}}`)\n\
-             - `POST {proxy_url}/atomic/drive_distance` / `/atomic/strafe_distance` / `/atomic/turn_to_yaw` / `/atomic/turn_by`\n\
-             - `POST {proxy_url}/atomic/grasp_floor_object` (`{{\"target_xy\":[x,y],\"object_width_m\":0.04,\"object_height_m\":0.04}}`)\n\
-             - `POST {proxy_url}/atomic/cradle_place_on_surface` (`{{\"surface_z_m\":0.44,\"reach_x_m\":0.44,\"reach_y_m\":0.16,\"cube_width_m\":0.04}}`)\n\
-             - `POST {proxy_url}/atomic/push_sweep` (`{{\"approach_xyz\":[0.33,0.03,0.055],\"push_distance_m\":0.40,\"push_speed_m_s\":0.09,\"retreat_m\":0.14}}`)\n\
-             - `POST {proxy_url}/atomic/move_arm_ik` / `/atomic/arm_relative` / `/atomic/open_gripper` / `/atomic/close_gripper` / `/atomic/stop`\n\n\
-             Execute the task now via `curl` against `{proxy_url}`. When finished, call `POST {proxy_url}/atomic/stop` and briefly summarize your trajectory.",
+             ### Unified ARP `robot-exec/2` Endpoints (`{proxy_url}`):\n\
+             1. `POST {proxy_url}/arp/v2/open_session` -> returns `{{\"session_id\", \"control_epoch\"}}`\n\
+             2. `POST {proxy_url}/arp/v2/claim` (`{{\"session_id\":\"...\",\"resources\":[\"base\",\"arm\",\"gripper\"]}}` — strict canonical order `base < arm < gripper`)\n\
+             3. `POST {proxy_url}/arp/v2/observe` -> onboard RGB detection (e.g. `{{\"colors\":[\"yellow\"],\"cube_height_m\":0.04,\"object_heights_m\":{{\"yellow\":0.18}},\"detect_table\":false,\"scan_obstacles\":false}}`); saves live PNGs to `{}`\n\
+             4. `POST {proxy_url}/nav/plan` -> A* planner (`{{\"start\":[x,y],\"goal\":[gx,gy],\"obstacles\":[...],\"clearance_m\":0.28}}`)\n\
+             5. `POST {proxy_url}/arp/v2/submit_motion` (`{{\"session_id\":\"...\",\"resource\":\"base|arm|gripper\",\"motion\":{{...}}}}`):\n\
+                - `base`: `move_to`, `follow_waypoints`, `drive_distance`, `strafe_distance`, `turn_to_yaw`, `turn_by`\n\
+                - `arm`: `arm_named` (`nav|observe|carry|home`), `arm_pose`, `arm_relative`, `arm_joints`, `head_look`, `grasp_floor_object`, `cradle_place_on_surface`, `push_sweep`\n\
+                - `gripper`: `gripper` (`{{\"kind\":\"gripper\",\"opening\":1.0}}` or `width_m`)\n\
+             6. `POST {proxy_url}/arp/v2/stop` -> fail-closed stop when done (`POST /arp/v2/rearm` with `expected_epoch` if resuming)\n\n\
+             Execute the task now via `curl` against `{proxy_url}`. When finished, call `POST {proxy_url}/arp/v2/stop` and briefly summarize your trajectory.",
             scenario["title"].as_str().unwrap_or(sid),
             scenario["instruction"].as_str().unwrap_or(""),
             serde_json::to_string_pretty(&scenario["judge_predicates"]).unwrap_or_default(),

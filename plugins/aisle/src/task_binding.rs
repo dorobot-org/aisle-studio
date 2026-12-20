@@ -29,27 +29,28 @@ script_mod! {
     let Row = View{width:Fill height:Fit flow:Right spacing:8 align:Align{y:0.5}}
     let LabelLine = Label{width:Fill max_lines:4}
     let Tool = mod.widgets.ux.ToolButton{}
+    let IconBtn = mod.widgets.ux.IconButton{width:32 height:30 min_height:30}
     mod.widgets.TaskBinding = set_type_default() do mod.widgets.TaskBindingBase{
-        width:Fill height:Fill flow:Down spacing:9
+        width:Fill height:Fill flow:Down spacing:4
         // First-class Task Library bar (Open / New / Save / Save As / Delete parity with Scene Library)
-        Row{
+        Row{spacing:5
             task_library := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
-            open_task_file := Tool{text:"Open…"}
-            new_task := Tool{text:"New"}
-            save_task := Tool{text:"Save"}
-            save_task_as := Tool{text:"Save As…"}
-            delete_task := Tool{text:"Delete"}
+            open_task_file := IconBtn{a11y_name:"Open task file" draw_icon.svg:crate_resource("self:resources/modeling/folder.svg")}
+            new_task := IconBtn{a11y_name:"New task" draw_icon.svg:crate_resource("self:resources/modeling/plus.svg")}
+            save_task := IconBtn{a11y_name:"Save task" draw_icon.svg:crate_resource("self:resources/modeling/save.svg")}
+            save_task_as := IconBtn{a11y_name:"Save task as" draw_icon.svg:crate_resource("self:resources/modeling/save-as.svg")}
+            delete_task := IconBtn{a11y_name:"Delete task" draw_icon.svg:crate_resource("self:resources/modeling/delete.svg")}
         }
         // Scene Library selector bar (disambiguated names, version navigation)
-        Row{
+        Row{spacing:5
             library := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
-            reload_library := Tool{text:"Reload scenes"}
-            earlier_scene := Tool{text:"Earlier revision"}
-            later_scene := Tool{text:"Later revision"}
+            reload_library := IconBtn{a11y_name:"Reload saved scenes" draw_icon.svg:crate_resource("self:resources/modeling/refresh.svg")}
+            earlier_scene := IconBtn{a11y_name:"Earlier scene revision" draw_icon.svg:crate_resource("self:resources/modeling/chevron-left.svg")}
+            later_scene := IconBtn{a11y_name:"Later scene revision" draw_icon.svg:crate_resource("self:resources/modeling/chevron-right.svg")}
         }
         scene_label := LabelLine{}
         View{width:Fill height:Fill flow:Right spacing:12
-            View{width:Fill height:Fill flow:Overlay
+            preview_wrap := View{width:Fill height:Fill flow:Overlay
                 empty_scene := mod.widgets.ux.Card{visible:false width:Fill height:Fill padding:24 spacing:10 flow:Down align:Align{x:0.5 y:0.5} draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:6.0}
                     Label{width:Fit text:"No saved room yet" draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:15}}}
                     Label{width:Fit max_lines:3 text:"Create or open a scene in Scene editor and save a revision to bind a task."}
@@ -57,32 +58,39 @@ script_mod! {
                 }
                 viewport := VideoPlayer{width:Fill height:Fill}
             }
-            binding_inspector := ScrollYView{width:340 height:Fill flow:Down spacing:4 padding:Inset{right:8 bottom:8}
+            binding_inspector := ScrollYView{width:496 height:Fill flow:Down spacing:3 padding:Inset{right:8 bottom:4}
                 scroll_bars +:{scroll_bar_y +:{bar_size:8.0 bar_side_margin:2.0}}
                 LabelLine{text:"Task name"}
-                task_name := TextInput{width:Fill height:30 padding:Inset{left:8 right:8 top:4 bottom:4}}
-                instruction_label := LabelLine{text:"Task instruction"}
-                bound_instruction := TextInput{width:Fill height:48 is_multiline:true padding:Inset{left:8 right:8 top:4 bottom:4}}
-                LabelLine{text:"Success criteria (optional, one per line)"}
-                bound_criteria := TextInput{width:Fill height:48 is_multiline:true padding:Inset{left:8 right:8 top:4 bottom:4}}
-                target_fields := View{width:Fill height:Fit flow:Down spacing:4
-                    LabelLine{text:"Target object (optional)"}
-                    pickup := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
-                    LabelLine{text:"Target surface (optional)"}
-                    placement := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
-                }
-                LabelLine{text:"Evidence video trace"}
+                task_name := TextInput{width:Fill height:26 empty_text:"e.g. Collect cubes onto chairs" padding:Inset{left:8 right:8 top:2 bottom:2}}
                 Row{
-                    task_record_video := Tool{width:Fill text:"Video trace · On"}
-                    task_video_fps := Tool{width:Fit text:"20 fps"}
+                    instruction_label := LabelLine{width:Fill text:"Task instruction"}
+                    expand_text_btn := IconBtn{width:26 height:22 min_height:22 a11y_name:"Expand full task text" draw_icon.svg:crate_resource("self:resources/modeling/expand.svg")}
                 }
-                selection := LabelLine{}
+                bound_instruction := TextInput{width:Fill height:Fit is_multiline:true empty_text:"Describe what the robot should do in this scene" padding:Inset{left:8 right:8 top:4 bottom:4}}
+                LabelLine{text:"Success criteria (optional, one per line)"}
+                bound_criteria := TextInput{width:Fill height:Fit is_multiline:true empty_text:"Optional acceptance criteria (one per line)" padding:Inset{left:8 right:8 top:4 bottom:4}}
+                target_fields := View{width:Fill height:Fit flow:Right spacing:8
+                    View{width:Fill height:Fit flow:Down spacing:2
+                        LabelLine{text:"Target object (optional)"}
+                        pickup := AisleChoice{width:Fill height:28 draw_text +:{max_lines:1 text_overflow:Ellipsis}}
+                    }
+                    View{width:Fill height:Fit flow:Down spacing:2
+                        LabelLine{text:"Target surface (optional)"}
+                        placement := AisleChoice{width:Fill height:28 draw_text +:{max_lines:1 text_overflow:Ellipsis}}
+                    }
+                }
+                Row{spacing:6
+                    Label{width:Fit text:"Evidence video trace"}
+                    task_record_video := Tool{width:Fill height:28 min_height:28 text:"Video trace · On"}
+                    task_video_fps := Tool{width:Fit height:28 min_height:28 text:"20 fps"}
+                }
+                selection := LabelLine{visible:false}
             }
         }
-        result := LabelLine{}
-        Row{
+        Row{spacing:10
             activate := mod.widgets.ux.PrimaryButton{text:"Use this task"}
             continue_controller := mod.widgets.ux.PrimaryButton{visible:false text:"Continue to Controller"}
+            result := LabelLine{width:Fill max_lines:2}
         }
     }
 }
@@ -124,6 +132,8 @@ pub struct TaskBinding {
     /// was simply already there.
     #[rust]
     seen_workbench_video: Option<(Robot, bool, u32)>,
+    #[rust]
+    full_text_mode: bool,
 }
 
 fn project() -> Survey {
@@ -739,19 +749,16 @@ impl TaskBinding {
             format!("Target object · {picked}\nTarget surface · {support}")
         };
         self.view.label(cx, ids!(selection)).set_text(cx, &sel_text);
+        self.sync_full_text_layout(cx);
 
         self.sync_activate(cx);
 
-        let cam = if self.pickup.is_some() || self.placement.is_some() {
-            Camera::task_view(
-                s,
-                &self.assets,
-                self.pickup.as_deref(),
-                self.placement.as_ref().map(|p| p.instance.as_str()),
-            )
-        } else {
-            Camera::new(s.room_m, false)
-        };
+        let cam = Camera::task_view(
+            s,
+            &self.assets,
+            self.pickup.as_deref(),
+            self.placement.as_ref().map(|p| p.instance.as_str()),
+        );
         let frame = Viewport::render_bindings(
             s,
             &self.assets,
@@ -778,6 +785,38 @@ impl TaskBinding {
 
     /// "Use this task" needs an instruction, and the hint line names the next step. Runs with
     /// every `sync` and when typing fills or empties the instruction box.
+    fn sync_full_text_layout(&self, cx: &mut Cx) {
+        let light = dorobot_studio_core::ui::frame::light_mode();
+        for id in [
+            ids!(open_task_file) as &[LiveId],
+            ids!(new_task),
+            ids!(save_task),
+            ids!(save_task_as),
+            ids!(delete_task),
+            ids!(reload_library),
+            ids!(earlier_scene),
+            ids!(later_scene),
+            ids!(expand_text_btn),
+        ] {
+            dorobot_studio_core::ui::frame::sync_icon_button(cx, &self.view.widget(cx, id), light);
+        }
+        dorobot_studio_core::ui::frame::sync_nav_button(
+            cx,
+            &self.view.widget(cx, ids!(expand_text_btn)),
+            self.full_text_mode,
+            light,
+        );
+        self.view
+            .widget(cx, ids!(preview_wrap))
+            .set_visible(cx, !self.full_text_mode);
+        let mut insp = self.view.widget(cx, ids!(binding_inspector));
+        if self.full_text_mode {
+            script_apply_eval!(cx, insp, { width: Fill });
+        } else {
+            script_apply_eval!(cx, insp, { width: 496 });
+        }
+    }
+
     fn sync_activate(&self, cx: &mut Cx) {
         // Any saved scene can bind ANY natural-language task — never blocked on missing graspable cubes!
         let has_instruction = self.has_instruction(cx);
@@ -794,18 +833,25 @@ impl TaskBinding {
                 .supports
                 .iter()
                 .any(|(_, link)| Some(link) == self.placement.as_ref());
-        let hint = if !has_instruction {
-            dorobot_studio_core::i18n::tr("Enter a task instruction to bind this scene.")
+        let zh = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
+        let hint: &str = if !has_instruction {
+            if zh {
+                "请输入任务指令，保存并绑定后将自动同步到「实时仿真」与「技能工厂 (Auto-RSI)」。"
+            } else {
+                "Enter a task instruction — binding syncs automatically with Simulation & Skill Factory (Auto-RSI)."
+            }
         } else if targeted {
-            dorobot_studio_core::i18n::tr(
-                "Target highlights shown in 3D. Click Use this task to bind and prepare a controller.",
-            )
+            if zh {
+                "3D 预览已高亮目标对象。点击「使用此任务」将自动同步到实时仿真与技能工厂，无需二次导入。"
+            } else {
+                "Targets highlighted in 3D. Click Use this task to sync with Simulation & Skill Factory automatically."
+            }
+        } else if zh {
+            "场景已就绪。描述任意机器人任务并点击「使用此任务」，仿真与 Auto-RSI 技能工厂将自动共用此定义。"
         } else {
-            dorobot_studio_core::i18n::tr(
-                "Scene ready. Describe any robot task and click Use this task.",
-            )
+            "Scene ready. Describe any task and click Use this task — Simulation and Auto-RSI share it automatically."
         };
-        self.note(cx, &hint);
+        self.note(cx, hint);
     }
 
     fn collect_draft_from_form(&self, cx: &mut Cx) -> SavedTask {
@@ -853,6 +899,9 @@ impl TaskBinding {
             target_objects,
             target_surfaces,
             success_criteria: criteria,
+            judge_predicates: self.current_task.judge_predicates.clone(),
+            robot_start: self.current_task.robot_start,
+            timeout_s: self.current_task.timeout_s,
             record_video: self.current_task.record_video,
             video_fps: self.current_task.video_fps.clamp(1, 60),
         }
@@ -1145,6 +1194,11 @@ impl Widget for TaskBinding {
                 }
                 return Ok(());
             }
+            if click(ids!(expand_text_btn)) {
+                self.full_text_mode = !self.full_text_mode;
+                self.sync_full_text_layout(cx);
+                return Ok(());
+            }
             if let Some(i) = self.view.drop_down(cx, ids!(library)).selected(&actions) {
                 if let Some(pin) = self.saved.get(i).and_then(Scene::reference) {
                     self.open(cx, &pin)?;
@@ -1217,6 +1271,9 @@ impl Widget for TaskBinding {
                         draft.success_criteria.clone(),
                     )
                     .map_err(|e| e.to_string())?;
+                bound.judge_predicates = draft.judge_predicates.clone();
+                bound.robot_start = draft.robot_start;
+                bound.timeout_s = draft.timeout_s;
                 bound.record_video = record_video;
                 bound.video_fps = video_fps;
                 let sha = p

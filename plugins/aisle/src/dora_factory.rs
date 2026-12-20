@@ -8,11 +8,11 @@
 
 use crate::replay_scrubber::{ReplayCursor, ReplayScrubberAction, ReplayScrubberWidgetExt};
 use crate::run_gpu::{self, LiveGpuState};
-use dorobot_nexus_native::{LiveSceneFrame, NexusEnvironment, SimViewWindow};
+use dorobot_nexus_native::{LiveSceneFrame, SimViewWindow};
 use dorobot_studio_core::{
     api::{
         aisle::Robot,
-        dora_factory::{self, DoraScenarioSummary, NewScenarioRequest, ScenarioTemplate},
+        dora_factory::{self, DoraScenarioSummary, ScenarioSource},
     },
     data::robot_model::RobotModelLoader,
     i18n, runtime,
@@ -21,10 +21,8 @@ use dorobot_studio_core::{
 };
 use dorobot_studio_plugin::*;
 use makepad_urdf_player::robot_view::RobotViewWidgetExt;
-use serde_json::Value;
 use std::{
-    io::{BufRead, BufReader, Read, Write},
-    net::TcpStream,
+    io::{BufRead, BufReader},
     path::PathBuf,
     process::{Child, Command},
     sync::{
@@ -34,8 +32,70 @@ use std::{
     time::{Duration, Instant},
 };
 
-const COLOR_CHOICES: [&str; 6] = ["red", "green", "blue", "yellow", "cyan", "purple"];
 const AGENT_CHOICES: [&str; 4] = ["codex", "agy", "claude", "octos"];
+
+fn humanize_predicates_summary(preds: &[String], zh: bool) -> String {
+    if preds.is_empty() {
+        return if zh {
+            "无障碍碰撞 + 轮地稳定".to_owned()
+        } else {
+            "zero collisions + wheel stability".to_owned()
+        };
+    }
+    let mut placed_n = 0usize;
+    let mut zero_contacts = false;
+    let mut wheel_ok = false;
+    let mut other: Vec<&str> = Vec::new();
+    for p in preds {
+        let lc = p.to_ascii_lowercase();
+        if lc.ends_with("_placed") || lc.contains("on_surface") || lc.contains("placed") {
+            placed_n += 1;
+        } else if lc.contains("zero_obstacle") || lc.contains("zero_contact") || lc.contains("collision") {
+            zero_contacts = true;
+        } else if lc.contains("upright") || lc.contains("wheel") || lc.contains("guard") {
+            wheel_ok = true;
+        } else {
+            other.push(p.as_str());
+        }
+    }
+    let mut parts = Vec::new();
+    if placed_n > 0 {
+        parts.push(if zh {
+            format!("{placed_n} 项物体放置验收")
+        } else {
+            format!("{placed_n} object placement checks")
+        });
+    }
+    if zero_contacts {
+        parts.push(if zh {
+            "无障碍碰撞".to_owned()
+        } else {
+            "zero obstacle collisions".to_owned()
+        });
+    }
+    if wheel_ok {
+        parts.push(if zh {
+            "轮地平衡稳定".to_owned()
+        } else {
+            "wheel stability".to_owned()
+        });
+    }
+    for o in other.iter().take(2) {
+        parts.push((*o).to_owned());
+    }
+    if other.len() > 2 {
+        parts.push(if zh {
+            format!("等 {} 项规则", preds.len())
+        } else {
+            format!("+{} more", other.len() - 2)
+        });
+    }
+    if zh {
+        parts.join(" + ")
+    } else {
+        parts.join(" + ")
+    }
+}
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -48,77 +108,64 @@ script_mod! {
     let Body = Label{width:Fill max_lines:0 text:""}
     let Field = TextInput{width:Fill height:32}
     let Tool = mod.widgets.ux.ToolButton{height:32 min_height:32}
+    let IconBtn = mod.widgets.ux.IconButton{width:32 height:32 min_height:32}
+    let StopIconBtn = mod.widgets.ux.StopIconButton{width:36 height:34 min_height:34}
 
     mod.widgets.DoraFactoryPane = set_type_default() do mod.widgets.DoraFactoryPaneBase{
         width:Fill height:Fill flow:Right spacing:12
-        df_left := Card{width:376 height:Fill padding:0
-            df_left_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:14 spacing:8
+        df_left := Card{width:396 height:Fill padding:0
+            df_left_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:Inset{left:10 right:10 top:8 bottom:8} spacing:4
+                scroll_bars +:{scroll_bar_y +:{bar_size:8.0 bar_side_margin:2.0}}
                 Bar{
                     df_title := Title{width:Fill text:"Dora Skill Factory"}
-                    df_refresh := Tool{text:"Refresh"}
+                    df_refresh := IconBtn{a11y_name:"Refresh task & skill list" draw_icon.svg:crate_resource("self:resources/modeling/refresh.svg")}
                 }
-                df_summary := Body{max_lines:3 text:""}
+                df_summary := Body{max_lines:2 text:""}
+                df_task_sec := Section{text:"1. Task & Scene (synced with main workflow)"}
                 Bar{
                     df_scenario_choice := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
                 }
-                Section{text:"Metal Physics Arena"}
+                Bar{
+                    df_edit_task_btn := Tool{width:Fill text:"Edit / New in Task"}
+                    df_open_folder := IconBtn{a11y_name:"Open frozen skill folder" draw_icon.svg:crate_resource("self:resources/modeling/folder.svg")}
+                }
+                df_arena_sec := Section{text:"2. Metal Physics Arena"}
                 Bar{
                     df_arena_url := Field{text:"http://127.0.0.1:8766" empty_text:"http://127.0.0.1:8766"}
-                    df_check_arena := Tool{text:"Check"}
-                    df_start_arena := Tool{text:"Start"}
+                    df_check_arena := IconBtn{a11y_name:"Check Metal physics arena status" draw_icon.svg:crate_resource("self:resources/modeling/pulse.svg")}
+                    df_start_arena := IconBtn{a11y_name:"Start Metal physics arena" draw_icon.svg:crate_resource("self:resources/modeling/play.svg")}
                 }
                 df_arena_status := Body{max_lines:2 text:""}
-                Section{text:"Auto-RSI & Gate Config (Dora 1.1.0)"}
+                df_gate_sec := Section{text:"3. Auto-RSI & Gate Verification"}
                 Bar{
-                    Section{width:Fit text:"Agent"}
+                    df_agent_lbl := Section{width:Fit text:"Agent"}
                     df_rsi_agent := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
                 }
-                Bar{
-                    Section{width:Fit text:"Trials"}
-                    df_gate_trials := Field{width:54 text:"5" empty_text:"5"}
-                    Section{width:Fit text:"Gate %"}
-                    df_gate_ratio := Field{width:54 text:"80" empty_text:"80"}
-                    Section{width:Fit text:"±cm"}
-                    df_gate_perturb := Field{width:50 text:"2" empty_text:"2"}
+                Bar{spacing:6
+                    df_trials_lbl := Section{width:Fit text:"Trials"}
+                    df_gate_trials := Field{width:44 text:"5" empty_text:"5"}
+                    df_ratio_lbl := Section{width:Fit text:"Pass %"}
+                    df_gate_ratio := Field{width:44 text:"80" empty_text:"80"}
+                    df_perturb_lbl := Section{width:Fit text:"±cm"}
+                    df_gate_perturb := Field{width:44 text:"2" empty_text:"2"}
                 }
                 Bar{
-                    df_rsi_btn := mod.widgets.ux.PrimaryButton{width:Fill height:36 min_height:36 text:"Auto-RSI (Explore → Dora → Gate)"}
-                    df_stop_btn := mod.widgets.ux.StopButton{height:36 min_height:36 text:"Stop"}
+                    df_rsi_btn := mod.widgets.ux.PrimaryButton{width:Fill height:34 min_height:34 text:"Run Auto-RSI"}
+                    df_stop_btn := StopIconBtn{a11y_name:"Stop active Auto-RSI or Gate job" draw_icon.svg:crate_resource("self:resources/modeling/stop.svg")}
                 }
                 Bar{
-                    df_replay_btn := Tool{width:Fill text:"Verify Gate (N trials)"}
-                    df_codex_btn := Tool{width:Fill text:"Direct Agent Loop"}
+                    df_replay_btn := Tool{width:Fill height:30 min_height:30 text:"Verify Gate (N trials)"}
+                    df_codex_btn := Tool{width:Fill height:30 min_height:30 text:"Direct Agent Loop"}
                 }
-                Bar{
+                df_mp4_bar := Bar{visible:false
                     df_mp4_btn := Tool{width:Fill text:"Export 2× MP4"}
-                    df_open_folder := Tool{width:Fill text:"Skill folder"}
                     df_open_mp4 := Tool{width:Fill text:"Play MP4"}
                 }
-                df_status := Body{max_lines:3 text:""}
-                Bar{
-                    df_builder_toggle := Tool{width:Fill text:"+ New custom scenario"}
-                    df_import_scene_btn := Tool{width:Fill text:"Import active scene"}
-                }
-                df_builder_box := View{visible:false width:Fill height:Fit flow:Down spacing:6
-                    Section{text:"Scenario ID"}
-                    df_new_id := Field{empty_text:"e.g. 07_cyan_crate_push"}
-                    Section{text:"Scenario Title"}
-                    df_new_title := Field{empty_text:"Short scenario title"}
-                    Bar{
-                        df_new_template := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
-                    }
-                    Bar{
-                        Section{width:Fit text:"Target color"}
-                        df_new_color := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
-                    }
-                    Section{text:"Custom instruction (optional)"}
-                    df_new_instr := TextInput{width:Fill height:68 is_multiline:true empty_text:"Leave blank to use template default"}
-                    df_create_btn := mod.widgets.ux.PrimaryButton{width:Fill height:36 min_height:36 text:"Save new scenario"}
-                }
-                Section{text:"Physical Judge & Verification"}
-                df_metrics := Body{max_lines:24 text:""}
-                Section{text:"Task Instruction"}
-                df_instruction := Body{max_lines:24 text:""}
+                df_status := Body{visible:false max_lines:2 text:""}
+                df_judge_sec := Section{text:"Physical Judge & Verification"}
+                df_metrics := Body{max_lines:4 text_overflow:Ellipsis text:""}
+                df_instr_sec := Section{text:"Task Instruction"}
+                df_instruction := Body{max_lines:3 text_overflow:Ellipsis text:""}
             }
         }
         df_right := Card{width:Fill height:Fill spacing:8
@@ -200,13 +247,9 @@ pub struct DoraFactoryPane {
     #[rust]
     right_tab: RightTab,
     #[rust]
-    builder_open: bool,
-    #[rust]
-    new_template_idx: usize,
-    #[rust]
-    new_color_idx: usize,
-    #[rust]
     rsi_agent_idx: usize,
+    #[rust]
+    last_catalog_sync: Option<Instant>,
     #[rust]
     arena_status: String,
     #[rust]
@@ -249,6 +292,12 @@ pub struct DoraFactoryPane {
     cached_gpu_replay_key: Option<PathBuf>,
     #[rust]
     cached_gpu_replay: Vec<LiveSceneFrame>,
+    #[rust]
+    arena_preview_bridge: run_gpu::ArenaLiveBridge,
+    #[rust]
+    cached_preview_key: Option<PathBuf>,
+    #[rust]
+    cached_preview_frame: Option<LiveSceneFrame>,
 }
 
 impl DoraFactoryPane {
@@ -262,14 +311,13 @@ impl DoraFactoryPane {
 
     fn reload_catalog(&mut self, cx: &mut Cx, keep_id: Option<&str>) {
         let root = self.studio_root();
+        let aisle_root = runtime::user_data().join("aisle");
         let prev_id = keep_id
             .map(str::to_owned)
             .or_else(|| self.current().map(|s| s.id.clone()));
-        self.scenarios = dora_factory::list_scenarios_with_user(
-            &root,
-            Some(&dora_factory::user_factory_dir()),
-        )
-        .unwrap_or_default();
+        self.scenarios =
+            dora_factory::list_unified_tasks_and_demos(&root, &aisle_root).unwrap_or_default();
+        self.last_catalog_sync = Some(Instant::now());
         if let Some(id) = prev_id {
             if let Some(pos) = self.scenarios.iter().position(|s| s.id == id) {
                 self.selected = pos;
@@ -282,6 +330,8 @@ impl DoraFactoryPane {
         self.cached_code_id = None;
         self.cached_gpu_replay_key = None;
         self.cached_gpu_replay.clear();
+        self.cached_preview_key = None;
+        self.cached_preview_frame = None;
         self.shown_frame = None;
         self.pinned_keyframe = None;
         self.cursor_key = None;
@@ -292,9 +342,9 @@ impl DoraFactoryPane {
         let zh = i18n::language() == i18n::Language::Chinese;
         let labels: Vec<String> = if self.scenarios.is_empty() {
             vec![if zh {
-                "未发现 Dora 场景".into()
+                "请先在「任务」页创建或绑定任务".into()
             } else {
-                "No Dora scenarios found".into()
+                "Create or bind a task in Task first".into()
             }]
         } else {
             self.scenarios
@@ -307,7 +357,15 @@ impl DoraFactoryPane {
                         Some(_) => "!",
                         None => "○",
                     };
-                    format!("{badge} {} · {}", s.id, s.title)
+                    let origin = match (s.source, zh) {
+                        (ScenarioSource::ActiveStudioTask, true) => "★ 当前任务 · ",
+                        (ScenarioSource::ActiveStudioTask, false) => "★ Active · ",
+                        (ScenarioSource::SavedStudioTask, true) => "任务 · ",
+                        (ScenarioSource::SavedStudioTask, false) => "Task · ",
+                        (ScenarioSource::BuiltinDemo, true) => "示例 · ",
+                        (ScenarioSource::BuiltinDemo, false) => "Demo · ",
+                    };
+                    format!("{badge} {origin}{}", s.title)
                 })
                 .collect()
         };
@@ -316,37 +374,6 @@ impl DoraFactoryPane {
         if !self.scenarios.is_empty() {
             dd.set_selected_item(cx, self.selected.min(self.scenarios.len() - 1));
         }
-
-        let tpl_labels: Vec<String> = ScenarioTemplate::ALL
-            .iter()
-            .map(|t| t.label(zh).to_owned())
-            .collect();
-        let tdd = self.view.drop_down(cx, ids!(df_new_template));
-        tdd.set_labels(cx, tpl_labels);
-        tdd.set_selected_item(cx, self.new_template_idx.min(ScenarioTemplate::ALL.len() - 1));
-
-        let color_labels: Vec<String> = if zh {
-            vec![
-                "红 (Red)".into(),
-                "绿 (Green)".into(),
-                "蓝 (Blue)".into(),
-                "黄 (Yellow)".into(),
-                "青 (Cyan)".into(),
-                "紫 (Purple)".into(),
-            ]
-        } else {
-            vec![
-                "Red".into(),
-                "Green".into(),
-                "Blue".into(),
-                "Yellow".into(),
-                "Cyan".into(),
-                "Purple".into(),
-            ]
-        };
-        let cdd = self.view.drop_down(cx, ids!(df_new_color));
-        cdd.set_labels(cx, color_labels);
-        cdd.set_selected_item(cx, self.new_color_idx.min(COLOR_CHOICES.len() - 1));
 
         let agent_labels: Vec<String> = vec![
             "Codex (codex)".into(),
@@ -436,8 +463,39 @@ impl DoraFactoryPane {
         let child_slot = Arc::clone(&self.active_child);
         let cancel_flag = Arc::clone(&self.cancel_flag);
         let poll_arena_url = arena_url.clone();
+        let auto_start_root = root.clone();
 
         std::thread::spawn(move || {
+            // Zero-setup UX: automatically start the Metal physics arena if it isn't running yet!
+            if dora_factory::probe_arena_health(&poll_arena_url).is_err() {
+                let _ = tx.send(RunnerMsg::LiveStatus(
+                    "正在自动启动 Metal 3D 物理考场 (nano_sim_server)...".into(),
+                ));
+                let _ = tx.send(RunnerMsg::Log(format!(
+                    "[studio] Arena offline at {poll_arena_url} — auto-starting nano_sim_server..."
+                )));
+                SignalToUI::set_ui_signal();
+                if let Ok(mut arena_cmd) =
+                    dora_factory::build_start_arena_command(&auto_start_root, &poll_arena_url)
+                {
+                    let _ = arena_cmd.spawn();
+                    let wait_t0 = Instant::now();
+                    while wait_t0.elapsed() < Duration::from_secs(12) {
+                        if cancel_flag.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if let Ok(info) = dora_factory::probe_arena_health(&poll_arena_url) {
+                            let _ = tx.send(RunnerMsg::Arena(Ok(info)));
+                            let _ = tx.send(RunnerMsg::Log(format!(
+                                "[studio] Metal physics arena ready at {poll_arena_url}"
+                            )));
+                            SignalToUI::set_ui_signal();
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                }
+            }
             let mut child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) => {
@@ -461,10 +519,10 @@ impl DoraFactoryPane {
             let watcher_done = Arc::clone(&watcher_stop);
             let tx_gpu = tx.clone();
             let gpu_thread = std::thread::spawn(move || {
-                let mut cached_env: Option<(u64, Arc<NexusEnvironment>)> = None;
+                let mut cached_env = None;
                 let mut last_sent: Option<(u64, u64)> = None;
                 while !watcher_done.load(Ordering::SeqCst) {
-                    if let Some(frame) = fetch_scene_frame_http(&poll_arena_url, &mut cached_env) {
+                    if let Some(frame) = run_gpu::fetch_scene_frame_http(&poll_arena_url, &mut cached_env) {
                         let key = (frame.env_id, frame.tick);
                         if last_sent != Some(key) {
                             last_sent = Some(key);
@@ -583,9 +641,8 @@ impl DoraFactoryPane {
                 (ids!(df_right), Themed::Bg),
                 (ids!(df_scenario_choice), Themed::Bg),
                 (ids!(df_rsi_agent), Themed::Bg),
-                (ids!(df_new_template), Themed::Bg),
-                (ids!(df_new_color), Themed::Bg),
                 (ids!(df_refresh), Themed::Both),
+                (ids!(df_edit_task_btn), Themed::Both),
                 (ids!(df_check_arena), Themed::Both),
                 (ids!(df_start_arena), Themed::Both),
                 (ids!(df_replay_btn), Themed::Both),
@@ -593,8 +650,6 @@ impl DoraFactoryPane {
                 (ids!(df_mp4_btn), Themed::Both),
                 (ids!(df_open_folder), Themed::Both),
                 (ids!(df_open_mp4), Themed::Both),
-                (ids!(df_builder_toggle), Themed::Both),
-                (ids!(df_import_scene_btn), Themed::Both),
                 (ids!(df_tab_video), Themed::Both),
                 (ids!(df_tab_code), Themed::Both),
                 (ids!(df_tab_log), Themed::Both),
@@ -618,6 +673,14 @@ impl DoraFactoryPane {
                     }),
                 }
             }
+            for id in [
+                ids!(df_refresh) as &[LiveId],
+                ids!(df_open_folder),
+                ids!(df_check_arena),
+                ids!(df_start_arena),
+            ] {
+                frame::sync_icon_button(cx, &self.view.widget(cx, id), light);
+            }
             self.theme_rev = theme_rev;
         }
         let lang_rev = i18n::language_revision();
@@ -632,6 +695,13 @@ impl DoraFactoryPane {
             self.loaded = true;
             self.reload_catalog(cx, None);
             self.spawn_arena_probe(cx);
+        } else if !self.running
+            && self
+                .last_catalog_sync
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(4))
+        {
+            // Automatically stay in sync whenever the user edits or activates a Scene/Task in main workflow.
+            self.reload_catalog(cx, None);
         }
         self.drain_messages(cx);
         self.sync_theme_and_lang(cx);
@@ -645,40 +715,122 @@ impl DoraFactoryPane {
             .count();
         let summary_text = if zh {
             format!(
-                "5 节点原子化 Dora 1.1.0 Gate RSI · 已验证 {frozen_count} / {} 个真实物理场景（全自动探索 → 蒸馏 → 多轮 Gate 验收）",
+                "同步主流程「场景 + 任务」· 已验收冻结技能 {frozen_count} / {} 项",
                 self.scenarios.len()
             )
         } else {
             format!(
-                "5-node atomic Dora 1.1.0 Gate RSI · {frozen_count} / {} physics scenarios verified (Explore → Distill → Multi-Trial Gate)",
+                "Synced with Scene + Task · {frozen_count} / {} skills verified & frozen",
                 self.scenarios.len()
             )
         };
+        self.view.label(cx, ids!(df_title)).set_text(
+            cx,
+            if zh { "Dora 技能工厂" } else { "Dora Skill Factory" },
+        );
         self.view.label(cx, ids!(df_summary)).set_text(cx, &summary_text);
+        self.view.label(cx, ids!(df_task_sec)).set_text(
+            cx,
+            if zh {
+                "1. 选择任务（自动同步主流程「场景 + 任务」）"
+            } else {
+                "1. Task & Scene (synced with main workflow)"
+            },
+        );
+        self.view.label(cx, ids!(df_arena_sec)).set_text(
+            cx,
+            if zh {
+                "2. Metal 实时仿真考场"
+            } else {
+                "2. Metal Physics Arena"
+            },
+        );
+        self.view.label(cx, ids!(df_gate_sec)).set_text(
+            cx,
+            if zh {
+                "3. 自动进化 (Auto-RSI) 与门禁验收"
+            } else {
+                "3. Auto-RSI & Gate Verification"
+            },
+        );
+        self.view.label(cx, ids!(df_agent_lbl)).set_text(cx, if zh { "智能体" } else { "Agent" });
+        self.view.label(cx, ids!(df_trials_lbl)).set_text(cx, if zh { "轮次" } else { "Trials" });
+        self.view.label(cx, ids!(df_ratio_lbl)).set_text(cx, if zh { "通过%" } else { "Pass %" });
+        self.view.label(cx, ids!(df_perturb_lbl)).set_text(cx, if zh { "扰动cm" } else { "±cm" });
+        self.view.label(cx, ids!(df_judge_sec)).set_text(
+            cx,
+            if zh { "物理验收裁判与进度" } else { "Physical Judge & Verification" },
+        );
+        self.view.label(cx, ids!(df_instr_sec)).set_text(
+            cx,
+            if zh { "任务说明" } else { "Task Instruction" },
+        );
+        self.view.button(cx, ids!(df_edit_task_btn)).set_text(
+            cx,
+            if zh { "去「任务」页新建/编辑" } else { "Edit / New in Task" },
+        );
+        self.view.button(cx, ids!(df_rsi_btn)).set_text(
+            cx,
+            if zh { "一键 Auto-RSI" } else { "Run Auto-RSI" },
+        );
+        self.view.button(cx, ids!(df_replay_btn)).set_text(
+            cx,
+            if zh { "多轮门禁复验" } else { "Verify Gate (N trials)" },
+        );
+        self.view.button(cx, ids!(df_codex_btn)).set_text(
+            cx,
+            if zh { "直连智能体迭代" } else { "Direct Agent Loop" },
+        );
+        self.view.button(cx, ids!(df_tab_video)).set_text(
+            cx,
+            if zh { "Metal 3D 视口" } else { "Metal 3D Viewport" },
+        );
+        self.view.button(cx, ids!(df_tab_code)).set_text(
+            cx,
+            if zh { "Dora 技能代码" } else { "Dora Skill Code" },
+        );
+        self.view.button(cx, ids!(df_tab_log)).set_text(
+            cx,
+            if zh { "实时日志" } else { "Live Run Log" },
+        );
+
+        let arena_online = self.arena_status.starts_with("Online");
         let arena_lbl = if self.arena_status.is_empty() {
             if zh {
-                "点击「检查」探测 Metal 物理考场".into()
+                "点击检测图标连接 Metal 物理考场（运行 Auto-RSI 时自动启动）".into()
             } else {
-                "Click Check to probe the Metal physics arena".into()
+                "Click probe icon to check Metal physics arena (auto-starts on Auto-RSI)".into()
+            }
+        } else if zh {
+            let mut s = self.arena_status.clone();
+            s = s.replace("Online · metal · ", "● 在线 · Metal GPU · ");
+            s = s.replace("Online · ", "● 在线 · ");
+            s = s.replace(" · tick ", " · 仿真步 ");
+            if s.starts_with("Offline") || s.contains("Connection refused") {
+                "○ 未启动（点击启动图标或「一键 Auto-RSI」自动启动）".into()
+            } else {
+                s
             }
         } else {
             self.arena_status.clone()
         };
+        let arena_col = if arena_online {
+            if light > 0.5 { vec4(0.082, 0.502, 0.239, 1.0) } else { vec4(0.204, 0.827, 0.600, 1.0) }
+        } else if light > 0.5 {
+            vec4(0.294, 0.322, 0.369, 1.0)
+        } else {
+            vec4(0.784, 0.804, 0.839, 1.0)
+        };
+        let mut arena_w = self.view.widget(cx, ids!(df_arena_status));
+        script_apply_eval!(cx, arena_w, { draw_text +: { color: #(arena_col) } });
         self.view.label(cx, ids!(df_arena_status)).set_text(cx, &arena_lbl);
-        self.view.label(cx, ids!(df_status)).set_text(cx, &self.status_note);
-
         self.view
-            .widget(cx, ids!(df_builder_box))
-            .set_visible(cx, self.builder_open);
-        self.view.button(cx, ids!(df_builder_toggle)).set_text(
-            cx,
-            match (zh, self.builder_open) {
-                (true, true) => "收起自定义场景生成器",
-                (true, false) => "+ 新建自定义场景",
-                (false, true) => "Hide scenario builder",
-                (false, false) => "+ New custom scenario",
-            },
-        );
+            .button(cx, ids!(df_start_arena))
+            .set_enabled(cx, !arena_online && !self.running);
+        self.view
+            .widget(cx, ids!(df_status))
+            .set_visible(cx, !self.status_note.is_empty());
+        self.view.label(cx, ids!(df_status)).set_text(cx, &self.status_note);
 
         let cur = self.current().cloned();
         let has_frozen = cur.as_ref().and_then(|s| s.frozen.as_ref()).is_some();
@@ -687,6 +839,7 @@ impl DoraFactoryPane {
             .and_then(|s| s.frozen.as_ref())
             .and_then(|f| f.mp4_path.as_ref())
             .is_some();
+        self.view.widget(cx, ids!(df_mp4_bar)).set_visible(cx, has_mp4);
 
         for (id, enabled) in [
             (ids!(df_rsi_btn) as &[LiveId], cur.is_some() && !self.running),
@@ -697,7 +850,6 @@ impl DoraFactoryPane {
             (ids!(df_open_folder), cur.is_some()),
             (ids!(df_open_mp4), has_mp4),
             (ids!(df_refresh), !self.running),
-            (ids!(df_create_btn), !self.running),
         ] {
             self.view.button(cx, id).set_enabled(cx, enabled);
         }
@@ -728,22 +880,41 @@ impl DoraFactoryPane {
                     .tilt_deg
                     .map(|t| format!("{t:.2}°"))
                     .unwrap_or_else(|| "-".into());
-                lines.push(format!(
-                    "{verdict} [{}] · agent {} · round {}",
-                    f.verification_tier, f.outer_agent, f.solved_on_round
-                ));
-                if let (Some(p), Some(n)) = (f.gate_passed_count, f.gate_trials) {
-                    let rate = f.gate_pass_rate.unwrap_or(p as f64 / n.max(1) as f64) * 100.0;
-                    let req = f.gate_ratio.unwrap_or(0.80) * 100.0;
-                    lines.push(format!("Gate: {p}/{n} ({rate:.0}% · threshold ≥ {req:.0}%)"));
+                if zh {
+                    lines.push(format!(
+                        "{verdict} · 智能体 {} · 第 {} 轮",
+                        f.outer_agent, f.solved_on_round
+                    ));
+                    if let (Some(p), Some(n)) = (f.gate_passed_count, f.gate_trials) {
+                        let rate = f.gate_pass_rate.unwrap_or(p as f64 / n.max(1) as f64) * 100.0;
+                        let req = f.gate_ratio.unwrap_or(0.80) * 100.0;
+                        lines.push(format!("Gate 通过率：{p}/{n}（{rate:.0}% · 门槛 ≥ {req:.0}%）"));
+                    }
+                    if !f.atomic_services.is_empty() {
+                        lines.push(format!("5 节点 Dora 服务：{}", f.atomic_services.join(" + ")));
+                    }
+                    lines.push(format!(
+                        "仿真 {:.2} s（{} 步）· {} 帧 · 碰撞 {} · 倾角 {}",
+                        f.sim_time_s, f.ticks, f.video_frames, f.contacts_count, tilt_str
+                    ));
+                } else {
+                    lines.push(format!(
+                        "{verdict} [{}] · agent {} · round {}",
+                        f.verification_tier, f.outer_agent, f.solved_on_round
+                    ));
+                    if let (Some(p), Some(n)) = (f.gate_passed_count, f.gate_trials) {
+                        let rate = f.gate_pass_rate.unwrap_or(p as f64 / n.max(1) as f64) * 100.0;
+                        let req = f.gate_ratio.unwrap_or(0.80) * 100.0;
+                        lines.push(format!("Gate: {p}/{n} ({rate:.0}% · threshold ≥ {req:.0}%)"));
+                    }
+                    if !f.atomic_services.is_empty() {
+                        lines.push(format!("Dora 1.1.0 services: {}", f.atomic_services.join(" + ")));
+                    }
+                    lines.push(format!(
+                        "{:.2} s sim ({} ticks) · {} frames · {} contacts · tilt {}",
+                        f.sim_time_s, f.ticks, f.video_frames, f.contacts_count, tilt_str
+                    ));
                 }
-                if !f.atomic_services.is_empty() {
-                    lines.push(format!("Dora 1.1.0 services: {}", f.atomic_services.join(" + ")));
-                }
-                lines.push(format!(
-                    "{:.2} s sim ({} ticks) · {} frames · {} contacts · tilt {}",
-                    f.sim_time_s, f.ticks, f.video_frames, f.contacts_count, tilt_str
-                ));
                 if let Some(mp4) = &f.mp4_path {
                     lines.push(format!(
                         "2× MP4 · {}",
@@ -756,16 +927,26 @@ impl DoraFactoryPane {
                 }
                 lines.join("\n")
             } else if zh {
+                let scene_part = sc
+                    .scene_name
+                    .as_deref()
+                    .map(|n| format!("场景：{n} · "))
+                    .unwrap_or_default();
                 format!(
-                    "○ 尚未冻结技能 · {} 个场景物体 · {} 项物理裁判规则\n点击「Auto-RSI」全自动探索轨迹 → 蒸馏原子 Dora 技能 → 多轮 Gate 验收。",
+                    "○ 待验收冻结 · {scene_part}{} 物体 · {} 可移动目标\n门槛：障碍碰撞 = 0 · 底盘倾角 < 5.0° · 通过率 ≥ 80%",
                     sc.object_count,
-                    sc.predicate_names.len()
+                    sc.dynamic_objects.len()
                 )
             } else {
+                let scene_part = sc
+                    .scene_name
+                    .as_deref()
+                    .map(|n| format!("Scene: {n} · "))
+                    .unwrap_or_default();
                 format!(
-                    "○ Not yet frozen · {} scene objects · {} judge predicates\nClick Auto-RSI to explore trajectory → distill atomic Dora services → verify multi-trial Gate.",
+                    "○ Not yet frozen · {scene_part}{} objects · {} movable targets\nLimits: 0 collisions · tilt < 5.0° · pass rate ≥ 80%",
                     sc.object_count,
-                    sc.predicate_names.len()
+                    sc.dynamic_objects.len()
                 )
             };
             self.view.label(cx, ids!(df_metrics)).set_text(cx, &metrics);
@@ -800,17 +981,25 @@ impl DoraFactoryPane {
         } else {
             let text = if self.log_lines.is_empty() {
                 if zh {
-                    "尚无运行日志。点击左侧「Auto-RSI」全自动探索轨迹并过 Gate，或点击「Verify Gate」验证已冻结技能。".into()
+                    "尚无运行日志。点击左侧「一键 Auto-RSI」全自动探索轨迹并过 Gate，或点击「多轮 Gate 复验」验证已冻结技能。".into()
                 } else {
-                    "No Dora Factory run started yet. Click Auto-RSI (Explore → Dora → Gate) or Verify Gate (N trials).".into()
+                    "No Dora Factory run started yet. Click Run Auto-RSI or Verify Gate (N trials).".into()
                 }
             } else {
                 self.log_lines.join("\n")
             };
             self.view.label(cx, ids!(df_log_text)).set_text(cx, &text);
+            let light_now = frame::light_mode();
+            let meta_col = if light_now > 0.5 { vec4(0.357, 0.384, 0.439, 1.0) } else { vec4(0.659, 0.690, 0.737, 1.0) };
+            let mut meta_w = self.view.widget(cx, ids!(df_right_meta));
+            script_apply_eval!(cx, meta_w, { draw_text +: { color: #(meta_col) } });
             self.view.label(cx, ids!(df_right_meta)).set_text(
                 cx,
-                &format!("{} lines", self.log_lines.len()),
+                &if zh {
+                    format!("共 {} 行日志", self.log_lines.len())
+                } else {
+                    format!("{} lines", self.log_lines.len())
+                },
             );
         }
     }
@@ -834,12 +1023,22 @@ impl DoraFactoryPane {
         self.view
             .label(cx, ids!(df_code_text))
             .set_text(cx, &self.cached_code_text);
+        let light_now = frame::light_mode();
+        let meta_col = if light_now > 0.5 { vec4(0.357, 0.384, 0.439, 1.0) } else { vec4(0.659, 0.690, 0.737, 1.0) };
+        let mut meta_w = self.view.widget(cx, ids!(df_right_meta));
+        script_apply_eval!(cx, meta_w, { draw_text +: { color: #(meta_col) } });
         self.view.label(cx, ids!(df_right_meta)).set_text(
             cx,
             if sc.frozen.is_some() {
-                "Dora 1.1.0 · 5-node atomic services · AST anti-cheat verified"
+                if zh {
+                    "Dora 1.1.0 · 5 节点原子化服务 · 已通过防作弊静态审计"
+                } else {
+                    "Dora 1.1.0 · 5-node atomic services · AST anti-cheat verified"
+                }
+            } else if zh {
+                "当前任务的统一场景与物理裁判 JSON 定义"
             } else {
-                "Scenario JSON definition"
+                "Unified task scene & physical judge JSON definition"
             },
         );
     }
@@ -865,13 +1064,15 @@ impl DoraFactoryPane {
 
     fn sync_gpu_cam_buttons(&self, cx: &mut Cx) {
         let light = frame::light_mode();
+        let zh = i18n::language() == i18n::Language::Chinese;
         let active_win = SimViewWindow::from_u8(self.gpu_win_idx);
-        for (id, win) in [
-            (ids!(df_cam_0) as &[LiveId], SimViewWindow::Operator),
-            (ids!(df_cam_1), SimViewWindow::TopDown),
-            (ids!(df_cam_2), SimViewWindow::SideProfile),
-            (ids!(df_cam_3), SimViewWindow::RobotHead),
+        for (id, win, en_lbl, zh_lbl) in [
+            (ids!(df_cam_0) as &[LiveId], SimViewWindow::Operator, "Operator 3/4", "操作员 3/4"),
+            (ids!(df_cam_1), SimViewWindow::TopDown, "Top-down", "俯视"),
+            (ids!(df_cam_2), SimViewWindow::SideProfile, "Side", "侧视"),
+            (ids!(df_cam_3), SimViewWindow::RobotHead, "Robot head", "头部相机"),
         ] {
+            self.view.button(cx, id).set_text(cx, if zh { zh_lbl } else { en_lbl });
             frame::sync_nav_button(cx, &self.view.widget(cx, id), active_win == win, light);
         }
     }
@@ -889,6 +1090,7 @@ impl DoraFactoryPane {
 
         // 1. LIVE NATIVE METAL GPU 3D MODE while an Auto-RSI or Multi-Trial Gate job is running!
         if self.running {
+            self.arena_preview_bridge.set_enabled(false);
             self.view.widget(cx, ids!(df_cam_bar)).set_visible(cx, true);
             self.view.widget(cx, ids!(df_kf_bar)).set_visible(cx, false);
             self.sync_gpu_cam_buttons(cx);
@@ -934,24 +1136,111 @@ impl DoraFactoryPane {
 
         let frozen = cur.and_then(|s| s.frozen.as_ref());
         let Some(f) = frozen else {
-            self.view.widget(cx, ids!(df_cam_bar)).set_visible(cx, false);
+            // 1.5 LIVE / STATIC INTERACTIVE METAL 3D PREVIEW for unfrozen tasks (never an empty black box!).
+            let is_active_task = cur.is_some_and(|s| s.source == ScenarioSource::ActiveStudioTask);
+            self.arena_preview_bridge.set_enabled(is_active_task);
+            let live_arena_frame = is_active_task
+                .then(|| self.arena_preview_bridge.latest_frame().map(|(f, _)| (*f).clone()))
+                .flatten();
+
+            let preview_frame = if let Some(lf) = live_arena_frame {
+                Some((lf, true))
+            } else if let Some(sc) = cur {
+                if self.cached_preview_key.as_ref() != Some(&sc.scenario_path) {
+                    self.cached_preview_key = Some(sc.scenario_path.clone());
+                    self.cached_preview_frame =
+                        run_gpu::preview_frame_from_scenario_json(&sc.scenario_path, &sc.id);
+                }
+                self.cached_preview_frame.clone().map(|f| (f, false))
+            } else {
+                None
+            };
+
             self.view.widget(cx, ids!(df_kf_bar)).set_visible(cx, false);
-            self.view.widget(cx, ids!(df_gpu_view)).set_visible(cx, false);
             self.view.widget(cx, ids!(df_player)).set_visible(cx, false);
             self.view.widget(cx, ids!(df_scrubber)).set_visible(cx, false);
-            self.view.widget(cx, ids!(df_video_hint)).set_visible(cx, true);
-            self.view.label(cx, ids!(df_video_hint)).set_text(
-                cx,
-                if zh {
-                    "该场景尚未冻结录制。点击左侧「Auto-RSI」或「Verify Gate」实时以 Metal 3D 渲染并验收。"
-                } else {
-                    "No frozen replay yet. Click Auto-RSI or Verify Gate to run in native Metal 3D."
-                },
-            );
             self.view.video_player(cx, ids!(df_player)).clear(cx);
             self.shown_frame = None;
+
+            if let Some((frame, is_live)) = preview_frame {
+                self.view.widget(cx, ids!(df_cam_bar)).set_visible(cx, true);
+                self.sync_gpu_cam_buttons(cx);
+                self.view.widget(cx, ids!(df_gpu_view)).set_visible(cx, true);
+                let viewer_ref = self.view.robot_view(cx, ids!(df_gpu_view));
+                if let Some(mut viewer) = viewer_ref.borrow_mut() {
+                    run_gpu::apply_live_scene_frame(
+                        cx,
+                        &mut viewer,
+                        &mut self.gpu_state,
+                        &frame,
+                        active_win,
+                    );
+                }
+                let (_, g_trials, g_ratio, g_perturb_m) = self.read_gate_args(cx);
+                let g_pct = (g_ratio * 100.0).round() as u32;
+                let g_cm = (g_perturb_m * 100.0).round() as u32;
+                let judge_banner = if let Some(sc) = cur {
+                    let scene_nm = sc.scene_name.as_deref().unwrap_or(&sc.title);
+                    let preds_text = humanize_predicates_summary(&sc.predicate_names, zh);
+                    if zh {
+                        format!(
+                            "物理门禁验收（{scene_nm} · {} 物体）：{preds_text} · 碰撞 = 0 次 · 倾角 < 5.0° · 门禁通过率 ≥ {g_pct}%（{g_trials} 轮扰动 ±{g_cm} cm）",
+                            sc.object_count
+                        )
+                    } else {
+                        format!(
+                            "Physical Gate ({scene_nm} · {} objects): {preds_text} · 0 collisions · tilt < 5.0° · pass ≥ {g_pct}% ({g_trials} trials ±{g_cm} cm)",
+                            sc.object_count
+                        )
+                    }
+                } else {
+                    String::new()
+                };
+                self.view
+                    .widget(cx, ids!(df_video_hint))
+                    .set_visible(cx, !judge_banner.is_empty());
+                self.view
+                    .label(cx, ids!(df_video_hint))
+                    .set_text(cx, &judge_banner);
+                let light_now = frame::light_mode();
+                let meta_col = if is_live {
+                    if light_now > 0.5 { vec4(0.082, 0.502, 0.239, 1.0) } else { vec4(0.204, 0.827, 0.600, 1.0) }
+                } else if light_now > 0.5 {
+                    vec4(0.357, 0.384, 0.439, 1.0)
+                } else {
+                    vec4(0.659, 0.690, 0.737, 1.0)
+                };
+                let mut meta_w = self.view.widget(cx, ids!(df_right_meta));
+                script_apply_eval!(cx, meta_w, { draw_text +: { color: #(meta_col) } });
+                let meta = if is_live {
+                    if zh {
+                        format!("● 实时联动 Metal 3D 考场 · 仿真步 {} · 可拖拽旋转/缩放", frame.tick)
+                    } else {
+                        format!("● Live Metal 3D Arena · tick {} · drag to orbit", frame.tick)
+                    }
+                } else if zh {
+                    "Metal 3D 场景预览 · 可拖拽旋转/缩放".into()
+                } else {
+                    "Metal 3D scene preview · drag to orbit".into()
+                };
+                self.view.label(cx, ids!(df_right_meta)).set_text(cx, &meta);
+            } else {
+                self.view.widget(cx, ids!(df_cam_bar)).set_visible(cx, false);
+                self.view.widget(cx, ids!(df_gpu_view)).set_visible(cx, false);
+                self.view.widget(cx, ids!(df_video_hint)).set_visible(cx, true);
+                self.view.label(cx, ids!(df_video_hint)).set_text(
+                    cx,
+                    if zh {
+                        "该任务尚未冻结录制。点击左侧「一键 Auto-RSI」即可实时以 Metal 3D 渲染并验收。"
+                    } else {
+                        "No frozen replay yet. Click Run Auto-RSI to run in native Metal 3D."
+                    },
+                );
+                self.view.label(cx, ids!(df_right_meta)).set_text(cx, "");
+            }
             return;
         };
+        self.arena_preview_bridge.set_enabled(false);
 
         // 2. OFFLINE NATIVE METAL GPU 3D REPLAY when `gpu_frames.json` exists!
         let gpu_path = f.skill_dir.join("gpu_frames.json");
@@ -1129,20 +1418,6 @@ impl DoraFactoryPane {
         }
         if let Some(idx) = self
             .view
-            .drop_down(cx, ids!(df_new_template))
-            .selected(actions)
-        {
-            self.new_template_idx = idx;
-        }
-        if let Some(idx) = self
-            .view
-            .drop_down(cx, ids!(df_new_color))
-            .selected(actions)
-        {
-            self.new_color_idx = idx;
-        }
-        if let Some(idx) = self
-            .view
             .drop_down(cx, ids!(df_rsi_agent))
             .selected(actions)
         {
@@ -1273,59 +1548,6 @@ impl DoraFactoryPane {
                 let _ = Command::new("open").arg(mp4).spawn();
             }
         }
-        if self.view.button(cx, ids!(df_builder_toggle)).clicked(actions) {
-            self.builder_open = !self.builder_open;
-        }
-        if self.view.button(cx, ids!(df_import_scene_btn)).clicked(actions) {
-            let aisle_root = runtime::user_data().join("aisle");
-            let survey = dorobot_studio_core::survey::Survey::new(aisle_root.join("survey"));
-            let task_name = survey.active_task_name_for("Nano");
-            let instr = survey
-                .active_bound_task_for("Nano")
-                .ok()
-                .flatten()
-                .map(|b| b.instruction);
-            match dora_factory::import_studio_scene_as_scenario(
-                &aisle_root,
-                task_name.as_deref(),
-                instr.as_deref(),
-            ) {
-                Ok((imported_id, path)) => {
-                    self.status_note = format!("Imported active scene → {}", path.display());
-                    self.reload_catalog(cx, Some(&imported_id));
-                }
-                Err(e) => {
-                    self.status_note = format!("Cannot import active scene: {e}");
-                }
-            }
-        }
-        if self.view.button(cx, ids!(df_create_btn)).clicked(actions) {
-            let req = NewScenarioRequest {
-                id: self.view.text_input(cx, ids!(df_new_id)).text(),
-                title: self.view.text_input(cx, ids!(df_new_title)).text(),
-                template: ScenarioTemplate::from_index(self.new_template_idx),
-                target_color: COLOR_CHOICES
-                    .get(self.new_color_idx)
-                    .copied()
-                    .unwrap_or("red")
-                    .to_owned(),
-                instruction: self.view.text_input(cx, ids!(df_new_instr)).text(),
-            };
-            match dora_factory::create_custom_scenario_in(&dora_factory::user_factory_dir(), &req) {
-                Ok(path) => {
-                    let created_id = dora_factory::sanitize_scenario_id(&req.id);
-                    self.status_note = format!("Saved scenario → {}", path.display());
-                    self.builder_open = false;
-                    self.view.text_input(cx, ids!(df_new_id)).set_text(cx, "");
-                    self.view.text_input(cx, ids!(df_new_title)).set_text(cx, "");
-                    self.view.text_input(cx, ids!(df_new_instr)).set_text(cx, "");
-                    self.reload_catalog(cx, Some(&created_id));
-                }
-                Err(e) => {
-                    self.status_note = format!("Cannot save scenario: {e}");
-                }
-            }
-        }
 
         for (id, idx) in [
             (ids!(df_cam_0) as &[LiveId], 0u8),
@@ -1411,147 +1633,10 @@ impl Widget for DoraFactoryPane {
         }
         let actions = cx.capture_actions(|cx| self.view.handle_event(cx, event, scope));
         self.handle_panel_actions(cx, &actions);
+        cx.extend_actions(actions);
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         self.view.draw_walk(cx, scope, walk)
     }
-}
-
-fn parse_pose_list(val: &Value) -> Vec<(String, [f32; 3], [f32; 4])> {
-    let mut out = Vec::new();
-    let Some(arr) = val.as_array() else { return out };
-    for item in arr {
-        let Some(tup) = item.as_array() else { continue };
-        if tup.len() < 3 {
-            continue;
-        }
-        let Some(name) = tup[0].as_str() else { continue };
-        let Some(p) = tup[1].as_array() else { continue };
-        let Some(q) = tup[2].as_array() else { continue };
-        if p.len() < 3 || q.len() < 4 {
-            continue;
-        }
-        out.push((
-            name.to_owned(),
-            [
-                p[0].as_f64().unwrap_or(0.0) as f32,
-                p[1].as_f64().unwrap_or(0.0) as f32,
-                p[2].as_f64().unwrap_or(0.0) as f32,
-            ],
-            [
-                q[0].as_f64().unwrap_or(0.0) as f32,
-                q[1].as_f64().unwrap_or(0.0) as f32,
-                q[2].as_f64().unwrap_or(0.0) as f32,
-                q[3].as_f64().unwrap_or(1.0) as f32,
-            ],
-        ));
-    }
-    out
-}
-
-fn parse_f32_3(val: &Value, default: [f32; 3]) -> [f32; 3] {
-    val.as_array()
-        .filter(|a| a.len() >= 3)
-        .map(|a| {
-            [
-                a[0].as_f64().unwrap_or(default[0] as f64) as f32,
-                a[1].as_f64().unwrap_or(default[1] as f64) as f32,
-                a[2].as_f64().unwrap_or(default[2] as f64) as f32,
-            ]
-        })
-        .unwrap_or(default)
-}
-
-fn parse_f32_4(val: &Value, default: [f32; 4]) -> [f32; 4] {
-    val.as_array()
-        .filter(|a| a.len() >= 4)
-        .map(|a| {
-            [
-                a[0].as_f64().unwrap_or(default[0] as f64) as f32,
-                a[1].as_f64().unwrap_or(default[1] as f64) as f32,
-                a[2].as_f64().unwrap_or(default[2] as f64) as f32,
-                a[3].as_f64().unwrap_or(default[3] as f64) as f32,
-            ]
-        })
-        .unwrap_or(default)
-}
-
-fn frame_from_json(
-    v: &Value,
-    robot: &str,
-    floor_z: f32,
-    env_id: u64,
-    env: Arc<NexusEnvironment>,
-) -> LiveSceneFrame {
-    let contacted: Vec<String> = v["contacted"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s.as_str().map(str::to_owned))
-        .collect();
-    LiveSceneFrame {
-        tick: v["tick"].as_u64().unwrap_or(0),
-        step: v["step"].as_u64().unwrap_or(0) as usize,
-        robot: robot.to_owned(),
-        floor_z,
-        base_pos: parse_f32_3(&v["base_pos"], [0.0, 0.0, 0.036]),
-        base_quat: parse_f32_4(&v["base_quat"], [0.0, 0.0, 0.0, 1.0]),
-        link_poses: parse_pose_list(&v["link_poses"]),
-        dynamic_poses: parse_pose_list(&v["dynamic_poses"]),
-        env,
-        env_id,
-        contacted,
-        hud_note: v["hud_note"].as_str().map(str::to_owned),
-    }
-}
-
-fn fetch_scene_frame_http(
-    arena_url: &str,
-    cached_env: &mut Option<(u64, Arc<NexusEnvironment>)>,
-) -> Option<LiveSceneFrame> {
-    let host_port = arena_url
-        .trim()
-        .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .trim_end_matches('/')
-        .split('/')
-        .next()
-        .unwrap_or("127.0.0.1:8766");
-    let path = match cached_env {
-        Some((id, _)) => format!("/scene/frame?have_env_id={id}"),
-        None => "/scene/frame".to_owned(),
-    };
-    let mut stream = TcpStream::connect(host_port).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
-    let req = format!("GET {path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n");
-    stream.write_all(req.as_bytes()).ok()?;
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).ok()?;
-    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let v: Value = serde_json::from_slice(&raw[sep + 4..]).ok()?;
-    if v["ok"].as_bool() == Some(false) {
-        return None;
-    }
-    let env_id = v["env_id"].as_u64().unwrap_or(1);
-    let env_arc = if v["env"].is_object() {
-        let parsed: NexusEnvironment = serde_json::from_value(v["env"].clone()).ok()?;
-        let arc = Arc::new(parsed);
-        *cached_env = Some((env_id, Arc::clone(&arc)));
-        arc
-    } else if let Some((cid, arc)) = cached_env.as_ref() {
-        if *cid == env_id {
-            Arc::clone(arc)
-        } else {
-            // Re-fetch with env on next tick
-            *cached_env = None;
-            return None;
-        }
-    } else {
-        return None;
-    };
-    let robot = v["robot"].as_str().unwrap_or("Adora Nano");
-    let floor_z = v["floor_z"].as_f64().unwrap_or(0.0) as f32;
-    Some(frame_from_json(&v, robot, floor_z, env_id, env_arc))
 }

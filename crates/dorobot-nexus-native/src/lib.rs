@@ -1124,6 +1124,21 @@ fn load_environment(req: &NativeSimRequest) -> io::Result<(NexusEnvironment, &'s
     Ok((env, "bound_scene"))
 }
 
+/// Converts an in-memory `BoundTask` JSON document (`{ "scene": ..., "assets": [...] }`)
+/// directly into a `NexusEnvironment` (preserving multi-collider tables, friction, colors, and meshes).
+pub fn nexus_environment_from_bound_task_value(doc: &Value) -> NexusEnvironment {
+    let mut env = NexusEnvironment {
+        gravity_z: -9.81,
+        friction: default_friction(),
+        objects: Vec::new(),
+        meshes: std::collections::BTreeMap::new(),
+    };
+    let (objects, meshes) = bound_scene_objects_with_meshes(doc, env.friction);
+    env.objects = objects;
+    env.meshes = meshes;
+    env
+}
+
 /// Loads a `NexusEnvironment` from either a direct `nexus-env.json` file or an AISLE Studio
 /// saved scene / bound-task document.
 pub fn load_scene_environment(path: &Path) -> io::Result<NexusEnvironment> {
@@ -1135,16 +1150,7 @@ pub fn load_scene_environment(path: &Path) -> io::Result<NexusEnvironment> {
     }
     let doc: Value = serde_json::from_str(&raw)
         .map_err(|e| io::Error::other(format!("Invalid scene JSON {}: {e}", path.display())))?;
-    let mut env = NexusEnvironment {
-        gravity_z: -9.81,
-        friction: default_friction(),
-        objects: Vec::new(),
-        meshes: std::collections::BTreeMap::new(),
-    };
-    let (objects, meshes) = bound_scene_objects_with_meshes(&doc, env.friction);
-    env.objects = objects;
-    env.meshes = meshes;
-    Ok(env)
+    Ok(nexus_environment_from_bound_task_value(&doc))
 }
 
 fn parse_asset_env_mesh(mesh_val: &Value) -> Option<NexusEnvMesh> {
