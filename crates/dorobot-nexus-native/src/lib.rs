@@ -346,6 +346,145 @@ impl LiveSceneFrame {
     }
 }
 
+/// Recorded lightweight world-pose frame stored inside `gpu_frames.json` (`dorobot.gpu_replay/1`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RecordedGpuFrame {
+    pub tick: u64,
+    pub step: usize,
+    pub base_pos: [f32; 3],
+    pub base_quat: [f32; 4],
+    pub link_poses: Vec<(String, [f32; 3], [f32; 4])>,
+    #[serde(default)]
+    pub dynamic_poses: Vec<(String, [f32; 3], [f32; 4])>,
+    #[serde(default)]
+    pub contacted: Vec<String>,
+    #[serde(default)]
+    pub hud_note: Option<String>,
+}
+
+/// Self-contained Metal GPU 3D replay document (`gpu_frames.json`, zero CPU rasterization).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GpuReplayDocument {
+    pub schema: String,
+    pub robot: String,
+    pub fps: u32,
+    #[serde(default)]
+    pub floor_z: f32,
+    #[serde(default = "default_replay_env_id")]
+    pub env_id: u64,
+    #[serde(default)]
+    pub env: NexusEnvironment,
+    #[serde(default)]
+    pub frames: Vec<RecordedGpuFrame>,
+}
+
+fn default_replay_env_id() -> u64 {
+    1
+}
+
+/// Zero-CPU-rasterization simulation replay recorder. Captures lightweight world poses
+/// (`~1.5 KB/frame`) and writes `gpu_frames.json` for native Metal GPU 3D playback & scrubbing.
+#[derive(Clone, Debug)]
+pub struct GpuReplayRecorder {
+    robot: String,
+    fps: u32,
+    floor_z: f32,
+    env_id: u64,
+    env: Arc<NexusEnvironment>,
+    frames: Vec<RecordedGpuFrame>,
+}
+
+impl GpuReplayRecorder {
+    pub fn new(
+        robot: impl Into<String>,
+        fps: u32,
+        floor_z: f32,
+        env_id: u64,
+        env: Arc<NexusEnvironment>,
+    ) -> Self {
+        Self {
+            robot: robot.into(),
+            fps: fps.clamp(1, 60),
+            floor_z,
+            env_id: env_id.max(1),
+            env,
+            frames: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, frame: &LiveSceneFrame) {
+        self.frames.push(RecordedGpuFrame {
+            tick: frame.tick,
+            step: frame.step,
+            base_pos: frame.base_pos,
+            base_quat: frame.base_quat,
+            link_poses: frame.link_poses.clone(),
+            dynamic_poses: frame.dynamic_poses.clone(),
+            contacted: frame.contacted.clone(),
+            hud_note: frame.hud_note.clone(),
+        });
+    }
+
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    pub fn write_to(&self, path: &Path) -> io::Result<()> {
+        let doc = GpuReplayDocument {
+            schema: "dorobot.gpu_replay/1".to_owned(),
+            robot: self.robot.clone(),
+            fps: self.fps,
+            floor_z: self.floor_z,
+            env_id: self.env_id,
+            env: (*self.env).clone(),
+            frames: self.frames.clone(),
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        let bytes = serde_json::to_vec(&doc).map_err(io::Error::other)?;
+        fs::write(&tmp, bytes)?;
+        fs::rename(tmp, path)
+    }
+}
+
+/// Loads a `gpu_frames.json` (`dorobot.gpu_replay/1`) file into native Metal `LiveSceneFrame`s
+/// sharing a single `Arc<NexusEnvironment>` and a monotonic `env_id`, along with recorded `fps`.
+pub fn load_gpu_replay_frames(path: &Path) -> io::Result<(Vec<LiveSceneFrame>, u32)> {
+    static NEXT_LOADED_ENV_ID: AtomicU64 = AtomicU64::new(50_000);
+    let raw = fs::read_to_string(path)?;
+    let doc: GpuReplayDocument = serde_json::from_str(&raw)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("gpu_frames.json: {e}")))?;
+    let env = Arc::new(doc.env);
+    let env_id = NEXT_LOADED_ENV_ID.fetch_add(1, Ordering::AcqRel);
+    let fps = doc.fps.clamp(1, 60);
+    let frames = doc
+        .frames
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| LiveSceneFrame {
+            tick: if f.tick > 0 { f.tick } else { (i + 1) as u64 },
+            step: f.step,
+            robot: doc.robot.clone(),
+            floor_z: doc.floor_z,
+            base_pos: f.base_pos,
+            base_quat: f.base_quat,
+            link_poses: f.link_poses,
+            dynamic_poses: f.dynamic_poses,
+            env: Arc::clone(&env),
+            env_id,
+            contacted: f.contacted,
+            hud_note: f.hud_note,
+        })
+        .collect();
+    Ok((frames, fps))
+}
+
 /// Thread-safe live simulation viewport controls shared between the UI and running Nexus thread.
 /// Any change takes effect immediately on the next physics step without restarting the run.
 #[derive(Debug)]
@@ -356,7 +495,6 @@ pub struct LiveViewControl {
     target_fps: AtomicU32,
     sim_step_stride: AtomicU32,
     sneak_requested: AtomicBool,
-    gpu_live_active: AtomicBool,
     next_env_id: AtomicU64,
     latest_scene: Mutex<Option<Arc<LiveSceneFrame>>>,
 }
@@ -370,7 +508,6 @@ impl Default for LiveViewControl {
             target_fps: AtomicU32::new(20),
             sim_step_stride: AtomicU32::new(5),
             sneak_requested: AtomicBool::new(false),
-            gpu_live_active: AtomicBool::new(false),
             next_env_id: AtomicU64::new(1),
             latest_scene: Mutex::new(None),
         }
@@ -378,11 +515,11 @@ impl Default for LiveViewControl {
 }
 
 impl LiveViewControl {
-    pub fn set_gpu_live(&self, on: bool) {
-        self.gpu_live_active.store(on, Ordering::Release);
-    }
+    /// Kept as a compatibility no-op: live simulation rendering is always native GPU 3D.
+    pub fn set_gpu_live(&self, _on: bool) {}
+    /// Always true: CPU software video rendering has been removed.
     pub fn gpu_live(&self) -> bool {
-        self.gpu_live_active.load(Ordering::Acquire)
+        true
     }
     pub fn next_env_id(&self) -> u64 {
         self.next_env_id.fetch_add(1, Ordering::AcqRel)
@@ -1844,23 +1981,16 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         return Err(stopped());
     }
     fs::create_dir_all(&req.out_dir)?;
-    let cam_dir = req.out_dir.join("camera");
-    if req.record_video {
-        fs::create_dir_all(&cam_dir)?;
-        // A shorter repeat in the same output folder must not inherit the previous tail.
-        for entry in fs::read_dir(&cam_dir)? {
-            let path = entry?.path();
-            if path.extension().is_some_and(|e| e == "png")
-                && path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit()))
-            {
-                fs::remove_file(path)?;
-            }
+    // Remove any stale replay or legacy CPU video artifacts when re-running in the same folder.
+    let stale_cam_dir = req.out_dir.join("camera");
+    if stale_cam_dir.exists() {
+        let _ = fs::remove_dir_all(&stale_cam_dir);
+    }
+    for stale in ["gpu_frames.json", "preview.rgb", "frame.png"] {
+        let p = req.out_dir.join(stale);
+        if p.exists() {
+            let _ = fs::remove_file(p);
         }
-    } else if cam_dir.exists() {
-        let _ = fs::remove_dir_all(&cam_dir);
     }
 
     let scene = inspect_urdf(&req.robot, &req.urdf_path, &req.out_dir)?;
@@ -1890,7 +2020,6 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
             &controller_hash,
             &nexus_env,
             environment_source,
-            &cam_dir,
         );
     }
     if ctrl.kind == "visual-approach" && req.robot.eq_ignore_ascii_case("Nano") {
@@ -1901,7 +2030,6 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
             &controller_hash,
             &nexus_env,
             environment_source,
-            &cam_dir,
         );
     }
     if ctrl.kind == "standing-inspection" && req.robot.eq_ignore_ascii_case("G1") {
@@ -1912,7 +2040,6 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
             &controller_hash,
             &nexus_env,
             environment_source,
-            &cam_dir,
         );
     }
 
@@ -2092,23 +2219,9 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         UrdfMultibodyOptions::DISABLE_SELF_CONTACTS,
     );
 
-    // Build parent-child body index edges using Nexus3D's exact 2-pass body slot order
-    // (collider-parented bodies first, then collider-less multibody links) so every mesh and
-    // joint pose reads the true slot from `rbd.body_poses()`.
+    // Map each surviving URDF link to its exact post-insert Nexus rigid-body index so the GPU
+    // viewport and replay trace transform every URDF link mesh using live Nexus poses + quaternions.
     let body_index_by_handle = nexus_body_index_map(&world.colliders, &world.multibody_joints);
-    let body_edges: Vec<(usize, usize, bool)> = handles
-        .joints
-        .iter()
-        .zip(&ordered_joints)
-        .filter_map(|(jh, uj)| {
-            let p = *body_index_by_handle.get(&jh.link1)?;
-            let c = *body_index_by_handle.get(&jh.link2)?;
-            Some((p, c, uj.name == ctrl.joint))
-        })
-        .collect();
-
-    // Map each surviving URDF link to its exact post-insert Nexus rigid-body index so the 3D
-    // renderer transforms every URDF link mesh using live Nexus poses + quaternions.
     let target_child_link = parsed_urdf
         .joints
         .iter()
@@ -2127,7 +2240,6 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
             })
         })
         .collect();
-    let robot_render_model = renderer::load_robot_render_model(&req.urdf_path, &parsed_urdf);
 
     // Map rigid body handle -> URDF joint name (for child link of each URDF joint).
     let mut name_by_body: std::collections::HashMap<rp::RigidBodyHandle, String> =
@@ -2176,9 +2288,14 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     let dt = 0.01f32;
     let env_id = req.live_view.as_ref().map_or(1, |lv| lv.next_env_id());
     let env_arc = Arc::new(nexus_env.clone());
-    let edges_arc = Arc::new(body_edges.clone());
-    let bindings_arc = Arc::new(link_bindings.clone());
-    let mut frame_recorder = renderer::AsyncFrameRecorder::new();
+    let record_fps = req.record_fps.clamp(1, 60);
+    let mut gpu_recorder = GpuReplayRecorder::new(
+        &req.robot,
+        record_fps,
+        robot_floor_z,
+        env_id,
+        Arc::clone(&env_arc),
+    );
     let mut pipeline = NexusPipeline::default();
     let total_steps = ctrl.steps.max(61);
     let ramp_steps = (total_steps / 2).max(20) as f32;
@@ -2203,7 +2320,6 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         .position(|n| n == &ctrl.joint)
         .unwrap_or(0);
 
-    let record_fps = req.record_fps.clamp(1, 60);
     let record_stride = ((1.0 / dt).round() as usize / record_fps as usize).max(1);
     let pace_allowed = std::env::var_os("DOROBOT_UX_REPORT").is_none()
         && std::env::var_os("DOROBOT_NEXUS_NO_PACE").is_none();
@@ -2425,139 +2541,42 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                 );
             }
 
-            // Render recorded operator video trace and/or live preview window (sharing 1 render if same view).
-            let preview_path = req.out_dir.join("preview.rgb");
-            let latest_path = req.out_dir.join("frame.png");
-            let empty_dyn_poses = std::collections::HashMap::new();
-            let gpu_live = req.live_view.as_ref().is_some_and(|lv| lv.gpu_live());
-            if need_live_preview && gpu_live {
-                preview_tick = preview_tick.saturating_add(1);
-                if let Some(lv) = &req.live_view {
-                    if lv.mode() == LiveViewMode::Sneak {
-                        sneak_rendered += 1;
-                    }
-                    lv.publish_scene_frame(LiveSceneFrame::from_nexus(
-                        &body_poses,
-                        &link_bindings,
-                        Arc::clone(&env_arc),
-                        &empty_dyn_poses,
-                        &frame_contacted,
-                        &req.robot,
-                        robot_floor_z,
-                        step,
-                        preview_tick as u64,
-                        env_id,
-                        None,
-                    ));
+            // Publish lightweight in-memory Metal GPU frame and/or record to gpu_frames.json (zero CPU raster).
+            if need_live_preview || need_record_frame {
+                let empty_dyn_poses = std::collections::HashMap::new();
+                if need_live_preview {
+                    preview_tick = preview_tick.saturating_add(1);
                 }
-                if need_record_frame {
-                    let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
-                    frame_recorder.enqueue(renderer::FrameRecordJob {
-                        body_poses: body_poses.clone(),
-                        body_edges: Arc::clone(&edges_arc),
-                        link_bindings: Arc::clone(&bindings_arc),
-                        robot_render_model: Arc::clone(&robot_render_model),
-                        env: Arc::clone(&env_arc),
-                        dynamic_poses: empty_dyn_poses,
-                        contacted: frame_contacted.clone(),
-                        q_rel,
-                        floor_z: robot_floor_z,
-                        robot: req.robot.clone(),
-                        backend_name: backend_name.to_owned(),
-                        step,
-                        frame_idx: video_frame_idx,
-                        preview_tick,
-                        view: SimViewWindow::Operator,
-                        hud_note: None,
-                        cam_png: Some(cam_png),
-                        latest_png: Some(latest_path),
-                        preview_rgb: None,
-                    })?;
-                    video_steps.push(step);
-                    video_frame_idx += 1;
-                }
-            } else if need_record_frame && need_live_preview && live_window == SimViewWindow::Operator {
-                preview_tick = preview_tick.saturating_add(1);
-                if req.live_view.as_ref().is_some_and(|l| l.mode() == LiveViewMode::Sneak) {
-                    sneak_rendered += 1;
-                }
-                let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
-                frame_recorder.enqueue(renderer::FrameRecordJob {
-                    body_poses: body_poses.clone(),
-                    body_edges: Arc::clone(&edges_arc),
-                    link_bindings: Arc::clone(&bindings_arc),
-                    robot_render_model: Arc::clone(&robot_render_model),
-                    env: Arc::clone(&env_arc),
-                    dynamic_poses: empty_dyn_poses,
-                    contacted: frame_contacted.clone(),
-                    q_rel,
-                    floor_z: robot_floor_z,
-                    robot: req.robot.clone(),
-                    backend_name: backend_name.to_owned(),
+                let tick = if need_live_preview {
+                    preview_tick as u64
+                } else {
+                    (video_frame_idx + 1) as u64
+                };
+                let scene_frame = LiveSceneFrame::from_nexus(
+                    &body_poses,
+                    &link_bindings,
+                    Arc::clone(&env_arc),
+                    &empty_dyn_poses,
+                    &frame_contacted,
+                    &req.robot,
+                    robot_floor_z,
                     step,
-                    frame_idx: video_frame_idx,
-                    preview_tick,
-                    view: SimViewWindow::Operator,
-                    hud_note: None,
-                    cam_png: Some(cam_png),
-                    latest_png: Some(latest_path),
-                    preview_rgb: Some(preview_path),
-                })?;
-                video_steps.push(step);
-                video_frame_idx += 1;
-            } else {
+                    tick,
+                    env_id,
+                    None,
+                );
                 if need_record_frame {
-                    let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
-                    frame_recorder.enqueue(renderer::FrameRecordJob {
-                        body_poses: body_poses.clone(),
-                        body_edges: Arc::clone(&edges_arc),
-                        link_bindings: Arc::clone(&bindings_arc),
-                        robot_render_model: Arc::clone(&robot_render_model),
-                        env: Arc::clone(&env_arc),
-                        dynamic_poses: empty_dyn_poses.clone(),
-                        contacted: frame_contacted.clone(),
-                        q_rel,
-                        floor_z: robot_floor_z,
-                        robot: req.robot.clone(),
-                        backend_name: backend_name.to_owned(),
-                        step,
-                        frame_idx: video_frame_idx,
-                        preview_tick,
-                        view: SimViewWindow::Operator,
-                        hud_note: None,
-                        cam_png: Some(cam_png),
-                        latest_png: Some(latest_path),
-                        preview_rgb: None,
-                    })?;
+                    gpu_recorder.push(&scene_frame);
                     video_steps.push(step);
                     video_frame_idx += 1;
                 }
                 if need_live_preview {
-                    preview_tick = preview_tick.saturating_add(1);
-                    if req.live_view.as_ref().is_some_and(|l| l.mode() == LiveViewMode::Sneak) {
-                        sneak_rendered += 1;
+                    if let Some(lv) = &req.live_view {
+                        if lv.mode() == LiveViewMode::Sneak {
+                            sneak_rendered += 1;
+                        }
+                        lv.publish_scene_frame(scene_frame);
                     }
-                    frame_recorder.enqueue(renderer::FrameRecordJob {
-                        body_poses: body_poses.clone(),
-                        body_edges: Arc::clone(&edges_arc),
-                        link_bindings: Arc::clone(&bindings_arc),
-                        robot_render_model: Arc::clone(&robot_render_model),
-                        env: Arc::clone(&env_arc),
-                        dynamic_poses: empty_dyn_poses,
-                        contacted: frame_contacted.clone(),
-                        q_rel,
-                        floor_z: robot_floor_z,
-                        robot: req.robot.clone(),
-                        backend_name: backend_name.to_owned(),
-                        step,
-                        frame_idx: video_frame_idx.saturating_sub(1),
-                        preview_tick,
-                        view: live_window,
-                        hud_note: None,
-                        cam_png: None,
-                        latest_png: None,
-                        preview_rgb: Some(preview_path),
-                    })?;
                 }
             }
 
@@ -2629,7 +2648,6 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
                 "The {backend_name} physics backend returned invalid joint velocities from step {first} on ({invalid_steps} of {total_steps} steps). The run was not scored."
             )));
         }
-        frame_recorder.finish()?;
         Ok::<_, io::Error>((
             traj,
             samples,
@@ -2645,6 +2663,10 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
     // arrives later no longer applies, a stop that arrived earlier leaves no result behind.
     if req.cancel.as_ref().is_some_and(|c| !c.begin_publishing()) {
         return Err(stopped());
+    }
+
+    if req.record_video && !gpu_recorder.is_empty() {
+        gpu_recorder.write_to(&req.out_dir.join("gpu_frames.json"))?;
     }
 
     let tolerance = 0.015f64;
@@ -2671,7 +2693,9 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
             "dt_s": (dt as f64 * 1e6).round() / 1e6,
             "robot_trace": req.robot_trace,
             "video_trace": req.record_video,
+            "gpu_trace": req.record_video && !gpu_recorder.is_empty(),
             "video_frames": video_frames,
+            "gpu_frames": gpu_recorder.len(),
             "video_steps": video_steps,
             "joints": scene_joint_names,
             "samples": samples,
@@ -2718,8 +2742,10 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         "robot": req.robot,
         "recording": true,
         "video_trace": req.record_video,
+        "gpu_trace": req.record_video && !gpu_recorder.is_empty(),
         "video_fps": record_fps,
         "video_frames": video_frames,
+        "gpu_frames": gpu_recorder.len(),
         "task_success": task_success,
         "tolerance_rad": tolerance,
         "frames": frames,
@@ -3295,8 +3321,13 @@ mod tests {
         assert!(run_dir.join("result.json").is_file());
         assert!(run_dir.join("recording.json").is_file());
         assert!(run_dir.join("trajectory.json").is_file());
-        assert!(run_dir.join("frame.png").is_file());
-        assert!(run_dir.join("preview.rgb").is_file());
+        let (gpu_frames, gpu_fps) =
+            load_gpu_replay_frames(&run_dir.join("gpu_frames.json")).expect("gpu_frames.json");
+        assert!(!gpu_frames.is_empty());
+        assert_eq!(gpu_fps, 20);
+        assert!(!run_dir.join("camera").exists(), "no CPU camera PNGs");
+        assert!(!run_dir.join("frame.png").exists(), "no CPU frame.png");
+        assert!(!run_dir.join("preview.rgb").exists(), "no CPU preview.rgb");
 
         // The robot trace asked for: one line per physics step, ending at the measured angle.
         let trace: Vec<Value> = fs::read_to_string(run_dir.join("robot-trace.jsonl"))
@@ -3390,7 +3421,11 @@ mod tests {
         assert!(outcome.task_success, "expected G1 Passed: {outcome:?}");
         assert_eq!(outcome.frames, 25);
         assert!(run_dir.join("result.json").is_file());
-        assert!(run_dir.join("frame.png").is_file());
+        let (gpu_frames, _) =
+            load_gpu_replay_frames(&run_dir.join("gpu_frames.json")).expect("G1 gpu_frames.json");
+        assert!(!gpu_frames.is_empty());
+        assert!(!run_dir.join("camera").exists(), "no CPU camera PNGs");
+        assert!(!run_dir.join("frame.png").exists(), "no CPU frame.png");
 
         let _ = fs::remove_dir_all(&out_dir);
     }
@@ -3555,7 +3590,7 @@ mod tests {
         )
         .expect("prepare_controller");
 
-        // 1. Video trace OFF + LiveViewMode::Off -> 0 camera PNGs and 0 preview.rgb, still passes!
+        // 1. Video trace OFF + LiveViewMode::Off -> 0 GPU replay frames, 0 camera PNGs, 0 preview.rgb!
         let lv_off = Arc::new(LiveViewControl::default());
         lv_off.set_mode(LiveViewMode::Off);
         let run_off = out_dir.join("run_off");
@@ -3569,7 +3604,7 @@ mod tests {
             env_path: None,
             record_video: false,
             record_fps: 20,
-            live_view: Some(lv_off),
+            live_view: Some(lv_off.clone()),
             cancel: None,
             robot_trace: false,
         })
@@ -3579,8 +3614,10 @@ mod tests {
         assert_eq!(res_off.result_json["video_frames"], json!(0));
         assert!(!run_off.join("camera").exists());
         assert!(!run_off.join("preview.rgb").exists());
+        assert!(!run_off.join("gpu_frames.json").exists());
+        assert!(lv_off.latest_scene_frame().is_none());
 
-        // 2. Video trace OFF + LiveViewMode::Sneak on TopDown window -> writes sneak preview.rgb, 0 camera PNGs!
+        // 2. Video trace OFF + LiveViewMode::Sneak on TopDown window -> publishes in-memory LiveSceneFrame, 0 CPU files!
         let lv_sneak = Arc::new(LiveViewControl::default());
         lv_sneak.set_mode(LiveViewMode::Sneak);
         lv_sneak.set_window(SimViewWindow::TopDown);
@@ -3603,7 +3640,8 @@ mod tests {
         .expect("sneak run");
         assert!(res_sneak.task_success);
         assert!(!run_sneak.join("camera").exists());
-        assert!(run_sneak.join("preview.rgb").is_file());
+        assert!(!run_sneak.join("preview.rgb").exists());
+        assert!(!run_sneak.join("gpu_frames.json").exists());
         assert!(!lv_sneak.take_sneak_request());
 
         // 3. The peek above was asked for before the run started. It must not pin the viewport to
@@ -3623,18 +3661,21 @@ mod tests {
             env_path: None,
             record_video: false,
             record_fps: 10,
-            live_view: Some(lv_quiet),
+            live_view: Some(lv_quiet.clone()),
             cancel: None,
             robot_trace: false,
         })
         .expect("quiet sneak run");
-        let stale = fs::read(run_sneak.join("preview.rgb")).expect("stale-peek preview");
-        let quiet = fs::read(run_quiet.join("preview.rgb")).expect("quiet preview");
-        assert_eq!(&stale[..4], &1u32.to_be_bytes(), "one preview frame per Sneak run");
-        assert!(
-            stale == quiet,
+        let stale = lv_sneak.latest_scene_frame().expect("stale-peek GPU frame");
+        let quiet = lv_quiet.latest_scene_frame().expect("quiet GPU frame");
+        assert_eq!(stale.tick, 1, "one GPU preview frame per Sneak run");
+        assert_eq!(quiet.tick, 1, "one GPU preview frame per Sneak run");
+        assert_eq!(
+            stale.step, quiet.step,
             "a peek pending from before the run replaced the end-of-run frame"
         );
+        assert!(!stale.link_poses.is_empty());
+        assert_eq!(stale.link_poses.len(), quiet.link_poses.len());
         let _ = fs::remove_dir_all(&out_dir);
     }
 
@@ -3776,8 +3817,11 @@ mod tests {
             "floor slabs must not trigger obstacle contacts: {}",
             outcome.result_json["environment_contacts"]
         );
-        let img = image::open(run_dir.join("frame.png")).expect("valid rendered PNG");
-        assert_eq!((img.width(), img.height()), (renderer::FRAME_WIDTH, renderer::FRAME_HEIGHT));
+        let (gpu_frames, _) =
+            load_gpu_replay_frames(&run_dir.join("gpu_frames.json")).expect("valid gpu_frames.json");
+        assert!(!gpu_frames.is_empty());
+        assert!(!gpu_frames[0].env.objects.is_empty());
+        assert!(!run_dir.join("camera").exists());
         let _ = fs::remove_dir_all(&out_dir);
     }
 
@@ -4778,7 +4822,7 @@ mod tests {
     }
 
     #[test]
-    fn gpu_live_publishes_in_memory_scene_and_records_async_evidence_pngs() {
+    fn gpu_live_publishes_in_memory_scene_and_records_gpu_replay_json() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let urdf = root.join("data/adora_nano/adora_nano.urdf");
         if !urdf.is_file() {
@@ -4811,7 +4855,6 @@ mod tests {
         .expect("prepare");
 
         let lv = Arc::new(LiveViewControl::default());
-        lv.set_gpu_live(true);
         lv.set_mode(LiveViewMode::Live);
         lv.set_cadence_basis(LiveCadenceBasis::SimSteps);
         lv.set_sim_step_stride(10);
@@ -4833,18 +4876,22 @@ mod tests {
         .expect("gpu live run");
 
         assert!(res.task_success);
-        // GPU live skips writing preview.rgb to disk and publishes LiveSceneFrame in memory!
+        // Zero CPU video files on disk (no preview.rgb, no camera/*.png, no frame.png)!
         assert!(!run_dir.join("preview.rgb").exists());
+        assert!(!run_dir.join("camera").exists());
+        assert!(!run_dir.join("frame.png").exists());
         let frame = lv.latest_scene_frame().expect("published LiveSceneFrame");
         assert!(frame.tick >= 1);
         assert!(!frame.link_poses.is_empty());
-        // Async Evidence PNG recorder flushed all recorded camera PNGs cleanly before returning!
-        let cam_pngs: Vec<_> = fs::read_dir(run_dir.join("camera"))
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .collect();
-        assert!(!cam_pngs.is_empty(), "expected async recorded camera PNGs");
-        assert!(run_dir.join("frame.png").is_file());
+        // Native Metal GPU replay trace written to gpu_frames.json and loadable!
+        let (recorded, fps) =
+            load_gpu_replay_frames(&run_dir.join("gpu_frames.json")).expect("gpu_frames.json");
+        assert!(!recorded.is_empty(), "expected recorded GPU replay frames");
+        assert_eq!(fps, 10);
+        assert_eq!(
+            recorded.len(),
+            res.result_json["gpu_frames"].as_u64().unwrap() as usize
+        );
         let _ = fs::remove_dir_all(&out_dir);
     }
 }

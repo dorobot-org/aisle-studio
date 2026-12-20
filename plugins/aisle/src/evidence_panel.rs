@@ -505,7 +505,7 @@ impl Panel {
             note.clone()
         } else if let Some(diff) = w.comparison {
             format!(
-                "Compared with previous matching trial: {diff:+.6} rad. Open the run folder for controller.json, trajectory.json and frame.png."
+                "Compared with previous matching trial: {diff:+.6} rad. Open the run folder for controller.json, trajectory.json and gpu_frames.json."
             )
         } else if let Some(request) = w.evidence["spec_request_id"].as_str() {
             format!(
@@ -518,7 +518,7 @@ impl Panel {
                     .unwrap_or("")
             )
         } else if w.evidence["task_success"].is_boolean() {
-            "Open the run folder for controller.json, trajectory.json and frame.png.".to_owned()
+            "Open the run folder for controller.json, trajectory.json and gpu_frames.json.".to_owned()
         } else {
             String::new()
         };
@@ -543,33 +543,59 @@ impl Panel {
         self.label(cx, ids!(detail), room.map_or(text.as_str(), |r| r.detail.as_str()));
         let trace: Vec<_> = w.trace.iter().map(|&x| x as f64).collect();
         let video_disabled = w.evidence["video_trace"].as_bool() == Some(false);
-        let expected_vframes = w.evidence["video_frames"].as_u64().unwrap_or(0) as usize;
+        let expected_vframes = w.evidence["video_frames"]
+            .as_u64()
+            .or_else(|| w.evidence["gpu_frames"].as_u64())
+            .unwrap_or(0) as usize;
+        let current_vframes = self.ev_gpu_frames.len().max(self.run_video_frames.len());
         let now = std::time::Instant::now();
         let need_scan = self.run_video_dir != w.selected
             || (w.busy()
                 && self
                     .run_video_scan_at
                     .is_none_or(|t| now.duration_since(t).as_millis() >= 250))
-            || (expected_vframes > self.run_video_frames.len() && !video_disabled);
+            || (expected_vframes > current_vframes && !video_disabled);
         if need_scan {
             self.run_video_dir = w.selected.clone();
             self.run_video_scan_at = Some(now);
-            self.run_video_frames = w
-                .selected
-                .as_deref()
-                .map(|dir| collect_run_video_frames(dir, video_disabled))
-                .unwrap_or_default();
+            self.ev_gpu_frames.clear();
+            self.ev_gpu_shown = None;
+            self.ev_gpu_state.reset_pose_cache();
+            self.run_video_frames.clear();
+            self.run_video_shown = None;
+            if let Some(dir) = w.selected.as_deref() {
+                let gpu_path = dir.join("gpu_frames.json");
+                if !video_disabled && gpu_path.is_file() {
+                    if let Ok((frames, fps)) = dorobot_nexus_native::load_gpu_replay_frames(&gpu_path) {
+                        self.ev_gpu_frames = frames;
+                        self.ev_gpu_fps = fps;
+                    }
+                }
+                if self.ev_gpu_frames.is_empty() {
+                    // Read-only fallback for legacy pre-migration runs on disk that only have PNGs.
+                    self.run_video_frames = collect_run_video_frames(dir, video_disabled);
+                }
+            }
             if self.run_video_frames.is_empty() {
                 self.root.video_player(cx, ids!(ev_video)).clear(cx);
-                self.run_video_shown = None;
             }
         }
-        let has_video = !self.run_video_frames.is_empty();
+        let has_gpu_video = !self.ev_gpu_frames.is_empty();
+        let video_len = if has_gpu_video {
+            self.ev_gpu_frames.len()
+        } else {
+            self.run_video_frames.len()
+        };
+        let has_video = video_len > 0;
         let has_trace = !trace.is_empty();
-        let video_fps = w.evidence["video_fps"]
-            .as_u64()
-            .map(|v| (v as u32).clamp(1, 60))
-            .unwrap_or(20);
+        let video_fps = if has_gpu_video && self.ev_gpu_fps > 0 {
+            self.ev_gpu_fps
+        } else {
+            w.evidence["video_fps"]
+                .as_u64()
+                .map(|v| (v as u32).clamp(1, 60))
+                .unwrap_or(20)
+        };
         let lang = dorobot_studio_core::i18n::language();
         let effective_mode = if has_video {
             self.ev_view_mode
@@ -579,6 +605,33 @@ impl Panel {
         let show_video = has_video && matches!(effective_mode, EvidenceViewMode::Both | EvidenceViewMode::Video);
         let show_curve = !has_video || matches!(effective_mode, EvidenceViewMode::Both | EvidenceViewMode::Curve);
         self.root.widget(cx, ids!(ev_video_box)).set_visible(cx, show_video);
+        self.root.widget(cx, ids!(ev_gpu_view)).set_visible(cx, show_video && has_gpu_video);
+        self.root.widget(cx, ids!(ev_video)).set_visible(cx, show_video && !has_gpu_video);
+        for (btn, win) in [
+            (ids!(ev_cam_0) as &[LiveId], SimViewWindow::Operator),
+            (ids!(ev_cam_1), SimViewWindow::TopDown),
+            (ids!(ev_cam_2), SimViewWindow::SideProfile),
+            (ids!(ev_cam_3), SimViewWindow::RobotHead),
+        ] {
+            let wgt = self.root.widget(cx, btn);
+            wgt.set_visible(cx, show_video && has_gpu_video);
+            frame::sync_nav_button(cx, &wgt, self.ev_gpu_win == win, light);
+        }
+        self.label(
+            cx,
+            ids!(ev_video_label),
+            if has_gpu_video {
+                if lang == dorobot_studio_core::i18n::Language::Chinese {
+                    "Metal 3D 原生回放（可拖拽旋转/缩放）"
+                } else {
+                    "Metal 3D native replay (orbit/zoom)"
+                }
+            } else if lang == dorobot_studio_core::i18n::Language::Chinese {
+                "历史静态帧回放"
+            } else {
+                "Legacy recorded frames"
+            },
+        );
         self.root.widget(cx, ids!(ev_curve_box)).set_visible(cx, show_curve);
         self.root.widget(cx, ids!(trace)).set_visible(cx, has_trace);
         frame::sync_nav_button(cx, &self.root.widget(cx, ids!(ev_view_both)), effective_mode == EvidenceViewMode::Both, light);
@@ -587,11 +640,17 @@ impl Panel {
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(ev_view_both)), has_video);
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(ev_view_video)), has_video);
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(ev_view_curve)), true);
-        let video_status = if has_video {
+        let video_status = if has_gpu_video {
             if lang == dorobot_studio_core::i18n::Language::Chinese {
-                format!("视频轨迹已录制 · {} 帧 · {} fps", self.run_video_frames.len(), video_fps)
+                format!("Metal 3D 轨迹已录制 · {} 帧 · {} fps", video_len, video_fps)
             } else {
-                format!("Video trace · {} frames · {} fps", self.run_video_frames.len(), video_fps)
+                format!("Metal 3D trace · {} frames · {} fps", video_len, video_fps)
+            }
+        } else if has_video {
+            if lang == dorobot_studio_core::i18n::Language::Chinese {
+                format!("视频轨迹已录制 · {} 帧 · {} fps", video_len, video_fps)
+            } else {
+                format!("Video trace · {} frames · {} fps", video_len, video_fps)
             }
         } else if video_disabled {
             if lang == dorobot_studio_core::i18n::Language::Chinese {
@@ -652,7 +711,7 @@ impl Panel {
         };
         self.label(cx, ids!(scale_start), &scale_left);
         self.label(cx, ids!(scale_end), &scale_right);
-        let timeline_len = self.run_video_frames.len().max(trace.len());
+        let timeline_len = video_len.max(trace.len());
         let replay_key = (w.selected.clone(), timeline_len);
         if self.run_replay_key.as_ref() != Some(&replay_key) {
             self.run_replay.reset(timeline_len);
@@ -671,7 +730,53 @@ impl Panel {
             .widget(cx, ids!(run_scrubber))
             .set_visible(cx, has_timeline);
 
-        let video_idx = if has_video {
+        let video_idx = if has_gpu_video {
+            let idx = map_timeline_index(self.run_replay.index, timeline_len, self.ev_gpu_frames.len());
+            if show_video {
+                let frame = self.ev_gpu_frames[idx].clone();
+                let wanted_robot = if frame.robot.eq_ignore_ascii_case("G1") {
+                    Robot::G1
+                } else {
+                    Robot::Nano
+                };
+                let viewer_ref = self.root.robot_view(cx, ids!(ev_gpu_view));
+                if self.ev_gpu_loaded_robot != Some(wanted_robot) {
+                    let urdf = wanted_robot.model();
+                    if let Some(dir) = urdf.parent() {
+                        if self.ev_gpu_model.request(Some((urdf.clone(), dir.to_path_buf()))) {
+                            viewer_ref.clear_robot(cx);
+                            self.ev_gpu_loaded_robot = None;
+                            self.ev_gpu_state.reset_pose_cache();
+                            self.ev_gpu_shown = None;
+                        }
+                    }
+                }
+                if let Some(Ok(model)) = self.ev_gpu_model.take_ready() {
+                    if let Some(mut viewer) = viewer_ref.borrow_mut() {
+                        viewer.set_robot(cx, model);
+                        run_gpu::init_studio_light(cx, &mut viewer);
+                    };
+                    self.ev_gpu_loaded_robot = Some(wanted_robot);
+                    self.ev_gpu_state.reset_pose_cache();
+                    self.ev_gpu_shown = None;
+                }
+                if self.ev_gpu_loaded_robot == Some(wanted_robot)
+                    && self.ev_gpu_shown != Some((idx, self.ev_gpu_win))
+                {
+                    if let Some(mut viewer) = viewer_ref.borrow_mut() {
+                        run_gpu::apply_live_scene_frame(
+                            cx,
+                            &mut viewer,
+                            &mut self.ev_gpu_state,
+                            &frame,
+                            self.ev_gpu_win,
+                        );
+                    };
+                    self.ev_gpu_shown = Some((idx, self.ev_gpu_win));
+                }
+            }
+            Some(idx)
+        } else if has_video {
             let idx = map_timeline_index(self.run_replay.index, timeline_len, self.run_video_frames.len());
             if show_video {
                 let frame_path = &self.run_video_frames[idx];
@@ -694,9 +799,9 @@ impl Panel {
             let frame_prefix = video_idx
                 .map(|vi| {
                     if lang == dorobot_studio_core::i18n::Language::Chinese {
-                        format!("视频帧 {} / {}   ·   ", vi + 1, self.run_video_frames.len())
+                        format!("帧 {} / {}   ·   ", vi + 1, video_len)
                     } else {
-                        format!("frame {} / {}   ·   ", vi + 1, self.run_video_frames.len())
+                        format!("frame {} / {}   ·   ", vi + 1, video_len)
                     }
                 })
                 .unwrap_or_default();

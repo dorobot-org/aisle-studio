@@ -15,12 +15,12 @@ use rapier3d_urdf::{UrdfLoaderOptions, UrdfMultibodyOptions, UrdfRobot};
 use serde_json::{json, Value};
 
 use crate::pickup::fix_urdf_rpy_frames;
-use crate::renderer::{self, LinkBodyBinding};
+use crate::renderer::LinkBodyBinding;
 use crate::{
     atomic_write_json, is_floor_support_object, is_urdf_link_empty, nexus_body_index_map,
     read_synced_poses, select_nexus_backend, single_env_nexus_capacities, LiveCadenceBasis,
     LiveViewMode, NativeController, NativeSimOutcome, NativeSimRequest, NexusEnvironment,
-    SceneInspection, SimViewWindow,
+    SceneInspection,
 };
 
 const DT: f32 = 0.005;
@@ -252,7 +252,6 @@ pub fn run_g1_standing_simulation(
     controller_hash: &str,
     nexus_env: &NexusEnvironment,
     environment_source: &'static str,
-    cam_dir: &Path,
 ) -> io::Result<NativeSimOutcome> {
     let stopped =
         || io::Error::new(io::ErrorKind::Interrupted, "Stopped by operator before the run finished");
@@ -562,23 +561,10 @@ pub fn run_g1_standing_simulation(
             })
         })
         .collect();
-    let body_edges: Vec<(usize, usize, bool)> = handles
-        .joints
-        .iter()
-        .filter_map(|jh| {
-            let p = *body_index_by_handle.get(&jh.link1)?;
-            let c = *body_index_by_handle.get(&jh.link2)?;
-            let child_name = *link_name_by_handle.get(&jh.link2)?;
-            let uj = joint_by_child.get(child_name)?;
-            Some((p, c, uj.name == ctrl.joint))
-        })
-        .collect();
     let pelvis_body_idx = *link_body_by_name.get("pelvis").unwrap_or(&1);
     let left_foot_idx = link_body_by_name.get("left_ankle_roll_link").copied();
     let right_foot_idx = link_body_by_name.get("right_ankle_roll_link").copied();
     let robot_body_ids: HashSet<usize> = link_bindings.iter().map(|b| b.body_idx).collect();
-
-    let robot_render_model = renderer::load_robot_render_model(&req.urdf_path, &parsed_urdf);
 
     struct G1JointRef {
         j_idx: usize,
@@ -708,9 +694,13 @@ pub fn run_g1_standing_simulation(
 
     let env_id = req.live_view.as_ref().map_or(1, |lv| lv.next_env_id());
     let env_arc = Arc::new(render_env.clone());
-    let edges_arc = Arc::new(body_edges.clone());
-    let bindings_arc = Arc::new(link_bindings.clone());
-    let mut frame_recorder = renderer::AsyncFrameRecorder::new();
+    let mut gpu_recorder = crate::GpuReplayRecorder::new(
+        &req.robot,
+        record_fps,
+        floor_z,
+        env_id,
+        Arc::clone(&env_arc),
+    );
     let mut pipeline = NexusPipeline::default();
     let (
         trajectory,
@@ -1071,86 +1061,53 @@ pub fn run_g1_standing_simulation(
                 } else {
                     "G1 STANDING REACH"
                 };
-                if need_record {
-                    let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
-                    let latest_path = req.out_dir.join("frame.png");
-                    frame_recorder.enqueue(renderer::FrameRecordJob {
-                        body_poses: body_poses.clone(),
-                        body_edges: Arc::clone(&edges_arc),
-                        link_bindings: Arc::clone(&bindings_arc),
-                        robot_render_model: Arc::clone(&robot_render_model),
-                        env: Arc::clone(&env_arc),
-                        dynamic_poses: dyn_poses.clone(),
-                        contacted: frame_contacted.clone(),
-                        q_rel: (q_meas[shoulder_idx] - controller.initial_angle.unwrap_or(0.0)) as f32,
-                        floor_z,
-                        robot: req.robot.clone(),
-                        backend_name: backend_name.to_owned(),
-                        step: scored_tick,
-                        frame_idx: video_frame_idx,
-                        preview_tick,
-                        view: SimViewWindow::Operator,
-                        hud_note: Some(hud.to_owned()),
-                        cam_png: Some(cam_png),
-                        latest_png: Some(latest_path),
-                        preview_rgb: None,
-                    })?;
-                    video_steps.push(scored_tick);
-                    video_frame_idx += 1;
-                }
-                if let Some(lv) = &req.live_view {
-                    if lv.mode() != LiveViewMode::Off {
+                let need_live = req
+                    .live_view
+                    .as_ref()
+                    .is_some_and(|lv| lv.mode() != LiveViewMode::Off);
+                if need_record || need_live {
+                    if need_live {
                         preview_tick = preview_tick.saturating_add(1);
-                        if lv.gpu_live() {
-                            lv.publish_scene_frame(crate::LiveSceneFrame::from_nexus(
-                                &body_poses,
-                                &link_bindings,
-                                Arc::clone(&env_arc),
-                                &dyn_poses,
-                                &frame_contacted,
-                                &req.robot,
-                                floor_z,
-                                scored_tick,
-                                preview_tick as u64,
-                                env_id,
-                                Some(hud.to_owned()),
-                            ));
-                        } else {
-                            let preview_path = req.out_dir.join("preview.rgb");
-                            frame_recorder.enqueue(renderer::FrameRecordJob {
-                                body_poses: body_poses.clone(),
-                                body_edges: Arc::clone(&edges_arc),
-                                link_bindings: Arc::clone(&bindings_arc),
-                                robot_render_model: Arc::clone(&robot_render_model),
-                                env: Arc::clone(&env_arc),
-                                dynamic_poses: dyn_poses,
-                                contacted: frame_contacted.clone(),
-                                q_rel: 0.0,
-                                floor_z,
-                                robot: req.robot.clone(),
-                                backend_name: backend_name.to_owned(),
-                                step: scored_tick,
-                                frame_idx: video_frame_idx.saturating_sub(1),
-                                preview_tick,
-                                view: lv.window(),
-                                hud_note: Some(hud.to_owned()),
-                                cam_png: None,
-                                latest_png: None,
-                                preview_rgb: Some(preview_path),
-                            })?;
-                        }
-                        if lv.mode() == LiveViewMode::Live
-                            && lv.cadence_basis() == LiveCadenceBasis::Fps
-                        {
-                            let ms = (1000 / lv.target_fps().clamp(1, 30) as u64).max(16);
-                            if let Some(prev) = last_live_at {
-                                let el = prev.elapsed();
-                                let tgt = Duration::from_millis(ms);
-                                if el < tgt {
-                                    std::thread::sleep(tgt - el);
+                    }
+                    let tick = if need_live {
+                        preview_tick as u64
+                    } else {
+                        (video_frame_idx + 1) as u64
+                    };
+                    let scene_frame = crate::LiveSceneFrame::from_nexus(
+                        &body_poses,
+                        &link_bindings,
+                        Arc::clone(&env_arc),
+                        &dyn_poses,
+                        &frame_contacted,
+                        &req.robot,
+                        floor_z,
+                        scored_tick,
+                        tick,
+                        env_id,
+                        Some(hud.to_owned()),
+                    );
+                    if need_record {
+                        gpu_recorder.push(&scene_frame);
+                        video_steps.push(scored_tick);
+                        video_frame_idx += 1;
+                    }
+                    if let Some(lv) = &req.live_view {
+                        if lv.mode() != LiveViewMode::Off {
+                            lv.publish_scene_frame(scene_frame);
+                            if lv.mode() == LiveViewMode::Live
+                                && lv.cadence_basis() == LiveCadenceBasis::Fps
+                            {
+                                let ms = (1000 / lv.target_fps().clamp(1, 30) as u64).max(16);
+                                if let Some(prev) = last_live_at {
+                                    let el = prev.elapsed();
+                                    let tgt = Duration::from_millis(ms);
+                                    if el < tgt {
+                                        std::thread::sleep(tgt - el);
+                                    }
                                 }
+                                last_live_at = Some(Instant::now());
                             }
-                            last_live_at = Some(Instant::now());
                         }
                     }
                 }
@@ -1175,9 +1132,11 @@ pub fn run_g1_standing_simulation(
         ))
     })?;
 
-    frame_recorder.finish()?;
     if req.cancel.as_ref().is_some_and(|c| !c.begin_publishing()) {
         return Err(stopped());
+    }
+    if req.record_video && !gpu_recorder.is_empty() {
+        gpu_recorder.write_to(&req.out_dir.join("gpu_frames.json"))?;
     }
 
     let stood = peak_tilt_deg < 20.0 && both_feet_steps >= SCORED_STEPS * 3 / 4;
@@ -1233,8 +1192,10 @@ pub fn run_g1_standing_simulation(
         "recording": true,
         "frames": samples.len(),
         "video_trace": req.record_video,
+        "gpu_trace": req.record_video && !gpu_recorder.is_empty(),
         "video_fps": record_fps,
         "video_frames": video_frames,
+        "gpu_frames": gpu_recorder.len(),
     });
     if impact_enabled {
         result_json["disturbance"] = json!({
@@ -1275,7 +1236,9 @@ pub fn run_g1_standing_simulation(
             "video_steps":video_steps,
             "robot_trace": req.robot_trace,
             "video_trace": req.record_video,
+            "gpu_trace": req.record_video && !gpu_recorder.is_empty(),
             "video_frames": video_frames,
+            "gpu_frames": gpu_recorder.len(),
             "joints": scene_joint_names,
             "samples": samples,
         }),

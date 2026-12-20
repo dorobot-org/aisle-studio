@@ -993,8 +993,7 @@ fn execute_episode_with_reset(
     let t0 = Instant::now();
     http_json(&cli.arena_url, "POST", "/reset", Some(reset_payload)).map_err(|e| e.to_string())?;
 
-    // Always record lightweight native Metal GPU pose frames (`gpu_frames.json` at 10 FPS, zero CPU raster);
-    // only render legacy 640x400 CPU PNGs when `--record-video` / `--export-mp4` is explicitly requested.
+    // Always record lightweight native Metal GPU pose frames (`gpu_frames.json`, zero CPU rasterization).
     let gpu_fps = if record_video { cli.sim_fps.max(1) } else { 10 };
     let mut actual_sim_fps = gpu_fps as f64;
     if let Ok(vstart) = http_json(
@@ -1006,7 +1005,6 @@ fn execute_episode_with_reset(
             "fps": gpu_fps,
             "robot": "Adora Nano",
             "view": "operator",
-            "render_png": record_video,
         })),
     ) {
         let stride = vstart["stride_ticks"]
@@ -1014,10 +1012,6 @@ fn execute_episode_with_reset(
             .unwrap_or((100 / gpu_fps) as u64)
             .max(1);
         actual_sim_fps = 100.0 / stride as f64;
-        if record_video {
-            println!("[rsi:video] {}", run_dir.join("camera").display());
-            let _ = io::stdout().flush();
-        }
     }
 
     let df_path = run_dir.join("dataflow.yml");
@@ -1656,13 +1650,18 @@ fn main() {
                         }
                     }
                 }
-                if cli.record_video && best_dir.join("camera").is_dir() {
+                if cli.record_video && best_dir.join("camera").join("000000.png").is_file() {
                     let out_fps = actual_fps * cli.speed;
                     let mp4 = factory_dir.join("videos").join(format!("{sid}_2x.mp4"));
                     match encode_mp4(&cli.ffmpeg_bin, &best_dir.join("camera"), &mp4, out_fps) {
                         Ok(info) => println!("[{sid}] ENCODED MP4 -> {} ({info})", mp4.display()),
                         Err(e) => eprintln!("[{sid}] ffmpeg warning (skill still frozen): {e}"),
                     }
+                } else if best_dir.join("gpu_frames.json").is_file() {
+                    println!(
+                        "[{sid}] Metal GPU 3D replay saved -> {}",
+                        best_dir.join("gpu_frames.json").display()
+                    );
                 }
             }
             Err(e) => {
@@ -1953,7 +1952,7 @@ fn main() {
                             }
                         }
                     }
-                    if cli.record_video {
+                    if cli.record_video && best_dir.join("camera").join("000000.png").is_file() {
                         let out_fps = actual_fps * cli.speed;
                         let mp4 = factory_dir.join("videos").join(format!("{sid}_2x.mp4"));
                         let _ = encode_mp4(&cli.ffmpeg_bin, &best_dir.join("camera"), &mp4, out_fps);

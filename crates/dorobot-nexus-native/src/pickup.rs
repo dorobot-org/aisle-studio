@@ -584,7 +584,6 @@ pub fn run_pickup_simulation(
     controller_hash: &str,
     nexus_env: &NexusEnvironment,
     environment_source: &'static str,
-    cam_dir: &Path,
 ) -> io::Result<NativeSimOutcome> {
     let stopped =
         || io::Error::new(io::ErrorKind::Interrupted, "Stopped by operator before the run finished");
@@ -1411,9 +1410,13 @@ pub fn run_pickup_simulation(
 
     let env_id = req.live_view.as_ref().map_or(1, |lv| lv.next_env_id());
     let env_arc = Arc::new(nexus_env.clone());
-    let edges_arc = Arc::new(body_edges.clone());
-    let bindings_arc = Arc::new(link_bindings.clone());
-    let mut frame_recorder = renderer::AsyncFrameRecorder::new();
+    let mut gpu_recorder = crate::GpuReplayRecorder::new(
+        &req.robot,
+        record_fps,
+        0.0,
+        env_id,
+        Arc::clone(&env_arc),
+    );
     let mut pipeline = NexusPipeline::default();
     let (
         trajectory,
@@ -2812,137 +2815,38 @@ pub fn run_pickup_simulation(
                         dynamic_poses.insert(name.clone(), p);
                     }
                 }
-                let preview_path = req.out_dir.join("preview.rgb");
-                let latest_path = req.out_dir.join("frame.png");
-                let gpu_live = req.live_view.as_ref().is_some_and(|lv| lv.gpu_live());
-                if should_preview && gpu_live {
+                if should_preview {
                     preview_tick = preview_tick.saturating_add(1);
+                }
+                let tick = if should_preview {
+                    preview_tick as u64
+                } else {
+                    (video_frame_idx + 1) as u64
+                };
+                let scene_frame = crate::LiveSceneFrame::from_nexus(
+                    &body_poses,
+                    &link_bindings,
+                    Arc::clone(&env_arc),
+                    &dynamic_poses,
+                    &frame_contacted,
+                    &req.robot,
+                    0.0,
+                    step,
+                    tick,
+                    env_id,
+                    Some(hud_note.clone()),
+                );
+                if should_record {
+                    gpu_recorder.push(&scene_frame);
+                    video_steps.push(step);
+                    video_frame_idx += 1;
+                }
+                if should_preview {
                     if let Some(lv) = &req.live_view {
                         if lv.mode() == LiveViewMode::Sneak {
                             sneak_rendered += 1;
                         }
-                        lv.publish_scene_frame(crate::LiveSceneFrame::from_nexus(
-                            &body_poses,
-                            &link_bindings,
-                            Arc::clone(&env_arc),
-                            &dynamic_poses,
-                            &frame_contacted,
-                            &req.robot,
-                            0.0,
-                            step,
-                            preview_tick as u64,
-                            env_id,
-                            Some(hud_note.clone()),
-                        ));
-                    }
-                    if should_record {
-                        let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
-                        frame_recorder.enqueue(renderer::FrameRecordJob {
-                            body_poses: body_poses.clone(),
-                            body_edges: Arc::clone(&edges_arc),
-                            link_bindings: Arc::clone(&bindings_arc),
-                            robot_render_model: Arc::clone(&robot_render_model),
-                            env: Arc::clone(&env_arc),
-                            dynamic_poses,
-                            contacted: frame_contacted.clone(),
-                            q_rel: 0.0,
-                            floor_z: 0.0,
-                            robot: req.robot.clone(),
-                            backend_name: backend_name.to_owned(),
-                            step,
-                            frame_idx: video_frame_idx,
-                            preview_tick,
-                            view: SimViewWindow::Operator,
-                            hud_note: Some(hud_note.clone()),
-                            cam_png: Some(cam_png),
-                            latest_png: Some(latest_path),
-                            preview_rgb: None,
-                        })?;
-                        video_steps.push(step);
-                        video_frame_idx += 1;
-                    }
-                } else if should_record && should_preview && live_window == SimViewWindow::Operator {
-                    preview_tick = preview_tick.saturating_add(1);
-                    if req.live_view.as_ref().is_some_and(|l| l.mode() == LiveViewMode::Sneak) {
-                        sneak_rendered += 1;
-                    }
-                    let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
-                    frame_recorder.enqueue(renderer::FrameRecordJob {
-                        body_poses: body_poses.clone(),
-                        body_edges: Arc::clone(&edges_arc),
-                        link_bindings: Arc::clone(&bindings_arc),
-                        robot_render_model: Arc::clone(&robot_render_model),
-                        env: Arc::clone(&env_arc),
-                        dynamic_poses,
-                        contacted: frame_contacted.clone(),
-                        q_rel: 0.0,
-                        floor_z: 0.0,
-                        robot: req.robot.clone(),
-                        backend_name: backend_name.to_owned(),
-                        step,
-                        frame_idx: video_frame_idx,
-                        preview_tick,
-                        view: SimViewWindow::Operator,
-                        hud_note: Some(hud_note.clone()),
-                        cam_png: Some(cam_png),
-                        latest_png: Some(latest_path),
-                        preview_rgb: Some(preview_path),
-                    })?;
-                    video_steps.push(step);
-                    video_frame_idx += 1;
-                } else {
-                    if should_record {
-                        let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
-                        frame_recorder.enqueue(renderer::FrameRecordJob {
-                            body_poses: body_poses.clone(),
-                            body_edges: Arc::clone(&edges_arc),
-                            link_bindings: Arc::clone(&bindings_arc),
-                            robot_render_model: Arc::clone(&robot_render_model),
-                            env: Arc::clone(&env_arc),
-                            dynamic_poses: dynamic_poses.clone(),
-                            contacted: frame_contacted.clone(),
-                            q_rel: 0.0,
-                            floor_z: 0.0,
-                            robot: req.robot.clone(),
-                            backend_name: backend_name.to_owned(),
-                            step,
-                            frame_idx: video_frame_idx,
-                            preview_tick,
-                            view: SimViewWindow::Operator,
-                            hud_note: Some(hud_note.clone()),
-                            cam_png: Some(cam_png),
-                            latest_png: Some(latest_path),
-                            preview_rgb: None,
-                        })?;
-                        video_steps.push(step);
-                        video_frame_idx += 1;
-                    }
-                    if should_preview {
-                        preview_tick = preview_tick.saturating_add(1);
-                        if req.live_view.as_ref().is_some_and(|l| l.mode() == LiveViewMode::Sneak) {
-                            sneak_rendered += 1;
-                        }
-                        frame_recorder.enqueue(renderer::FrameRecordJob {
-                            body_poses: body_poses.clone(),
-                            body_edges: Arc::clone(&edges_arc),
-                            link_bindings: Arc::clone(&bindings_arc),
-                            robot_render_model: Arc::clone(&robot_render_model),
-                            env: Arc::clone(&env_arc),
-                            dynamic_poses,
-                            contacted: frame_contacted.clone(),
-                            q_rel: 0.0,
-                            floor_z: 0.0,
-                            robot: req.robot.clone(),
-                            backend_name: backend_name.to_owned(),
-                            step,
-                            frame_idx: video_frame_idx.saturating_sub(1),
-                            preview_tick,
-                            view: live_window,
-                            hud_note: Some(hud_note.clone()),
-                            cam_png: None,
-                            latest_png: None,
-                            preview_rgb: Some(preview_path),
-                        })?;
+                        lv.publish_scene_frame(scene_frame);
                     }
                 }
             }
@@ -3081,9 +2985,11 @@ pub fn run_pickup_simulation(
     if let Some(writer) = journal.as_mut() {
         writer.flush()?;
     }
-    frame_recorder.finish()?;
     if req.cancel.as_ref().is_some_and(|c| !c.begin_publishing()) {
         return Err(stopped());
+    }
+    if req.record_video && !gpu_recorder.is_empty() {
+        gpu_recorder.write_to(&req.out_dir.join("gpu_frames.json"))?;
     }
 
     // Check pairwise cube separation on the target surface (no overlap)
@@ -3157,7 +3063,9 @@ pub fn run_pickup_simulation(
             "dt_s": DT,
             "robot_trace": req.robot_trace,
             "video_trace": req.record_video,
+            "gpu_trace": req.record_video && !gpu_recorder.is_empty(),
             "video_frames": video_frames,
+            "gpu_frames": gpu_recorder.len(),
             "video_steps":video_steps,
             "joints": scene_joint_names,
             "samples": samples,
@@ -3231,8 +3139,10 @@ pub fn run_pickup_simulation(
         "recording": true,
         "perception_mode":perception_mode,
         "video_trace": req.record_video,
+        "gpu_trace": req.record_video && !gpu_recorder.is_empty(),
         "video_fps": record_fps,
         "video_frames": video_frames,
+        "gpu_frames": gpu_recorder.len(),
         "task_success": task_success,
         "frames": frames,
         "steps": executed_steps,

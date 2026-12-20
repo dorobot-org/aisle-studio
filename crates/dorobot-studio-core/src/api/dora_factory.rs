@@ -289,8 +289,20 @@ fn load_frozen_skill_in(base_dir: &Path, skill_id: &str) -> Option<FrozenDoraSki
     };
     let video_frames = skill_json["video_frames"]
         .as_u64()
+        .or_else(|| skill_json["gpu_frames"].as_u64())
         .map(|n| n as usize)
-        .unwrap_or(frames.len());
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            if !frames.is_empty() {
+                frames.len()
+            } else if dir.join("gpu_frames.json").is_file() {
+                read_json(&dir.join("gpu_frames.json"))
+                    .and_then(|v| v["frames"].as_array().map(Vec::len))
+                    .unwrap_or(0)
+            } else {
+                0
+            }
+        });
 
     Some(FrozenDoraSkill {
         skill_code_path: dir.join("skill_node.rs"),
@@ -1624,8 +1636,8 @@ pub fn distill_trial_to_dora_skill(
         "trial-distilled",
     )?;
 
-    // Preserve verified trial evidence & visual frame inside the skill package.
-    for fname in ["result.json", "frame.png", "recording.json"] {
+    // Preserve verified trial evidence & Metal GPU replay trace inside the skill package.
+    for fname in ["result.json", "gpu_frames.json", "frame.png", "recording.json"] {
         let src = trial_dir.join(fname);
         if src.is_file() {
             let _ = fs::copy(&src, pkg_dir.join(fname));

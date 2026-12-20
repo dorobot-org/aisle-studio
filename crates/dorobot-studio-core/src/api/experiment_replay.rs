@@ -135,6 +135,7 @@ pub fn catalog(root: &Path) -> Result<Vec<Entry>> {
 
 pub struct Replay {
     dir: PathBuf,
+    pub gpu_frames_path: Option<PathBuf>,
     pub steps: Vec<u64>,
     pub camera_frames: usize,
     pub tick_ns: u64,
@@ -155,9 +156,13 @@ impl Replay {
         } else {
             Value::Null
         };
-        // A native recording names its own step length and has one camera, the operator view,
-        // whose frames it counts in `video_frames`.
-        let native_frames = rec["video_frames"].as_u64();
+        let gpu_path = dir.join("gpu_frames.json");
+        let has_gpu = gpu_path.is_file();
+        // A native recording names its own step length and counts recorded frames in
+        // `video_frames` / `gpu_frames`.
+        let native_frames = rec["video_frames"]
+            .as_u64()
+            .or_else(|| rec["gpu_frames"].as_u64());
         let tick_ns = match rec["dt_s"].as_f64().filter(|dt| *dt > 0.0) {
             Some(dt) => (dt * 1e9).round() as u64,
             None if g1 => 5_000_000,
@@ -187,7 +192,7 @@ impl Replay {
                 "Video ticks are out of order"
             );
         }
-        let cameras: Vec<String> = rec["cameras"]
+        let mut cameras: Vec<String> = rec["cameras"]
             .as_array()
             .into_iter()
             .flatten()
@@ -200,8 +205,17 @@ impl Replay {
                 }
             })
             .map(String::from)
-            .chain(native_frames.filter(|n| *n > 0).map(|_| "operator".to_owned()))
             .collect();
+        if has_gpu && cameras.is_empty() {
+            cameras.extend([
+                "operator".to_owned(),
+                "topdown".to_owned(),
+                "side".to_owned(),
+                "head".to_owned(),
+            ]);
+        } else if native_frames.is_some_and(|n| n > 0) && !cameras.iter().any(|c| c == "operator") {
+            cameras.push("operator".to_owned());
+        }
         let phases = if dir.join("phases.json").is_file() {
             read(&dir.join("phases.json"))?
                 .as_array()
@@ -262,6 +276,7 @@ impl Replay {
         }
         Ok(Self {
             dir,
+            gpu_frames_path: has_gpu.then_some(gpu_path),
             camera_frames,
             tick_ns,
             interval_ms: rec["fps"]
@@ -434,5 +449,38 @@ mod tests {
         // A trial that has not run yet opens empty instead of failing the page.
         let waiting = Replay::open(find("Unbound")).expect("a planned trial opens");
         assert!(waiting.steps.is_empty() && waiting.cameras.is_empty() && waiting.camera_frames == 0);
+        assert!(waiting.gpu_frames_path.is_none());
+    }
+
+    #[test]
+    fn native_gpu_replay_trial_opens_without_camera_pngs() {
+        let root = tempfile::tempdir().unwrap();
+        let batch = root.path().join("400-gpu-batch");
+        write(
+            &batch.join("batch.json"),
+            json!({
+                "engine": "nexus3d-native",
+                "configuration": {"name": "Metal GPU sweep"},
+                "repetitions": [{"run_id": "rep-0001", "repetition": 1, "status": "completed", "robot": "Nano", "created": "400"}]
+            }),
+        );
+        let trial = batch.join("rep-0001");
+        write(
+            &trial.join("recording.json"),
+            json!({"fps": 10, "dt_s": 0.01, "video_trace": true, "gpu_trace": true, "video_frames": 2, "gpu_frames": 2, "video_steps": [1, 11], "samples": [{"step": 1}, {"step": 11}]}),
+        );
+        write(
+            &trial.join("gpu_frames.json"),
+            json!({"schema": "dorobot.gpu_replay/1", "robot": "Nano", "fps": 10, "floor_z": 0.0, "env_id": 1, "env": {"objects": []}, "frames": []}),
+        );
+        let entries = catalog(root.path()).expect("catalog");
+        let clip = Replay::open(&entries[0]).expect("GPU replay opens");
+        assert_eq!(clip.gpu_frames_path, Some(trial.join("gpu_frames.json")));
+        assert_eq!(clip.steps, vec![1, 11]);
+        assert_eq!(clip.camera_frames, 2);
+        assert_eq!(
+            clip.cameras,
+            vec!["operator", "topdown", "side", "head"]
+        );
     }
 }

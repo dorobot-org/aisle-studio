@@ -1,14 +1,18 @@
 use crate::replay_scrubber::ReplayCursor;
+use crate::run_gpu::{self, LiveGpuState};
+use dorobot_nexus_native::{LiveSceneFrame, SimViewWindow};
 use dorobot_studio_core::{
     api::{
         aisle::{Robot, Workbench},
         experiment_replay::{catalog, read, Entry, Replay},
         trial_revision,
     },
+    data::robot_model::RobotModelLoader,
     runtime,
     widgets::video_player::VideoPlayerWidgetRefExt,
 };
 use dorobot_studio_plugin::*;
+use makepad_urdf_player::robot_view::RobotViewWidgetExt;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -36,6 +40,7 @@ script_mod! {
                         Label{width:Fit text:"No experiment trials yet" draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:15}}}
                         Label{width:Fit max_lines:3 text:"Start a batch in Run → Experiments to replay recordings, compare trials, and derive variants."}
                     }
+                    ev_gpu_view := RobotView{visible:false width:Fill height:Fill}
                     ev_image := VideoPlayer{width:Fill height:Fill}
                 }
                 ev_scrub := Slider{width:Fill height:34 min:0 max:1 text_input +:{visible:false}}
@@ -109,6 +114,16 @@ pub struct TrialEvidence {
     variants: Vec<Value>,
     #[rust]
     next_poll: Option<Instant>,
+    #[rust]
+    gpu_model: RobotModelLoader,
+    #[rust]
+    gpu_loaded_robot: Option<Robot>,
+    #[rust]
+    gpu_state: LiveGpuState,
+    #[rust]
+    gpu_frames: Vec<LiveSceneFrame>,
+    #[rust]
+    gpu_shown: Option<(usize, u8)>,
 }
 type Res<T> = Result<T, String>;
 fn msg(e: impl std::fmt::Display) -> String {
@@ -284,6 +299,9 @@ impl TrialEvidence {
     fn select(&mut self, cx: &mut Cx, index: usize) -> Res<()> {
         self.current = self.visible_entries.get(index).copied();
         self.clip = None;
+        self.gpu_frames.clear();
+        self.gpu_shown = None;
+        self.gpu_state.reset_pose_cache();
         self.replay.reset(0);
         VideoPlayerWidgetRefExt::as_video_player(&self.view.widget(cx, ids!(ev_image))).clear(cx);
         self.view.button(cx, ids!(ev_play)).set_text(cx, "Play");
@@ -293,6 +311,9 @@ impl TrialEvidence {
         self.view
             .widget(cx, ids!(ev_empty))
             .set_visible(cx, self.current.is_none());
+        self.view
+            .widget(cx, ids!(ev_gpu_view))
+            .set_visible(cx, false);
         self.view
             .widget(cx, ids!(ev_image))
             .set_visible(cx, self.current.is_some());
@@ -459,6 +480,12 @@ impl TrialEvidence {
         );
         self.position(cx);
         let clip = Replay::open(e).map_err(msg)?;
+        if let Some(gpu_path) = &clip.gpu_frames_path {
+            if let Ok((frames, _)) = dorobot_nexus_native::load_gpu_replay_frames(gpu_path) {
+                self.gpu_frames = frames;
+            }
+        }
+        let has_gpu = !self.gpu_frames.is_empty();
         self.items(
             cx,
             ids!(ev_camera),
@@ -466,8 +493,10 @@ impl TrialEvidence {
                 .iter()
                 .map(|id| {
                     match id.as_str() {
-                        "operator" => "Operator camera",
-                        "head" => "Head",
+                        "operator" => if has_gpu { "Operator 3/4 (Metal 3D)" } else { "Operator camera" },
+                        "topdown" => "Top-down (Metal 3D)",
+                        "side" => "Side profile (Metal 3D)",
+                        "head" => if has_gpu { "Robot head (Metal 3D)" } else { "Head" },
                         "left_wrist" => "Left wrist",
                         "right_wrist" => "Right wrist",
                         other => other,
@@ -511,13 +540,15 @@ impl TrialEvidence {
             cx,
             ids!(ev_channels),
             &format!(
-                "RGB · {} frames per camera   /   Robot trace · {}   /   Agent history · {}",
-                clip.camera_frames,
+                "{} · {} frames   /   Robot trace · {}   /   Agent history · {}",
+                if has_gpu { "Metal 3D" } else { "RGB" },
+                if has_gpu { self.gpu_frames.len() } else { clip.camera_frames },
                 channel(r, "robot_trace"),
                 channel(r, "agent_history")
             ),
         );
         let artifacts = [
+            ("gpu_frames.json", has_gpu),
             (
                 "robot-trace.jsonl",
                 r["channels"]["robot_trace"]["present"] == true,
@@ -533,7 +564,7 @@ impl TrialEvidence {
         .collect::<Vec<_>>()
         .join(" · ");
         self.label(cx, ids!(ev_files), &artifacts);
-        self.replay.reset(clip.steps.len());
+        self.replay.reset(clip.steps.len().max(self.gpu_frames.len()));
         self.clip = Some(clip);
         self.history(cx);
         self.frame(cx)?;
@@ -716,31 +747,65 @@ impl TrialEvidence {
             .unwrap_or_else(|| "No agent events recorded".into());
         self.label(cx, ids!(ev_event_detail), &detail);
     }
+    fn poll_gpu_model(&mut self, cx: &mut Cx, wanted_robot: Robot) -> bool {
+        let viewer_ref = self.view.robot_view(cx, ids!(ev_gpu_view));
+        if self.gpu_loaded_robot != Some(wanted_robot) {
+            let urdf = wanted_robot.model();
+            if let Some(dir) = urdf.parent() {
+                if self.gpu_model.request(Some((urdf.clone(), dir.to_path_buf()))) {
+                    viewer_ref.clear_robot(cx);
+                    self.gpu_loaded_robot = None;
+                    self.gpu_state.reset_pose_cache();
+                    self.gpu_shown = None;
+                }
+            }
+        }
+        if let Some(Ok(model)) = self.gpu_model.take_ready() {
+            if let Some(mut viewer) = viewer_ref.borrow_mut() {
+                viewer.set_robot(cx, model);
+                run_gpu::init_studio_light(cx, &mut viewer);
+            };
+            self.gpu_loaded_robot = Some(wanted_robot);
+            self.gpu_state.reset_pose_cache();
+            self.gpu_shown = None;
+            return true;
+        }
+        false
+    }
+
     fn frame(&mut self, cx: &mut Cx) -> Res<()> {
         let ci = self.index(cx, ids!(ev_camera));
+        let has_gpu = !self.gpu_frames.is_empty();
         let Some(clip) = &mut self.clip else {
             return Ok(());
         };
-        if clip.steps.is_empty() {
+        if clip.steps.is_empty() && !has_gpu {
+            self.view.widget(cx, ids!(ev_gpu_view)).set_visible(cx, false);
+            self.view.widget(cx, ids!(ev_image)).set_visible(cx, true);
             self.label(cx, ids!(ev_clock), "No camera recording");
             self.label(cx, ids!(ev_trace), "");
             return Ok(());
         }
-        let n = clip.steps.len();
+        let n = if clip.steps.is_empty() {
+            self.gpu_frames.len()
+        } else {
+            clip.steps.len()
+        };
         self.replay.set_len(n);
-        let tick = clip.steps[self.replay.index];
+        let tick = clip
+            .steps
+            .get(self.replay.index)
+            .copied()
+            .unwrap_or_else(|| {
+                self.gpu_frames
+                    .get(self.replay.index)
+                    .map_or(0, |f| f.step as u64)
+            });
         let sim_seconds = tick as f64 * clip.tick_ns as f64 / 1e9;
-        if let Some(camera) = clip.cameras.get(ci) {
-            let rgb = clip.rgb(self.replay.index, camera).map_err(msg)?;
-            VideoPlayerWidgetRefExt::as_video_player(&self.view.widget(cx, ids!(ev_image)))
-                .set_frame(
-                    cx,
-                    rgb.width() as usize,
-                    rgb.height() as usize,
-                    rgb.as_raw(),
-                );
-        }
-        let unit = if clip.camera_frames > 0 {
+        let selected_cam = clip.cameras.get(ci).cloned();
+        let unit = if has_gpu {
+            "Metal 3D frame"
+        } else if clip.camera_frames > 0 {
             "frame"
         } else {
             "trace sample"
@@ -750,6 +815,58 @@ impl TrialEvidence {
             .iter()
             .rposition(|p| p["tick"].as_u64().unwrap_or(u64::MAX) <= tick);
         let trace = clip.trace_at(tick).map_err(msg)?;
+
+        if has_gpu {
+            self.view.widget(cx, ids!(ev_gpu_view)).set_visible(cx, true);
+            self.view.widget(cx, ids!(ev_image)).set_visible(cx, false);
+            let gpu_idx = if n > 1 && self.gpu_frames.len() > 1 {
+                ((self.replay.index * (self.gpu_frames.len() - 1) + (n - 1) / 2) / (n - 1))
+                    .min(self.gpu_frames.len() - 1)
+            } else {
+                self.replay.index.min(self.gpu_frames.len().saturating_sub(1))
+            };
+            let win = match selected_cam.as_deref() {
+                Some("topdown") => SimViewWindow::TopDown,
+                Some("side") => SimViewWindow::SideProfile,
+                Some("head") => SimViewWindow::RobotHead,
+                _ => SimViewWindow::Operator,
+            };
+            let frame = self.gpu_frames[gpu_idx].clone();
+            let wanted_robot = if frame.robot.eq_ignore_ascii_case("G1") {
+                Robot::G1
+            } else {
+                Robot::Nano
+            };
+            self.poll_gpu_model(cx, wanted_robot);
+            if self.gpu_loaded_robot == Some(wanted_robot)
+                && self.gpu_shown != Some((gpu_idx, win as u8))
+            {
+                let viewer_ref = self.view.robot_view(cx, ids!(ev_gpu_view));
+                if let Some(mut viewer) = viewer_ref.borrow_mut() {
+                    run_gpu::apply_live_scene_frame(
+                        cx,
+                        &mut viewer,
+                        &mut self.gpu_state,
+                        &frame,
+                        win,
+                    );
+                };
+                self.gpu_shown = Some((gpu_idx, win as u8));
+            }
+        } else {
+            self.view.widget(cx, ids!(ev_gpu_view)).set_visible(cx, false);
+            self.view.widget(cx, ids!(ev_image)).set_visible(cx, true);
+            if let (Some(clip), Some(camera)) = (&self.clip, selected_cam.as_deref()) {
+                let rgb = clip.rgb(self.replay.index, camera).map_err(msg)?;
+                VideoPlayerWidgetRefExt::as_video_player(&self.view.widget(cx, ids!(ev_image)))
+                    .set_frame(
+                        cx,
+                        rgb.width() as usize,
+                        rgb.height() as usize,
+                        rgb.as_raw(),
+                    );
+            }
+        }
         if let Some(i) = phase {
             self.view
                 .drop_down(cx, ids!(ev_phase))
@@ -953,8 +1070,14 @@ impl TrialEvidence {
         if choose!(ev_variants) {
             self.variant_detail(cx);
         }
-        let len = self.clip.as_ref().map_or(0, |c| c.steps.len());
+        let len = self
+            .clip
+            .as_ref()
+            .map_or(0, |c| c.steps.len())
+            .max(self.gpu_frames.len());
         if choose!(ev_camera) {
+            self.gpu_state.reset_pose_cache();
+            self.gpu_shown = None;
             self.frame(cx)?;
         }
         if choose!(ev_phase) {
@@ -1063,6 +1186,16 @@ impl TrialEvidence {
         if !self.loaded {
             self.loaded = true;
             self.load(cx, None)?;
+        }
+        if let Some(first) = self.gpu_frames.first() {
+            let wanted_robot = if first.robot.eq_ignore_ascii_case("G1") {
+                Robot::G1
+            } else {
+                Robot::Nano
+            };
+            if self.poll_gpu_model(cx, wanted_robot) {
+                self.frame(cx)?;
+            }
         }
         let interval = self.clip.as_ref().map_or(200, |c| c.interval_ms);
         if self.replay.advance(Instant::now(), interval) {

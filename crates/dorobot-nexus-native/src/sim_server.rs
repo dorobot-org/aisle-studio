@@ -59,17 +59,14 @@ static NEXT_SIM_ENV_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 #[derive(Clone, Debug)]
 struct VideoRecorder {
     out_dir: PathBuf,
-    cam_dir: PathBuf,
     robot: String,
-    view: SimViewWindow,
     fps: u32,
-    render_png: bool,
     stride_ticks: usize,
     last_capture_tick: usize,
     frame_idx: usize,
     video_steps: Vec<usize>,
     samples: Vec<Value>,
-    gpu_frames: Vec<Value>,
+    gpu_recorder: crate::GpuReplayRecorder,
 }
 
 /// Interactive floating-base Adora Nano simulation session on Nexus 3D (Metal / CPU).
@@ -991,30 +988,28 @@ impl NanoSimSession {
         out_dir: &Path,
         fps: u32,
         robot: &str,
-        view: SimViewWindow,
-        render_png: bool,
+        _view: SimViewWindow,
     ) -> io::Result<Value> {
-        let cam_dir = out_dir.join("camera");
-        if render_png {
-            std::fs::create_dir_all(&cam_dir)?;
-        } else {
-            std::fs::create_dir_all(out_dir)?;
-        }
+        std::fs::create_dir_all(out_dir)?;
         let fps_clamped = fps.clamp(1, 30);
         let stride_ticks = (100u32 / fps_clamped).max(1) as usize;
+        let gpu_recorder = crate::GpuReplayRecorder::new(
+            robot,
+            fps_clamped,
+            0.0,
+            self.env_id,
+            Arc::new(self.env.clone()),
+        );
         self.video = Some(VideoRecorder {
             out_dir: out_dir.to_path_buf(),
-            cam_dir,
             robot: robot.to_owned(),
-            view,
             fps: fps_clamped,
-            render_png,
             stride_ticks,
             last_capture_tick: self.tick,
             frame_idx: 0,
             video_steps: Vec::new(),
             samples: Vec::new(),
-            gpu_frames: Vec::new(),
+            gpu_recorder,
         });
         self.refresh_poses_and_encoders();
         self.check_contacts();
@@ -1023,7 +1018,7 @@ impl NanoSimSession {
             "ok": true,
             "out_dir": out_dir.to_string_lossy(),
             "fps": fps_clamped,
-            "render_png": render_png,
+            "gpu_trace": true,
             "stride_ticks": stride_ticks,
             "tick": self.tick,
         }))
@@ -1060,41 +1055,7 @@ impl NanoSimSession {
         let Some(rec) = self.video.as_mut() else {
             return Ok(());
         };
-        rec.gpu_frames.push(json!({
-            "tick": gpu_frame.tick,
-            "step": gpu_frame.step,
-            "base_pos": gpu_frame.base_pos,
-            "base_quat": gpu_frame.base_quat,
-            "link_poses": gpu_frame.link_poses,
-            "dynamic_poses": gpu_frame.dynamic_poses,
-            "contacted": gpu_frame.contacted,
-            "hud_note": gpu_frame.hud_note,
-        }));
-        if rec.render_png {
-            let cam_png = rec.cam_dir.join(format!("{:06}.png", rec.frame_idx));
-            let latest = rec.out_dir.join("frame.png");
-            renderer::render_sim_frame(
-                &self.body_poses,
-                &self.body_edges,
-                &self.link_bindings,
-                &self.robot_render_model,
-                &self.env,
-                &dyn_poses,
-                &self.last_frame_contacts,
-                0.0,
-                0.0,
-                &rec.robot,
-                self.backend_name,
-                self.tick,
-                rec.frame_idx,
-                0,
-                rec.view,
-                Some(&self.last_hud_note),
-                Some(&cam_png),
-                Some(&latest),
-                None,
-            )?;
-        }
+        rec.gpu_recorder.push(&gpu_frame);
         rec.video_steps.push(self.tick);
         rec.samples.push(json!({
             "step": self.tick,
@@ -1114,27 +1075,18 @@ impl NanoSimSession {
         self.check_contacts();
         self.maybe_record_video_frame(true)?;
         let rec = self.video.take().unwrap();
-        let gpu_frames_len = rec.gpu_frames.len();
-        let gpu_replay_json = json!({
-            "schema": "dorobot.gpu_replay/1",
-            "robot": rec.robot,
-            "fps": rec.fps,
-            "floor_z": 0.0,
-            "env_id": self.env_id,
-            "env": self.env,
-            "frames": rec.gpu_frames,
-        });
-        crate::atomic_write_json(&rec.out_dir.join("gpu_frames.json"), &gpu_replay_json)?;
+        let gpu_frames_len = rec.gpu_recorder.len();
+        rec.gpu_recorder.write_to(&rec.out_dir.join("gpu_frames.json"))?;
         let recording_json = json!({
             "robot": rec.robot,
             "robot_type": "adora_nano",
             "fps": rec.fps,
             "dt_s": DT,
             "robot_trace": false,
-            "video_trace": rec.render_png,
+            "video_trace": true,
             "gpu_trace": true,
             "video_steps": rec.video_steps,
-            "video_frames": if rec.render_png { rec.frame_idx } else { 0 },
+            "video_frames": gpu_frames_len,
             "gpu_frames": gpu_frames_len,
             "joints": self.kin.names,
             "samples": rec.samples,
@@ -1144,7 +1096,7 @@ impl NanoSimSession {
             "ok": true,
             "recording": false,
             "out_dir": rec.out_dir.to_string_lossy(),
-            "video_frames": if rec.render_png { rec.frame_idx } else { gpu_frames_len },
+            "video_frames": gpu_frames_len,
             "gpu_frames": gpu_frames_len,
             "fps": rec.fps,
             "last_tick": self.tick,
@@ -2769,13 +2721,12 @@ fn dispatch_request(
             };
             let fps = v["fps"].as_u64().map_or(10, |n| n as u32);
             let robot = v["robot"].as_str().unwrap_or("Adora Nano");
-            let render_png = v["render_png"].as_bool().unwrap_or(true);
             let view = match v["view"].as_str().unwrap_or("operator") {
                 "topdown" => SimViewWindow::TopDown,
                 "side" => SimViewWindow::SideProfile,
                 _ => SimViewWindow::Operator,
             };
-            match sim.start_video(Path::new(out_dir), fps, robot, view, render_png) {
+            match sim.start_video(Path::new(out_dir), fps, robot, view) {
                 Ok(res) => ok_json(res),
                 Err(e) => err_json("500 Internal Server Error", e.to_string()),
             }
@@ -2876,7 +2827,6 @@ pub fn run_visual_approach_simulation(
     controller_hash: &str,
     nexus_env: &NexusEnvironment,
     environment_source: &'static str,
-    cam_dir: &Path,
 ) -> io::Result<crate::NativeSimOutcome> {
     let stopped =
         || io::Error::new(io::ErrorKind::Interrupted, "Stopped by operator before the run finished");
@@ -2910,11 +2860,16 @@ pub fn run_visual_approach_simulation(
     let mut preview_tick = 0u32;
     let mut settled_cycles = 0usize;
     let max_cycles = 55usize;
+    let record_fps = req.record_fps.clamp(1, 30);
     let env_id = req.live_view.as_ref().map_or(1, |lv| lv.next_env_id());
     let env_arc = Arc::new(sim.env.clone());
-    let edges_arc = Arc::new(sim.body_edges.clone());
-    let bindings_arc = Arc::new(sim.link_bindings.clone());
-    let mut frame_recorder = renderer::AsyncFrameRecorder::new();
+    let mut gpu_recorder = crate::GpuReplayRecorder::new(
+        &req.robot,
+        record_fps,
+        0.0,
+        env_id,
+        Arc::clone(&env_arc),
+    );
 
     for cycle in 0..max_cycles {
         if req.cancel.as_ref().is_some_and(|c| c.wait_while_paused()) {
@@ -2995,74 +2950,39 @@ pub fn run_visual_approach_simulation(
                 target_color.name().to_uppercase(),
                 obs_dist.map_or_else(|| "SEARCH".into(), |d| format!("{d:.2}m"))
             );
+            let need_live = req
+                .live_view
+                .as_ref()
+                .is_some_and(|l| l.mode() != crate::LiveViewMode::Off);
+            if need_live {
+                preview_tick = preview_tick.saturating_add(1);
+            }
+            let tick = if need_live {
+                preview_tick as u64
+            } else {
+                (video_frame_idx + 1) as u64
+            };
+            let scene_frame = crate::LiveSceneFrame::from_nexus(
+                &sim.body_poses,
+                &sim.link_bindings,
+                Arc::clone(&env_arc),
+                &dyn_poses,
+                &sim.last_frame_contacts,
+                &req.robot,
+                0.0,
+                sim.tick,
+                tick,
+                env_id,
+                Some(hud),
+            );
             if req.record_video {
-                let cam_png = cam_dir.join(format!("{video_frame_idx:06}.png"));
-                let latest = req.out_dir.join("frame.png");
-                frame_recorder.enqueue(renderer::FrameRecordJob {
-                    body_poses: sim.body_poses.clone(),
-                    body_edges: Arc::clone(&edges_arc),
-                    link_bindings: Arc::clone(&bindings_arc),
-                    robot_render_model: Arc::clone(&sim.robot_render_model),
-                    env: Arc::clone(&env_arc),
-                    dynamic_poses: dyn_poses.clone(),
-                    contacted: sim.last_frame_contacts.clone(),
-                    q_rel: 0.0,
-                    floor_z: 0.0,
-                    robot: req.robot.clone(),
-                    backend_name: backend_name.to_owned(),
-                    step: sim.tick,
-                    frame_idx: video_frame_idx,
-                    preview_tick,
-                    view: SimViewWindow::Operator,
-                    hud_note: Some(hud.clone()),
-                    cam_png: Some(cam_png),
-                    latest_png: Some(latest),
-                    preview_rgb: None,
-                })?;
+                gpu_recorder.push(&scene_frame);
                 video_steps.push(sim.tick);
                 video_frame_idx += 1;
             }
             if let Some(lv) = &req.live_view {
                 if lv.mode() != crate::LiveViewMode::Off {
-                    preview_tick = preview_tick.saturating_add(1);
-                    if lv.gpu_live() {
-                        lv.publish_scene_frame(crate::LiveSceneFrame::from_nexus(
-                            &sim.body_poses,
-                            &sim.link_bindings,
-                            Arc::clone(&env_arc),
-                            &dyn_poses,
-                            &sim.last_frame_contacts,
-                            &req.robot,
-                            0.0,
-                            sim.tick,
-                            preview_tick as u64,
-                            env_id,
-                            Some(hud),
-                        ));
-                    } else {
-                        let preview_path = req.out_dir.join("preview.rgb");
-                        frame_recorder.enqueue(renderer::FrameRecordJob {
-                            body_poses: sim.body_poses.clone(),
-                            body_edges: Arc::clone(&edges_arc),
-                            link_bindings: Arc::clone(&bindings_arc),
-                            robot_render_model: Arc::clone(&sim.robot_render_model),
-                            env: Arc::clone(&env_arc),
-                            dynamic_poses: dyn_poses,
-                            contacted: sim.last_frame_contacts.clone(),
-                            q_rel: 0.0,
-                            floor_z: 0.0,
-                            robot: req.robot.clone(),
-                            backend_name: backend_name.to_owned(),
-                            step: sim.tick,
-                            frame_idx: video_frame_idx.saturating_sub(1),
-                            preview_tick,
-                            view: lv.window(),
-                            hud_note: Some(hud),
-                            cam_png: None,
-                            latest_png: None,
-                            preview_rgb: Some(preview_path),
-                        })?;
-                    }
+                    lv.publish_scene_frame(scene_frame);
                 }
             }
         }
@@ -3072,9 +2992,11 @@ pub fn run_visual_approach_simulation(
         }
     }
 
-    frame_recorder.finish()?;
     if req.cancel.as_ref().is_some_and(|c| !c.begin_publishing()) {
         return Err(stopped());
+    }
+    if req.record_video && !gpu_recorder.is_empty() {
+        gpu_recorder.write_to(&req.out_dir.join("gpu_frames.json"))?;
     }
 
     // Independent world-frame physical judge
@@ -3111,7 +3033,6 @@ pub fn run_visual_approach_simulation(
     let wheel_ok = eval["wheel_guard"]["ok"].as_bool().unwrap_or(false);
     let passed = dist_err <= 0.08 && sim.env_contacts.is_empty() && wheel_ok;
 
-    let record_fps = req.record_fps.clamp(1, 30);
     let result_json = json!({
         "kind": "visual-approach",
         "robot": req.robot,
@@ -3131,8 +3052,10 @@ pub fn run_visual_approach_simulation(
         "frames": samples.len(),
         "recording": true,
         "video_trace": req.record_video,
+        "gpu_trace": req.record_video && !gpu_recorder.is_empty(),
         "video_fps": record_fps,
         "video_frames": video_frame_idx,
+        "gpu_frames": gpu_recorder.len(),
     });
     let source_json = json!({
         "adapter": "dorobot_nexus_native::visual_approach",
@@ -3157,8 +3080,10 @@ pub fn run_visual_approach_simulation(
             "dt_s": DT,
             "robot_trace": req.robot_trace,
             "video_trace": req.record_video,
+            "gpu_trace": req.record_video && !gpu_recorder.is_empty(),
             "video_steps":video_steps,
             "video_frames": video_frame_idx,
+            "gpu_frames": gpu_recorder.len(),
             "joints": scene_joint_names,
             "samples": samples,
         }),

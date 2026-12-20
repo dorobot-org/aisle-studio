@@ -25,7 +25,7 @@ use serde_json::Value;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, Command},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -958,7 +958,9 @@ impl DoraFactoryPane {
         if gpu_path.is_file() {
             if self.cached_gpu_replay_key.as_ref() != Some(&gpu_path) {
                 self.cached_gpu_replay_key = Some(gpu_path.clone());
-                self.cached_gpu_replay = load_gpu_replay_frames(&gpu_path).unwrap_or_default();
+                self.cached_gpu_replay = dorobot_nexus_native::load_gpu_replay_frames(&gpu_path)
+                    .map(|(frames, _)| frames)
+                    .unwrap_or_default();
                 self.cursor_key = None;
             }
         } else if self.cached_gpu_replay_key.is_some() {
@@ -1552,26 +1554,4 @@ fn fetch_scene_frame_http(
     let robot = v["robot"].as_str().unwrap_or("Adora Nano");
     let floor_z = v["floor_z"].as_f64().unwrap_or(0.0) as f32;
     Some(frame_from_json(&v, robot, floor_z, env_id, env_arc))
-}
-
-fn load_gpu_replay_frames(path: &Path) -> Option<Vec<LiveSceneFrame>> {
-    let bytes = std::fs::read(path).ok()?;
-    let doc: Value = serde_json::from_slice(&bytes).ok()?;
-    let env: NexusEnvironment = serde_json::from_value(doc["env"].clone()).ok()?;
-    let env_arc = Arc::new(env);
-    let robot = doc["robot"].as_str().unwrap_or("Adora Nano");
-    let floor_z = doc["floor_z"].as_f64().unwrap_or(0.0) as f32;
-    // Hash path bytes into a stable unique env_id so GPU mesh cache refreshes when switching skills.
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in path.to_string_lossy().as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    let env_id = doc["env_id"].as_u64().unwrap_or(0) ^ h;
-    let frames_arr = doc["frames"].as_array()?;
-    let mut out = Vec::with_capacity(frames_arr.len());
-    for fv in frames_arr {
-        out.push(frame_from_json(fv, robot, floor_z, env_id, Arc::clone(&env_arc)));
-    }
-    Some(out)
 }

@@ -127,6 +127,13 @@ impl StudioPlugin for AislePlugin {
             run_video_frames: Vec::new(),
             run_video_shown: None,
             run_video_scan_at: None,
+            ev_gpu_model: Default::default(),
+            ev_gpu_loaded_robot: None,
+            ev_gpu_state: Default::default(),
+            ev_gpu_win: SimViewWindow::Operator,
+            ev_gpu_frames: Vec::new(),
+            ev_gpu_fps: 20,
+            ev_gpu_shown: None,
             live_labels_lang_rev: u64::MAX,
             live_gpu_state: Default::default(),
             skills:Default::default(),
@@ -757,8 +764,17 @@ script_mod! {
             }
             ev_media_row := View{width:Fill height:Fill flow:Right spacing:10
                 ev_video_box := View{width:Fill height:Fill flow:Down spacing:4
-                    ev_video_label := Section{text:"Recorded video trace"}
-                    ev_video := VideoPlayer{width:Fill height:Fill}
+                    Bar{
+                        ev_video_label := Section{width:Fill text:"Metal 3D replay"}
+                        ev_cam_0 := mod.widgets.ux.ToolButton{visible:false height:24 min_height:24 text:"3/4"}
+                        ev_cam_1 := mod.widgets.ux.ToolButton{visible:false height:24 min_height:24 text:"Top"}
+                        ev_cam_2 := mod.widgets.ux.ToolButton{visible:false height:24 min_height:24 text:"Side"}
+                        ev_cam_3 := mod.widgets.ux.ToolButton{visible:false height:24 min_height:24 text:"Head"}
+                    }
+                    View{width:Fill height:Fill flow:Overlay
+                        ev_gpu_view := PreviewRobot{visible:false width:Fill height:Fill}
+                        ev_video := VideoPlayer{visible:false width:Fill height:Fill}
+                    }
                 }
                 ev_curve_box := View{width:Fill height:Fill flow:Down spacing:4
                     trace_label := Section{}
@@ -847,6 +863,13 @@ struct Panel {
     run_video_frames: Vec<PathBuf>,
     run_video_shown: Option<(PathBuf, usize)>,
     run_video_scan_at: Option<std::time::Instant>,
+    ev_gpu_model: RobotModelLoader,
+    ev_gpu_loaded_robot: Option<Robot>,
+    ev_gpu_state: run_gpu::LiveGpuState,
+    ev_gpu_win: SimViewWindow,
+    ev_gpu_frames: Vec<dorobot_nexus_native::LiveSceneFrame>,
+    ev_gpu_fps: u32,
+    ev_gpu_shown: Option<(usize, SimViewWindow)>,
     live_labels_lang_rev: u64,
     live_gpu_state: run_gpu::LiveGpuState,
     skills:skills::Skills,
@@ -1045,6 +1068,10 @@ impl PluginPanel for Panel {
                     (ids!(ev_view_both), Themed::Both),
                     (ids!(ev_view_video), Themed::Both),
                     (ids!(ev_view_curve), Themed::Both),
+                    (ids!(ev_cam_0), Themed::Both),
+                    (ids!(ev_cam_1), Themed::Both),
+                    (ids!(ev_cam_2), Themed::Both),
+                    (ids!(ev_cam_3), Themed::Both),
                     (ids!(inspector), Themed::Bg),
                     (ids!(model_card), Themed::Bg),
                     (ids!(viewport), Themed::Bg),
@@ -1437,6 +1464,19 @@ impl PluginPanel for Panel {
             if self.root.button(cx, ids!(ev_view_curve)).clicked(actions) {
                 self.ev_view_mode = EvidenceViewMode::Curve;
                 return true;
+            }
+            for (btn, win) in [
+                (ids!(ev_cam_0) as &[LiveId], SimViewWindow::Operator),
+                (ids!(ev_cam_1), SimViewWindow::TopDown),
+                (ids!(ev_cam_2), SimViewWindow::SideProfile),
+                (ids!(ev_cam_3), SimViewWindow::RobotHead),
+            ] {
+                if self.root.button(cx, btn).clicked(actions) {
+                    self.ev_gpu_win = win;
+                    self.ev_gpu_state.reset_pose_cache();
+                    self.ev_gpu_shown = None;
+                    return true;
+                }
             }
             match self.root.replay_scrubber(cx, ids!(run_scrubber)).action(actions) {
                 ReplayScrubberAction::Seek(v) => {
