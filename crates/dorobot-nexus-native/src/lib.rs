@@ -1757,6 +1757,76 @@ fn select_nexus_backend() -> &'static (GpuBackend, &'static str) {
     })
 }
 
+/// Single-environment Nexus 3D capacities tuned for interactive robotics simulation.
+///
+/// `nexus_rbd3d 0.4.0`'s `gpu_mb_init_contact_constraints` runs on a single GPU thread
+/// (`threads(1)`) scanning `0..contacts_batch_capacity` on every solver substep. The crate default
+/// (`4096`) forces 4096 × 112 B serial reads × `num_solver_iterations` (~42 ms/step on M3 Pro).
+/// Sizing `collisions_capacity` to a single-environment budget with `RbdResizePolicy::Fixed`
+/// eliminates both that serial scan bottleneck and the per-step `auto_resize_buffers` GPU readback.
+pub(crate) fn single_env_nexus_capacities(
+    collisions_capacity: u32,
+    solver_colors: u32,
+) -> nexus3d::prelude::NexusCapacities {
+    let mut caps = nexus3d::prelude::NexusCapacities::default();
+    caps.rbd.batches = 1;
+    caps.rbd.collisions_capacity = collisions_capacity.max(64);
+    caps.rbd.collisions_resize_policy = nexus3d::rbd::pipeline::RbdResizePolicy::Fixed;
+    caps.rbd.solver_colors = solver_colors.max(4);
+    caps.rbd.solver_colors_resize_policy = nexus3d::rbd::pipeline::RbdResizePolicy::Fixed;
+    caps
+}
+
+/// Reads up to `max_len` `f32` values from a buffer already synchronized with the GPU.
+/// On macOS Metal (`StorageModeShared`), reads directly from host-coherent unified memory
+/// without submitting a redundant empty command buffer + `waitUntilCompleted()`.
+pub(crate) async fn read_synced_f32_vec(
+    backend: &GpuBackend,
+    buffer: &khal::backend::GpuBuffer<f32>,
+    max_len: usize,
+) -> Vec<f32> {
+    #[cfg(target_os = "macos")]
+    if let khal::backend::GpuBuffer::Metal(mb) = buffer {
+        let total = mb.byte_len() / std::mem::size_of::<f32>();
+        let count = total.min(max_len);
+        let ptr = mb.raw().contents() as *const f32;
+        if count == 0 || ptr.is_null() {
+            return Vec::new();
+        }
+        let mut out = vec![0.0f32; count];
+        // SAFETY: Caller synchronized the Metal queue before reading; khal allocates Metal
+        // buffers with `MTLResourceOptions::StorageModeShared`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(ptr, out.as_mut_ptr(), count);
+        }
+        return out;
+    }
+    backend.slow_read_vec::<f32>(buffer).await.unwrap_or_default()
+}
+
+/// Reads rigid-body poses from a buffer already synchronized with the GPU.
+pub(crate) async fn read_synced_poses(
+    backend: &GpuBackend,
+    buffer: &khal::backend::GpuBuffer<nexus3d::rbd::math::Pose>,
+) -> Vec<nexus3d::rbd::math::Pose> {
+    #[cfg(target_os = "macos")]
+    if let khal::backend::GpuBuffer::Metal(mb) = buffer {
+        let count = mb.byte_len() / std::mem::size_of::<nexus3d::rbd::math::Pose>();
+        let ptr = mb.raw().contents() as *const nexus3d::rbd::math::Pose;
+        if count == 0 || ptr.is_null() {
+            return Vec::new();
+        }
+        let mut out = vec![nexus3d::rbd::math::Pose::IDENTITY; count];
+        // SAFETY: Caller synchronized the Metal queue before reading; khal allocates Metal
+        // buffers with `MTLResourceOptions::StorageModeShared`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(ptr, out.as_mut_ptr(), count);
+        }
+        return out;
+    }
+    backend.slow_read_vec(buffer).await.unwrap_or_default()
+}
+
 /// Runs a real closed-loop multibody simulation directly in `nexus3d` (Metal GPU or CPU),
 /// recording live joint angles, tracking error, operator preview frames, and full AISLE evidence.
 pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutcome> {
@@ -1952,7 +2022,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         }
     }
 
-    let mut state = NexusState::default();
+    let mut state = NexusState::new(single_env_nexus_capacities(128, 6));
     // Always insert a non-empty ground plane collider well below both Nano (z >= -0.05m)
     // and G1 humanoid feet (z >= -0.82m) so fixed-root inspection never spawns intersecting
     // the floor while keeping Nexus LBVH broad-phase well-conditioned.
@@ -2282,10 +2352,7 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
 
             let body_poses = if need_poses {
                 if let Some(rbd) = state.rbd.as_ref() {
-                    backend
-                        .slow_read_vec(rbd.body_poses().buffer())
-                        .await
-                        .unwrap_or_default()
+                    read_synced_poses(backend, rbd.body_poses().buffer()).await
                 } else {
                     Vec::new()
                 }
@@ -2529,10 +2596,13 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
             // Read back the solver's exact post-step generalized velocities (`dof_state[0..ndofs]`)
             // and integrate identically to `nexus_rbd_shaders/dynamics/multibody/integrate.rs` (`q += v * dt`).
             if let Some(rbd) = state.rbd.as_ref() {
-                if let Ok(dof_state) = backend
-                    .slow_read_vec::<f32>(rbd.multibodies().dof_state().buffer())
-                    .await
-                {
+                let dof_state = read_synced_f32_vec(
+                    backend,
+                    rbd.multibodies().dof_state().buffer(),
+                    ndofs_total,
+                )
+                .await;
+                if !dof_state.is_empty() {
                     // NaN or infinite velocities mean the solver has lost the robot state. They are
                     // skipped here and counted: see the check after the loop.
                     if dof_state.iter().take(ndofs_total).any(|v| !v.is_finite()) {
@@ -4569,6 +4639,141 @@ mod tests {
             .find(|o| o["name"] == "Coffee table")
             .unwrap();
         assert_eq!(table_summary["colliders_count"], json!(5));
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn native_nexus3d_floating_base_pickup_3cm_cube_dining_table() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let urdf = root.join("data/adora_nano/adora_nano.urdf");
+        let out_dir = std::env::temp_dir().join(format!(
+            "dorobot-nexus-pickup-3cm-cube-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&out_dir);
+        let prep_dir = out_dir.join("prepare");
+        let run_dir = out_dir.join("run");
+        let env_file = out_dir.join("nexus-env.json");
+
+        prepare_pickup_controller(
+            "Nano",
+            &urdf,
+            "Transfer Red Cube 1 (3 cm) from the floor to the Dining table.",
+            "reference",
+            &prep_dir,
+            vec!["Red Cube 1".into()],
+            vec!["Dining table".into()],
+            Some("3 cm cube adaptive gripper regression test".into()),
+        )
+        .expect("prepare_pickup_controller");
+
+        let h = 0.50;
+        let slab = 0.05;
+        let leg = 0.06;
+        let leg_h = h - slab;
+        let pickup_env = NexusEnvironment {
+            gravity_z: -9.81,
+            friction: 0.65,
+            objects: vec![
+                NexusEnvObject {
+                    id: "floor-1".into(),
+                    name: "Room floor".into(),
+                    position_m: [1.35, 0.0, -0.05],
+                    dimensions_m: [8.0, 8.0, 0.05],
+                    yaw_deg: 0.0,
+                    movable: false,
+                    friction: 0.85,
+                    color: Some("light gray".into()),
+                    colliders: Vec::new(),
+                },
+                NexusEnvObject {
+                    id: "table-dining".into(),
+                    name: "Dining table".into(),
+                    position_m: [1.55, 0.0, 0.0],
+                    dimensions_m: [1.2, 0.9, h],
+                    yaw_deg: 0.0,
+                    movable: false,
+                    friction: 0.70,
+                    color: Some("oak".into()),
+                    colliders: vec![
+                        NexusBoxCollider {
+                            name: "top".into(),
+                            center_m: [0.0, 0.0, h - slab * 0.5],
+                            size_m: [1.2, 0.9, slab],
+                        },
+                        NexusBoxCollider {
+                            name: "leg-fl".into(),
+                            center_m: [0.54, 0.39, leg_h * 0.5],
+                            size_m: [leg, leg, leg_h],
+                        },
+                        NexusBoxCollider {
+                            name: "leg-fr".into(),
+                            center_m: [0.54, -0.39, leg_h * 0.5],
+                            size_m: [leg, leg, leg_h],
+                        },
+                        NexusBoxCollider {
+                            name: "leg-bl".into(),
+                            center_m: [-0.54, 0.39, leg_h * 0.5],
+                            size_m: [leg, leg, leg_h],
+                        },
+                        NexusBoxCollider {
+                            name: "leg-br".into(),
+                            center_m: [-0.54, -0.39, leg_h * 0.5],
+                            size_m: [leg, leg, leg_h],
+                        },
+                    ],
+                },
+                NexusEnvObject {
+                    id: "cube-red-1".into(),
+                    name: "Red Cube 1".into(),
+                    position_m: [-0.83, 0.62, 0.0],
+                    dimensions_m: [0.03, 0.03, 0.03],
+                    yaw_deg: 23.0,
+                    movable: true,
+                    friction: 0.75,
+                    color: Some("red".into()),
+                    colliders: Vec::new(),
+                },
+            ],
+            ..Default::default()
+        };
+        fs::write(&env_file, serde_json::to_vec_pretty(&pickup_env).unwrap()).unwrap();
+
+        let t0 = Instant::now();
+        let outcome = run_native_simulation(&NativeSimRequest {
+            robot: "Nano".into(),
+            urdf_path: urdf,
+            controller_path: prep_dir.join("controller.json"),
+            fixture: "standard".into(),
+            out_dir: run_dir.clone(),
+            bound_scene_path: None,
+            env_path: Some(env_file),
+            record_video: false,
+            record_fps: 5,
+            live_view: None,
+            cancel: None,
+            robot_trace: false,
+        })
+        .expect("3 cm cube dining table run succeeded");
+        let wall_s = t0.elapsed().as_secs_f64();
+
+        eprintln!(
+            "[native 3cm cube dining table] passed={} wall_s={wall_s:.2} steps={} peak_tilt={:?} cubes={} contacts={} err={:?}",
+            outcome.task_success,
+            outcome.steps,
+            outcome.result_json["peak_tilt_deg"],
+            outcome.result_json["cubes"],
+            outcome.result_json["environment_contacts"],
+            outcome.result_json["error"]
+        );
+        assert!(
+            outcome.task_success,
+            "3 cm Red Cube 1 pickup must pass: {}",
+            outcome.result_json
+        );
+        let peak_tilt = outcome.result_json["peak_tilt_deg"].as_f64().unwrap();
+        assert!(peak_tilt < 5.0, "peak tilt exceeded 5 deg: {peak_tilt}");
         let _ = fs::remove_dir_all(&out_dir);
     }
 

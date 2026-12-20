@@ -261,7 +261,7 @@ impl NavMap {
 
 /// Computes `(forward_speed_m_s, turn_rate_rad_s)` to drive toward `goal` from `(x, y, yaw)`.
 /// Solid-wheel omni bases tip or scrub laterally if driven fast while turning sharply, so this
-/// uses AISLE's turn-first policy: rotate cleanly in place until aligned within `0.18 rad`, then
+/// uses AISLE's turn-first policy: rotate cleanly in place until aligned within `0.24 rad`, then
 /// roll smoothly forward with gentle proportional heading trim.
 pub fn drive_toward(goal: [f64; 2], pose: [f64; 3], final_goal: bool) -> (f64, f64) {
     let d = dist2([pose[0], pose[1]], goal);
@@ -271,18 +271,18 @@ pub fn drive_toward(goal: [f64; 2], pose: [f64; 3], final_goal: bool) -> (f64, f
     }
     let heading = (goal[1] - pose[1]).atan2(goal[0] - pose[0]);
     let err = wrap_angle(heading - pose[2]);
-    // Match AISLE `nano_living.py`: turn cleanly in place before driving forward for large heading
-    // errors (> 0.24 rad), then roll forward with gentle proportional heading trim.
+    // Turn cleanly in place before driving forward for large heading errors (> 0.24 rad),
+    // then roll forward briskly with smooth proportional heading trim.
     if err.abs() > 0.24 {
-        let turn = err.signum() * (err.abs() * 1.8).clamp(0.24, 0.50);
+        let turn = err.signum() * (err.abs() * 2.2).clamp(0.32, 0.90);
         return (0.0, turn);
     }
     let turn = if err.abs() < 0.02 {
         0.0
     } else {
-        (err * 1.20).clamp(-0.22, 0.22)
+        (err * 1.40).clamp(-0.35, 0.35)
     };
-    let speed = (d * 0.85).clamp(0.055, 0.13) * err.cos().max(0.0).powi(3);
+    let speed = (d * 1.15).clamp(0.075, 0.26) * err.cos().max(0.0).powi(3);
     (speed, turn)
 }
 
@@ -292,6 +292,6 @@ pub fn turn_toward(desired_yaw: f64, current_yaw: f64) -> (f64, f64) {
     if err.abs() < 0.03 {
         (0.0, 0.0)
     } else {
-        (0.0, err.signum() * (err.abs() * 1.8).clamp(0.24, 0.50))
+        (0.0, err.signum() * (err.abs() * 2.2).clamp(0.32, 0.90))
     }
 }

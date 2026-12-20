@@ -18,8 +18,9 @@ use crate::pickup::fix_urdf_rpy_frames;
 use crate::renderer::{self, LinkBodyBinding};
 use crate::{
     atomic_write_json, is_floor_support_object, is_urdf_link_empty, nexus_body_index_map,
-    select_nexus_backend, LiveCadenceBasis, LiveViewMode, NativeController, NativeSimOutcome,
-    NativeSimRequest, NexusEnvironment, SceneInspection, SimViewWindow,
+    read_synced_poses, select_nexus_backend, single_env_nexus_capacities, LiveCadenceBasis,
+    LiveViewMode, NativeController, NativeSimOutcome, NativeSimRequest, NexusEnvironment,
+    SceneInspection, SimViewWindow,
 };
 
 const DT: f32 = 0.005;
@@ -391,7 +392,7 @@ pub fn run_g1_standing_simulation(
         reach_weights,
     )?;
 
-    let mut state = NexusState::default();
+    let mut state = NexusState::new(single_env_nexus_capacities(128, 6));
     let floor_handle = {
         let floor_pose = pose_z2y(rp::Pose::translation(0.0, 0.0, floor_z - 0.05));
         let floor_body = rp::RigidBodyBuilder::fixed().pose(floor_pose).build();
@@ -775,10 +776,8 @@ pub fn run_g1_standing_simulation(
             let need_record = req.record_video && (step % record_stride == 0 || step + 1 == total_steps);
 
             let body_poses: Vec<nexus3d::rbd::math::Pose> = if let Some(rbd) = state.rbd.as_ref() {
-                backend
-                    .slow_read_vec(rbd.body_poses().buffer())
+                read_synced_poses(backend, rbd.body_poses().buffer())
                     .await
-                    .unwrap_or_default()
                     .into_iter()
                     .map(pose_y2z)
                     .collect()

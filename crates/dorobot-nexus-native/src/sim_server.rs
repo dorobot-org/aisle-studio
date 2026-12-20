@@ -30,8 +30,9 @@ use crate::vision::{
     TargetColor, BASE_FLOOR_Z_OFFSET_M, DEFAULT_CAM_HEIGHT, DEFAULT_CAM_WIDTH, DEFAULT_FOV_Y_DEG,
 };
 use crate::{
-    is_floor_support_object, is_urdf_link_empty, nexus_body_index_map, select_nexus_backend,
-    NexusEnvObject, NexusEnvironment, SimViewWindow,
+    is_floor_support_object, is_urdf_link_empty, nexus_body_index_map, read_synced_f32_vec,
+    read_synced_poses, select_nexus_backend, single_env_nexus_capacities, NexusEnvObject,
+    NexusEnvironment, SimViewWindow,
 };
 
 const DT: f32 = 0.01;
@@ -336,7 +337,8 @@ impl NanoSimSession {
         };
         let gravity_vec = [0.0f32, gravity_z, 0.0f32];
 
-        let mut state = NexusState::default();
+        let collisions_budget = (128u32 + dynamic_set.len() as u32 * 8).clamp(128, 256);
+        let mut state = NexusState::new(single_env_nexus_capacities(collisions_budget, 6));
         {
             let floor_pose = pose_z2y(rp::Pose::translation(0.0, 0.0, -0.05));
             let floor_body = rp::RigidBodyBuilder::fixed().pose(floor_pose).build();
@@ -872,10 +874,8 @@ impl NanoSimSession {
     fn refresh_poses_and_encoders(&mut self) {
         let poses: Vec<nexus3d::rbd::math::Pose> = pollster::block_on(async {
             if let Some(rbd) = self.state.rbd.as_ref() {
-                self.backend
-                    .slow_read_vec(rbd.body_poses().buffer())
+                read_synced_poses(self.backend, rbd.body_poses().buffer())
                     .await
-                    .unwrap_or_default()
                     .into_iter()
                     .map(pose_y2z)
                     .collect()
@@ -1155,17 +1155,17 @@ impl NanoSimSession {
             // and update dof_state at full 100 Hz matching `pickup.rs` so PD damping never lags.
             let _ = self.backend.synchronize();
             if let Some(rbd) = self.state.rbd.as_ref() {
-                if let Ok(dof_state) = self
-                    .backend
-                    .slow_read_vec::<f32>(rbd.multibodies().dof_state().buffer())
-                    .await
-                {
-                    for i in 0..self.ndofs_total.min(dof_state.len()) {
-                        let v = dof_state[i];
-                        if v.is_finite() {
-                            self.v_dofs[i] = v.clamp(-25.0, 25.0);
-                            self.q_dofs[i] += self.v_dofs[i] * DT;
-                        }
+                let dof_state = read_synced_f32_vec(
+                    self.backend,
+                    rbd.multibodies().dof_state().buffer(),
+                    self.ndofs_total,
+                )
+                .await;
+                for i in 0..self.ndofs_total.min(dof_state.len()) {
+                    let v = dof_state[i];
+                    if v.is_finite() {
+                        self.v_dofs[i] = v.clamp(-25.0, 25.0);
+                        self.q_dofs[i] += self.v_dofs[i] * DT;
                     }
                 }
             }

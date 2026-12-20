@@ -20,23 +20,33 @@ use rapier3d_urdf::{UrdfLoaderOptions, UrdfMultibodyOptions, UrdfRobot};
 use serde_json::{json, Value};
 
 use crate::kinematics::{
-    left_grip_offset_for_cube, wheel_rates, NanoKinematics, Transform3, NANO_MAX_ARM_HEIGHT_M,
-    NANO_MAX_JAW_OPENING_M,
+    left_grip_closed_rad_for_cube, left_grip_offset_for_cube, wheel_rates, NanoKinematics,
+    Transform3, NANO_MAX_ARM_HEIGHT_M, NANO_MAX_JAW_OPENING_M,
 };
 use crate::navigation::{dist2, drive_toward, turn_toward, wrap_angle, NavMap};
 use crate::renderer::{self, LinkBodyBinding};
 use crate::{
-    atomic_write_json, is_floor_support_object, is_urdf_link_empty, select_nexus_backend,
-    LiveCadenceBasis, LiveViewMode, NativeController, NativeSimOutcome, NativeSimRequest,
-    NexusEnvObject, NexusEnvironment, SceneInspection, SimViewWindow,
+    atomic_write_json, is_floor_support_object, is_urdf_link_empty, read_synced_f32_vec,
+    read_synced_poses, select_nexus_backend, single_env_nexus_capacities, LiveCadenceBasis,
+    LiveViewMode, NativeController, NativeSimOutcome, NativeSimRequest, NexusEnvObject,
+    NexusEnvironment, SceneInspection, SimViewWindow,
 };
 
 const DT: f32 = 0.01;
 const CONTROL_STRIDE: usize = 5; // 20 Hz navigation / state-machine ticks
 const GRIP_OPEN_RAD: f64 = -0.30;
-const GRIP_CLOSED_RAD: f64 = 0.43;
 const MAX_STEPS_PER_CUBE: usize = 13500;
 const BASE_SPAWN_Z: f32 = 0.036; // Nano wheel bottoms sit at local -0.0341 m
+
+/// Downward grasp grip-center height keeping `left_finger_a`/`left_finger_b` tips (`-0.128 m`,
+/// ~20 mm below the `-0.108 m` grip center when closed on small cubes, plus ~3 mm arm tracking
+/// margin) cleanly above the floor so finger tips never hit the floor or steal multibody contact
+/// slots from the 21-contact solver cap.
+#[inline]
+fn grasp_center_z(object_pos: [f64; 3], object_dims: [f64; 3], bias_m: f64) -> f64 {
+    let obj_bottom_z = (object_pos[2] - object_dims[2] * 0.5).max(0.0);
+    (object_pos[2] + bias_m).max(obj_bottom_z + 0.0225)
+}
 
 #[derive(Clone, Debug)]
 struct CubeRuntime {
@@ -576,7 +586,6 @@ pub fn run_pickup_simulation(
     environment_source: &'static str,
     cam_dir: &Path,
 ) -> io::Result<NativeSimOutcome> {
-    let stop_requested = || req.cancel.as_ref().is_some_and(|c| c.is_cancelled());
     let stopped =
         || io::Error::new(io::ErrorKind::Interrupted, "Stopped by operator before the run finished");
 
@@ -672,14 +681,21 @@ pub fn run_pickup_simulation(
         let q = nexus3d::rbd::math::Rotation::from_rotation_x(std::f32::consts::FRAC_PI_2);
         nexus3d::rbd::math::Pose::from_parts(q * p.translation, q * p.rotation)
     };
-    let env_groups = rp::InteractionGroups::new(
+    // Separate fixed environment (GROUP_1), robot links (GROUP_2), and dynamic cubes/crates
+    // (GROUP_3) so fixed walls/tables/floor never emit fixed-vs-fixed broad-phase pairs.
+    let fixed_env_groups = rp::InteractionGroups::new(
         rp::Group::GROUP_1,
-        rp::Group::GROUP_1 | rp::Group::GROUP_2,
+        rp::Group::GROUP_2 | rp::Group::GROUP_3,
         rp::InteractionTestMode::And,
     );
     let robot_groups = rp::InteractionGroups::new(
         rp::Group::GROUP_2,
-        rp::Group::GROUP_1,
+        rp::Group::GROUP_1 | rp::Group::GROUP_3,
+        rp::InteractionTestMode::And,
+    );
+    let dynamic_groups = rp::InteractionGroups::new(
+        rp::Group::GROUP_3,
+        rp::Group::GROUP_1 | rp::Group::GROUP_2 | rp::Group::GROUP_3,
         rp::InteractionTestMode::And,
     );
 
@@ -774,7 +790,8 @@ pub fn run_pickup_simulation(
     };
     let gravity_vec = [0.0f32, gravity_z, 0.0f32];
 
-    let mut state = NexusState::default();
+    let collisions_budget = (128u32 + target_objs.len() as u32 * 8).clamp(128, 256);
+    let mut state = NexusState::new(single_env_nexus_capacities(collisions_budget, 6));
     // Continuous high-friction ground plane with top surface at world z = 0.0 (Nexus y = 0.0).
     {
         let floor_pose = pose_z2y(rp::Pose::translation(0.0, 0.0, -0.05));
@@ -782,7 +799,7 @@ pub fn run_pickup_simulation(
         let floor_col = rp::ColliderBuilder::cuboid(14.0, 14.0, 0.05)
             .friction(0.95)
             .restitution(0.0)
-            .collision_groups(env_groups)
+            .collision_groups(fixed_env_groups)
             .build();
         state.insert_rigid_body(floor_body, floor_col);
     }
@@ -827,7 +844,7 @@ pub fn run_pickup_simulation(
                 .density(120.0)
                 .friction(0.9)
                 .restitution(0.0)
-                .collision_groups(env_groups)
+                .collision_groups(dynamic_groups)
                 .build();
             let h = state.insert_rigid_body(body, col);
             dynamic_handles.push((obj.name.clone(), h));
@@ -846,7 +863,7 @@ pub fn run_pickup_simulation(
                 .density(18.0)
                 .friction(0.16)
                 .restitution(0.0)
-                .collision_groups(env_groups)
+                .collision_groups(dynamic_groups)
                 .build();
             let h = state.insert_rigid_body(body, col);
             dynamic_handles.push((obj.name.clone(), h));
@@ -870,7 +887,7 @@ pub fn run_pickup_simulation(
                 let col = rp::ColliderBuilder::cuboid(sx * 0.5, sy_dim * 0.5, sz * 0.5)
                     .friction(obj.friction.clamp(0.2, 2.0))
                     .restitution(0.0)
-                    .collision_groups(env_groups)
+                    .collision_groups(fixed_env_groups)
                     .build();
                 let h = state.insert_rigid_body(body, col);
                 fixed_env_handles.push((obj.name.clone(), h));
@@ -884,7 +901,7 @@ pub fn run_pickup_simulation(
             let col = rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5)
                 .friction(obj.friction.clamp(0.2, 2.0))
                 .restitution(0.0)
-                .collision_groups(env_groups)
+                .collision_groups(fixed_env_groups)
                 .build();
             let h = state.insert_rigid_body(body, col);
             fixed_env_handles.push((obj.name.clone(), h));
@@ -892,7 +909,7 @@ pub fn run_pickup_simulation(
     }
     let env_body_count = state.rbd_world_mut(0).bodies.len();
 
-    // Compute lateral guide-rail clearance from the target cube width so `left_finger_b`'s
+    // Compute lateral guide-rail clearance from the target cube width so `left_finger_a`'s
     // beveled side rails funnel and center the cube on grasp and prevent lateral drift during turns.
     let max_cube_w = if blind {
         cube_width as f32
@@ -900,9 +917,26 @@ pub fn run_pickup_simulation(
         target_objs
             .iter()
             .map(|o| o.dimensions_m[0].max(o.dimensions_m[1]))
-            .fold(0.04f64, f64::max) as f32
+            .fold(0.0f64, f64::max)
+            .max(0.02) as f32
     };
-    let cheek_in = (max_cube_w * 0.5 + 0.0045).clamp(0.0245, 0.044);
+    let min_cube_w = if blind {
+        cube_width as f32
+    } else {
+        target_objs
+            .iter()
+            .map(|o| o.dimensions_m[0].min(o.dimensions_m[1]))
+            .fold(f64::INFINITY, f64::min)
+            .clamp(0.02, 0.06) as f32
+    };
+    let cheek_in = (max_cube_w * 0.5 + 0.0045).clamp(0.0145, 0.044);
+    let pad_half_t = (cheek_in - 0.0025).clamp(0.012, 0.022);
+    // Align `left_finger_b`'s compliant rubber pad face parallel to `left_finger_a` at the target
+    // cube's contact angle (`q_ref_fb = 0.36` for 4 cm+, `~0.50` for 3 cm) so smaller cubes are
+    // pinched evenly along their full height instead of wedged downward by an angled jaw tip.
+    let fb_ref_w = min_cube_w.min(0.04);
+    let fb_delta_w = fb_ref_w - 0.04;
+    let fb_ref_q = 0.36 - fb_delta_w / 0.071;
 
     // Tune per-link collider shapes & friction:
     // - Replace coarse faceted STL convex hulls on the 3 omni-wheels with exact analytic round
@@ -983,7 +1017,7 @@ pub fn run_pickup_simulation(
             let mut tip_pts = Vec::with_capacity(8);
             for &(z, n_in) in &[(-0.126f32, -0.0080f32), (-0.084f32, -0.0120f32)] {
                 for n in [-0.025f32, n_in] {
-                    for t in [-0.022f32, 0.022] {
+                    for t in [-pad_half_t, pad_half_t] {
                         tip_pts.push(fa_pt(n, t, z));
                     }
                 }
@@ -1024,7 +1058,7 @@ pub fn run_pickup_simulation(
             let (tx, ty) = (-0.235211f32, 0.971944f32);
             let fb_o = [0.009569769f32, 0.01372326, -0.036810275];
             let fb_axis = rp::Vector::new(-0.23521105, 0.9719443, 0.0).normalize();
-            let inv_ref = rp::Rotation::from_axis_angle(fb_axis, -0.36);
+            let inv_ref = rp::Rotation::from_axis_angle(fb_axis, -fb_ref_q);
             let fb_pt = |n: f32, t: f32, z: f32| -> rp::Vector {
                 let rel = rp::Vector::new(
                     n * nx + t * tx - fb_o[0],
@@ -1034,9 +1068,12 @@ pub fn run_pickup_simulation(
                 inv_ref * rel - local_com
             };
             let mut tip_pts = Vec::with_capacity(8);
-            for &(z, n_in) in &[(-0.126f32, 0.0300f32), (-0.084f32, 0.0340f32)] {
-                for n in [n_in, 0.047f32] {
-                    for t in [-0.022f32, 0.022] {
+            let fb_n_tip = 0.0300f32 + fb_delta_w;
+            let fb_n_root = 0.0340f32 + fb_delta_w;
+            let fb_n_back = 0.047f32 + fb_delta_w;
+            for &(z, n_in) in &[(-0.126f32, fb_n_tip), (-0.084f32, fb_n_root)] {
+                for n in [n_in, fb_n_back] {
+                    for t in [-pad_half_t, pad_half_t] {
                         tip_pts.push(fb_pt(n, t, z));
                     }
                 }
@@ -1334,8 +1371,6 @@ pub fn run_pickup_simulation(
     let record_fps = req.record_fps.clamp(1, 30);
     // Keep total video frames reasonable for multi-second pickup episodes (~5-15 fps)
     let record_stride = ((1.0 / DT).round() as usize / record_fps.min(12) as usize).max(5);
-    let pace_allowed = std::env::var_os("DOROBOT_UX_REPORT").is_none()
-        && std::env::var_os("DOROBOT_NEXUS_NO_PACE").is_none();
 
     let target_count = if blind { colors.len() } else { cubes.len() };
     let max_steps = if !blind && !feasibility_issues.is_empty() {
@@ -1351,6 +1386,7 @@ pub fn run_pickup_simulation(
     let mut wheel_cmd = [0.0f64; 3];
     let mut wheel_applied = [0.0f64; 3];
     let mut active_cube_idx = 0usize;
+    let mut grasp_attempts = 0usize;
     let mut stage = Stage::Settle { rem: 35 };
     let mut stage_error: Option<String> = None;
 
@@ -1391,13 +1427,31 @@ pub fn run_pickup_simulation(
         peak_tilt_tick,
         cubes_final,
     ) = pollster::block_on(async {
+        let prof_enabled = std::env::var_os("DOROBOT_PICKUP_PROFILE").is_some();
+        let t_fin0 = Instant::now();
         state
             .finalize(backend)
             .await
             .map_err(|e| io::Error::other(format!("Nexus finalize failed ({backend_name}): {e:?}")))?;
+        let t_pre0 = Instant::now();
         pipeline
             .preload_pipelines(backend, NexusPipelineMask::RBD)
             .map_err(|e| io::Error::other(format!("Nexus pipeline init failed: {e:?}")))?;
+        let fin_ms = (t_pre0 - t_fin0).as_secs_f64() * 1000.0;
+        let pre_ms = t_pre0.elapsed().as_secs_f64() * 1000.0;
+        let mut prof_poses_ms = 0.0f64;
+        let mut prof_contacts_ms = 0.0f64;
+        let mut prof_sim_ms = 0.0f64;
+        let mut prof_sync_ms = 0.0f64;
+        let mut prof_dof_ms = 0.0f64;
+        let mut prof_motor_ms = 0.0f64;
+        let mut prof_ts = if prof_enabled {
+            Some(khal::backend::GpuTimestamps::new(backend, 32))
+        } else {
+            None
+        };
+        let mut prof_printed_ts = false;
+        let t_loop0 = Instant::now();
 
         if let Some(rbd) = state.rbd.as_mut() {
             rbd.set_gravity(backend, gravity_vec);
@@ -1444,43 +1498,47 @@ pub fn run_pickup_simulation(
             let need_record_frame =
                 req.record_video && ((step - 1) % record_stride == 0 || step == max_steps);
 
-            let (need_live_preview, live_window, pace_interval_ms) =
+            let (need_live_preview, live_window) =
                 if let Some(lv) = &req.live_view {
                     let win = lv.window();
                     match lv.mode() {
-                        LiveViewMode::Off => (false, win, 0u64),
+                        LiveViewMode::Off => (false, win),
                         LiveViewMode::Sneak => {
                             let asked = lv.take_sneak_request();
                             let capture = asked || (step == max_steps && sneak_rendered == 0);
-                            (capture, win, 0u64)
+                            (capture, win)
                         }
                         LiveViewMode::Live => match lv.cadence_basis() {
                             LiveCadenceBasis::SimSteps => {
                                 let stride = lv.sim_step_stride().max(1);
                                 let hit = (step - 1) % stride == 0 || step == max_steps;
-                                (hit, win, 0u64)
+                                (hit, win)
                             }
                             LiveCadenceBasis::Fps => {
-                                let fps = lv.target_fps().clamp(1, 30);
-                                let stride = ((1.0 / DT).round() as usize / fps as usize).max(1);
-                                let hit = (step - 1) % stride == 0 || step == max_steps;
-                                let ms = (1000 / fps as u64).max(16);
-                                (hit, win, if pace_allowed && hit { ms } else { 0 })
+                                // Publish live frames on a wall-clock FPS budget without sleeping
+                                // or stalling physics so GPU simulation runs at full speed while
+                                // the 3D Metal viewport updates smoothly at the selected FPS.
+                                let fps = lv.target_fps().clamp(1, 60);
+                                let interval = Duration::from_millis((1000 / fps as u64).max(16));
+                                let hit = step == 1
+                                    || step == max_steps
+                                    || last_live_frame_at
+                                        .is_none_or(|prev| prev.elapsed() >= interval);
+                                (hit, win)
                             }
                         },
                     }
                 } else {
-                    (need_record_frame, SimViewWindow::Operator, 0u64)
+                    (need_record_frame, SimViewWindow::Operator)
                 };
 
             let need_poses =
                 is_ctrl_step || is_sample_step || need_record_frame || need_live_preview;
+            let t_p0 = if prof_enabled { Some(Instant::now()) } else { None };
             let mut body_poses: Vec<nexus3d::rbd::math::Pose> = if need_poses {
                 if let Some(rbd) = state.rbd.as_ref() {
-                    backend
-                        .slow_read_vec(rbd.body_poses().buffer())
+                    read_synced_poses(backend, rbd.body_poses().buffer())
                         .await
-                        .unwrap_or_default()
                         .into_iter()
                         .map(pose_y2z)
                         .collect()
@@ -1490,8 +1548,12 @@ pub fn run_pickup_simulation(
             } else {
                 Vec::new()
             };
+            if let Some(t) = t_p0 {
+                prof_poses_ms += t.elapsed().as_secs_f64() * 1000.0;
+            }
 
             // Read real narrow-phase physics contacts from Nexus 3D on control ticks
+            let t_c0 = if prof_enabled { Some(Instant::now()) } else { None };
             let contacts = if is_ctrl_step {
                 state
                     .rbd
@@ -1501,6 +1563,9 @@ pub fn run_pickup_simulation(
             } else {
                 Vec::new()
             };
+            if let Some(t) = t_c0 {
+                prof_contacts_ms += t.elapsed().as_secs_f64() * 1000.0;
+            }
 
             // Sync exact revolute joint angles directly from Nexus3D body_poses when available
             // so encoders never drift from GPU joint limits or contact impulses.
@@ -1840,6 +1905,8 @@ pub fn run_pickup_simulation(
                     .get(active_cube_idx)
                     .map_or(([0.; 3], [0.; 3], 0.), |c| (c.final_pos, c.dims, c.yaw_rad))
             };
+            let active_grip_closed =
+                left_grip_closed_rad_for_cube(object_dims[0].min(object_dims[1]));
             match &mut stage {
                 Stage::Settle { rem } => {
                     wheel_cmd = [0.0; 3];
@@ -1857,7 +1924,7 @@ pub fn run_pickup_simulation(
                 Stage::CloseGrip { rem } => {
                     wheel_cmd = [0.0; 3];
                     if let Some(&gi) = kin.name_to_idx.get("left_j6_gripper") {
-                        q_target[gi] = GRIP_CLOSED_RAD;
+                        q_target[gi] = active_grip_closed;
                     }
                     if *rem == 0 {
                         stage = Stage::ComputeLift;
@@ -1890,6 +1957,7 @@ pub fn run_pickup_simulation(
                 Stage::PostReleaseSettle { rem } => {
                     wheel_cmd = [0.0; 3];
                     if *rem == 0 {
+                        grasp_attempts = 0;
                         active_cube_idx += 1;
                         perception = onboard::Perception::default();
                         if active_cube_idx < target_count {
@@ -1965,7 +2033,7 @@ pub fn run_pickup_simulation(
                         let max_rate = match *label {
                             "LIFT" => 0.52,
                             "PLACE" => 0.55,
-                            _ => 1.05,
+                            _ => 1.35,
                         };
                         let seg_steps = ((max_dq / (max_rate * DT as f64)).ceil() as usize)
                             .max(*steps_per_wp);
@@ -2093,7 +2161,7 @@ pub fn run_pickup_simulation(
                         let grasp_local = base_tf.inverse_transform_point([
                             object_pos[0],
                             object_pos[1],
-                            object_pos[2] + 0.002,
+                            grasp_center_z(object_pos, object_dims, 0.002),
                         ]);
                         // Solve the bottom grasp pose FIRST, then rotate `left_j5_roll` so the jaw
                         // pads are dead-parallel (0 deg) to the cube's flat side faces, re-center
@@ -2150,7 +2218,7 @@ pub fn run_pickup_simulation(
                         let grip_off =
                             left_grip_offset_for_cube(object_dims[0].min(object_dims[1]));
                         let z_start = object_pos[2] + object_dims[2] * 0.5 + 0.085;
-                        let z_end = object_pos[2] + 0.001;
+                        let z_end = grasp_center_z(object_pos, object_dims, 0.001);
                         let mut prev_q = q_target.clone();
                         let mut wps = Vec::new();
                         let mut failed: Option<String> = None;
@@ -2210,7 +2278,7 @@ pub fn run_pickup_simulation(
                                 local, grip_off, true, &prev_q,
                             ) {
                                 if let Some(&gi) = kin.name_to_idx.get("left_j6_gripper") {
-                                    gq[gi] = GRIP_CLOSED_RAD;
+                                    gq[gi] = active_grip_closed;
                                 }
                                 prev_q = gq.clone();
                                 wps.push(gq);
@@ -2240,7 +2308,7 @@ pub fn run_pickup_simulation(
                             curl_q[j4] = (-0.84f64 - curl_q[j2] - curl_q[j3]).clamp(-2.0, 2.0);
                             curl_q[j5] = 1.35;
                             if let Some(&gi) = kin.name_to_idx.get("left_j6_gripper") {
-                                curl_q[gi] = GRIP_CLOSED_RAD;
+                                curl_q[gi] = active_grip_closed;
                             }
                             wps.push(curl_q.clone());
 
@@ -2256,7 +2324,7 @@ pub fn run_pickup_simulation(
                         match solved {
                             Ok(mut goal_q) => {
                                 if let Some(&gi) = kin.name_to_idx.get("left_j6_gripper") {
-                                    goal_q[gi] = GRIP_CLOSED_RAD;
+                                    goal_q[gi] = active_grip_closed;
                                 }
                                 wps.push(goal_q);
                                 stage = Stage::MoveArmPath {
@@ -2281,36 +2349,83 @@ pub fn run_pickup_simulation(
                             q_target[kin.name_to_idx["head_tilt_joint"]] = 0.0;
                         }
                         wheel_cmd = [0.0; 3];
-                        let dock = if blind {
-                            rgb_dock
-                        } else if let Some((surf, slot_idx, slot_total)) =
-                            cube_surfaces.get(active_cube_idx).and_then(|o| o.as_ref())
-                        {
-                            surf.slot_and_dock(*slot_idx, *slot_total, base_xy, &nav_map)
-                        } else {
-                            surface.as_ref().and_then(|surf| {
-                                surf.slot_and_dock(active_cube_idx, target_count, base_xy, &nav_map)
-                            })
-                        };
-                        if let Some((slot_world, dock_world, dock_yaw)) = dock {
-                            let route = nav_map
-                                .plan(base_xy, dock_world)
-                                .unwrap_or_else(|_| vec![dock_world]);
-                            stage = Stage::DriveToTable {
-                                route,
-                                wp: 0,
-                                dock_yaw,
-                                slot_world,
-                                aligning: false,
-                                ticks: 0,
-                            };
-                        } else if blind && stage_error.is_none() {
-                            wheel_cmd = wheel_rates(0.0, 0.0, 0.30);
-                        } else {
-                            stage_error.get_or_insert_with(|| {
-                                "No visible placement rim or clear dock".into()
+                        let missed_grasp = !blind
+                            && cubes.get(active_cube_idx).is_some_and(|cube| {
+                                !cube.picked_up && (cube.final_pos[2] - cube.initial_pos[2]) < 0.05
                             });
-                            stage = Stage::Done;
+                        if missed_grasp {
+                            if let Some(cube) = cubes.get_mut(active_cube_idx) {
+                                cube.lift_steps = 0;
+                            }
+                            grasp_attempts += 1;
+                            let mut open_nav = nav_q.clone();
+                            if let Some(&gi) = kin.name_to_idx.get("left_j6_gripper") {
+                                open_nav[gi] = GRIP_OPEN_RAD;
+                            }
+                            if grasp_attempts < 2 {
+                                stage = Stage::MoveArm {
+                                    label: "RETRY",
+                                    start_q: q_target.clone(),
+                                    goal_q: open_nav,
+                                    step_i: 0,
+                                    total_steps: 45,
+                                    next: Box::new(Stage::PlanToCube),
+                                };
+                            } else {
+                                grasp_attempts = 0;
+                                active_cube_idx += 1;
+                                perception = onboard::Perception::default();
+                                let next_stage = if active_cube_idx < target_count {
+                                    Stage::PlanToCube
+                                } else {
+                                    Stage::Done
+                                };
+                                stage = Stage::MoveArm {
+                                    label: "RETRACT",
+                                    start_q: q_target.clone(),
+                                    goal_q: open_nav,
+                                    step_i: 0,
+                                    total_steps: 45,
+                                    next: Box::new(next_stage),
+                                };
+                            }
+                        } else {
+                            let dock = if blind {
+                                rgb_dock
+                            } else if let Some((surf, slot_idx, slot_total)) =
+                                cube_surfaces.get(active_cube_idx).and_then(|o| o.as_ref())
+                            {
+                                surf.slot_and_dock(*slot_idx, *slot_total, base_xy, &nav_map)
+                            } else {
+                                surface.as_ref().and_then(|surf| {
+                                    surf.slot_and_dock(
+                                        active_cube_idx,
+                                        target_count,
+                                        base_xy,
+                                        &nav_map,
+                                    )
+                                })
+                            };
+                            if let Some((slot_world, dock_world, dock_yaw)) = dock {
+                                let route = nav_map
+                                    .plan(base_xy, dock_world)
+                                    .unwrap_or_else(|_| vec![dock_world]);
+                                stage = Stage::DriveToTable {
+                                    route,
+                                    wp: 0,
+                                    dock_yaw,
+                                    slot_world,
+                                    aligning: false,
+                                    ticks: 0,
+                                };
+                            } else if blind && stage_error.is_none() {
+                                wheel_cmd = wheel_rates(0.0, 0.0, 0.30);
+                            } else {
+                                stage_error.get_or_insert_with(|| {
+                                    "No visible placement rim or clear dock".into()
+                                });
+                                stage = Stage::Done;
+                            }
                         }
                     }
                     Stage::DriveToTable {
@@ -2340,16 +2455,16 @@ pub fn run_pickup_simulation(
                                     wheel_cmd = [0.0; 3];
                                 } else {
                                     let (spd, turn) = drive_toward(goal, [base_xy[0], base_xy[1], base_yaw], is_last);
-                                    // Smooth upright-cup carry spin (`<= 0.32 rad/s`): vertical
+                                    // Smooth upright-cup carry spin (`<= 0.38 rad/s`): vertical
                                     // fingers (`R22 = -1`) are strictly orthogonal to horizontal
                                     // chassis velocity so CW & CCW turns cause zero tip-ward slip.
-                                    wheel_cmd = wheel_rates(spd.min(0.14), 0.0, turn.clamp(-0.32, 0.32));
+                                    wheel_cmd = wheel_rates(spd.min(0.18), 0.0, turn.clamp(-0.38, 0.38));
                                 }
                             } else {
                                 let wheels_stopped =
                                     wheel_applied.iter().all(|w| w.abs() < 0.015);
                                 let (spd, turn) = turn_toward(*dock_yaw, base_yaw);
-                                wheel_cmd = wheel_rates(spd, 0.0, turn.clamp(-0.32, 0.32));
+                                wheel_cmd = wheel_rates(spd, 0.0, turn.clamp(-0.38, 0.38));
                                 if (turn.abs() < 1e-4 && wheels_stopped) || *ticks > 280 {
                                     wheel_cmd = [0.0; 3];
                                     wheel_applied = [0.0; 3];
@@ -2413,7 +2528,7 @@ pub fn run_pickup_simulation(
                                 })
                             {
                                 if let Some(&gi) = kin.name_to_idx.get("left_j6_gripper") {
-                                    rq[gi] = GRIP_CLOSED_RAD;
+                                    rq[gi] = active_grip_closed;
                                 }
                                 prev_q = rq.clone();
                                 wps.push(rq);
@@ -2433,7 +2548,7 @@ pub fn run_pickup_simulation(
                                 })
                             {
                                 if let Some(&gi) = kin.name_to_idx.get("left_j6_gripper") {
-                                    hq[gi] = GRIP_CLOSED_RAD;
+                                    hq[gi] = active_grip_closed;
                                 }
                                 prev_q = hq.clone();
                                 wps.push(hq);
@@ -2452,7 +2567,7 @@ pub fn run_pickup_simulation(
                                     });
                                 if let Ok(mut gq) = solved {
                                     if let Some(&gi) = kin.name_to_idx.get("left_j6_gripper") {
-                                        gq[gi] = GRIP_CLOSED_RAD;
+                                        gq[gi] = active_grip_closed;
                                     }
                                     prev_q = gq.clone();
                                     wps.push(gq);
@@ -2530,8 +2645,8 @@ pub fn run_pickup_simulation(
                             wp_idx: 0,
                             start_q: q_target.clone(),
                             step_i: 0,
-                            steps_per_wp: 35,
-                            next: Box::new(Stage::PostReleaseSettle { rem: 105 }),
+                            steps_per_wp: 28,
+                            next: Box::new(Stage::PostReleaseSettle { rem: 70 }),
                         };
                     }
                     _ => {}
@@ -2540,10 +2655,11 @@ pub fn run_pickup_simulation(
             }
 
             // 3. Drive all 17 real Nexus 3D multibody joint motors
-            // Slew-rate limit wheel commands (<= 5 rad/s^2) so smooth starts/stops keep all 3 wheels flat.
+            // Slew-rate limit wheel commands (<= 8 rad/s^2) so smooth starts/stops keep all 3 wheels flat.
             for k in 0..3 {
-                wheel_applied[k] += (wheel_cmd[k] - wheel_applied[k]).clamp(-0.05, 0.05);
+                wheel_applied[k] += (wheel_cmd[k] - wheel_applied[k]).clamp(-0.08, 0.08);
             }
+            let t_m0 = if prof_enabled { Some(Instant::now()) } else { None };
             for jr in &joint_refs {
                 let cmd_vel = if jr.is_wheel {
                     let w_idx = match jr.name.as_str() {
@@ -2564,6 +2680,9 @@ pub fn run_pickup_simulation(
                 };
                 let _ =
                     state.set_multibody_motor_velocity(backend, 0, jr.link_id, jr.axis, cmd_vel);
+            }
+            if let Some(t) = t_m0 {
+                prof_motor_ms += t.elapsed().as_secs_f64() * 1000.0;
             }
 
             if is_ctrl_step {
@@ -2828,33 +2947,12 @@ pub fn run_pickup_simulation(
                 }
             }
 
-            if done_now {
-                break;
+            if should_preview {
+                last_live_frame_at = Some(Instant::now());
             }
 
-            if pace_interval_ms > 0 && step < max_steps {
-                let target = Duration::from_millis(pace_interval_ms.min(250));
-                if let Some(prev) = last_live_frame_at {
-                    let elapsed = prev.elapsed();
-                    if elapsed < target {
-                        let mut rem = target - elapsed;
-                        while rem > Duration::ZERO {
-                            if stop_requested()
-                                || req.cancel.as_ref().is_some_and(|c| c.is_paused())
-                                || req.live_view.as_ref().is_some_and(|lv| {
-                                    lv.mode() != LiveViewMode::Live
-                                        || lv.cadence_basis() != LiveCadenceBasis::Fps
-                                })
-                            {
-                                break;
-                            }
-                            let chunk = rem.min(Duration::from_millis(12));
-                            std::thread::sleep(chunk);
-                            rem = rem.saturating_sub(chunk);
-                        }
-                    }
-                }
-                last_live_frame_at = Some(Instant::now());
+            if done_now {
+                break;
             }
 
             // 6. Step Nexus 3D GPU/CPU physics
@@ -2876,17 +2974,59 @@ pub fn run_pickup_simulation(
                     }
                 }
             }
+            // Use exact per-substep mass-matrix / Jacobian updates (`implicit_coriolis = true`)
+            // whenever the gripper is interacting with or carrying a cube, and fast once-per-step
+            // dynamics (`implicit_coriolis = false`) during empty-hand transit/retract stages.
+            if let Some(rbd) = state.rbd.as_mut() {
+                let empty_hand_stage = matches!(
+                    &stage,
+                    Stage::Settle { .. }
+                        | Stage::PlanToCube
+                        | Stage::DriveToCube { .. }
+                        | Stage::ComputePreGrasp
+                        | Stage::RetractArm
+                        | Stage::PostReleaseSettle { .. }
+                ) || matches!(
+                    &stage,
+                    Stage::MoveArm { label, .. } | Stage::MoveArmPath { label, .. }
+                        if matches!(*label, "PREGRASP" | "RETRACT" | "RETRY")
+                );
+                rbd.multibodies_mut().set_implicit_coriolis(!empty_hand_stage);
+            }
+            let t_s0 = if prof_enabled { Some(Instant::now()) } else { None };
+            let step_ts = if prof_enabled && step == 20 {
+                prof_ts.as_mut()
+            } else {
+                None
+            };
             pipeline
-                .simulate(backend, &mut state, None)
+                .simulate(backend, &mut state, step_ts)
                 .await
                 .map_err(|e| io::Error::other(format!("Nexus simulate step {step} failed: {e:?}")))?;
+            let t_sy0 = if prof_enabled { Some(Instant::now()) } else { None };
             let _ = backend.synchronize();
+            if prof_enabled && !prof_printed_ts {
+                if let Some(ts) = prof_ts.as_mut() {
+                    if let Some(entries) = ts.try_take(backend) {
+                        prof_printed_ts = true;
+                        let summary: Vec<String> = entries
+                            .iter()
+                            .map(|e| format!("{}={:.2}ms", e.label, e.duration_ms))
+                            .collect();
+                        eprintln!("[pickup_gpu_passes step={step}] {}", summary.join(" "));
+                    }
+                }
+            }
+            let t_d0 = if prof_enabled { Some(Instant::now()) } else { None };
 
             if let Some(rbd) = state.rbd.as_ref() {
-                if let Ok(dof_state) = backend
-                    .slow_read_vec::<f32>(rbd.multibodies().dof_state().buffer())
-                    .await
-                {
+                let dof_state = read_synced_f32_vec(
+                    backend,
+                    rbd.multibodies().dof_state().buffer(),
+                    ndofs_total,
+                )
+                .await;
+                if !dof_state.is_empty() {
                     if dof_state.iter().take(ndofs_total).any(|v| !v.is_finite()) {
                         invalid_steps += 1;
                         first_invalid_step.get_or_insert(step);
@@ -2900,6 +3040,23 @@ pub fn run_pickup_simulation(
                     }
                 }
             }
+            if let (Some(ts), Some(tsy), Some(td)) = (t_s0, t_sy0, t_d0) {
+                prof_sim_ms += (tsy - ts).as_secs_f64() * 1000.0;
+                prof_sync_ms += (td - tsy).as_secs_f64() * 1000.0;
+                prof_dof_ms += td.elapsed().as_secs_f64() * 1000.0;
+            }
+        }
+        if prof_enabled {
+            let max_colors = state.rbd.as_ref().map_or(0, |r| r.max_colors());
+            let c_bytes = state.rbd.as_ref().map_or(0, |r| match r.contacts().buffer() {
+                #[cfg(target_os = "macos")]
+                khal::backend::GpuBuffer::Metal(mb) => mb.byte_len(),
+                _ => 0,
+            });
+            eprintln!(
+                "[pickup_profile] backend={backend_name} steps={executed_steps} max_colors={max_colors} contacts_bytes={c_bytes} fin={fin_ms:.1}ms preload={pre_ms:.1}ms loop={:.1}ms (sim={prof_sim_ms:.1} sync={prof_sync_ms:.1} dof={prof_dof_ms:.1} poses={prof_poses_ms:.1} contacts={prof_contacts_ms:.1} motor={prof_motor_ms:.1})",
+                t_loop0.elapsed().as_secs_f64() * 1000.0,
+            );
         }
 
         if let Some(first) = first_invalid_step {

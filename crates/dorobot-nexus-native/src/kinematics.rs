@@ -44,9 +44,33 @@ pub const LEFT_GRIP_LOCAL_OFFSET: [f64; 3] = [0.0194, 0.0047, -0.108];
 /// `n = -0.009 + half + 0.003` gives `+3 mm` vertical descent clearance on the `left_finger_a`
 /// side while needing only a 3 mm sweep from `left_finger_b` to seat the cube dead-center.
 pub fn left_grip_offset_for_cube(cube_width_m: f64) -> [f64; 3] {
-    let half = (cube_width_m * 0.5).clamp(0.015, 0.040);
-    let n = (-0.009 + half + 0.003).max(0.012);
+    let half = (cube_width_m * 0.5).clamp(0.010, 0.040);
+    let n = (-0.009 + half + 0.003).max(0.008);
     [n * 0.971944, n * 0.235211, -0.108]
+}
+
+/// Target `left_j6_gripper` closed joint angle (rad) to firmly pinch a cube of width `cube_width_m`.
+/// Matches `pickup.rs`'s finger-pad geometry at grip center `z = -0.108`: fixed `left_finger_a`
+/// inner pad at `n = -0.00971 m`, moving `left_finger_b` pivoting about `(n_o = +0.01253, z_o =
+/// -0.03681)` with inner pad parallel at `q_ref = 0.36 - (w - 0.04) / 0.071`.
+/// Targets ~4.5 mm of virtual squeeze past initial contact (~0.07 rad, smoothly saturated by the
+/// force-limited `0.22 N·m` gripper motor), preserving the proven `0.43 rad` baseline for `>= 4 cm`
+/// cubes while closing cleanly onto `2 cm – 3.5 cm` cubes inside the URDF `0.8771 rad` limit.
+pub fn left_grip_closed_rad_for_cube(cube_width_m: f64) -> f64 {
+    const Q_REF: f64 = 0.36;
+    const N_A: f64 = -0.00971;
+    const N_O: f64 = 0.01253;
+    const N_REL: f64 = 0.03171 - N_O;
+    const Z_REL: f64 = -0.108 - (-0.03681);
+    const BASELINE_CLOSED: f64 = 0.43;
+
+    let w = cube_width_m.clamp(0.015, 0.080);
+    let target_gap = (w - 0.0045).max(0.008);
+    let rhs = N_A + target_gap - N_O;
+    let r = N_REL.hypot(Z_REL);
+    let phi = N_REL.atan2(-Z_REL);
+    let dq = phi - (rhs / r).clamp(-1.0, 1.0).asin();
+    (Q_REF + dq).clamp(BASELINE_CLOSED, 0.84)
 }
 
 /// Rigid 3D transform `R * p + t` with `rot` stored row-major `[[r00,r01,r02], ...]`.
@@ -1431,5 +1455,28 @@ mod tests {
             "57.43 cm Coffee table placement solved: clr={clr:.3}m tilt={tilt:.2} min_finger_origin_z={min_tip_z:.4}m (top_z={top_z:.4}m)"
         );
         assert!(min_tip_z > top_z + 0.025, "finger too low: {min_tip_z:.4}");
+    }
+
+    #[test]
+    fn adaptive_gripper_closed_angle_pinches_small_and_standard_cubes() {
+        let jaw_gap_at = |q: f64| -> f64 {
+            let dq = q - 0.36;
+            let n_b = 0.01253 + (0.03171 - 0.01253) * dq.cos() + (-0.108 + 0.03681) * dq.sin();
+            n_b - (-0.00971)
+        };
+        for &w in &[0.020, 0.025, 0.030, 0.035, 0.040, 0.050] {
+            let q = left_grip_closed_rad_for_cube(w);
+            assert!(
+                (0.43..=0.84).contains(&q),
+                "closed angle out of safe URDF range for w={w}: {q}"
+            );
+            let gap = jaw_gap_at(q);
+            assert!(
+                gap <= w - 0.0040,
+                "jaw gap {gap:.4}m must firmly pinch cube width {w:.4}m (q={q:.3})"
+            );
+        }
+        // 3 cm cube must close well past the old hardcoded 0.43 rad (~0.58 rad)
+        assert!(left_grip_closed_rad_for_cube(0.03) > 0.55);
     }
 }
