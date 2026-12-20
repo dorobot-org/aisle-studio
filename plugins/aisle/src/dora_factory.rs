@@ -155,6 +155,13 @@ enum RightTab {
 
 enum RunnerMsg {
     Log(String),
+    LiveStatus(String),
+    LiveFrame {
+        w: usize,
+        h: usize,
+        rgb: Vec<u8>,
+        frame_count: usize,
+    },
     Arena(Result<String, String>),
     Finished { ok: bool, summary: String },
 }
@@ -209,6 +216,14 @@ pub struct DoraFactoryPane {
     cached_code_id: Option<String>,
     #[rust]
     cached_code_text: String,
+    #[rust]
+    live_frame_count: usize,
+    #[rust]
+    live_frame_data: Option<(usize, usize, Vec<u8>)>,
+    #[rust]
+    live_frame_dirty: bool,
+    #[rust]
+    live_caption: String,
 }
 
 impl DoraFactoryPane {
@@ -378,7 +393,14 @@ impl DoraFactoryPane {
         let mut cmd = dora_factory::build_orchestrate_command(&root, &arena_url, &arg_refs);
 
         self.running = true;
-        self.right_tab = RightTab::Log;
+        // Stay on Video tab so the operator immediately sees live 3D simulation frames;
+        // they can switch to Live Run Log at any time.
+        self.right_tab = RightTab::Video;
+        self.live_frame_count = 0;
+        self.live_frame_data = None;
+        self.live_frame_dirty = false;
+        self.live_caption = label.clone();
+        self.shown_frame = None;
         self.cancel_flag.store(false, Ordering::SeqCst);
         self.log_lines.clear();
         self.log_lines.push(format!("[studio] Starting {label} on {arena_url} ..."));
@@ -406,6 +428,68 @@ impl DoraFactoryPane {
             if let Ok(mut guard) = child_slot.lock() {
                 *guard = Some(child);
             }
+
+            let live_cam_dir: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+            let watcher_stop = Arc::new(AtomicBool::new(false));
+            let watcher_cam = Arc::clone(&live_cam_dir);
+            let watcher_done = Arc::clone(&watcher_stop);
+            let tx_vid = tx.clone();
+            let vid_thread = std::thread::spawn(move || {
+                let mut last_path: Option<PathBuf> = None;
+                let mut last_mtime: Option<std::time::SystemTime> = None;
+                while !watcher_done.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(220));
+                    let dir_opt = watcher_cam.lock().ok().and_then(|g| g.clone());
+                    let Some(dir) = dir_opt else { continue };
+                    let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                    let mut pngs: Vec<PathBuf> = entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| {
+                            p.is_file()
+                                && p.extension().and_then(|s| s.to_str()) == Some("png")
+                                && !p
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("")
+                                    .starts_with('.')
+                        })
+                        .collect();
+                    if pngs.is_empty() {
+                        continue;
+                    }
+                    pngs.sort();
+                    // Prefer `observer.png` during Phase 1 exploration, or the newest complete frame
+                    // during `/video/start` recording (`000001.png`, ...).
+                    let candidate = if let Some(obs) = pngs
+                        .iter()
+                        .find(|p| p.file_name().and_then(|s| s.to_str()) == Some("observer.png"))
+                    {
+                        obs.clone()
+                    } else if pngs.len() >= 2 {
+                        // Pick the penultimate frame when streaming to avoid reading a file mid-write.
+                        pngs[pngs.len() - 2].clone()
+                    } else {
+                        pngs[0].clone()
+                    };
+                    let mtime = std::fs::metadata(&candidate).and_then(|m| m.modified()).ok();
+                    if last_path.as_ref() == Some(&candidate) && last_mtime == mtime {
+                        continue;
+                    }
+                    if let Ok((w, h, rgb)) = dorobot_nexus_native::load_rgb_frame(&candidate) {
+                        last_path = Some(candidate);
+                        last_mtime = mtime;
+                        let _ = tx_vid.send(RunnerMsg::LiveFrame {
+                            w,
+                            h,
+                            rgb,
+                            frame_count: pngs.len(),
+                        });
+                        SignalToUI::set_ui_signal();
+                    }
+                }
+            });
+
             let tx_err = tx.clone();
             let err_thread = stderr.map(|err| {
                 std::thread::spawn(move || {
@@ -417,10 +501,19 @@ impl DoraFactoryPane {
             });
             if let Some(out) = stdout {
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    if let Some(rest) = line.strip_prefix("[rsi:video] ") {
+                        if let Ok(mut g) = live_cam_dir.lock() {
+                            *g = Some(PathBuf::from(rest.trim()));
+                        }
+                    } else if line.starts_with("[rsi] ") || line.starts_with("[arena] ") {
+                        let _ = tx.send(RunnerMsg::LiveStatus(line.clone()));
+                    }
                     let _ = tx.send(RunnerMsg::Log(line));
                     SignalToUI::set_ui_signal();
                 }
             }
+            watcher_stop.store(true, Ordering::SeqCst);
+            let _ = vid_thread.join();
             if let Some(handle) = err_thread {
                 let _ = handle.join();
             }
@@ -468,12 +561,28 @@ impl DoraFactoryPane {
                             self.log_lines.drain(0..drop_n);
                         }
                     }
+                    RunnerMsg::LiveStatus(s) => {
+                        self.live_caption = s.clone();
+                        self.status_note = s;
+                    }
+                    RunnerMsg::LiveFrame {
+                        w,
+                        h,
+                        rgb,
+                        frame_count,
+                    } => {
+                        self.live_frame_count = frame_count;
+                        self.live_frame_data = Some((w, h, rgb));
+                        self.live_frame_dirty = true;
+                    }
                     RunnerMsg::Arena(res) => match res {
                         Ok(ok) => self.arena_status = ok,
                         Err(err) => self.arena_status = err,
                     },
                     RunnerMsg::Finished { ok, summary } => {
                         self.running = false;
+                        self.live_frame_data = None;
+                        self.live_frame_dirty = false;
                         self.status_note = summary.clone();
                         self.log_lines.push(format!("[studio] {summary}"));
                         finished = true;
@@ -765,6 +874,47 @@ impl DoraFactoryPane {
             ids!(df_kf_3),
             ids!(df_kf_4),
         ];
+
+        // While an Auto-RSI or Multi-Trial Gate job is actively running, stream live 3D frames!
+        if self.running {
+            for id in kf_ids {
+                self.view.widget(cx, id).set_visible(cx, false);
+            }
+            self.view.widget(cx, ids!(df_scrubber)).set_visible(cx, false);
+            if self.live_frame_dirty {
+                if let Some((w, h, rgb)) = &self.live_frame_data {
+                    self.view
+                        .video_player(cx, ids!(df_player))
+                        .set_frame(cx, *w, *h, rgb);
+                }
+                self.live_frame_dirty = false;
+            }
+            let has_live = self.live_frame_data.is_some();
+            self.view
+                .widget(cx, ids!(df_video_hint))
+                .set_visible(cx, !has_live);
+            if !has_live {
+                self.view.label(cx, ids!(df_video_hint)).set_text(
+                    cx,
+                    if zh {
+                        "LIVE · 正在启动 5 节点原子 Dora 1.1.0 仿真并捕获实时画面..."
+                    } else {
+                        "LIVE · Starting 5-node atomic Dora 1.1.0 simulation and capturing frames..."
+                    },
+                );
+            }
+            let cap = if has_live {
+                format!(
+                    "LIVE · #{} · {}",
+                    self.live_frame_count, self.live_caption
+                )
+            } else {
+                format!("LIVE · {}", self.live_caption)
+            };
+            self.view.label(cx, ids!(df_right_meta)).set_text(cx, &cap);
+            return;
+        }
+
         let frozen = cur.and_then(|s| s.frozen.as_ref());
         let Some(f) = frozen else {
             for id in kf_ids {
@@ -941,6 +1091,11 @@ impl DoraFactoryPane {
                         format!("{ratio:.3}"),
                         "--gate-perturb-xy".into(),
                         format!("{perturb_m:.4}"),
+                        "--record-video".into(),
+                        "--sim-fps".into(),
+                        "5".into(),
+                        "--speed".into(),
+                        "2.0".into(),
                     ],
                 );
             }
@@ -960,6 +1115,11 @@ impl DoraFactoryPane {
                         format!("{ratio:.3}"),
                         "--gate-perturb-xy".into(),
                         format!("{perturb_m:.4}"),
+                        "--record-video".into(),
+                        "--sim-fps".into(),
+                        "5".into(),
+                        "--speed".into(),
+                        "2.0".into(),
                     ],
                 );
             }
@@ -981,6 +1141,11 @@ impl DoraFactoryPane {
                         format!("{ratio:.3}"),
                         "--gate-perturb-xy".into(),
                         format!("{perturb_m:.4}"),
+                        "--record-video".into(),
+                        "--sim-fps".into(),
+                        "5".into(),
+                        "--speed".into(),
+                        "2.0".into(),
                     ],
                 );
             }

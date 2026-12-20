@@ -1696,6 +1696,12 @@ fn handle_proxy_client(
             ("POST", p) if p.starts_with("/atomic/") => {
                 let op_name = &p["/atomic/".len()..];
                 let res = execute_atomic_proxy_op(arena_url, op_name, &body_json);
+                if let Ok(png) = http_bytes(arena_url, "/camera/observer.png") {
+                    let tmp = camera_dir.join(".observer.png.tmp");
+                    if fs::write(&tmp, &png).is_ok() {
+                        let _ = fs::rename(&tmp, camera_dir.join("observer.png"));
+                    }
+                }
                 (Some(op_name), body_json.clone(), res, None)
             }
             ("POST", "/act/joint") => {

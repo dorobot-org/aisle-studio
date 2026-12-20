@@ -816,6 +816,8 @@ fn run_phase1_explore_trajectory(
         )
         .map_err(|e| format!("Failed to start ExplorationProxy: {e}"))?;
         let proxy_url = proxy.base_url();
+        println!("[rsi:video] {}", cam_dir.display());
+        let _ = io::stdout().flush();
 
         let mut prompt = format!(
             "You are running Phase 1 (Autonomous Trajectory Exploration) of AISLE Studio's Gate RSI loop for Adora Nano.\n\
@@ -1010,6 +1012,8 @@ fn execute_episode_with_reset(
             .unwrap_or((100 / cli.sim_fps.max(1)) as u64)
             .max(1);
         actual_sim_fps = 100.0 / stride as f64;
+        println!("[rsi:video] {}", run_dir.join("camera").display());
+        let _ = io::stdout().flush();
     }
 
     let df_path = run_dir.join("dataflow.yml");
@@ -1102,7 +1106,7 @@ fn run_gate_verification(
         let trial_dir = round_dir.join(format!("trial_{t}"));
         let (seed, reset_payload, perturb_summary) =
             build_perturbed_trial_reset(scenario, t, gate_cfg);
-        let record_this_trial = cli.record_video && t == 1;
+        let record_this_trial = cli.record_video;
 
         write_rsi_status(
             factory_dir,
@@ -1318,7 +1322,14 @@ fn freeze_skill_package(
             }
         }
     }
-    if run_dir.join("camera").is_dir() {
+    let has_new_cam_frames = fs::read_dir(run_dir.join("camera"))
+        .ok()
+        .map(|it| {
+            it.flatten()
+                .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("png"))
+        })
+        .unwrap_or(false);
+    if has_new_cam_frames {
         let _ = copy_dir_recursive(&run_dir.join("camera"), &pkg_dir.join("camera"));
     }
 
@@ -1641,15 +1652,12 @@ fn main() {
                         }
                     }
                 }
-                if cli.record_video {
+                if cli.record_video && best_dir.join("camera").is_dir() {
                     let out_fps = actual_fps * cli.speed;
                     let mp4 = factory_dir.join("videos").join(format!("{sid}_2x.mp4"));
                     match encode_mp4(&cli.ffmpeg_bin, &best_dir.join("camera"), &mp4, out_fps) {
                         Ok(info) => println!("[{sid}] ENCODED MP4 -> {} ({info})", mp4.display()),
-                        Err(e) => {
-                            eprintln!("[{sid}] ffmpeg error: {e}");
-                            std::process::exit(1);
-                        }
+                        Err(e) => eprintln!("[{sid}] ffmpeg warning (skill still frozen): {e}"),
                     }
                 }
             }
