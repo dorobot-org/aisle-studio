@@ -305,14 +305,24 @@ impl ArpExecStore {
                 }
             }
         }
+        let (target_objects, target_surfaces) = match bound.as_ref().map(|b| &b.goal) {
+            Some(crate::survey::task::SceneGoal::General {
+                target_objects,
+                target_surfaces,
+            }) => (target_objects.clone(), target_surfaces.clone()),
+            _ => saved
+                .as_ref()
+                .map(|s| (s.target_objects.clone(), s.target_surfaces.clone()))
+                .unwrap_or_default(),
+        };
         json!({
             "scene_name": bound.as_ref().map(|b| b.scene.name.as_str()).unwrap_or("Active Studio Scene"),
             "scene_revision": bound.as_ref().map(|b| b.scene.revision).unwrap_or(0),
             "scene_synced": self.loaded_scene_sha.is_some(),
             "task_name": task_name,
             "task_instruction": bound.as_ref().map(|b| b.instruction.as_str()).or_else(|| saved.as_ref().map(|s| s.instruction.as_str())),
-            "target_objects": bound.as_ref().map(|b| &b.target_objects).or_else(|| saved.as_ref().map(|s| &s.target_objects)),
-            "target_surfaces": bound.as_ref().map(|b| &b.target_surfaces).or_else(|| saved.as_ref().map(|s| &s.target_surfaces)),
+            "target_objects": target_objects,
+            "target_surfaces": target_surfaces,
             "success_criteria": bound.as_ref().map(|b| &b.success_criteria).or_else(|| saved.as_ref().map(|s| &s.success_criteria)),
             "movable_objects": movable_objects,
             "static_furniture": static_furniture,

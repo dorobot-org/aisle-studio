@@ -221,7 +221,21 @@ impl StudioControlBus {
             .active_bound_task_for(&robot.robot)
             .ok()
             .flatten();
-        let active_task_name = survey_disk.active_task_name_for(&robot.robot);
+        let active_saved = survey_disk.active_saved_task_for(&robot.robot);
+        let active_task_name = active_saved
+            .as_ref()
+            .map(|t| t.name.clone())
+            .filter(|n| !n.trim().is_empty());
+        let (target_objects, target_surfaces) = match active_bound.as_ref().map(|b| &b.goal) {
+            Some(crate::survey::task::SceneGoal::General {
+                target_objects,
+                target_surfaces,
+            }) => (target_objects.clone(), target_surfaces.clone()),
+            _ => active_saved
+                .as_ref()
+                .map(|s| (s.target_objects.clone(), s.target_surfaces.clone()))
+                .unwrap_or_default(),
+        };
         let editor_rev = scene.scene().revision;
         let effective_scene_name = if editor_rev > 0 {
             scene.scene().name.clone()
@@ -258,8 +272,8 @@ impl StudioControlBus {
                 "bound_task_sha": task.bound_task_sha,
                 "bound_task_name": active_task_name,
                 "bound_task_instruction": active_bound.as_ref().map(|b| b.instruction.clone()),
-                "target_objects": active_bound.as_ref().map(|b| b.target_objects.clone()).unwrap_or_default(),
-                "target_surfaces": active_bound.as_ref().map(|b| b.target_surfaces.clone()).unwrap_or_default(),
+                "target_objects": target_objects,
+                "target_surfaces": target_surfaces,
                 "controller_ready": task_ready,
                 "trial_count": trial_count,
             },
