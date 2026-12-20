@@ -15,21 +15,23 @@ pub const NANO_MAX_JAW_OPENING_M: f64 = 0.085;
 pub const NANO_MAX_ARM_HEIGHT_M: f64 = 0.72;
 
 /// Stationary observation & navigation posture for Adora Nano's 17 articulated joints.
-/// The idle right arm is tucked cleanly beside the torso (`max_x <= 0.12 m`) so it never clips
-/// furniture edges when Nano docks in front of a table to place a carried cube.
+/// Both arms are tucked symmetrically in a natural, relaxed upright pose above their shoulder
+/// turrets (`j2=+0.15, j3=-1.40, j4=-0.65`, `max_x <= 0.12 m`, `r <= 0.30 m`, `+34 mm` clearance
+/// from chassis, rear screen, head, and shoulder turrets, with collision-free transitions from
+/// `observe` and `home`) — never folded backward over the tray and never clipping furniture edges.
 pub const NAVIGATION_POSTURE: &[(&str, f64)] = &[
     ("head_pan_joint", 0.25),
     ("head_tilt_joint", 0.55),
     ("left_j1_yaw", 0.0),
-    ("left_j2_pitch", -0.85),
-    ("left_j3_pitch", -1.25),
-    ("left_j4_pitch", 1.15),
+    ("left_j2_pitch", 0.15),
+    ("left_j3_pitch", -1.40),
+    ("left_j4_pitch", -0.65),
     ("left_j5_roll", 0.0),
     ("left_j6_gripper", 0.25),
-    ("right_j1_yaw", -2.60),
-    ("right_j2_pitch", 2.15),
-    ("right_j3_pitch", -0.90),
-    ("right_j4_pitch", -0.35),
+    ("right_j1_yaw", 0.0),
+    ("right_j2_pitch", 0.15),
+    ("right_j3_pitch", -1.40),
+    ("right_j4_pitch", -0.65),
     ("right_j5_roll", 0.0),
     ("right_j6_gripper", 0.40),
 ];
@@ -181,6 +183,17 @@ impl Transform3 {
     }
 }
 
+/// Result of evaluating Adora Nano's kinematic self-collision and floor-clearance model.
+/// Negative margins indicate penetration depth in metres; positive margins indicate clearance.
+#[derive(Clone, Debug)]
+pub struct SelfCollisionReport {
+    pub min_margin_m: f64,
+    pub body_margin_m: f64,
+    pub own_shoulder_margin_m: f64,
+    pub link_a: String,
+    pub part_b: String,
+}
+
 #[derive(Clone, Debug)]
 struct ChainJoint {
     parent: String,
@@ -272,6 +285,32 @@ impl NanoKinematics {
         q
     }
 
+    pub fn fk_all(&self, q: &[f64]) -> HashMap<&str, Transform3> {
+        let mut poses = HashMap::with_capacity(self.joints.len() + 1);
+        poses.insert("base_link", Transform3::identity());
+        for _ in 0..self.joints.len() {
+            let mut progressed = false;
+            for j in &self.joints {
+                if poses.contains_key(j.child.as_str()) {
+                    continue;
+                }
+                if let Some(&parent) = poses.get(j.parent.as_str()) {
+                    let motion = match j.actuated_idx {
+                        Some(idx) => Transform3::from_axis_angle(j.axis, q[idx]),
+                        None => Transform3::identity(),
+                    };
+                    let child_pose = parent.mul(&j.origin).mul(&motion);
+                    poses.insert(j.child.as_str(), child_pose);
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+        poses
+    }
+
     pub fn fk(&self, target_link: &str, q: &[f64]) -> io::Result<Transform3> {
         let mut poses = HashMap::with_capacity(self.joints.len() + 1);
         poses.insert("base_link", Transform3::identity());
@@ -302,6 +341,329 @@ impl NanoKinematics {
             .get(target_link)
             .copied()
             .ok_or_else(|| io::Error::other(format!("Unknown URDF link {target_link}")))
+    }
+
+    /// Evaluates kinematic self-collision clearance (in metres; `< 0` means penetration) for both
+    /// arms against Adora Nano's CAD chassis, rear screen, rear pillar, head column/sensor,
+    /// shoulder turrets, floor plane, intra-arm non-adjacent links, and inter-arm collision.
+    pub fn self_collision_report(&self, q: &[f64]) -> SelfCollisionReport {
+        self.self_collision_report_filtered(q, true, true)
+    }
+
+    /// Evaluates kinematic self-collision clearance strictly for the left arm (against body,
+    /// shoulder turrets, floor, itself, and the right arm).
+    pub fn left_arm_self_collision_report(&self, q: &[f64]) -> SelfCollisionReport {
+        self.self_collision_report_filtered(q, true, false)
+    }
+
+    fn self_collision_report_filtered(
+        &self,
+        q: &[f64],
+        check_left: bool,
+        check_right: bool,
+    ) -> SelfCollisionReport {
+        // CAD-derived rigid body keepout boxes in `base_link` frame (from `base_body.stl`,
+        // `base_cover.stl`, `screen_frame.stl`, `head_mount.stl`, `head_tilt.stl`).
+        const BODY_BOXES: &[(&str, [f64; 3], [f64; 3])] = &[
+            ("base_core_center", [-0.186, -0.168, 0.000], [0.186, 0.168, 0.210]),
+            ("base_core_mid", [-0.170, -0.186, 0.000], [0.170, 0.186, 0.210]),
+            ("base_wings", [0.008, -0.307, 0.000], [0.128, 0.307, 0.207]),
+            ("rear_pillar", [-0.136, -0.060, 0.210], [-0.018, 0.070, 0.298]),
+            ("rear_screen", [-0.180, -0.140, 0.295], [-0.010, 0.140, 0.338]),
+            ("head_mount", [0.025, -0.060, 0.209], [0.125, 0.060, 0.385]),
+            ("head_sensor", [0.045, -0.055, 0.370], [0.155, 0.055, 0.460]),
+            ("front_bump", [0.125, -0.020, 0.210], [0.165, 0.020, 0.244]),
+        ];
+        // Fixed black cylindrical shoulder turrets (`left_shoulder.stl`, `right_shoulder.stl`).
+        const TURRET_X: f64 = 0.0719;
+        const TURRET_Y_ABS: f64 = 0.2300;
+        const TURRET_R: f64 = 0.055;
+        const TURRET_Z0: f64 = 0.2095;
+        const TURRET_Z1: f64 = 0.2955;
+
+        let poses = self.fk_all(q);
+
+        let build_arm_spheres = |is_left: bool| -> Vec<(&'static str, [f64; 3], f64)> {
+            let s = if is_left { 1.0 } else { -1.0 };
+            let specs: &[(&'static str, [f64; 3], f64)] = if is_left {
+                &[
+                    ("left_forearm", [0.065, 0.012, 0.003], 0.023),
+                    ("left_forearm", [0.125, 0.012, 0.003], 0.023),
+                    ("left_wrist_pitch", [0.000, 0.003, 0.003], 0.026),
+                    ("left_wrist_pitch", [0.045, 0.003, 0.003], 0.022),
+                    ("left_wrist_pitch", [0.095, 0.003, 0.003], 0.021),
+                    ("left_wrist_pitch", [0.145, 0.003, 0.003], 0.021),
+                    ("left_wrist_roll", [0.035, -0.004, 0.003], 0.022),
+                    ("left_wrist_housing", [0.002, 0.002, -0.045], 0.028),
+                    ("left_wrist_housing", [0.000, -0.055, -0.012], 0.018),
+                    ("left_finger_a", [-0.012, -0.009, 0.015], 0.010),
+                    ("left_finger_a", [-0.012, -0.009, 0.048], 0.010),
+                    ("left_finger_b", [0.036, -0.006, -0.025], 0.010),
+                    ("left_finger_b", [0.036, -0.006, -0.062], 0.010),
+                ]
+            } else {
+                &[
+                    ("right_forearm", [0.065, -0.012, 0.003], 0.023),
+                    ("right_forearm", [0.125, -0.012, 0.003], 0.023),
+                    ("right_wrist_pitch", [0.000, -0.003, 0.003], 0.026),
+                    ("right_wrist_pitch", [0.045, -0.003, 0.003], 0.022),
+                    ("right_wrist_pitch", [0.095, -0.003, 0.003], 0.021),
+                    ("right_wrist_pitch", [0.145, -0.003, 0.003], 0.021),
+                    ("right_wrist_roll", [0.035, 0.004, 0.003], 0.022),
+                    ("right_wrist_housing", [0.002, -0.002, -0.045], 0.028),
+                    ("right_wrist_housing", [0.000, 0.055, -0.012], 0.018),
+                    ("right_finger_a", [-0.012, 0.009, 0.015], 0.010),
+                    ("right_finger_a", [-0.012, 0.009, 0.048], 0.010),
+                    ("right_finger_b", [0.036, 0.006, -0.025], 0.010),
+                    ("right_finger_b", [0.036, 0.006, -0.062], 0.010),
+                ]
+            };
+            let _ = s;
+            let mut out = Vec::with_capacity(specs.len());
+            for &(link, local, r) in specs {
+                if let Some(tf) = poses.get(link) {
+                    out.push((link, tf.transform_point(local), r));
+                }
+            }
+            out
+        };
+
+        let left_spheres = build_arm_spheres(true);
+        let right_spheres = build_arm_spheres(false);
+
+        let mut report = SelfCollisionReport {
+            min_margin_m: f64::INFINITY,
+            body_margin_m: f64::INFINITY,
+            own_shoulder_margin_m: f64::INFINITY,
+            link_a: String::new(),
+            part_b: String::new(),
+        };
+
+        let mut record = |d: f64, is_own_shoulder: bool, a: &str, b: &str| {
+            if is_own_shoulder {
+                if d < report.own_shoulder_margin_m {
+                    report.own_shoulder_margin_m = d;
+                }
+            } else if d < report.body_margin_m {
+                report.body_margin_m = d;
+            }
+            if d < report.min_margin_m {
+                report.min_margin_m = d;
+                report.link_a = a.to_owned();
+                report.part_b = b.to_owned();
+            }
+        };
+
+        for (is_left, enabled, spheres) in [
+            (true, check_left, &left_spheres),
+            (false, check_right, &right_spheres),
+        ] {
+            if !enabled {
+                continue;
+            }
+            let own_y = if is_left { TURRET_Y_ABS } else { -TURRET_Y_ABS };
+            let opp_y = -own_y;
+            let own_name = if is_left { "left_shoulder" } else { "right_shoulder" };
+            let opp_name = if is_left { "right_shoulder" } else { "left_shoulder" };
+
+            for &(ln, c, r) in spheres {
+                for &(bname, mn, mx) in BODY_BOXES {
+                    let d = point_box_signed_dist(c, mn, mx) - r;
+                    record(d, false, ln, bname);
+                }
+                let d_own =
+                    point_cylinder_signed_dist(c, TURRET_X, own_y, TURRET_R, TURRET_Z0, TURRET_Z1)
+                        - r;
+                record(d_own, true, ln, own_name);
+                let d_opp =
+                    point_cylinder_signed_dist(c, TURRET_X, opp_y, TURRET_R, TURRET_Z0, TURRET_Z1)
+                        - r;
+                record(d_opp, false, ln, opp_name);
+                // Floor plane (`base_link` spawns at `z_world = 0.036 m`; allow fingertips right
+                // down to floor surface while catching wrists/links diving into the floor).
+                let d_floor = (c[2] - r) - (-0.040);
+                record(d_floor, false, ln, "floor");
+            }
+
+            // Intra-arm non-adjacent collision: end-effector (`wrist_housing` + fingers) vs
+            // `upper_arm` and `forearm`.
+            let upper_name = if is_left { "left_upper_arm" } else { "right_upper_arm" };
+            let upper_pt = poses
+                .get(upper_name)
+                .map(|tf| tf.transform_point([0.040, 0.0, -0.030]));
+            if spheres.len() >= 13 {
+                for &(ln_end, c_end, r_end) in &spheres[7..] {
+                    if let Some(u) = upper_pt {
+                        let d = dist3(c_end, u) - (r_end + 0.022);
+                        record(d, false, ln_end, upper_name);
+                    }
+                    for &(ln_fa, c_fa, r_fa) in &spheres[..2] {
+                        let d = dist3(c_end, c_fa) - (r_end + r_fa);
+                        record(d, false, ln_end, ln_fa);
+                    }
+                }
+            }
+        }
+
+        // Inter-arm collision (`left_*` vs `right_*`).
+        if check_left || check_right {
+            for &(ln1, c1, r1) in &left_spheres {
+                for &(ln2, c2, r2) in &right_spheres {
+                    let d = dist3(c1, c2) - (r1 + r2);
+                    record(d, false, ln1, ln2);
+                }
+            }
+        }
+
+        report
+    }
+
+    /// Returns `Ok(min_margin_m)` if `q` clears all self-collision & floor constraints by at least
+    /// `min_margin_m` (metres; pass `0.0` for strict non-penetration or `-0.004` for 4 mm
+    /// numerical tolerance), or an actionable error naming the colliding link and obstacle.
+    pub fn check_self_collision(&self, q: &[f64], min_margin_m: f64) -> Result<f64, String> {
+        let rep = self.self_collision_report(q);
+        if rep.min_margin_m < min_margin_m {
+            Err(format!(
+                "Arm self-collision rejected: {} penetrates {} by {:.1} mm (clearance {:+.1} mm < {:+.1} mm)",
+                rep.link_a,
+                rep.part_b,
+                (-rep.min_margin_m) * 1000.0,
+                rep.min_margin_m * 1000.0,
+                min_margin_m * 1000.0,
+            ))
+        } else {
+            Ok(rep.min_margin_m)
+        }
+    }
+
+    /// Validates `goal` against self-collision and plans a collision-free 1-to-3 segment joint
+    /// waypoint sequence from `start` to `goal` (inserting high-clearance via waypoints whenever a
+    /// direct linear joint sweep would clip the chassis, rear screen, head, or opposite arm).
+    pub fn plan_safe_joint_path(
+        &self,
+        start: &[f64],
+        goal: &[f64],
+        min_margin_m: f64,
+    ) -> Result<Vec<Vec<f64>>, String> {
+        let start_rep = self.self_collision_report(start);
+        let goal_rep = self.self_collision_report(goal);
+        if goal_rep.min_margin_m < min_margin_m {
+            // Always allow recovery moves that strictly improve clearance out of a clipped pose.
+            let is_recovery = start_rep.min_margin_m < min_margin_m
+                && goal_rep.min_margin_m > start_rep.min_margin_m + 0.002;
+            if !is_recovery {
+                return Err(format!(
+                    "Arm self-collision rejected: {} penetrates {} by {:.1} mm (clearance {:+.1} mm). Choose a collision-free pose (for left-arm floor grasp keep target in base_link x=[0.29,0.36], y=[0.18,0.26]).",
+                    goal_rep.link_a,
+                    goal_rep.part_b,
+                    (-goal_rep.min_margin_m) * 1000.0,
+                    goal_rep.min_margin_m * 1000.0,
+                ));
+            }
+        }
+
+        // Check whether intermediate trajectory sweeps clip the robot body/head/screen/other arm.
+        // Note: `adora_nano.urdf` limits `*_j2_pitch` to `[-2.62, +2.62]` (leaving a 60 deg gap at
+        // straight-forward `+-pi`), so transitioning from an upper pose (`j2 >= -0.3`) to a valid
+        // low-floor grasp (`j2 <= -1.7`) must cross `j2 ~ -0.9` transiently; we still strictly
+        // prevent body/screen/head/floor/inter-arm sweeps and forbid any final pose inside the
+        // shoulder turret.
+        let body_tol = (min_margin_m - 0.006).min(start_rep.body_margin_m - 0.003);
+        let seg_body_clear = |qa: &[f64], qb: &[f64]| -> bool {
+            for step in 1..5 {
+                let t = step as f64 / 5.0;
+                let qi: Vec<f64> = qa.iter().zip(qb.iter()).map(|(a, b)| a + (b - a) * t).collect();
+                if self.self_collision_report(&qi).body_margin_m < body_tol {
+                    return false;
+                }
+            }
+            true
+        };
+
+        if seg_body_clear(start, goal) {
+            return Ok(vec![goal.to_vec()]);
+        }
+
+        // Build candidate high-clearance via poses for whichever arm(s) moved.
+        let set_arm_tuck = |base: &[f64], j1_src: &[f64], side: &str, j2: f64, j3: f64, j4: f64| -> Vec<f64> {
+            let mut v = base.to_vec();
+            let prefix = if side == "left" { "left" } else { "right" };
+            let names = [
+                format!("{prefix}_j1_yaw"),
+                format!("{prefix}_j2_pitch"),
+                format!("{prefix}_j3_pitch"),
+                format!("{prefix}_j4_pitch"),
+            ];
+            let moved = names.iter().any(|jn| {
+                self.name_to_idx
+                    .get(jn)
+                    .is_some_and(|&i| (goal[i] - start[i]).abs() > 0.05)
+            });
+            if moved {
+                if let Some(&i) = self.name_to_idx.get(&names[0]) {
+                    v[i] = j1_src[i].clamp(self.limits[i][0], self.limits[i][1]);
+                }
+                for (jn, val) in [(&names[1], j2), (&names[2], j3), (&names[3], j4)] {
+                    if let Some(&i) = self.name_to_idx.get(jn) {
+                        v[i] = val.clamp(self.limits[i][0], self.limits[i][1]);
+                    }
+                }
+            }
+            v
+        };
+
+        let mid_j1: Vec<f64> = start.iter().zip(goal.iter()).map(|(a, b)| 0.5 * (a + b)).collect();
+        let single_vias = [
+            set_arm_tuck(&set_arm_tuck(start, &mid_j1, "left", 0.15, -1.40, -0.65), &mid_j1, "right", 0.15, -1.40, -0.65),
+            set_arm_tuck(&set_arm_tuck(start, start, "left", 0.15, -1.40, -0.65), start, "right", 0.15, -1.40, -0.65),
+            set_arm_tuck(&set_arm_tuck(goal, goal, "left", 0.15, -1.40, -0.65), goal, "right", 0.15, -1.40, -0.65),
+            set_arm_tuck(&set_arm_tuck(start, &mid_j1, "left", 0.0, 0.35, -1.00), &mid_j1, "right", 0.0, 0.35, -1.00),
+        ];
+        for via in single_vias {
+            if self.self_collision_report(&via).body_margin_m >= body_tol
+                && seg_body_clear(start, &via)
+                && seg_body_clear(&via, goal)
+            {
+                return Ok(vec![via, goal.to_vec()]);
+            }
+        }
+
+        // Two-step safe bridge: lift at start j1 -> yaw cleanly above body to goal j1 -> descend.
+        let via1 = set_arm_tuck(
+            &set_arm_tuck(start, start, "left", 0.15, -1.40, -0.65),
+            start,
+            "right",
+            0.15,
+            -1.40,
+            -0.65,
+        );
+        let via2 = set_arm_tuck(
+            &set_arm_tuck(&via1, goal, "left", 0.15, -1.40, -0.65),
+            goal,
+            "right",
+            0.15,
+            -1.40,
+            -0.65,
+        );
+        if self.self_collision_report(&via1).body_margin_m >= body_tol
+            && self.self_collision_report(&via2).body_margin_m >= body_tol
+            && seg_body_clear(start, &via1)
+            && seg_body_clear(&via1, &via2)
+            && seg_body_clear(&via2, goal)
+        {
+            return Ok(vec![via1, via2, goal.to_vec()]);
+        }
+
+        // If start was already close/colliding, still allow safe recovery to a valid goal via the
+        // best lift bridge rather than deadlocking the robot.
+        if start_rep.body_margin_m < min_margin_m && goal_rep.min_margin_m >= min_margin_m {
+            return Ok(vec![via2, goal.to_vec()]);
+        }
+
+        Err(format!(
+            "No collision-free joint trajectory found from current pose to target (direct sweep clips body/screen/head; try moving via arm_named 'observe' or 'nav' first)"
+        ))
     }
 
     /// World-like position of the left gripper jaw midpoint in `base_link` local coordinates.
@@ -433,7 +795,7 @@ impl NanoKinematics {
             }
             let pos_err = (err[0] * err[0] + err[1] * err[1] + err[2] * err[2]).sqrt();
             let ori_err = (err[3] * err[3] + err[4] * err[4] + err[5] * err[5]).sqrt();
-            if pos_err < best_err {
+            if pos_err < best_err && (!approach_down || ori_err < 0.045) {
                 best_err = pos_err;
                 best_q = q.clone();
             }
@@ -527,23 +889,30 @@ impl NanoKinematics {
         let target = [goal[0], goal[1], goal[2], target_dir[0], target_dir[1], target_dir[2]];
         let mut best_err = f64::INFINITY;
         let mut best_q = initial.to_vec();
-        let mut best_valid: Option<(f64, Vec<f64>)> = None;
+        let mut best_clear_valid: Option<(f64, Vec<f64>)> = None;
+        let mut best_grazing_valid: Option<(f64, f64, Vec<f64>)> = None;
+        let mut worst_rejected: Option<SelfCollisionReport> = None;
 
-        // Diverse arm seeds (current pose + forward reach + low pickup + elevated table reach)
-        let seeds: [[f64; 4]; 8] = [
+        // Diverse arm seeds: current pose + high-clearance elbow-up branches + low-floor pickup +
+        // elevated table reach so collision-free elbow-up solutions are always explored.
+        let seeds: [[f64; 4]; 12] = [
             [
                 initial[active[0]],
                 initial[active[1]],
                 initial[active[2]],
                 initial[active[3]],
             ],
+            [0.0, 2.20, -1.20, 0.57],
+            [-0.40, 2.40, -1.10, 0.27],
+            [0.30, 1.80, -1.30, 1.07],
+            [0.0, 1.20, -1.50, 1.87],
             [0.0, -0.5, 0.9, -0.6],
             [0.35, -0.95, 1.35, -0.55],
             [-0.25, -0.75, 1.10, -0.50],
             [0.10, 0.45, -0.85, 0.55],
             [0.45, 0.85, -1.20, 0.35],
             [-0.45, 0.60, -0.95, 0.40],
-            [0.20, -1.25, 1.55, -0.25],
+            [-0.25, -1.95, 2.25, 1.25],
         ];
 
         for seed in seeds {
@@ -560,19 +929,48 @@ impl NanoKinematics {
                 }
                 let pos_err = (err[0] * err[0] + err[1] * err[1] + err[2] * err[2]).sqrt();
                 let ori_err = (err[3] * err[3] + err[4] * err[4] + err[5] * err[5]).sqrt();
-                if pos_err < best_err {
-                    best_err = pos_err;
-                    best_q = q.clone();
+                if pos_err < best_err && (!approach_down || ori_err < 0.045) {
+                    let rep = self.left_arm_self_collision_report(&q);
+                    if rep.min_margin_m >= -0.005 {
+                        best_err = pos_err;
+                        best_q = q.clone();
+                    }
                 }
                 if pos_err < 0.004 && (!approach_down || ori_err < 0.025) {
-                    // Prefer the valid IK branch closest to `initial` in joint space so the arm
-                    // moves smoothly without flipping over the shoulder.
+                    let rep = self.left_arm_self_collision_report(&q);
                     let j_dist: f64 = active
                         .iter()
                         .map(|&idx| (q[idx] - initial[idx]).powi(2))
                         .sum();
-                    if best_valid.as_ref().is_none_or(|(bd, _)| j_dist < *bd) {
-                        best_valid = Some((j_dist, q.clone()));
+                    if rep.min_margin_m >= 0.0 {
+                        // Strictly prefer collision-free branches (e.g., elbow-up over elbow-down);
+                        // among collision-free branches pick the one closest to `initial`.
+                        if best_clear_valid.as_ref().is_none_or(|(bd, _)| j_dist < *bd) {
+                            best_clear_valid = Some((j_dist, q.clone()));
+                        }
+                    } else if rep.body_margin_m >= -0.005
+                        || (rep.body_margin_m >= -0.020
+                            && (rep.part_b == "base_wings" || rep.part_b == "left_shoulder"))
+                    {
+                        // Body/screen/head/base_core/floor are strictly protected (<= 5 mm);
+                        // close-in under-shoulder `base_wings`/`left_shoulder` graze is only
+                        // accepted if no fully clear branch exists (for pickup.rs 0.305 m dock).
+                        // Interactive ARP/HTTP endpoints (`sim_server.rs`) additionally enforce
+                        // strict `min_margin_m >= -0.004`.
+                        if best_grazing_valid
+                            .as_ref()
+                            .is_none_or(|(bm, bd, _)| {
+                                rep.min_margin_m > *bm + 0.002
+                                    || ((rep.min_margin_m - *bm).abs() <= 0.002 && j_dist < *bd)
+                            })
+                        {
+                            best_grazing_valid = Some((rep.min_margin_m, j_dist, q.clone()));
+                        }
+                    } else if worst_rejected
+                        .as_ref()
+                        .is_none_or(|wr| rep.min_margin_m > wr.min_margin_m)
+                    {
+                        worst_rejected = Some(rep);
                     }
                     break;
                 }
@@ -618,10 +1016,22 @@ impl NanoKinematics {
             }
         }
 
-        if let Some((_, q)) = best_valid {
+        if let Some((_, q)) = best_clear_valid {
+            Ok(q)
+        } else if let Some((_, _, q)) = best_grazing_valid {
             Ok(q)
         } else if best_err < 0.020 {
             Ok(best_q)
+        } else if let Some(rep) = worst_rejected {
+            Err(io::Error::other(format!(
+                "Left arm IK rejected for local target [{:.3}, {:.3}, {:.3}]: {} would penetrate {} by {:.1} mm (try repositioning base so target sits in x=[0.29,0.36], y=[0.18,0.26])",
+                goal[0],
+                goal[1],
+                goal[2],
+                rep.link_a,
+                rep.part_b,
+                (-rep.min_margin_m) * 1000.0
+            )))
         } else {
             Err(io::Error::other(format!(
                 "Left arm IK unreachable for local target [{:.3}, {:.3}, {:.3}] (best error {:.3} m)",
@@ -947,6 +1357,43 @@ fn solve_linear_4x4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
         x[i] = s / a[i][i];
     }
     Some(x)
+}
+
+#[inline]
+fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// Signed Euclidean distance from point `p` to axis-aligned box `[mn, mx]` (`< 0` inside).
+#[inline]
+fn point_box_signed_dist(p: [f64; 3], mn: [f64; 3], mx: [f64; 3]) -> f64 {
+    let dx = (mn[0] - p[0]).max(p[0] - mx[0]);
+    let dy = (mn[1] - p[1]).max(p[1] - mx[1]);
+    let dz = (mn[2] - p[2]).max(p[2] - mx[2]);
+    if dx < 0.0 && dy < 0.0 && dz < 0.0 {
+        dx.max(dy).max(dz)
+    } else {
+        let ox = dx.max(0.0);
+        let oy = dy.max(0.0);
+        let oz = dz.max(0.0);
+        (ox * ox + oy * oy + oz * oz).sqrt()
+    }
+}
+
+/// Signed Euclidean distance from point `p` to vertical cylinder centered at `(cx, cy)` with
+/// radius `rad` and Z-span `[z0, z1]` (`< 0` inside).
+#[inline]
+fn point_cylinder_signed_dist(p: [f64; 3], cx: f64, cy: f64, rad: f64, z0: f64, z1: f64) -> f64 {
+    let dr = (p[0] - cx).hypot(p[1] - cy) - rad;
+    let dz = (z0 - p[2]).max(p[2] - z1);
+    if dr < 0.0 && dz < 0.0 {
+        dr.max(dz)
+    } else {
+        dr.max(0.0).hypot(dz.max(0.0))
+    }
 }
 
 /// Maps desired chassis `(vx, vy, omega)` into Adora Nano's 3 omni-wheel angular rates (rad/s),
@@ -1478,5 +1925,149 @@ mod tests {
         }
         // 3 cm cube must close well past the old hardcoded 0.43 rad (~0.58 rad)
         assert!(left_grip_closed_rad_for_cube(0.03) > 0.55);
+    }
+
+    #[test]
+    fn named_postures_and_transitions_have_zero_self_collision() {
+        let urdf_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/adora_nano/adora_nano.urdf");
+        let kin = NanoKinematics::from_urdf_path(&urdf_path).expect("parse nano urdf");
+        let make_q = |pairs: &[(&str, f64)]| -> Vec<f64> {
+            let mut q = vec![0.0; kin.names.len()];
+            for &(name, val) in pairs {
+                if let Some(&i) = kin.name_to_idx.get(name) {
+                    q[i] = val;
+                }
+            }
+            q
+        };
+
+        let nav = kin.nav_posture();
+        let home = vec![0.0; kin.names.len()];
+        let observe = make_q(&[
+            ("head_tilt_joint", 0.62),
+            ("left_j1_yaw", 0.20),
+            ("left_j2_pitch", 0.0),
+            ("left_j3_pitch", 0.35),
+            ("left_j4_pitch", -1.00),
+            ("right_j1_yaw", -0.20),
+            ("right_j2_pitch", 0.0),
+            ("right_j3_pitch", 0.35),
+            ("right_j4_pitch", -1.00),
+        ]);
+        let carry = make_q(&[
+            ("head_tilt_joint", 0.45),
+            ("left_j1_yaw", 0.0),
+            ("left_j2_pitch", 0.05),
+            ("left_j3_pitch", -0.95),
+            ("left_j4_pitch", -0.67),
+            ("left_j5_roll", 1.35),
+            ("right_j1_yaw", 0.0),
+            ("right_j2_pitch", 0.15),
+            ("right_j3_pitch", -1.40),
+            ("right_j4_pitch", -0.65),
+        ]);
+
+        for (label, q) in [("nav", &nav), ("home", &home), ("observe", &observe), ("carry", &carry)] {
+            let rep = kin.self_collision_report(q);
+            assert!(
+                rep.min_margin_m >= 0.018,
+                "{label} posture must have >= 18mm clearance, got {:.1}mm ({} vs {})",
+                rep.min_margin_m * 1000.0,
+                rep.link_a,
+                rep.part_b
+            );
+        }
+
+        // Verify linear transitions `observe -> nav` and `home -> nav` never clip.
+        for (label, qa, qb) in [("observe->nav", &observe, &nav), ("home->nav", &home, &nav)] {
+            let path = kin
+                .plan_safe_joint_path(qa, qb, 0.0)
+                .expect("transition should be collision-free");
+            assert_eq!(path.len(), 1, "{label} should be directly collision-free");
+        }
+    }
+
+    #[test]
+    fn self_collision_rejects_known_clipping_poses_and_ik_picks_elbow_up() {
+        let urdf_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/adora_nano/adora_nano.urdf");
+        let kin = NanoKinematics::from_urdf_path(&urdf_path).expect("parse nano urdf");
+        let make_q = |pairs: &[(&str, f64)]| -> Vec<f64> {
+            let mut q = kin.nav_posture();
+            for &(name, val) in pairs {
+                if let Some(&i) = kin.name_to_idx.get(name) {
+                    q[i] = val;
+                }
+            }
+            q
+        };
+
+        // Regression 1: old right nav posture stabbed rear_screen and buried fingers in base_core.
+        let old_right_nav = make_q(&[
+            ("right_j1_yaw", -2.60),
+            ("right_j2_pitch", 2.15),
+            ("right_j3_pitch", -0.90),
+            ("right_j4_pitch", -0.35),
+        ]);
+        let r1 = kin.self_collision_report(&old_right_nav);
+        assert!(
+            r1.min_margin_m < -0.040,
+            "old right nav must be flagged as deep self-collision, got {:.1}mm",
+            r1.min_margin_m * 1000.0
+        );
+
+        // Regression 2: old left nav posture dropped left_forearm through left_shoulder turret.
+        let old_left_nav = make_q(&[
+            ("left_j1_yaw", 0.0),
+            ("left_j2_pitch", -0.85),
+            ("left_j3_pitch", -1.25),
+            ("left_j4_pitch", 1.15),
+        ]);
+        let r2 = kin.self_collision_report(&old_left_nav);
+        assert!(
+            r2.own_shoulder_margin_m < -0.020,
+            "old left nav must be flagged as shoulder turret collision, got {:.1}mm",
+            r2.own_shoulder_margin_m * 1000.0
+        );
+
+        // Regression 3: live S3807 arm-through-front-deck pose must be rejected.
+        let s3807 = make_q(&[
+            ("left_j1_yaw", -0.755),
+            ("left_j2_pitch", -2.296),
+            ("left_j3_pitch", 2.610),
+            ("left_j4_pitch", 1.197),
+        ]);
+        assert!(
+            kin.check_self_collision(&s3807, 0.0).is_err(),
+            "S3807 pose must fail strict self-collision check"
+        );
+
+        // Regression 4: IK at [0.30, 0.16, 0.10] must pick the collision-free elbow-up branch
+        // (j2 > 0, > +50 mm clearance) instead of the elbow-down branch that clips base_core!
+        let nav = kin.nav_posture();
+        let sol = kin
+            .solve_left_arm_ik([0.30, 0.16, 0.10], true, &nav)
+            .expect("IK at [0.30, 0.16, 0.10]");
+        let j2_idx = kin.left_arm_indices[1];
+        let rep = kin.left_arm_self_collision_report(&sol);
+        assert!(
+            sol[j2_idx] > 1.0 && rep.min_margin_m >= 0.050,
+            "IK must choose elbow-up collision-free branch, got j2={:.2} margin={:.1}mm ({} vs {})",
+            sol[j2_idx],
+            rep.min_margin_m * 1000.0,
+            rep.link_a,
+            rep.part_b
+        );
+
+        // Regression 5: targets inside the body or rear screen must be rejected by IK.
+        assert!(
+            kin.solve_left_arm_ik([0.10, 0.05, 0.15], true, &nav).is_err(),
+            "inside-body target must be rejected"
+        );
+        assert!(
+            kin.solve_left_arm_ik([-0.08, 0.05, 0.30], true, &nav).is_err(),
+            "rear-screen target must be rejected"
+        );
     }
 }

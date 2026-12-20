@@ -520,6 +520,36 @@ pub struct AgentPane {
     copied_msg: Option<(usize, std::time::Instant)>,
 }
 
+/// Writes arbitrarily large UTF-8 text reliably to the OS clipboard.
+/// On macOS, Makepad HAL's `ClipSet` ring command uses deprecated `NSStringPboardType` without
+/// `clearContents` and can silently drop large chat transcripts; piping directly to `/usr/bin/pbcopy`
+/// with UTF-8 locale writes standard `public.utf8-plain-text` of any length reliably.
+fn copy_text_to_clipboard(cx: &mut Cx, text: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        if let Ok(mut child) = Command::new("/usr/bin/pbcopy")
+            .env("LANG", "en_US.UTF-8")
+            .env("LC_ALL", "en_US.UTF-8")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            let wrote = child
+                .stdin
+                .take()
+                .map(|mut stdin| stdin.write_all(text.as_bytes()).is_ok())
+                .unwrap_or(false);
+            if wrote && child.wait().is_ok_and(|st| st.success()) {
+                return;
+            }
+        }
+    }
+    cx.copy_to_clipboard(text);
+}
+
 fn format_chat_transcript(items: &[AgentFeedItem]) -> String {
     let mut blocks = Vec::with_capacity(items.len());
     for item in items {
@@ -561,7 +591,7 @@ impl Widget for AgentPane {
         if self.view.button(cx, ids!(btn_copy_chat)).clicked(&actions) {
             let transcript = format_chat_transcript(&self.items);
             if !transcript.is_empty() {
-                cx.copy_to_clipboard(&transcript);
+                copy_text_to_clipboard(cx, &transcript);
                 self.copied_chat_until =
                     Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
                 let lbl = i18n::tr("Copied ✓");
@@ -615,7 +645,7 @@ impl Widget for AgentPane {
                         }
                     };
                     if !text.is_empty() {
-                        cx.copy_to_clipboard(&text);
+                        copy_text_to_clipboard(cx, &text);
                         self.copied_msg = Some((
                             item_id,
                             std::time::Instant::now() + std::time::Duration::from_secs(2),

@@ -1252,7 +1252,6 @@ impl NanoSimSession {
         }
         let start = self.q_target.clone();
         let mut goal = start.clone();
-        let mut min_steps = requested_steps.clamp(1, 1000);
 
         for (name, &val) in values {
             if !val.is_finite() {
@@ -1272,27 +1271,54 @@ impl NanoSimSession {
                     "Joint {name}={val:.4} outside URDF limits [{lo:.4}, {hi:.4}]"
                 )));
             }
-            let clamped = val.clamp(lo, hi);
-            let max_speed = self
-                .joint_refs
-                .iter()
-                .find(|jr| jr.kin_idx == idx)
-                .map_or(2.0, |jr| jr.vel_limit.min(2.5) as f64);
-            let needed = ((1.5 * (clamped - start[idx]).abs() / max_speed) / (DT as f64)).ceil() as usize;
-            min_steps = min_steps.max(needed);
-            goal[idx] = clamped;
+            goal[idx] = val.clamp(lo, hi);
         }
-        let count = min_steps.clamp(1, 1000);
+        let waypoints = self
+            .kin
+            .plan_safe_joint_path(&start, &goal, -0.004)
+            .map_err(io::Error::other)?;
         self.total_command_calls += 1;
-        self.last_hud_note = format!("JOINT ({} axes, {} ticks)", values.len(), count);
-
-        for i in 0..count {
-            let f = (i + 1) as f64 / count as f64;
-            let s = f * f * (3.0 - 2.0 * f);
-            for k in 0..goal.len() {
-                self.q_target[k] = start[k] + s * (goal[k] - start[k]);
+        let seg_count = waypoints.len();
+        let mut prev_q = start;
+        for (seg_idx, wp) in waypoints.into_iter().enumerate() {
+            let mut seg_steps = if seg_idx + 1 == seg_count {
+                requested_steps.clamp(1, 1000)
+            } else {
+                35usize
+            };
+            for (idx, (&a, &b)) in prev_q.iter().zip(wp.iter()).enumerate() {
+                if (b - a).abs() > 1e-6 {
+                    let max_speed = self
+                        .joint_refs
+                        .iter()
+                        .find(|jr| jr.kin_idx == idx)
+                        .map_or(2.0, |jr| jr.vel_limit.min(2.5) as f64);
+                    let needed =
+                        ((1.5 * (b - a).abs() / max_speed) / (DT as f64)).ceil() as usize;
+                    seg_steps = seg_steps.max(needed);
+                }
             }
-            self.step_one_tick([0.0; 3])?;
+            let count = seg_steps.clamp(1, 1000);
+            self.last_hud_note = if seg_count > 1 {
+                format!(
+                    "JOINT ({} axes, seg {}/{}, {} ticks)",
+                    values.len(),
+                    seg_idx + 1,
+                    seg_count,
+                    count
+                )
+            } else {
+                format!("JOINT ({} axes, {} ticks)", values.len(), count)
+            };
+            for i in 0..count {
+                let f = (i + 1) as f64 / count as f64;
+                let s = f * f * (3.0 - 2.0 * f);
+                for k in 0..wp.len() {
+                    self.q_target[k] = prev_q[k] + s * (wp[k] - prev_q[k]);
+                }
+                self.step_one_tick([0.0; 3])?;
+            }
+            prev_q = wp;
         }
         let settle = settle_steps.min(120);
         if settle > 0 {
@@ -1779,6 +1805,18 @@ impl NanoSimSession {
                 .kin
                 .solve_left_arm_ik_with_offset(target_xyz, grip_off, true, seed)?,
         };
+        let rep = self.kin.left_arm_self_collision_report(&sol);
+        if rep.min_margin_m < -0.004 {
+            return Err(io::Error::other(format!(
+                "Left arm IK rejected for local target [{:.3}, {:.3}, {:.3}]: {} would penetrate {} by {:.1} mm. Reposition the base so floor targets sit in base_link x=[0.29,0.36], y=[0.18,0.26] (or raise z >= 0.08 m for elbow-up reach).",
+                target_xyz[0],
+                target_xyz[1],
+                target_xyz[2],
+                rep.link_a,
+                rep.part_b,
+                (-rep.min_margin_m) * 1000.0
+            )));
+        }
         let eval_off = if mode == "push" {
             [0.012, 0.003, -0.105]
         } else {
@@ -1806,6 +1844,7 @@ impl NanoSimSession {
             "target_xyz_base": target_xyz,
             "achieved_xyz_base": achieved,
             "error_m": err,
+            "self_collision_margin_m": rep.min_margin_m,
             "values": values,
         }))
     }

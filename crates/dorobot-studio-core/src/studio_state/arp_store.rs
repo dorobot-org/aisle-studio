@@ -381,7 +381,13 @@ impl ArpExecStore {
                         "right_j1_yaw", "right_j2_pitch", "right_j3_pitch", "right_j4_pitch", "right_j5_roll"
                     ],
                     "named_poses": ["nav", "observe", "home", "carry"],
-                    "operations": ["arm_named", "arm_joints", "arm_pose", "arm_relative"]
+                    "operations": ["arm_named", "arm_joints", "arm_pose", "arm_relative"],
+                    "left_arm_workspace_base_link": {
+                        "frame": "base_link (+X forward, +Y left, +Z up; base_link sits at z_world=0.036m)",
+                        "floor_grasp_safe_xyz_m": {"x": [0.29, 0.36], "y": [0.18, 0.26], "z": [-0.015, 0.025]},
+                        "elevated_elbow_up_xyz_m": {"x": [0.24, 0.42], "y": [0.12, 0.30], "z": [0.08, 0.62]},
+                        "self_collision_guard": true
+                    }
                 },
                 "gripper": {
                     "type": "parallel_jaw",
@@ -455,18 +461,19 @@ impl ArpExecStore {
     fn named_arm_joints(pose: &str) -> Result<Map<String, Value>, AgentError> {
         let obj = match pose.trim().to_ascii_lowercase().as_str() {
             "nav" => json!({
-                "head_pan_joint": 0.0, "head_tilt_joint": 0.60,
-                "left_j1_yaw": 0.0, "left_j2_pitch": -0.85, "left_j3_pitch": -1.25, "left_j4_pitch": 1.15, "left_j5_roll": 0.0,
-                "right_j1_yaw": -2.60, "right_j2_pitch": 2.15, "right_j3_pitch": -0.90, "right_j4_pitch": -0.35, "right_j5_roll": 0.0,
+                "head_pan_joint": 0.0, "head_tilt_joint": 0.55,
+                "left_j1_yaw": 0.0, "left_j2_pitch": 0.15, "left_j3_pitch": -1.40, "left_j4_pitch": -0.65, "left_j5_roll": 0.0,
+                "right_j1_yaw": 0.0, "right_j2_pitch": 0.15, "right_j3_pitch": -1.40, "right_j4_pitch": -0.65, "right_j5_roll": 0.0,
             }),
             "observe" => json!({
                 "head_pan_joint": 0.0, "head_tilt_joint": 0.62,
                 "left_j1_yaw": 0.20, "left_j2_pitch": 0.0, "left_j3_pitch": 0.35, "left_j4_pitch": -1.00, "left_j5_roll": 0.0,
-                "right_j1_yaw": -2.60, "right_j2_pitch": 2.15, "right_j3_pitch": -0.90, "right_j4_pitch": -0.35, "right_j5_roll": 0.0,
+                "right_j1_yaw": -0.20, "right_j2_pitch": 0.0, "right_j3_pitch": 0.35, "right_j4_pitch": -1.00, "right_j5_roll": 0.0,
             }),
             "carry" => json!({
                 "head_pan_joint": 0.0, "head_tilt_joint": 0.45,
-                "left_j1_yaw": 0.0, "left_j2_pitch": -0.45, "left_j3_pitch": -0.80, "left_j4_pitch": 0.90, "left_j5_roll": 0.0,
+                "left_j1_yaw": 0.0, "left_j2_pitch": 0.05, "left_j3_pitch": -0.95, "left_j4_pitch": -0.67, "left_j5_roll": 1.35,
+                "right_j1_yaw": 0.0, "right_j2_pitch": 0.15, "right_j3_pitch": -1.40, "right_j4_pitch": -0.65, "right_j5_roll": 0.0,
             }),
             "home" => json!({
                 "head_pan_joint": 0.0, "head_tilt_joint": 0.0,
@@ -963,7 +970,7 @@ impl AgentControllable for ArpExecStore {
             spec_compute(
                 "robot_v2_submit_motion",
                 "arp",
-                "ARP robot-exec/2 submit_motion: execute an idempotent motion on base (move_to), arm (arm_named, arm_joints, arm_pose, arm_relative), or gripper (gripper). Supports plan_only and dry_run.",
+                "ARP robot-exec/2 submit_motion: execute an idempotent motion on base (move_to), arm (arm_named, arm_joints, arm_pose, arm_relative), or gripper (gripper). For arm_pose, xyz_m is in base_link frame (+X forward, +Y left, +Z up; base_link is at z_world=0.036m). Safe floor-grasp targets lie in x=[0.29,0.36], y=[0.18,0.26], z=[-0.015,0.025]; self-colliding IK/joint commands are rejected. Supports plan_only and dry_run.",
                 json!({
                     "type": "object",
                     "properties": {
