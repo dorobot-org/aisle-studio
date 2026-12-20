@@ -6158,9 +6158,6 @@ impl App {
                         "aisle_task.project_task.bound_instruction",
                         "aisle_task.project_task.bound_criteria",
                         "aisle_task.project_task.binding_inspector",
-                        "aisle_task.project_task.pickup",
-                        "aisle_task.project_task.placement",
-                        "aisle_task.project_task.selection",
                         "aisle_task.project_task.viewport",
                         "aisle_task.project_task.result",
                         "aisle_task.project_task.open_scene_btn",
@@ -7684,7 +7681,7 @@ impl App {
                         candidates.extend([
                             (ids!(aisle_evidence.ev_view_both) as &[LiveId], "同屏并排显示 3D 回放与目标接触曲线", "Show 3D replay and curve side by side", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.ev_view_video), "全宽显示 3D 回放画面", "Full-width 3D replay view", TooltipPosition::Bottom),
-                            (ids!(aisle_evidence.ev_view_curve), "全宽显示目标表面接触曲线", "Full-width metric curve view", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_view_curve), "全宽显示任务指标曲线", "Full-width metric curve view", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.ev_replay.cam_0), "操作员 3/4 透视视角（支持鼠标拖拽旋转、滚轮缩放）", "Operator 3/4 camera (drag to orbit, scroll to zoom)", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.ev_replay.cam_1), "正上方俯视视角，便于观察全局路径与障碍物", "Top-down overview camera", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.ev_replay.cam_2), "侧面轮廓视角，便于观察抓放高度与底盘倾角", "Side profile camera", TooltipPosition::Bottom),

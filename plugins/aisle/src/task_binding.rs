@@ -4,11 +4,10 @@ use dorobot_studio_core::{
     survey::{
         asset::Asset,
         scene::{
-            validation::Support,
             viewport::{Camera, Viewport, HEIGHT, WIDTH},
             Revision, Scene,
         },
-        task::{task_name_from_path, BoundTask, SavedTask, SceneGoal},
+        task::{task_name_from_path, BoundTask, SavedTask},
         Survey,
     },
     widgets::video_player::VideoPlayerWidgetRefExt,
@@ -69,22 +68,11 @@ script_mod! {
                 bound_instruction := TextInput{width:Fill height:Fit is_multiline:true empty_text:"Describe what the robot should do in this scene" padding:Inset{left:8 right:8 top:4 bottom:4}}
                 LabelLine{text:"Success criteria (optional, one per line)"}
                 bound_criteria := TextInput{width:Fill height:Fit is_multiline:true empty_text:"Optional acceptance criteria (one per line)" padding:Inset{left:8 right:8 top:4 bottom:4}}
-                target_fields := View{width:Fill height:Fit flow:Right spacing:8
-                    View{width:Fill height:Fit flow:Down spacing:2
-                        LabelLine{text:"Target object (optional)"}
-                        pickup := AisleChoice{width:Fill height:28 draw_text +:{max_lines:1 text_overflow:Ellipsis}}
-                    }
-                    View{width:Fill height:Fit flow:Down spacing:2
-                        LabelLine{text:"Target surface (optional)"}
-                        placement := AisleChoice{width:Fill height:28 draw_text +:{max_lines:1 text_overflow:Ellipsis}}
-                    }
-                }
                 Row{spacing:6
                     Label{width:Fit text:"Evidence video trace"}
                     task_record_video := Tool{width:Fill height:28 min_height:28 text:"Video trace · On"}
                     task_video_fps := Tool{width:Fit height:28 min_height:28 text:"20 fps"}
                 }
-                selection := LabelLine{visible:false}
             }
         }
         Row{spacing:10
@@ -109,14 +97,6 @@ pub struct TaskBinding {
     scene: Option<Scene>,
     #[rust]
     assets: HashMap<Revision, Asset>,
-    #[rust]
-    pickup: Option<String>,
-    #[rust]
-    placement: Option<Support>,
-    #[rust]
-    pickup_choices: Vec<(String, String)>,
-    #[rust]
-    supports: Vec<(String, Support)>,
     #[rust]
     loaded: bool,
     #[rust]
@@ -434,8 +414,6 @@ impl TaskBinding {
         self.task_file_path = Some(path.to_path_buf());
         self.pending_video_sync = Some((imported.record_video, imported.video_fps));
         let scene_pin = imported.scene.clone();
-        self.pickup = None;
-        self.placement = None;
         let msg = if dorobot_studio_core::i18n::language()
             == dorobot_studio_core::i18n::Language::Chinese
         {
@@ -540,21 +518,6 @@ impl TaskBinding {
             .or_else(|| self.current_task.scene.clone())
             .or_else(|| self.saved.first().and_then(Scene::reference));
 
-        if let Some(t) = active
-            .as_ref()
-            .filter(|t| Some(&t.scene.id) == preferred.as_ref().map(|p| &p.id))
-        {
-            if let SceneGoal::Pickup { pickup, placement } = &t.goal {
-                if !self.loaded
-                    || self.pickup.is_none()
-                    || self.scene.as_ref().map(|s| &s.id) != Some(&t.scene.id)
-                {
-                    self.pickup = Some(pickup.clone());
-                    self.placement = Some(placement.clone());
-                }
-            }
-        }
-
         self.loaded = true;
         self.view
             .widget(cx, ids!(continue_controller))
@@ -571,7 +534,6 @@ impl TaskBinding {
                 cx,
                 &dorobot_studio_core::i18n::tr("No saved scenes in this project"),
             );
-            self.view.label(cx, ids!(selection)).set_text(cx, "");
             for id in [
                 ids!(earlier_scene) as &[LiveId],
                 ids!(later_scene),
@@ -582,15 +544,6 @@ impl TaskBinding {
                     &self.view.widget(cx, id),
                     false,
                 );
-            }
-            for (id, placeholder) in [
-                (ids!(pickup) as &[LiveId], "No saved scene"),
-                (ids!(placement), "No saved scene"),
-            ] {
-                let dd = self.view.drop_down(cx, id);
-                dd.set_labels(cx, vec![dorobot_studio_core::i18n::tr(placeholder)]);
-                dd.set_selected_item(cx, 0);
-                dd.set_disabled(cx, true);
             }
             self.note(
                 cx,
@@ -603,72 +556,7 @@ impl TaskBinding {
     fn open(&mut self, cx: &mut Cx, pin: &Revision) -> Result<(), String> {
         let p = project();
         let s = p.scene_revision(pin).map_err(|e| e.to_string())?;
-        let same = self.scene.as_ref().is_some_and(|old| old.id == s.id);
-        if self.scene.is_some() && !same {
-            self.pickup = None;
-            self.placement = None;
-        }
         self.assets = p.pinned_assets(&s).map_err(|e| e.to_string())?;
-        self.pickup_choices.clear();
-        self.supports.clear();
-        let mut movable_choices = Vec::new();
-        let mut static_choices = Vec::new();
-        for i in &s.instances {
-            let Some(asset) = self.assets.get(&i.asset) else {
-                continue;
-            };
-            let movable = asset.physics.movable.value || asset.physics.graspable.value;
-            let name_l = i.name.trim().to_ascii_lowercase();
-            let cat_l = asset.category.trim().to_ascii_lowercase();
-            let is_room_shell = !movable
-                && (matches!(
-                    name_l.as_str(),
-                    "floor" | "ceiling" | "left wall" | "right wall" | "rear wall" | "front wall"
-                ) || name_l.ends_with(" wall")
-                    || matches!(cat_l.as_str(), "room" | "architecture" | "wall" | "floor"));
-            if !is_room_shell {
-                if movable {
-                    movable_choices.push((i.name.clone(), i.id.clone()));
-                } else {
-                    static_choices.push((i.name.clone(), i.id.clone()));
-                }
-            }
-            for surface in &asset.geometry.surfaces {
-                self.supports.push((
-                    format!("{} / {}", i.name, surface.name),
-                    Support {
-                        instance: i.id.clone(),
-                        surface: surface.name.clone(),
-                    },
-                ));
-            }
-        }
-        // Present movable / graspable candidates first, followed by non-shell scene props.
-        self.pickup_choices.extend(movable_choices);
-        self.pickup_choices.extend(static_choices);
-        // Auto-match saved task target hints if present
-        if self.pickup.is_none() {
-            if let Some(first_target) = self.current_task.target_objects.first() {
-                if let Some((_, id)) = self
-                    .pickup_choices
-                    .iter()
-                    .find(|(n, _)| n.eq_ignore_ascii_case(first_target))
-                {
-                    self.pickup = Some(id.clone());
-                }
-            }
-        }
-        if self.placement.is_none() {
-            if let Some(first_surf) = self.current_task.target_surfaces.first() {
-                if let Some((_, sup)) = self
-                    .supports
-                    .iter()
-                    .find(|(l, _)| l.eq_ignore_ascii_case(first_surf))
-                {
-                    self.placement = Some(sup.clone());
-                }
-            }
-        }
 
         let library_index = self.saved.iter().position(|v| v.id == s.id).unwrap_or(0);
         self.view
@@ -706,66 +594,11 @@ impl TaskBinding {
 
     fn sync(&self, cx: &mut Cx) {
         let Some(s) = &self.scene else { return };
-        let pick = self
-            .pickup_choices
-            .iter()
-            .position(|(_, id)| Some(id) == self.pickup.as_ref());
-        let place = self
-            .supports
-            .iter()
-            .position(|(_, link)| Some(link) == self.placement.as_ref());
-        let none_lbl = dorobot_studio_core::i18n::tr("None (optional)");
-        for (id, names, selection) in [
-            (
-                ids!(pickup) as &[LiveId],
-                self.pickup_choices
-                    .iter()
-                    .map(|x| x.0.clone())
-                    .collect::<Vec<_>>(),
-                pick,
-            ),
-            (
-                ids!(placement),
-                self.supports.iter().map(|x| x.0.clone()).collect(),
-                place,
-            ),
-        ] {
-            let chooser = self.view.drop_down(cx, id);
-            chooser.set_disabled(cx, names.is_empty());
-            chooser.set_labels(cx, std::iter::once(none_lbl.clone()).chain(names).collect());
-            chooser.set_selected_item(cx, selection.map_or(0, |n| n + 1));
-        }
-
-        let picked = pick
-            .map(|i| self.pickup_choices[i].0.as_str())
-            .unwrap_or(none_lbl.as_str());
-        let support = place
-            .map(|i| self.supports[i].0.as_str())
-            .unwrap_or(none_lbl.as_str());
-        let lang = dorobot_studio_core::i18n::language();
-        let sel_text = if lang == dorobot_studio_core::i18n::Language::Chinese {
-            format!("目标物体 · {picked}\n目标表面 · {support}")
-        } else {
-            format!("Target object · {picked}\nTarget surface · {support}")
-        };
-        self.view.label(cx, ids!(selection)).set_text(cx, &sel_text);
         self.sync_full_text_layout(cx);
-
         self.sync_activate(cx);
 
-        let cam = Camera::task_view(
-            s,
-            &self.assets,
-            self.pickup.as_deref(),
-            self.placement.as_ref().map(|p| p.instance.as_str()),
-        );
-        let frame = Viewport::render_bindings(
-            s,
-            &self.assets,
-            cam,
-            self.pickup.as_deref(),
-            self.placement.as_ref(),
-        );
+        let cam = Camera::task_view(s, &self.assets, None, None);
+        let frame = Viewport::render_bindings(s, &self.assets, cam, None, None);
         VideoPlayerWidgetRefExt::as_video_player(&self.view.widget(cx, ids!(viewport))).set_frame(
             cx,
             WIDTH as usize,
@@ -818,33 +651,19 @@ impl TaskBinding {
     }
 
     fn sync_activate(&self, cx: &mut Cx) {
-        // Any saved scene can bind ANY natural-language task — never blocked on missing graspable cubes!
+        // Any saved scene can bind ANY natural-language task — never tied to pick-and-place fields.
         let has_instruction = self.has_instruction(cx);
         dorobot_studio_core::ui::frame::set_button_enabled(
             cx,
             &self.view.widget(cx, ids!(activate)),
             has_instruction,
         );
-        let targeted = self
-            .pickup_choices
-            .iter()
-            .any(|(_, id)| Some(id) == self.pickup.as_ref())
-            || self
-                .supports
-                .iter()
-                .any(|(_, link)| Some(link) == self.placement.as_ref());
         let zh = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
         let hint: &str = if !has_instruction {
             if zh {
                 "请输入任务指令，保存并绑定后将自动同步到「实时仿真」与「技能工厂 (Auto-RSI)」。"
             } else {
                 "Enter a task instruction — binding syncs automatically with Simulation & Skill Factory (Auto-RSI)."
-            }
-        } else if targeted {
-            if zh {
-                "3D 预览已高亮目标对象。点击「使用此任务」将自动同步到实时仿真与技能工厂，无需二次导入。"
-            } else {
-                "Targets highlighted in 3D. Click Use this task to sync with Simulation & Skill Factory automatically."
             }
         } else if zh {
             "场景已就绪。描述任意机器人任务并点击「使用此任务」，仿真与 Auto-RSI 技能工厂将自动共用此定义。"
@@ -866,28 +685,6 @@ impl TaskBinding {
             .filter(|l| !l.is_empty())
             .map(str::to_owned)
             .collect();
-        let target_objects = self
-            .pickup
-            .as_ref()
-            .and_then(|id| {
-                self.pickup_choices
-                    .iter()
-                    .find(|(_, i)| i == id)
-                    .map(|(n, _)| n.clone())
-            })
-            .into_iter()
-            .collect();
-        let target_surfaces = self
-            .placement
-            .as_ref()
-            .and_then(|sup| {
-                self.supports
-                    .iter()
-                    .find(|(_, s)| s == sup)
-                    .map(|(l, _)| l.clone())
-            })
-            .into_iter()
-            .collect();
         SavedTask {
             id: self.current_task.id.clone(),
             revision: self.current_task.revision,
@@ -896,8 +693,9 @@ impl TaskBinding {
             robot: self.robot.unwrap_or(Robot::Nano).name().to_owned(),
             scene: self.scene.as_ref().and_then(Scene::reference),
             instruction: instruction.trim().to_owned(),
-            target_objects,
-            target_surfaces,
+            // Preserve any existing structured hints untouched rather than truncating via single-select pick-and-place dropdowns.
+            target_objects: self.current_task.target_objects.clone(),
+            target_surfaces: self.current_task.target_surfaces.clone(),
             success_criteria: criteria,
             judge_predicates: self.current_task.judge_predicates.clone(),
             robot_start: self.current_task.robot_start,
@@ -914,8 +712,6 @@ impl TaskBindingRef {
             if w.robot != Some(robot) {
                 w.robot = Some(robot);
                 w.loaded = false;
-                w.pickup = None;
-                w.placement = None;
             }
             if let Err(e) = w.refresh(cx, pin) {
                 w.note(cx, &e);
@@ -1121,8 +917,6 @@ impl Widget for TaskBinding {
                 draft.robot = self.robot.unwrap_or(Robot::Nano).name().to_owned();
                 draft.scene = self.scene.as_ref().and_then(Scene::reference);
                 self.task_file_path = None;
-                self.pickup = None;
-                self.placement = None;
                 self.pending_video_sync = Some((draft.record_video, draft.video_fps));
                 self.load_task_into_form(cx, draft);
                 self.sync_task_library_dropdown(cx);
@@ -1181,8 +975,6 @@ impl Widget for TaskBinding {
                 if let Some(chosen) = self.saved_tasks.get(i).cloned() {
                     let scene_pin = chosen.scene.clone();
                     self.task_file_path = None;
-                    self.pickup = None;
-                    self.placement = None;
                     self.pending_video_sync = Some((chosen.record_video, chosen.video_fps));
                     self.load_task_into_form(cx, chosen);
                     self.sync_task_library_dropdown(cx);
@@ -1212,18 +1004,6 @@ impl Widget for TaskBinding {
                     };
                     self.open(cx, &r)?;
                 }
-            } else if let Some(i) = self.view.drop_down(cx, ids!(pickup)).selected(&actions) {
-                self.pickup = i
-                    .checked_sub(1)
-                    .and_then(|i| self.pickup_choices.get(i))
-                    .map(|v| v.1.clone());
-                self.sync(cx);
-            } else if let Some(i) = self.view.drop_down(cx, ids!(placement)).selected(&actions) {
-                self.placement = i
-                    .checked_sub(1)
-                    .and_then(|i| self.supports.get(i))
-                    .map(|v| v.1.clone());
-                self.sync(cx);
             } else if click(ids!(activate)) {
                 let p = project();
                 let pin = self
