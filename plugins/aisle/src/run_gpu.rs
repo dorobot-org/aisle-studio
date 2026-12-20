@@ -457,8 +457,10 @@ fn build_external_items(
                     dz,
                 ],
                 color: rgb_u8_to_f4(final_col),
-                roughness: 0.88,
+                roughness: 0.86,
                 metallic: 0.02,
+                cast_shadow: false,
+                surface_style: 1.0,
             });
         }
     }
@@ -467,15 +469,17 @@ fn build_external_items(
         let floor_col = if is_g1 {
             [0.78, 0.81, 0.86, 1.0]
         } else {
-            [0.24, 0.27, 0.33, 1.0]
+            [0.34, 0.37, 0.42, 1.0]
         };
         items.push(ExternalItem {
             mesh_key: UNIT_BOX_KEY,
             transform: mat4_from_pos_quat([0.0, 0.0, frame.floor_z - 0.01], [0.0, 0.0, 0.0, 1.0]),
             scale: [8.0, 8.0, 0.02],
             color: floor_col,
-            roughness: 0.90,
+            roughness: 0.88,
             metallic: 0.0,
+            cast_shadow: false,
+            surface_style: 1.0,
         });
     }
 
@@ -525,6 +529,24 @@ fn build_external_items(
                 } else {
                     base_col
                 };
+                let lower_name = obj.name.to_ascii_lowercase();
+                let style = if lower_name.contains("table")
+                    || lower_name.contains("desk")
+                    || lower_name.contains("wood")
+                    || lower_name.contains("bench")
+                    || lower_name.contains("cabinet")
+                    || lower_name.contains("shelf")
+                {
+                    2.0
+                } else if lower_name.contains("chair")
+                    || lower_name.contains("sofa")
+                    || lower_name.contains("stool")
+                    || lower_name.contains("couch")
+                {
+                    4.0
+                } else {
+                    0.0
+                };
                 items.push(ExternalItem {
                     mesh_key: UNIT_BOX_KEY,
                     transform: mat4_from_pos_quat([wx, wy, wz], q),
@@ -534,8 +556,10 @@ fn build_external_items(
                         sub.size_m[2].max(0.005) as f32,
                     ],
                     color: rgb_u8_to_f4(sub_col),
-                    roughness: 0.62,
+                    roughness: 0.56,
                     metallic: 0.04,
+                    cast_shadow: true,
+                    surface_style: style,
                 });
             }
             continue;
@@ -567,12 +591,27 @@ fn build_external_items(
         } else {
             base_col
         };
-        let (roughness, metallic) = if obj.movable {
-            (0.36, 0.06)
-        } else if is_architectural_wall(obj) {
-            (0.90, 0.0)
+        let is_wall = is_architectural_wall(obj);
+        let lower_name = obj.name.to_ascii_lowercase();
+        let (roughness, metallic, cast_shadow, surface_style) = if obj.movable {
+            (0.32, 0.06, true, 0.0)
+        } else if is_wall {
+            (0.92, 0.0, false, 3.0)
+        } else if lower_name.contains("table")
+            || lower_name.contains("desk")
+            || lower_name.contains("wood")
+            || lower_name.contains("bench")
+            || lower_name.contains("cabinet")
+        {
+            (0.52, 0.04, true, 2.0)
+        } else if lower_name.contains("chair")
+            || lower_name.contains("sofa")
+            || lower_name.contains("stool")
+            || lower_name.contains("couch")
+        {
+            (0.84, 0.02, true, 4.0)
         } else {
-            (0.62, 0.04)
+            (0.62, 0.04, true, 0.0)
         };
         items.push(ExternalItem {
             mesh_key: mesh_key.unwrap_or(UNIT_BOX_KEY),
@@ -585,6 +624,8 @@ fn build_external_items(
             color: rgb_u8_to_f4(final_col),
             roughness,
             metallic,
+            cast_shadow,
+            surface_style,
         });
     }
 
@@ -639,6 +680,10 @@ impl Panel {
         if let Some(Ok(robot)) = self.model.take_ready() {
             if let Some(mut viewer) = viewer_ref.borrow_mut() {
                 viewer.set_robot(cx, robot);
+                // Elevated soft overhead indoor studio key light: keeps soft shadows directly
+                // beneath the robot, table legs, chairs, and cubes without harsh horizontal glare.
+                viewer.set_light_on(cx, true);
+                viewer.set_light_angles(cx, 0.55, 1.06);
                 self.live_gpu_state.loaded_robot = Some(w.robot);
                 self.live_gpu_state.last_tick = None;
                 self.live_gpu_state.last_camera_key = None;

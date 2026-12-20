@@ -634,7 +634,14 @@ script_mod! {
                     sneak_btn := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Sneak peek"}
                 }
                 live_off_hint := Body{visible:false max_lines:3 text:""}
-                live_gpu := PreviewRobot{width:Fill height:Fill}
+                live_gpu := PreviewRobot{
+                    width:Fill height:Fill
+                    // Warm neutral indoor studio IBL so room walls and furniture have realistic bounce lighting.
+                    sky_zenith: #xC2CCD9
+                    sky_horizon: #xE0E6EE
+                    ground_color: #x8A8F99
+                    ground2_color: #x8A8F99
+                }
                 camera := VideoPlayer{visible:false width:Fill height:Fill}
             }
             fleet_controls := Card{width:310 height:Fill padding:0

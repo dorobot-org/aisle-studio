@@ -49,6 +49,11 @@ pub struct ExternalItem {
     pub color: [f32; 4],
     pub roughness: f32,
     pub metallic: f32,
+    /// Whether this item casts shadows and shapes the CSM shadow frustum.
+    /// Set `false` on large floor slabs and room walls so Cascade 0 stays razor-tight on the robot & props.
+    pub cast_shadow: bool,
+    /// Procedural material style (`0.0` plain PBR, `1.0` floor tiles, `2.0` wood, `3.0` plaster wall, `4.0` fabric).
+    pub surface_style: f32,
 }
 
 script_mod! {
@@ -815,6 +820,8 @@ impl RobotView {
                 scale: [radius; 3],
                 color: if moving { [1., 0.85, 0.05, 1.] } else { [0.05, 0.55, 1., 1.] },
                 roughness: 0.5, metallic: 0.,
+                cast_shadow: false,
+                surface_style: 0.0,
             });
         }
         self.set_external_items(cx, items);
@@ -847,12 +854,15 @@ impl RobotView {
         let mut bmax = glam::Vec3::MIN;
         let mut any = false;
         for it in &self.external_items {
+            if !it.cast_shadow {
+                continue;
+            }
             let Some((_, mc, mr)) = self.external_meshes.get(&it.mesh_key) else {
                 continue;
             };
             let sc = it.scale[0].max(it.scale[1]).max(it.scale[2]).max(1e-4);
             let r = mr * sc;
-            if r > 6.0 {
+            if r > 3.0 {
                 continue;
             }
             let t = glam::Mat4::from_cols_array(&it.transform);
@@ -1199,12 +1209,15 @@ impl RobotView {
         // anything huge), which would stretch the map until nothing has
         // resolution. They receive shadows; they do not shape the box.
         for it in &self.external_items {
+            if !it.cast_shadow {
+                continue;
+            }
             let Some((_, mc, mr)) = self.external_meshes.get(&it.mesh_key) else {
                 continue;
             };
             let sc = it.scale[0].max(it.scale[1]).max(it.scale[2]).max(1e-4);
             let r = mr * sc;
-            if r > 6.0 {
+            if r > 3.0 {
                 continue;
             }
             let t = glam::Mat4::from_cols_array(&it.transform);
@@ -1402,9 +1415,12 @@ impl RobotView {
                         shadow_draws += 1;
                     }
                 }
-                // External items cast too — that is most of the point of feeding
-                // a whole scene through here.
+                // External items cast too — skip non-casting floors & perimeter walls so
+                // indoor rooms don't get harsh wall shadows across the floor.
                 for it in &self.external_items {
+                    if !it.cast_shadow {
+                        continue;
+                    }
                     let Some((geometry, _, _)) = self.external_meshes.get(&it.mesh_key) else {
                         continue;
                     };
@@ -1487,7 +1503,8 @@ impl RobotView {
         let shadows_on = std::env::var("URDF_SHADOW")
             .map(|v| v != "0")
             .unwrap_or(true);
-        self.draw_mesh.shadow_strength = if shadows_on { 0.75 } else { 0.0 };
+        let default_shadow_strength = if self.external_items.is_empty() { 0.65 } else { 0.44 };
+        self.draw_mesh.shadow_strength = if shadows_on { default_shadow_strength } else { 0.0 };
         self.draw_grid.shadow_strength = self.draw_mesh.shadow_strength;
         let flip = std::env::var("URDF_SHADOW_FLIP")
             .map(|v| v != "0")
@@ -1532,11 +1549,13 @@ impl RobotView {
             self.draw_mesh.depth_clip = 0.0;
             self.draw_mesh.roughness = 0.95;
             self.draw_mesh.metallic = 0.0;
+            self.draw_mesh.surface_style = 0.0;
             let gid = terrain.geometry_id();
             self.draw_mesh.draw(cx, gid);
         }
         self.draw_mesh.roughness = self.material_roughness;
         self.draw_mesh.metallic = self.material_metallic;
+        self.draw_mesh.surface_style = 0.0;
 
         // Externally-fed world (the mjvScene bridge): every item carries its
         // own material; the robot material is restored afterwards.
@@ -1550,12 +1569,14 @@ impl RobotView {
                 self.draw_mesh.scale = vec3(it.scale[0], it.scale[1], it.scale[2]);
                 self.draw_mesh.roughness = it.roughness;
                 self.draw_mesh.metallic = it.metallic;
+                self.draw_mesh.surface_style = it.surface_style;
                 self.draw_mesh.depth_clip = 0.0;
                 let gid = geometry.geometry_id();
                 self.draw_mesh.draw(cx, gid);
             }
             self.draw_mesh.roughness = self.material_roughness;
             self.draw_mesh.metallic = self.material_metallic;
+            self.draw_mesh.surface_style = 0.0;
         }
 
         // Passive replay/setup mirrors have no editable selected joint. Do not
@@ -2027,19 +2048,18 @@ impl Widget for RobotView {
 
         self.draw_bg.set_scene_texture(&self.color_texture);
         self.draw_bg.draw_vars.set_texture(1, &self.depth_texture);
-        // One texel of the SUPERSAMPLED target, which is what the depth
-        // buffer is: sampling at composite resolution would step over a
-        // whole SSAA block and read the wrong neighbour.
-        let dw = (rect.size.x * SSAA_SCALE).max(1.0) as f32;
-        let dh = (rect.size.y * SSAA_SCALE).max(1.0) as f32;
+        // One physical texel of the SUPERSAMPLED target (Pass::set_size multiplies by dpi).
+        let dpi = cx.cx.current_dpi_factor().max(1.0);
+        let dw = (rect.size.x * SSAA_SCALE * dpi).max(1.0) as f32;
+        let dh = (rect.size.y * SSAA_SCALE * dpi).max(1.0) as f32;
         let ao = std::env::var("URDF_AO")
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
-            .unwrap_or(0.35);
+            .unwrap_or(0.32);
         let edge = std::env::var("URDF_EDGE")
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
-            .unwrap_or(0.30);
+            .unwrap_or(if self.external_items.is_empty() { 0.24 } else { 0.06 });
         self.draw_bg.edge_ao = vec4(1.0 / dw, 1.0 / dh, ao, edge);
         // camera basis for the directional sky dome in the composite shader
         if let Some(scene_state) = self.camera.desktop_scene_state(rect, cx.time()) {

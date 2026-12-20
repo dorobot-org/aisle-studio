@@ -43,6 +43,8 @@ pub fn show(cx: &mut Cx, view: &mut RobotView, scene: &SceneReplay, frame: usize
                 color: object.color,
                 roughness: 0.65,
                 metallic: 0.0,
+                cast_shadow: true,
+                surface_style: 0.0,
             })
             .collect(),
     );
@@ -60,6 +62,8 @@ pub fn show_trace(cx: &mut Cx, view: &mut RobotView, scene: &SceneReplay, frame:
             color: object.color,
             roughness: 0.65,
             metallic: 0.0,
+            cast_shadow: true,
+            surface_style: 0.0,
         }).collect();
     items.extend(trace_items(scene, frame));
     view.set_external_items(cx, items);
@@ -87,6 +91,8 @@ fn trace_items(scene: &SceneReplay, frame: usize) -> Vec<ExternalItem> {
                     color: [0.05, 0.55, 1.0, 1.0],
                     roughness: 1.0,
                     metallic: 0.0,
+                    cast_shadow: false,
+                    surface_style: 0.0,
                 });
             }
         }

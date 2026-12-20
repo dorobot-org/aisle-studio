@@ -226,22 +226,29 @@ script_mod! {
                 let su = sc.x * 0.5 + 0.5
                 let sv = mix(sc.y * 0.5 + 0.5, 0.5 - sc.y * 0.5, self.shadow_flip)
                 let bias = cbias * (1.0 + (1.0 - clamp(dot(normal, key_dir), 0.0, 1.0)) * 2.0)
-                let m = 1.5 * self.shadow_texel.x
+                let tx = self.shadow_texel.x
+                let ty = self.shadow_texel.y
+                let m = 2.5 * tx
+                let tc_u = su / tx - 0.5
+                let tc_v = sv / ty - 0.5
+                let base_u = (floor(tc_u) + 0.5) * tx
+                let base_v = (floor(tc_v) + 0.5) * ty
+                let fu = fract(tc_u)
+                let fv = fract(tc_v)
                 let mut taps = 0.0
-                for oy in 0..3 {
-                    for ox in 0..3 {
-                        let uu = clamp(su + (float(ox) - 1.0) * self.shadow_texel.x, m, 1.0 - m)
-                        let vv = clamp(sv + (float(oy) - 1.0) * self.shadow_texel.y, m, 1.0 - m)
-                        // Into this cascade's slot of the shared map. 0.5 is
-                        // 1/CSM_N — two cascades side by side, the same
-                        // packing makepad uses at 1/3 for three.
+                for oy in 0..4 {
+                    let wy = clamp(1.0 - abs(float(oy) - 1.5 - (fv - 0.5)) * 0.5, 0.15, 1.0)
+                    let vv = clamp(base_v + (float(oy) - 1.0) * ty, m, 1.0 - m)
+                    for ox in 0..4 {
+                        let wx = clamp(1.0 - abs(float(ox) - 1.5 - (fu - 0.5)) * 0.5, 0.15, 1.0)
+                        let w = wx * wy
+                        let uu = clamp(base_u + (float(ox) - 1.0) * tx, m, 1.0 - m)
                         // Nearest, not linear: filtering a two-channel packed
-                        // depth interpolates hi and lo independently and
-                        // invents depths where the hi byte steps.
+                        // depth interpolates hi and lo independently.
                         let smp = self.shadow_map.sample_nearest(vec2((uu + ci) * 0.5, vv))
                         let occluder = smp.y + (smp.x + smp.z) / 255.0
-                        shade = shade + step(occluder + bias, sdepth)
-                        taps = taps + 1.0
+                        shade = shade + step(occluder + bias, sdepth) * w
+                        taps = taps + w
                     }
                 }
                 shade = shade / max(taps, 1.0)
@@ -264,11 +271,61 @@ script_mod! {
             // blaming the math: the terrain once read keyless here because
             // the LAMP was off (key_gain 0.35), not because anything in this
             // expression dropped it.
-            let rough = clamp(self.roughness, 0.04, 1.0)
+            let mut rough = clamp(self.roughness, 0.04, 1.0)
             let met = clamp(self.metallic, 0.0, 1.0)
-            let alb_r = self.color.x
-            let alb_g = self.color.y
-            let alb_b = self.color.z
+            let mut alb_r = self.color.x
+            let mut alb_g = self.color.y
+            let mut alb_b = self.color.z
+            let wx = self.v_world.x
+            let wy = self.v_world.y
+            let wz = self.v_world.z
+            if self.surface_style > 0.5 && self.surface_style < 1.5 {
+                // 1.0: Architectural matte stone/oak studio floor with subtle 0.60 m tiles
+                let tile = 0.60
+                let gx = abs(fract(wx / tile + 0.5) - 0.5) * tile
+                let gz = abs(fract(wz / tile + 0.5) - 0.5) * tile
+                let seam = max(1.0 - smoothstep(0.002, 0.009, gx), 1.0 - smoothstep(0.002, 0.009, gz))
+                let tx_id = floor(wx / tile)
+                let tz_id = floor(wz / tile)
+                let tile_var = fract(sin(tx_id * 12.9898 + tz_id * 78.233) * 43758.5453) * 0.045 - 0.022
+                let micro = sin(wx * 23.0 + wz * 17.0) * sin(wx * 11.0 - wz * 29.0) * 0.015
+                let mult = (1.0 + tile_var + micro) * (1.0 - seam * 0.13)
+                alb_r = clamp(alb_r * mult, 0.0, 1.0)
+                alb_g = clamp(alb_g * mult, 0.0, 1.0)
+                alb_b = clamp(alb_b * mult, 0.0, 1.0)
+                rough = clamp(rough + seam * 0.10 - micro * 1.5, 0.25, 0.98)
+            } else if self.surface_style > 1.5 && self.surface_style < 2.5 {
+                // 2.0: Warm satin wood grain for tables and desks
+                let plank = floor(wz / 0.14)
+                let plank_seam = 1.0 - smoothstep(0.001, 0.004, abs(fract(wz / 0.14 + 0.5) - 0.5) * 0.14)
+                let warp = sin(wx * 3.2 + plank * 1.7) * 0.35 + sin(wx * 9.5 + wz * 4.0) * 0.08
+                let grain = sin(wz * 42.0 + warp * 8.0 + wy * 26.0) * 0.5 + 0.5
+                let p_var = fract(sin(plank * 41.23) * 9137.5) * 0.07 - 0.035
+                let mult = (0.92 + grain * 0.12 + p_var) * (1.0 - plank_seam * 0.12)
+                alb_r = clamp(alb_r * mult, 0.0, 1.0)
+                alb_g = clamp(alb_g * (mult * 0.985), 0.0, 1.0)
+                alb_b = clamp(alb_b * (mult * 0.955), 0.0, 1.0)
+                rough = clamp(0.42 + grain * 0.16, 0.28, 0.85)
+            } else if self.surface_style > 2.5 && self.surface_style < 3.5 {
+                // 3.0: Indoor matte plaster wall + baseboard trim & floor-junction AO
+                let plaster = sin(wx * 37.0 + wy * 29.0) * sin(wz * 31.0 - wy * 19.0) * 0.012
+                let floor_ao = mix(0.76, 1.0, smoothstep(0.0, 0.38, wy))
+                let baseboard = 1.0 - smoothstep(0.082, 0.092, wy)
+                let mult = (1.0 + plaster) * floor_ao * mix(1.0, 0.88, baseboard)
+                alb_r = clamp(alb_r * mult, 0.0, 1.0)
+                alb_g = clamp(alb_g * mult, 0.0, 1.0)
+                alb_b = clamp(alb_b * mult, 0.0, 1.0)
+                rough = mix(0.92, 0.52, baseboard)
+            } else if self.surface_style > 3.5 && self.surface_style < 4.5 {
+                // 4.0: Fine matte woven fabric for chairs and upholstered props
+                let weave = sin(wx * 140.0 + wz * 140.0) * sin(wy * 140.0 - wx * 90.0) * 0.025
+                let cloth_sheen = pow(1.0 - max(dot(normal, view_dir), 0.0), 3.0) * 0.08
+                let mult = 1.0 + weave + cloth_sheen
+                alb_r = clamp(alb_r * mult, 0.0, 1.0)
+                alb_g = clamp(alb_g * mult, 0.0, 1.0)
+                alb_b = clamp(alb_b * mult, 0.0, 1.0)
+                rough = 0.84
+            }
             let nov = max(dot(normal, view_dir), 0.001)
             // reflectance at normal incidence: 4% dielectric, albedo metal
             let f0_r = 0.04 * (1.0 - met) + alb_r * met
@@ -369,10 +426,17 @@ script_mod! {
             if self.debug_mode > 0.5 {
                 return vec4(key, lamp, shadow, 1.0)
             }
+            let lr = max(diff_r + spec_key_r + sh * f0_r + spec_env_r, 0.0)
+            let lg = max(diff_g + spec_key_g + sh * f0_g + spec_env_g, 0.0)
+            let lb = max(diff_b + spec_key_b + sh * f0_b + spec_env_b, 0.0)
+            // Soft ACES filmic roll-off keeps white walls & robot chassis sculpted instead of flat clipping.
+            let tm_r = clamp((lr * (2.51 * lr + 0.03)) / (lr * (2.43 * lr + 0.59) + 0.14), 0.0, 1.0)
+            let tm_g = clamp((lg * (2.51 * lg + 0.03)) / (lg * (2.43 * lg + 0.59) + 0.14), 0.0, 1.0)
+            let tm_b = clamp((lb * (2.51 * lb + 0.03)) / (lb * (2.43 * lb + 0.59) + 0.14), 0.0, 1.0)
             return vec4(
-                diff_r + spec_key_r + sh * f0_r + spec_env_r,
-                diff_g + spec_key_g + sh * f0_g + spec_env_g,
-                diff_b + spec_key_b + sh * f0_b + spec_env_b,
+                mix(clamp(lr, 0.0, 1.0), tm_r, 0.65),
+                mix(clamp(lg, 0.0, 1.0), tm_g, 0.65),
+                mix(clamp(lb, 0.0, 1.0), tm_b, 0.65),
                 self.color.w
             )
         }
@@ -587,7 +651,15 @@ pub mod composite_shader {
             depth_texture: texture_2d(float)
 
             pixel: fn() {
-                let scene = self.scene_texture.sample(self.pos)
+                let ex = self.edge_ao.x
+                let ey = self.edge_ao.y
+                // 4-tap rotated-grid supersampled downsample of the 2x offscreen color target
+                // eliminates diagonal staircase aliasing on walls, furniture, cubes, and robot silhouettes.
+                let s0 = self.scene_texture.sample(vec2(self.pos.x - 0.75 * ex, self.pos.y - 0.25 * ey))
+                let s1 = self.scene_texture.sample(vec2(self.pos.x + 0.25 * ex, self.pos.y - 0.75 * ey))
+                let s2 = self.scene_texture.sample(vec2(self.pos.x + 0.75 * ex, self.pos.y + 0.25 * ey))
+                let s3 = self.scene_texture.sample(vec2(self.pos.x - 0.25 * ex, self.pos.y + 0.75 * ey))
+                let scene = (s0 + s1 + s2 + s3) * 0.25
                 // ---- cavity AO + edges, from depth alone -------------------
                 // A Laplacian on the depth buffer: compare this pixel against
                 // the average of its four neighbours. On a flat surface —
@@ -606,8 +678,6 @@ pub mod composite_shader {
                 //
                 // Untextured STL gets both for free — no UVs, no maps, no
                 // change to any asset.
-                let ex = self.edge_ao.x
-                let ey = self.edge_ao.y
                 let dc = self.depth_texture.sample(self.pos).x
                 let dl = self.depth_texture.sample(vec2(self.pos.x - ex, self.pos.y)).x
                 let dr = self.depth_texture.sample(vec2(self.pos.x + ex, self.pos.y)).x
@@ -819,6 +889,10 @@ pub struct DrawGridPlane {
     pub debug_shadow: f32,
     #[live(1.0)]
     pub depth_clip: f32,
+    /// Procedural material style: 0 = plain PBR, 1 = studio floor tiles,
+    /// 2 = satin wood grain, 3 = indoor plaster wall + baseboard AO, 4 = woven fabric.
+    #[live(0.0)]
+    pub surface_style: f32,
 }
 
 impl DrawGridPlane {
@@ -940,6 +1014,10 @@ pub struct DrawRobotMesh {
     pub shadow_flip: f32,
     #[live(1.0)]
     pub depth_clip: f32,
+    /// Procedural material style: 0 = plain PBR, 1 = studio floor tiles,
+    /// 2 = satin wood grain, 3 = indoor plaster wall + baseboard AO, 4 = woven fabric.
+    #[live(0.0)]
+    pub surface_style: f32,
 }
 
 impl DrawRobotMesh {
