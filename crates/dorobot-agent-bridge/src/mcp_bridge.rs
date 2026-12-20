@@ -260,8 +260,9 @@ impl HostSecurityDispatcher {
         };
         let current_rev = self.handler.current_state_rev(&spec.target_page);
 
-        // Enforce mandatory CAS expected_state_rev for all mutating commands (ADR 0003 Rev 4).
-        if spec.safety_tier == SafetyTier::DraftMutation {
+        // Enforce mandatory CAS expected_state_rev for all mutating commands (ADR 0003 Rev 4),
+        // except ARP robot-exec/2 (`target_page == "arp"`), which enforces its own control_epoch + request_id fencing.
+        if spec.safety_tier == SafetyTier::DraftMutation && spec.target_page != "arp" {
             let supplied = expected_state_rev.or_else(|| {
                 arguments
                     .get("expected_state_rev")

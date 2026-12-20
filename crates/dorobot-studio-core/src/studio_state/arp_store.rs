@@ -208,6 +208,17 @@ impl ArpExecStore {
         if http_json(&self.arena_url, "GET", "/health", None).is_ok() {
             return Ok(());
         }
+        if let Some(child) = self.managed_arena.as_mut() {
+            if child.try_wait().ok().flatten().is_none() {
+                let deadline = Instant::now() + Duration::from_secs(15);
+                while Instant::now() < deadline {
+                    if http_json(&self.arena_url, "GET", "/health", None).is_ok() {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+            }
+        }
         let studio_root = runtime::root();
         let mut cmd = dora_factory::build_start_arena_command(&studio_root, &self.arena_url)
             .map_err(|e| AgentError::Protocol(format!("Cannot auto-start nano_sim_server: {e}")))?;
@@ -218,7 +229,7 @@ impl ArpExecStore {
             .spawn()
             .map_err(|e| AgentError::Protocol(format!("Failed to spawn nano_sim_server: {e}")))?;
         self.managed_arena = Some(child);
-        let deadline = Instant::now() + Duration::from_secs(6);
+        let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
             if http_json(&self.arena_url, "GET", "/health", None).is_ok() {
                 // If AISLE Studio has an active nexus-env.json, load it automatically.
@@ -231,7 +242,7 @@ impl ArpExecStore {
             std::thread::sleep(Duration::from_millis(120));
         }
         Err(AgentError::Protocol(format!(
-            "nano_sim_server did not become healthy at {} within 6s",
+            "nano_sim_server did not become healthy at {} within 15s",
             self.arena_url
         )))
     }
@@ -474,7 +485,7 @@ impl ArpExecStore {
                     &self.arena_url,
                     "POST",
                     "/act/joint",
-                    Some(&json!({ "targets": joints, "steps": steps })),
+                    Some(&json!({ "values": joints, "steps": steps })),
                 )
                 .map_err(|e| format!("POST /act/joint failed: {e}"))?;
                 Ok(json!({ "pose": pose, "ack": res }))
@@ -482,6 +493,7 @@ impl ArpExecStore {
             ("arm", "arm_joints") => {
                 let joints = motion["joints"]
                     .as_object()
+                    .or_else(|| motion["values"].as_object())
                     .or_else(|| motion["targets"].as_object())
                     .ok_or_else(|| "arm_joints requires `joints` map".to_owned())?;
                 if plan_only {
@@ -492,7 +504,7 @@ impl ArpExecStore {
                     &self.arena_url,
                     "POST",
                     "/act/joint",
-                    Some(&json!({ "targets": joints, "steps": steps })),
+                    Some(&json!({ "values": joints, "steps": steps })),
                 )
                 .map_err(|e| format!("POST /act/joint failed: {e}"))?;
                 Ok(json!({ "ack": res }))
@@ -501,19 +513,20 @@ impl ArpExecStore {
                 let xyz = extract_xyz(motion, "xyz_m")
                     .or_else(|| extract_xyz(motion, "target_xyz"))
                     .ok_or_else(|| "arm_pose requires `xyz_m`: [x, y, z]".to_owned())?;
-                let arm = motion["arm"].as_str().unwrap_or("left");
+                let mode = motion["mode"].as_str().unwrap_or("down");
                 let ik = http_json(
                     &self.arena_url,
                     "POST",
                     "/kinematics/ik",
-                    Some(&json!({ "arm": arm, "target_xyz": xyz })),
+                    Some(&json!({ "target_xyz": xyz, "mode": mode })),
                 )
                 .map_err(|e| format!("POST /kinematics/ik failed: {e}"))?;
-                let targets = ik["targets"]
+                let values = ik["values"]
                     .as_object()
+                    .or_else(|| ik["targets"].as_object())
                     .or_else(|| ik["joints"].as_object())
                     .cloned()
-                    .ok_or_else(|| format!("IK returned no joint targets: {ik}"))?;
+                    .ok_or_else(|| format!("IK returned no joint values: {ik}"))?;
                 if plan_only {
                     return Ok(json!({ "plan_only": true, "target_xyz": xyz, "ik": ik }));
                 }
@@ -522,7 +535,7 @@ impl ArpExecStore {
                     &self.arena_url,
                     "POST",
                     "/act/joint",
-                    Some(&json!({ "targets": targets, "steps": steps })),
+                    Some(&json!({ "values": values, "steps": steps })),
                 )
                 .map_err(|e| format!("POST /act/joint failed: {e}"))?;
                 Ok(json!({ "target_xyz": xyz, "ik_error_m": ik["error_m"], "ack": res }))
@@ -531,28 +544,26 @@ impl ArpExecStore {
                 let dxyz = extract_xyz(motion, "delta_xyz_m")
                     .or_else(|| extract_xyz(motion, "delta_xyz"))
                     .ok_or_else(|| "arm_relative requires `delta_xyz_m`: [dx, dy, dz]".to_owned())?;
-                let arm = motion["arm"].as_str().unwrap_or("left");
+                let mode = motion["mode"].as_str().unwrap_or("nearby");
                 let fk = http_json(&self.arena_url, "POST", "/kinematics/fk", Some(&json!({})))
                     .map_err(|e| format!("POST /kinematics/fk failed: {e}"))?;
-                let key = if arm.eq_ignore_ascii_case("right") {
-                    "right_ee_xyz"
-                } else {
-                    "left_ee_xyz"
-                };
-                let cur = extract_xyz(&fk, key).unwrap_or([0.30, 0.16, 0.35]);
+                let cur = extract_xyz(&fk, "left_grip_xyz_base")
+                    .or_else(|| extract_xyz(&fk, "left_ee_xyz"))
+                    .unwrap_or([0.30, 0.16, 0.35]);
                 let target = [cur[0] + dxyz[0], cur[1] + dxyz[1], cur[2] + dxyz[2]];
                 let ik = http_json(
                     &self.arena_url,
                     "POST",
                     "/kinematics/ik",
-                    Some(&json!({ "arm": arm, "target_xyz": target })),
+                    Some(&json!({ "target_xyz": target, "mode": mode })),
                 )
                 .map_err(|e| format!("POST /kinematics/ik failed: {e}"))?;
-                let targets = ik["targets"]
+                let values = ik["values"]
                     .as_object()
+                    .or_else(|| ik["targets"].as_object())
                     .or_else(|| ik["joints"].as_object())
                     .cloned()
-                    .ok_or_else(|| format!("IK returned no joint targets: {ik}"))?;
+                    .ok_or_else(|| format!("IK returned no joint values: {ik}"))?;
                 if plan_only {
                     return Ok(json!({
                         "plan_only": true,
@@ -566,7 +577,7 @@ impl ArpExecStore {
                     &self.arena_url,
                     "POST",
                     "/act/joint",
-                    Some(&json!({ "targets": targets, "steps": steps })),
+                    Some(&json!({ "values": values, "steps": steps })),
                 )
                 .map_err(|e| format!("POST /act/joint failed: {e}"))?;
                 Ok(json!({ "current_xyz": cur, "target_xyz": target, "ik_error_m": ik["error_m"], "ack": res }))
@@ -604,7 +615,7 @@ impl ArpExecStore {
                     &self.arena_url,
                     "POST",
                     "/act/joint",
-                    Some(&json!({ "targets": { joint: target_rad }, "steps": steps })),
+                    Some(&json!({ "values": { joint: target_rad }, "steps": steps })),
                 )
                 .map_err(|e| format!("POST /act/joint failed: {e}"))?;
                 Ok(json!({ "joint": joint, "target_rad": target_rad, "ack": res }))
@@ -641,7 +652,7 @@ impl ArpExecStore {
                     &self.arena_url,
                     "POST",
                     "/act/wheel",
-                    Some(&json!({ "linear_m_s": 0.0, "angular_rad_s": omega, "steps": steps })),
+                    Some(&json!({ "speed_m_s": 0.0, "turn_rad_s": omega, "steps": steps })),
                 )
                 .map_err(|e| format!("POST /act/wheel failed: {e}"))?;
             } else {
@@ -652,7 +663,7 @@ impl ArpExecStore {
                     &self.arena_url,
                     "POST",
                     "/act/wheel",
-                    Some(&json!({ "linear_m_s": v, "angular_rad_s": omega, "steps": steps })),
+                    Some(&json!({ "speed_m_s": v, "turn_rad_s": omega, "steps": steps })),
                 )
                 .map_err(|e| format!("POST /act/wheel failed: {e}"))?;
             }
@@ -675,7 +686,7 @@ impl ArpExecStore {
                 &self.arena_url,
                 "POST",
                 "/act/wheel",
-                Some(&json!({ "linear_m_s": 0.0, "angular_rad_s": omega, "steps": steps })),
+                Some(&json!({ "speed_m_s": 0.0, "turn_rad_s": omega, "steps": steps })),
             )
             .map_err(|e| format!("POST /act/wheel failed: {e}"))?;
         }
