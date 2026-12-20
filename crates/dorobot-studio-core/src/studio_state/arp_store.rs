@@ -18,11 +18,13 @@
 use super::scene_store::{spec_compute, spec_mut, spec_ro};
 use crate::api::dora_factory;
 use crate::runtime;
+use crate::survey::Survey;
 use dorobot_agent_bridge::{
     AgentCommand, AgentControllable, AgentError, CommandResult, ToolSpec, UiInvalidation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -117,6 +119,7 @@ pub struct ArpExecStore {
     aisle_root: PathBuf,
     pub arena_url: String,
     managed_arena: Option<Child>,
+    loaded_scene_sha: Option<String>,
     state_rev: u64,
     control_epoch: u64,
     next_session: u64,
@@ -148,6 +151,7 @@ impl ArpExecStore {
             aisle_root,
             arena_url: arena_url.trim_end_matches('/').to_owned(),
             managed_arena: None,
+            loaded_scene_sha: None,
             state_rev: 1,
             control_epoch: 1,
             next_session: 1,
@@ -205,46 +209,114 @@ impl ArpExecStore {
     }
 
     fn ensure_arena_online(&mut self) -> Result<(), AgentError> {
-        if http_json(&self.arena_url, "GET", "/health", None).is_ok() {
-            return Ok(());
-        }
-        if let Some(child) = self.managed_arena.as_mut() {
-            if child.try_wait().ok().flatten().is_none() {
+        let already_up = http_json(&self.arena_url, "GET", "/health", None).is_ok();
+        if !already_up {
+            let mut waited_existing = false;
+            if let Some(child) = self.managed_arena.as_mut() {
+                if child.try_wait().ok().flatten().is_none() {
+                    waited_existing = true;
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    while Instant::now() < deadline {
+                        if http_json(&self.arena_url, "GET", "/health", None).is_ok() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(120));
+                    }
+                }
+            }
+            if !waited_existing || http_json(&self.arena_url, "GET", "/health", None).is_err() {
+                let studio_root = runtime::root();
+                let mut cmd = dora_factory::build_start_arena_command(&studio_root, &self.arena_url)
+                    .map_err(|e| AgentError::Protocol(format!("Cannot auto-start nano_sim_server: {e}")))?;
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                let child = cmd
+                    .spawn()
+                    .map_err(|e| AgentError::Protocol(format!("Failed to spawn nano_sim_server: {e}")))?;
+                self.managed_arena = Some(child);
                 let deadline = Instant::now() + Duration::from_secs(15);
+                let mut healthy = false;
                 while Instant::now() < deadline {
                     if http_json(&self.arena_url, "GET", "/health", None).is_ok() {
-                        return Ok(());
+                        healthy = true;
+                        break;
                     }
                     std::thread::sleep(Duration::from_millis(120));
                 }
-            }
-        }
-        let studio_root = runtime::root();
-        let mut cmd = dora_factory::build_start_arena_command(&studio_root, &self.arena_url)
-            .map_err(|e| AgentError::Protocol(format!("Cannot auto-start nano_sim_server: {e}")))?;
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let child = cmd
-            .spawn()
-            .map_err(|e| AgentError::Protocol(format!("Failed to spawn nano_sim_server: {e}")))?;
-        self.managed_arena = Some(child);
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while Instant::now() < deadline {
-            if http_json(&self.arena_url, "GET", "/health", None).is_ok() {
-                // If AISLE Studio has an active nexus-env.json, load it automatically.
-                let env_path = self.aisle_root.join("nexus-env.json");
-                if env_path.is_file() {
-                    let _ = self.sync_scene_from_studio_env(None);
+                if !healthy {
+                    return Err(AgentError::Protocol(format!(
+                        "nano_sim_server did not become healthy at {} within 15s",
+                        self.arena_url
+                    )));
                 }
-                return Ok(());
             }
-            std::thread::sleep(Duration::from_millis(120));
         }
-        Err(AgentError::Protocol(format!(
-            "nano_sim_server did not become healthy at {} within 15s",
-            self.arena_url
-        )))
+        // Auto-sync the active Studio scene whenever nexus-env.json changed and no session is actively executing.
+        let has_active_session = self.sessions.values().any(|s| s.active);
+        if !has_active_session {
+            let env_path = self.aisle_root.join("nexus-env.json");
+            if let Ok(bytes) = fs::read(&env_path) {
+                let sha = format!("{:x}", Sha256::digest(&bytes));
+                if self.loaded_scene_sha.as_deref() != Some(sha.as_str()) {
+                    if self.sync_scene_from_studio_env(None).is_ok() {
+                        self.loaded_scene_sha = Some(sha);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the active AISLE Studio scene & bound task context so every `robot_v2_observe` /
+    /// `robot_v2_discover` / `robot_v2_read_state` call is grounded in the exact room and mission.
+    /// Static furniture poses are included for A* planning; movable object ground-truth positions
+    /// are intentionally omitted so perception stays strictly onboard-RGB.
+    fn active_context_json(&self) -> Value {
+        let survey = Survey::new(self.aisle_root.join("survey"));
+        let bound = survey.active_bound_task_for("Nano").ok().flatten();
+        let saved = survey.active_saved_task_for("Nano");
+        let task_name = saved
+            .as_ref()
+            .map(|t| t.name.clone())
+            .filter(|n| !n.trim().is_empty());
+        let env_val = fs::read(self.aisle_root.join("nexus-env.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        let mut movable_objects = Vec::new();
+        let mut static_furniture = Vec::new();
+        if let Some(objs) = env_val.as_ref().and_then(|v| v["objects"].as_array()) {
+            for o in objs {
+                let name = o["name"].as_str().unwrap_or("");
+                let low = name.to_ascii_lowercase();
+                if o["movable"].as_bool().unwrap_or(false) {
+                    movable_objects.push(json!({
+                        "name": name,
+                        "dimensions_m": o["dimensions_m"],
+                        "color": o["color"],
+                    }));
+                } else if !low.contains("wall") && !low.contains("floor") && !low.contains("ceiling") {
+                    static_furniture.push(json!({
+                        "name": name,
+                        "position_m": o["position_m"],
+                        "dimensions_m": o["dimensions_m"],
+                        "yaw_deg": o["yaw_deg"],
+                    }));
+                }
+            }
+        }
+        json!({
+            "scene_name": bound.as_ref().map(|b| b.scene.name.as_str()).unwrap_or("Active Studio Scene"),
+            "scene_revision": bound.as_ref().map(|b| b.scene.revision).unwrap_or(0),
+            "scene_synced": self.loaded_scene_sha.is_some(),
+            "task_name": task_name,
+            "task_instruction": bound.as_ref().map(|b| b.instruction.as_str()).or_else(|| saved.as_ref().map(|s| s.instruction.as_str())),
+            "target_objects": bound.as_ref().map(|b| &b.target_objects).or_else(|| saved.as_ref().map(|s| &s.target_objects)),
+            "target_surfaces": bound.as_ref().map(|b| &b.target_surfaces).or_else(|| saved.as_ref().map(|s| &s.target_surfaces)),
+            "success_criteria": bound.as_ref().map(|b| &b.success_criteria).or_else(|| saved.as_ref().map(|s| &s.success_criteria)),
+            "movable_objects": movable_objects,
+            "static_furniture": static_furniture,
+        })
     }
 
     fn sync_scene_from_studio_env(&self, robot_start: Option<[f64; 3]>) -> Result<Value, AgentError> {
@@ -1017,6 +1089,7 @@ impl AgentControllable for ArpExecStore {
                     "schema": "robot-exec/2",
                     "robots": [self.robot_definition()],
                     "control_epoch": self.control_epoch,
+                    "context": self.active_context_json(),
                 })
             }
             "robot_v2_describe" => {
@@ -1040,6 +1113,7 @@ impl AgentControllable for ArpExecStore {
                     "control_epoch": self.control_epoch,
                     "capture_utc_ns": Self::utc_now_ns().to_string(),
                     "latched_resources": self.latched_resources,
+                    "context": self.active_context_json(),
                     "state": sense,
                 })
             }
@@ -1114,6 +1188,7 @@ impl AgentControllable for ArpExecStore {
                     "robot_id": robot_id,
                     "capture_utc_ns": capture_utc_ns.to_string(),
                     "control_epoch": self.control_epoch,
+                    "context": self.active_context_json(),
                     "cameras": cam_meta,
                     "odometry": sense["odometry"],
                     "wheel_guard": sense["wheel_guard"],
@@ -1599,9 +1674,12 @@ impl AgentControllable for ArpExecStore {
                     }
                 });
                 let ack = self.sync_scene_from_studio_env(start)?;
+                if let Ok(bytes) = fs::read(self.aisle_root.join("nexus-env.json")) {
+                    self.loaded_scene_sha = Some(format!("{:x}", Sha256::digest(&bytes)));
+                }
                 self.recorded_motions.clear();
                 self.state_rev += 1;
-                json!({ "status": "ok", "reset": ack })
+                json!({ "status": "ok", "reset": ack, "context": self.active_context_json() })
             }
             "robot_v2_distill_skill" => {
                 let raw_id = cmd

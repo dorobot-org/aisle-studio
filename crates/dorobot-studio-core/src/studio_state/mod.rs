@@ -216,10 +216,30 @@ impl StudioControlBus {
 
         let scene_snap = scene.snapshot();
         let issue_count = scene_snap["issue_count"].as_u64().unwrap_or(0);
-        let scene_rev = scene.scene().revision;
+        let survey_disk = crate::survey::Survey::new(self.aisle_root.join("survey"));
+        let active_bound = survey_disk
+            .active_bound_task_for(&robot.robot)
+            .ok()
+            .flatten();
+        let active_task_name = survey_disk.active_task_name_for(&robot.robot);
+        let editor_rev = scene.scene().revision;
+        let effective_scene_name = if editor_rev > 0 {
+            scene.scene().name.clone()
+        } else if let Some(bt) = &active_bound {
+            bt.scene.name.clone()
+        } else {
+            scene.scene().name.clone()
+        };
+        let effective_scene_rev = if editor_rev > 0 {
+            editor_rev
+        } else if let Some(bt) = &active_bound {
+            bt.scene.revision
+        } else {
+            0
+        };
         let scene_status = if issue_count > 0 {
             "warning"
-        } else if scene_rev > 0 {
+        } else if effective_scene_rev > 0 {
             "ready"
         } else {
             "unassigned"
@@ -233,9 +253,13 @@ impl StudioControlBus {
             "external_mcp_active": shell.external_mcp_active,
             "mission_recipe": {
                 "robot": robot.robot,
-                "scene_name": scene.scene().name,
-                "scene_revision": scene_rev,
+                "scene_name": effective_scene_name,
+                "scene_revision": effective_scene_rev,
                 "bound_task_sha": task.bound_task_sha,
+                "bound_task_name": active_task_name,
+                "bound_task_instruction": active_bound.as_ref().map(|b| b.instruction.clone()),
+                "target_objects": active_bound.as_ref().map(|b| b.target_objects.clone()).unwrap_or_default(),
+                "target_surfaces": active_bound.as_ref().map(|b| b.target_surfaces.clone()).unwrap_or_default(),
                 "controller_ready": task_ready,
                 "trial_count": trial_count,
             },
