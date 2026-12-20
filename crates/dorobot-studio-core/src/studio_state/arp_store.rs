@@ -783,21 +783,38 @@ impl ArpExecStore {
         Ok(())
     }
 
-    /// Generates a pure-Rust, anti-cheat-clean `NanoSkill` `skill_node.rs` from recorded ARP motions.
+    /// Generates a zero-no-op, anti-cheat-clean Pure-Rust Dora 1.1.0 `NanoSkill` `skill_node.rs`
+    /// composing atomic services (`perception_node`, `nav_node`, `manip_node`) from recorded ARP motions.
     pub fn generate_skill_source_from_motions(
         title: &str,
         motions: &[RecordedArpMotion],
     ) -> String {
         let mut body = String::new();
         body.push_str(&format!(
-            "//! Distilled Pure-Rust Dora 1.1.0 Skill from ARP `robot-exec/2` session: {title}\n\n"
+            "//! Distilled Pure-Rust Dora 1.1.0 Atomic Skill from ARP `robot-exec/2` session: {title}\n\n"
         ));
         body.push_str("use crate::sdk::NanoSkill;\n\n");
         body.push_str("pub fn run(skill: &NanoSkill) -> Result<(), String> {\n");
         body.push_str("    let _ = skill.sense()?;\n");
-        for (idx, rec) in motions.iter().enumerate() {
+        for rec in motions {
             let kind = rec.motion["kind"].as_str().unwrap_or("");
             match kind {
+                "perceive" | "observe" => {
+                    let colors: Vec<String> = rec.motion["colors"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(|s| format!("\"{}\"", s.replace('"', ""))))
+                        .collect();
+                    let colors_lit = if colors.is_empty() {
+                        "\"red\", \"blue\"".to_owned()
+                    } else {
+                        colors.join(", ")
+                    };
+                    body.push_str(&format!(
+                        "    let _ = skill.perceive(&[{colors_lit}], 0.04, &[], false, false)?;\n"
+                    ));
+                }
                 "move_to" => {
                     let x = rec.motion["x_m"]
                         .as_f64()
@@ -808,12 +825,6 @@ impl ArpExecStore {
                         .or_else(|| rec.motion["target_xy"][1].as_f64())
                         .unwrap_or(0.0);
                     let spd = rec.motion["speed_m_s"].as_f64().unwrap_or(0.16);
-                    body.push_str(&format!(
-                        "    println!(\"[skill] step {}: move_to ({:.3}, {:.3})\");\n",
-                        idx + 1,
-                        x,
-                        y
-                    ));
                     body.push_str(&format!(
                         "    skill.drive_to_xy([{x:.4}, {y:.4}], {spd:.3}, 0.045)?;\n"
                     ));
@@ -827,26 +838,150 @@ impl ArpExecStore {
                     }
                 }
                 "arm_named" => {
-                    let pose = rec.motion["pose"].as_str().unwrap_or("nav");
-                    match pose {
+                    let pose = rec.motion["pose"]
+                        .as_str()
+                        .or_else(|| rec.motion["name"].as_str())
+                        .unwrap_or("nav");
+                    match pose.trim().to_ascii_lowercase().as_str() {
                         "observe" => body.push_str("    skill.observe_posture()?;\n"),
+                        "carry" => body.push_str("    skill.carry_posture()?;\n"),
+                        "home" => body.push_str("    skill.home_posture()?;\n"),
                         _ => body.push_str("    skill.nav_posture()?;\n"),
                     }
                 }
-                _ => {
-                    body.push_str(&format!(
-                        "    println!(\"[skill] step {}: arp {} ({})\");\n",
-                        idx + 1,
-                        rec.resource,
-                        kind
-                    ));
+                "arm_pose" => {
+                    if let Some(xyz) = extract_xyz(&rec.motion, "xyz_m")
+                        .or_else(|| extract_xyz(&rec.motion, "target_xyz"))
+                    {
+                        let mode = rec.motion["mode"].as_str().unwrap_or("down").replace('"', "");
+                        let cw = rec.motion["cube_width_m"].as_f64().unwrap_or(0.04);
+                        let steps = rec.motion["steps"].as_u64().unwrap_or(75).clamp(10, 250);
+                        body.push_str(&format!(
+                            "    skill.move_arm_ik([{:.4}, {:.4}, {:.4}], \"{mode}\", {cw:.4}, {steps})?;\n",
+                            xyz[0], xyz[1], xyz[2]
+                        ));
+                    }
                 }
+                "arm_relative" => {
+                    if let Some(dxyz) = extract_xyz(&rec.motion, "delta_xyz_m")
+                        .or_else(|| extract_xyz(&rec.motion, "delta_xyz"))
+                    {
+                        let mode = rec.motion["mode"].as_str().unwrap_or("nearby").replace('"', "");
+                        let steps = rec.motion["steps"].as_u64().unwrap_or(65).clamp(10, 250);
+                        body.push_str(&format!(
+                            "    skill.arm_relative([{:.4}, {:.4}, {:.4}], \"{mode}\", {steps})?;\n",
+                            dxyz[0], dxyz[1], dxyz[2]
+                        ));
+                    }
+                }
+                "arm_joints" => {
+                    let map = rec.motion["joints"]
+                        .as_object()
+                        .or_else(|| rec.motion["values"].as_object())
+                        .or_else(|| rec.motion["targets"].as_object());
+                    if let Some(m) = map {
+                        let pairs: Vec<String> = m
+                            .iter()
+                            .filter_map(|(k, v)| {
+                                Some(format!("(\"{}\", {:.5})", k.replace('"', ""), v.as_f64()?))
+                            })
+                            .collect();
+                        if !pairs.is_empty() {
+                            let steps = rec.motion["steps"].as_u64().unwrap_or(60).clamp(5, 250);
+                            body.push_str(&format!(
+                                "    skill.set_joints(&[{}], {steps})?;\n",
+                                pairs.join(", ")
+                            ));
+                        }
+                    }
+                }
+                "gripper" => {
+                    let arm = rec.motion["arm"].as_str().unwrap_or("left");
+                    let target_rad = if let Some(w_m) = rec.motion["width_m"].as_f64() {
+                        if w_m <= 0.036 {
+                            0.72
+                        } else if w_m <= 0.045 {
+                            0.55
+                        } else {
+                            0.42
+                        }
+                    } else {
+                        let opening = rec.motion["opening"]
+                            .as_f64()
+                            .or_else(|| rec.motion["position"].as_f64())
+                            .unwrap_or(1.0)
+                            .clamp(0.0, 1.0);
+                        0.65 - opening * (0.65 - (-0.295))
+                    };
+                    if arm.eq_ignore_ascii_case("right") {
+                        body.push_str(&format!(
+                            "    skill.set_joints(&[(\"right_j6_gripper\", {target_rad:.4})], 45)?;\n"
+                        ));
+                    } else if target_rad < 0.0 {
+                        body.push_str(&format!("    skill.open_gripper({target_rad:.4})?;\n"));
+                    } else {
+                        body.push_str(&format!("    skill.close_gripper({target_rad:.4})?;\n"));
+                    }
+                }
+                _ => {}
             }
         }
         body.push_str("    skill.stop()?;\n");
         body.push_str("    Ok(())\n");
         body.push_str("}\n");
         body
+    }
+
+    /// Exports recorded ARP session steps as a canonical `dorobot.rsi.trajectory/1` JSON document
+    /// consumed directly by `dora_skill_factory --rsi --trajectory <path>`.
+    pub fn build_rsi_trajectory_json(
+        scenario_id: &str,
+        outer_agent: &str,
+        motions: &[RecordedArpMotion],
+    ) -> Value {
+        let steps: Vec<Value> = motions
+            .iter()
+            .enumerate()
+            .map(|(idx, rec)| {
+                let kind = rec.motion["kind"].as_str().unwrap_or("step");
+                let service = match (rec.resource.as_str(), kind) {
+                    ("perception", _) | (_, "perceive" | "observe") => "perception_node",
+                    ("base", _) | (_, "move_to") => "nav_node",
+                    _ => "manip_node",
+                };
+                let post_odom = rec.outcome_summary["final_odometry"]
+                    .as_object()
+                    .or_else(|| rec.outcome_summary["odometry"].as_object())
+                    .map(|od| {
+                        json!([
+                            od.get("x_m").and_then(Value::as_f64).unwrap_or(0.0),
+                            od.get("y_m").and_then(Value::as_f64).unwrap_or(0.0),
+                            od.get("yaw_rad").and_then(Value::as_f64).unwrap_or(0.0),
+                        ])
+                    });
+                json!({
+                    "seq": idx + 1,
+                    "service": service,
+                    "op": kind,
+                    "args": rec.motion,
+                    "pre_odom": Value::Null,
+                    "post_odom": post_odom,
+                    "ok": true,
+                    "observation_summary": if kind == "perceive" || kind == "observe" {
+                        rec.outcome_summary.clone()
+                    } else {
+                        Value::Null
+                    },
+                    "wall_ms": 0
+                })
+            })
+            .collect();
+        json!({
+            "schema": "dorobot.rsi.trajectory/1",
+            "scenario_id": scenario_id,
+            "outer_agent": outer_agent,
+            "steps": steps,
+        })
     }
 }
 
@@ -1071,17 +1206,42 @@ impl AgentControllable for ArpExecStore {
             spec_compute(
                 "robot_v2_distill_skill",
                 "arp",
-                "Distill the current ARP session's recorded motions and active scene into a reusable Dora 1.1.0 skill package in user_data()/aisle/dora_skill_factory/.",
+                "Distill the current ARP session's recorded trajectory into a 5-node atomic Dora 1.1.0 skill AND automatically run multi-trial same-simulation Gate verification (freezing ONLY when pass_rate >= gate_ratio).",
                 json!({
                     "type": "object",
                     "properties": {
                         "id": {"type": "string"},
                         "title": {"type": "string"},
-                        "instruction": {"type": "string"}
+                        "instruction": {"type": "string"},
+                        "verify_gate": {"type": "boolean", "description": "Run real Dora 1.1.0 multi-trial same-sim Gate verification (default: true). When false, saves as unverified draft."},
+                        "gate_trials": {"type": "integer", "description": "Number of Gate simulation trials (default: 3)"},
+                        "gate_ratio": {"type": "number", "description": "Minimum pass ratio in (0, 1] required to freeze (default: 0.80)"},
+                        "perturb_xy_m": {"type": "number", "description": "Deterministic XY perturbation in meters on trials 2..N (default: 0.02)"},
+                        "outer_agent": {"type": "string", "description": "Agent for closed-loop generalization/repair: codex | agy | claude | octos"},
+                        "distill_mode": {"type": "string", "description": "auto (agent closed-loop generalization) | deterministic (direct trajectory compile)"},
+                        "judge_predicates": {"type": "array", "description": "Optional explicit simulator judge predicates; auto-inferred from scene + eval if omitted"}
                     },
                     "required": ["id", "title"]
                 }),
-                "Distills recorded ARP motions into a Dora 1.1.0 skill package",
+                "Distills recorded ARP trajectory into atomic Dora 1.1.0 services and verifies multi-trial Gate",
+            ),
+            spec_compute(
+                "robot_v2_run_auto_rsi",
+                "arp",
+                "Run the complete 5-stage Full-Auto Gate RSI loop (Phase 1 Agent Exploration -> Phase 2 Atomic Dora 1.1.0 Service Distillation -> Phase 3 Multi-Trial Same-Sim Gate -> Phase 4 Auto-Repair -> Phase 5 Auto-Freeze) on a Dora Factory scenario.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "scenario_id": {"type": "string", "description": "Scenario ID in Dora Skill Factory (or active imported scene)"},
+                        "outer_agent": {"type": "string", "description": "codex | agy | claude | octos (default: codex)"},
+                        "gate_trials": {"type": "integer", "description": "Number of same-sim Gate trials (default: 5)"},
+                        "gate_ratio": {"type": "number", "description": "Required Gate pass ratio (default: 0.80)"},
+                        "perturb_xy_m": {"type": "number", "description": "Deterministic XY jitter on Gate trials 2..N (default: 0.02)"},
+                        "max_rounds": {"type": "integer", "description": "Maximum Gate repair iterations (default: 4)"}
+                    },
+                    "required": ["scenario_id"]
+                }),
+                "Runs full-auto 5-stage Gate RSI loop (Explore -> Atomic Dora -> Multi-Trial Gate -> Freeze)",
             ),
         ]
     }
@@ -1201,6 +1361,21 @@ impl AgentControllable for ArpExecStore {
                         )
                         .ok()
                     });
+                if let Some(det_val) = &detections {
+                    self.recorded_motions.push(RecordedArpMotion {
+                        task_id: format!("obs-{:05}", self.recorded_motions.len() + 1),
+                        resource: "perception".into(),
+                        motion: json!({
+                            "kind": "perceive",
+                            "colors": cmd.args.get("detect_colors").cloned().unwrap_or_else(|| json!([])),
+                        }),
+                        outcome_summary: json!({
+                            "odometry": sense["odometry"],
+                            "cubes": det_val["cubes"],
+                            "table_edge": det_val["table_edge"],
+                        }),
+                    });
+                }
                 json!({
                     "status": "ok",
                     "robot_id": robot_id,
@@ -1719,30 +1894,259 @@ impl AgentControllable for ArpExecStore {
                     .args
                     .get("instruction")
                     .and_then(Value::as_str)
-                    .unwrap_or(&title)
-                    .to_owned();
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        Survey::new(self.aisle_root.join("survey"))
+                            .active_bound_task_for("Nano")
+                            .ok()
+                            .flatten()
+                            .map(|b| b.instruction)
+                            .unwrap_or_else(|| title.clone())
+                    });
                 if self.recorded_motions.is_empty() {
                     return Err(AgentError::InvalidArgs(
                         "No recorded ARP motions in this session yet — execute motions via robot_v2_submit_motion first.".into(),
                     ));
                 }
+                let outer_agent = cmd
+                    .args
+                    .get("outer_agent")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| cmd.provenance.runtime.default_binary().to_owned());
+                let verify_gate = cmd
+                    .args
+                    .get("verify_gate")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let gate_trials = cmd
+                    .args
+                    .get("gate_trials")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(3)
+                    .clamp(1, 20) as usize;
+                let gate_ratio = cmd
+                    .args
+                    .get("gate_ratio")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.80)
+                    .clamp(0.01, 1.0);
+                let perturb_xy = cmd
+                    .args
+                    .get("perturb_xy_m")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.02)
+                    .clamp(0.0, 0.20);
+                let distill_mode = cmd
+                    .args
+                    .get("distill_mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("auto")
+                    .to_owned();
+                let explicit_preds = cmd
+                    .args
+                    .get("judge_predicates")
+                    .and_then(Value::as_array)
+                    .cloned();
+
+                let eval_snap = http_json(&self.arena_url, "GET", "/debug/eval", None).ok();
+                let traj_json = Self::build_rsi_trajectory_json(
+                    &id,
+                    &outer_agent,
+                    &self.recorded_motions,
+                );
                 let skill_src =
                     Self::generate_skill_source_from_motions(&title, &self.recorded_motions);
-                let pkg = dora_factory::save_distilled_arp_skill(
-                    &self.aisle_root,
+                let (scenario_path, trajectory_path, pkg) =
+                    dora_factory::save_distilled_arp_skill_with_trajectory(
+                        &self.aisle_root,
+                        &id,
+                        &title,
+                        &instruction,
+                        &skill_src,
+                        &traj_json,
+                        explicit_preds,
+                        eval_snap.as_ref(),
+                        &outer_agent,
+                    )
+                    .map_err(|e| AgentError::Protocol(format!("Distill draft failed: {e}")))?;
+
+                if !verify_gate {
+                    self.state_rev += 1;
+                    json!({
+                        "status": "ok",
+                        "skill_id": id,
+                        "skill_dir": pkg.display().to_string(),
+                        "scenario_path": scenario_path.display().to_string(),
+                        "trajectory_path": trajectory_path.display().to_string(),
+                        "recorded_motions": self.recorded_motions.len(),
+                        "verification_tier": "draft-unverified",
+                        "passed": false,
+                        "dora_version": "1.1.0",
+                    })
+                } else {
+                    self.ensure_arena_online()?;
+                    let studio_root = runtime::root();
+                    let traj_arg = trajectory_path.to_string_lossy().into_owned();
+                    let trials_s = gate_trials.to_string();
+                    let ratio_s = format!("{gate_ratio:.3}");
+                    let pert_s = format!("{perturb_xy:.4}");
+                    let args_vec: Vec<&str> = vec![
+                        "--rsi",
+                        "--scenario",
+                        &id,
+                        "--trajectory",
+                        &traj_arg,
+                        "--outer-agent",
+                        &outer_agent,
+                        "--distill-mode",
+                        &distill_mode,
+                        "--gate-trials",
+                        &trials_s,
+                        "--gate-ratio",
+                        &ratio_s,
+                        "--gate-perturb-xy",
+                        &pert_s,
+                    ];
+                    let mut proc_cmd = dora_factory::build_orchestrate_command(
+                        &studio_root,
+                        &self.arena_url,
+                        &args_vec,
+                    );
+                    let out = proc_cmd.output().map_err(|e| {
+                        AgentError::Protocol(format!("Failed to launch dora_skill_factory RSI Gate: {e}"))
+                    })?;
+                    let gate_report = fs::read(pkg.join("gate_report.json"))
+                        .or_else(|_| {
+                            fs::read(
+                                dora_factory::user_factory_dir_in(&self.aisle_root)
+                                    .join("runs")
+                                    .join(format!("{id}_r1"))
+                                    .join("gate_report.json"),
+                            )
+                        })
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                    let gate_passed = out.status.success()
+                        && gate_report
+                            .as_ref()
+                            .and_then(|g| g["gate_passed"].as_bool())
+                            .unwrap_or(false);
+                    let verification_tier = if gate_passed {
+                        "gate-verified"
+                    } else {
+                        "gate-failed"
+                    };
+                    self.state_rev += 1;
+                    json!({
+                        "status": if gate_passed { "ok" } else { "gate_failed" },
+                        "skill_id": id,
+                        "skill_dir": pkg.display().to_string(),
+                        "scenario_path": scenario_path.display().to_string(),
+                        "trajectory_path": trajectory_path.display().to_string(),
+                        "recorded_motions": self.recorded_motions.len(),
+                        "verification_tier": verification_tier,
+                        "passed": gate_passed,
+                        "gate_report": gate_report,
+                        "dora_version": "1.1.0",
+                        "stderr_tail": String::from_utf8_lossy(&out.stderr)
+                            .lines()
+                            .rev()
+                            .take(15)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    })
+                }
+            }
+            "robot_v2_run_auto_rsi" => {
+                let raw_id = cmd
+                    .args
+                    .get("scenario_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| AgentError::InvalidArgs("missing `scenario_id`".into()))?;
+                let id = dora_factory::sanitize_scenario_id(raw_id);
+                if id.is_empty() {
+                    return Err(AgentError::InvalidArgs("Invalid `scenario_id`".into()));
+                }
+                let outer_agent = cmd
+                    .args
+                    .get("outer_agent")
+                    .and_then(Value::as_str)
+                    .unwrap_or("codex");
+                let gate_trials = cmd
+                    .args
+                    .get("gate_trials")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(5)
+                    .clamp(1, 50);
+                let gate_ratio = cmd
+                    .args
+                    .get("gate_ratio")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.80)
+                    .clamp(0.01, 1.0);
+                let perturb_xy = cmd
+                    .args
+                    .get("perturb_xy_m")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.02)
+                    .clamp(0.0, 0.25);
+                let max_rounds = cmd
+                    .args
+                    .get("max_rounds")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(4)
+                    .clamp(1, 10);
+
+                self.ensure_arena_online()?;
+                let studio_root = runtime::root();
+                let trials_s = gate_trials.to_string();
+                let ratio_s = format!("{gate_ratio:.3}");
+                let pert_s = format!("{perturb_xy:.4}");
+                let rounds_s = max_rounds.to_string();
+                let args_vec = vec![
+                    "--rsi",
+                    "--scenario",
                     &id,
-                    &title,
-                    &instruction,
-                    &skill_src,
-                    self.recorded_motions.len(),
-                )
-                .map_err(|e| AgentError::Protocol(format!("Distill failed: {e}")))?;
+                    "--outer-agent",
+                    outer_agent,
+                    "--gate-trials",
+                    &trials_s,
+                    "--gate-ratio",
+                    &ratio_s,
+                    "--gate-perturb-xy",
+                    &pert_s,
+                    "--max-rounds",
+                    &rounds_s,
+                ];
+                let mut proc_cmd = dora_factory::build_orchestrate_command(
+                    &studio_root,
+                    &self.arena_url,
+                    &args_vec,
+                );
+                let out = proc_cmd.output().map_err(|e| {
+                    AgentError::Protocol(format!("Failed to launch Auto-RSI orchestrator: {e}"))
+                })?;
+                let user_dir = dora_factory::user_factory_dir_in(&self.aisle_root);
+                let gate_report = fs::read(user_dir.join("skills").join(&id).join("gate_report.json"))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                let passed = out.status.success()
+                    && gate_report
+                        .as_ref()
+                        .and_then(|g| g["gate_passed"].as_bool())
+                        .unwrap_or(false);
                 self.state_rev += 1;
                 json!({
-                    "status": "ok",
-                    "skill_id": id,
-                    "skill_dir": pkg.display().to_string(),
-                    "recorded_motions": self.recorded_motions.len(),
+                    "status": if passed { "ok" } else { "gate_failed" },
+                    "scenario_id": id,
+                    "outer_agent": outer_agent,
+                    "passed": passed,
+                    "verification_tier": if passed { "gate-verified" } else { "gate-failed" },
+                    "gate_report": gate_report,
                     "dora_version": "1.1.0",
                 })
             }
@@ -2025,27 +2429,61 @@ mod tests {
     fn base64_and_arp_skill_code_generation_are_clean() {
         assert_eq!(encode_base64(b"hello"), "aGVsbG8=");
         assert_eq!(encode_base64(b"hi"), "aGk=");
-        let src = ArpExecStore::generate_skill_source_from_motions(
-            "Test Move",
-            &[
-                RecordedArpMotion {
-                    task_id: "task-00001".into(),
-                    resource: "arm".into(),
-                    motion: json!({"kind": "arm_named", "pose": "nav"}),
-                    outcome_summary: json!({}),
-                },
-                RecordedArpMotion {
-                    task_id: "task-00002".into(),
-                    resource: "base".into(),
-                    motion: json!({"kind": "move_to", "x_m": 0.4, "y_m": -0.2, "yaw_deg": 45.0}),
-                    outcome_summary: json!({}),
-                },
-            ],
-        );
+        let motions = vec![
+            RecordedArpMotion {
+                task_id: "obs-00001".into(),
+                resource: "perception".into(),
+                motion: json!({"kind": "perceive", "colors": ["red", "blue"]}),
+                outcome_summary: json!({"odometry": {"x_m": 0.0, "y_m": 0.0, "yaw_rad": 0.0}}),
+            },
+            RecordedArpMotion {
+                task_id: "task-00001".into(),
+                resource: "arm".into(),
+                motion: json!({"kind": "arm_named", "pose": "nav"}),
+                outcome_summary: json!({}),
+            },
+            RecordedArpMotion {
+                task_id: "task-00002".into(),
+                resource: "base".into(),
+                motion: json!({"kind": "move_to", "x_m": 0.4, "y_m": -0.2, "yaw_deg": 45.0}),
+                outcome_summary: json!({}),
+            },
+            RecordedArpMotion {
+                task_id: "task-00003".into(),
+                resource: "arm".into(),
+                motion: json!({"kind": "arm_pose", "xyz_m": [0.31, 0.17, 0.04], "mode": "down"}),
+                outcome_summary: json!({}),
+            },
+            RecordedArpMotion {
+                task_id: "task-00004".into(),
+                resource: "gripper".into(),
+                motion: json!({"kind": "gripper", "opening": 0.0}),
+                outcome_summary: json!({}),
+            },
+            RecordedArpMotion {
+                task_id: "task-00005".into(),
+                resource: "arm".into(),
+                motion: json!({"kind": "arm_relative", "delta_xyz_m": [0.0, 0.0, 0.12]}),
+                outcome_summary: json!({}),
+            },
+        ];
+        let src = ArpExecStore::generate_skill_source_from_motions("Test Move", &motions);
         assert!(src.contains("pub fn run(skill: &NanoSkill)"));
+        assert!(src.contains("skill.perceive(&[\"red\", \"blue\"]"));
         assert!(src.contains("skill.nav_posture()?"));
         assert!(src.contains("skill.drive_to_xy([0.4000, -0.2000]"));
+        assert!(src.contains("skill.move_arm_ik([0.3100, 0.1700, 0.0400]"));
+        assert!(src.contains("skill.close_gripper("));
+        assert!(src.contains("skill.arm_relative([0.0000, 0.0000, 0.1200]"));
+        assert!(!src.contains("println!(\"[skill] step"));
         assert!(!src.contains("/debug/"));
         assert!(!src.contains("unsafe"));
+
+        let traj = ArpExecStore::build_rsi_trajectory_json("test_move", "codex", &motions);
+        assert_eq!(traj["schema"], "dorobot.rsi.trajectory/1");
+        assert_eq!(traj["steps"].as_array().unwrap().len(), 6);
+        assert_eq!(traj["steps"][0]["service"], "perception_node");
+        assert_eq!(traj["steps"][2]["service"], "nav_node");
+        assert_eq!(traj["steps"][3]["service"], "manip_node");
     }
 }

@@ -1,8 +1,12 @@
-//! Zero-dependency Pure-Rust Dora 0.4.1 Skill Client SDK (`NanoSkill`).
+//! Zero-dependency Pure-Rust Dora 1.1.0 Atomic Service Client SDK (`NanoSkill`).
 //!
 //! Runs identically under `makepad/relax` JIT (90 ms!) AND `cargo build --release` (`rustc`).
 //! Every method sends a newline-JSON RPC over `DORA_BRIDGE_ADDR` to `nano_dora_node --role skill-bridge`,
-//! which dispatches over real Dora 0.4.1 Arrow IPC (`perceive_req`/`motion_req`).
+//! which dispatches over real Dora 1.1.0 Arrow IPC to atomic services:
+//!   - `perception_node` (`perceive_req`/`perceive_res`)
+//!   - `nav_node` (`nav_req`/`nav_res`)
+//!   - `manip_node` (`manip_req`/`manip_res`)
+//!   (and transparently falls back to legacy `motion_req`/`motion_res` on 4-node graphs).
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
@@ -236,29 +240,40 @@ impl NanoSkill {
         })
     }
 
-    // ---- Motion (`motion_node` via Dora `motion_req`/`motion_res`) ----
+    // ---- Manipulation (`manip_node` via Dora `manip_req`/`manip_res`) ----
     pub fn nav_posture(&self) -> Result<(), String> {
-        self.rpc("motion_req", "nav_posture", r#"{"steps":55}"#)?;
+        self.rpc("manip_req", "nav_posture", r#"{"steps":55}"#)?;
         Ok(())
     }
 
     pub fn observe_posture(&self) -> Result<(), String> {
-        self.rpc("motion_req", "observe_posture", r#"{"steps":55}"#)?;
+        self.rpc("manip_req", "observe_posture", r#"{"steps":55}"#)?;
+        Ok(())
+    }
+
+    pub fn carry_posture(&self) -> Result<(), String> {
+        self.rpc("manip_req", "carry_posture", r#"{"steps":55}"#)?;
+        Ok(())
+    }
+
+    pub fn home_posture(&self) -> Result<(), String> {
+        self.rpc("manip_req", "home_posture", r#"{"steps":55}"#)?;
         Ok(())
     }
 
     pub fn head_look(&self, pan_rad: f64, tilt_rad: f64) -> Result<(), String> {
         self.rpc(
-            "motion_req",
+            "manip_req",
             "head_look",
             &format!(r#"{{"pan_rad":{pan_rad:.5},"tilt_rad":{tilt_rad:.5},"steps":28}}"#),
         )?;
         Ok(())
     }
 
+    // ---- Navigation (`nav_node` via Dora `nav_req`/`nav_res`) ----
     pub fn drive_distance(&self, distance_m: f64, speed_m_s: f64) -> Result<(), String> {
         self.rpc(
-            "motion_req",
+            "nav_req",
             "drive_distance",
             &format!(r#"{{"distance_m":{distance_m:.5},"speed_m_s":{speed_m_s:.4}}}"#),
         )?;
@@ -267,7 +282,7 @@ impl NanoSkill {
 
     pub fn strafe_distance(&self, distance_m: f64, speed_m_s: f64) -> Result<(), String> {
         self.rpc(
-            "motion_req",
+            "nav_req",
             "strafe_distance",
             &format!(r#"{{"distance_m":{distance_m:.5},"speed_m_s":{speed_m_s:.4}}}"#),
         )?;
@@ -276,7 +291,7 @@ impl NanoSkill {
 
     pub fn turn_by(&self, angle_deg: f64, turn_rate: f64) -> Result<(), String> {
         self.rpc(
-            "motion_req",
+            "nav_req",
             "turn_by",
             &format!(r#"{{"angle_deg":{angle_deg:.4},"turn_rate":{turn_rate:.4}}}"#),
         )?;
@@ -285,7 +300,7 @@ impl NanoSkill {
 
     pub fn turn_to_yaw(&self, target_yaw_deg: f64, turn_rate: f64) -> Result<(), String> {
         self.rpc(
-            "motion_req",
+            "nav_req",
             "turn_to_yaw",
             &format!(r#"{{"target_yaw_deg":{target_yaw_deg:.4},"turn_rate":{turn_rate:.4}}}"#),
         )?;
@@ -319,7 +334,7 @@ impl NanoSkill {
             r#"{{"start":[{:.5},{:.5}],"goal":[{:.5},{:.5}],"obstacles":{obs_s},"clearance_m":{clearance_m:.4}{b_field}}}"#,
             start[0], start[1], goal[0], goal[1]
         );
-        let j = self.rpc("motion_req", "nav_plan", &args)?;
+        let j = self.rpc("nav_req", "nav_plan", &args)?;
         if !j.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
             return Err(format!("nav_plan failed: {j:?}"));
         }
@@ -342,7 +357,7 @@ impl NanoSkill {
             r#"{{"target_xy":[{:.5},{:.5}],"speed_m_s":{speed_m_s:.4},"tol_m":{tol_m:.4}}}"#,
             target_xy[0], target_xy[1]
         );
-        self.rpc("motion_req", "drive_to_xy", &args)?;
+        self.rpc("nav_req", "drive_to_xy", &args)?;
         Ok(())
     }
 
@@ -358,7 +373,77 @@ impl NanoSkill {
         let args = format!(
             r#"{{"waypoints":{arr},"speed_m_s":{speed_m_s:.4},"tol_m":{tol_m:.4}}}"#
         );
-        self.rpc("motion_req", "follow_waypoints", &args)?;
+        self.rpc("nav_req", "follow_waypoints", &args)?;
+        Ok(())
+    }
+
+    pub fn move_arm_ik(
+        &self,
+        target_xyz: [f64; 3],
+        mode: &str,
+        cube_width_m: f64,
+        steps: usize,
+    ) -> Result<(), String> {
+        let args = format!(
+            r#"{{"target_xyz":[{:.5},{:.5},{:.5}],"mode":"{mode}","cube_width_m":{cube_width_m:.4},"steps":{steps}}}"#,
+            target_xyz[0], target_xyz[1], target_xyz[2]
+        );
+        let j = self.rpc("manip_req", "move_arm_ik", &args)?;
+        if !j.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Err(format!("move_arm_ik failed: {j:?}"));
+        }
+        Ok(())
+    }
+
+    pub fn arm_relative(
+        &self,
+        delta_xyz: [f64; 3],
+        mode: &str,
+        steps: usize,
+    ) -> Result<(), String> {
+        let args = format!(
+            r#"{{"delta_xyz":[{:.5},{:.5},{:.5}],"mode":"{mode}","steps":{steps}}}"#,
+            delta_xyz[0], delta_xyz[1], delta_xyz[2]
+        );
+        let j = self.rpc("manip_req", "arm_relative", &args)?;
+        if !j.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Err(format!("arm_relative failed: {j:?}"));
+        }
+        Ok(())
+    }
+
+    pub fn set_joints(&self, values: &[(&str, f64)], steps: usize) -> Result<(), String> {
+        let mut obj = String::from("{");
+        for (i, (k, v)) in values.iter().enumerate() {
+            if i > 0 {
+                obj.push(',');
+            }
+            obj.push_str(&format!(r#""{k}":{v:.5}"#));
+        }
+        obj.push('}');
+        let args = format!(r#"{{"values":{obj},"steps":{steps}}}"#);
+        let j = self.rpc("manip_req", "set_joints", &args)?;
+        if !j.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Err(format!("set_joints failed: {j:?}"));
+        }
+        Ok(())
+    }
+
+    pub fn open_gripper(&self, val_rad: f64) -> Result<(), String> {
+        self.rpc(
+            "manip_req",
+            "open_gripper",
+            &format!(r#"{{"val":{val_rad:.4}}}"#),
+        )?;
+        Ok(())
+    }
+
+    pub fn close_gripper(&self, val_rad: f64) -> Result<(), String> {
+        self.rpc(
+            "manip_req",
+            "close_gripper",
+            &format!(r#"{{"val":{val_rad:.4}}}"#),
+        )?;
         Ok(())
     }
 
@@ -367,11 +452,20 @@ impl NanoSkill {
             r#"{{"target_xy":[{:.5},{:.5}],"object_width_m":{obj_w:.4},"object_height_m":{obj_h:.4}}}"#,
             target_xy[0], target_xy[1]
         );
-        let j = self.rpc("motion_req", "grasp_floor_object", &args)?;
+        let j = self.rpc("manip_req", "grasp_floor_object", &args)?;
         if !j.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
             return Err(format!("grasp_floor_object failed: {j:?}"));
         }
         Ok(j.get("grasp_ik_error_m").and_then(|v| v.as_f64()).unwrap_or(0.0))
+    }
+
+    pub fn cradle_carry_lift(&self, cube_width_m: f64) -> Result<(), String> {
+        let args = format!(r#"{{"cube_width_m":{cube_width_m:.4}}}"#);
+        let j = self.rpc("manip_req", "cradle_carry_lift", &args)?;
+        if !j.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Err(format!("cradle_carry_lift failed: {j:?}"));
+        }
+        Ok(())
     }
 
     pub fn cradle_place_on_surface(
@@ -384,7 +478,7 @@ impl NanoSkill {
         let args = format!(
             r#"{{"surface_z_m":{surface_z_m:.4},"reach_x_m":{reach_x_m:.4},"reach_y_m":{reach_y_m:.4},"cube_width_m":{cube_width_m:.4}}}"#
         );
-        let j = self.rpc("motion_req", "cradle_place_on_surface", &args)?;
+        let j = self.rpc("manip_req", "cradle_place_on_surface", &args)?;
         if !j.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
             return Err(format!("cradle_place_on_surface failed: {j:?}"));
         }
@@ -402,15 +496,20 @@ impl NanoSkill {
             r#"{{"approach_xyz":[{:.4},{:.4},{:.4}],"push_distance_m":{push_distance_m:.4},"push_speed_m_s":{push_speed_m_s:.4},"retreat_m":{retreat_m:.4}}}"#,
             approach_xyz[0], approach_xyz[1], approach_xyz[2]
         );
-        let j = self.rpc("motion_req", "push_sweep", &args)?;
+        let j = self.rpc("manip_req", "push_sweep", &args)?;
         if !j.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
             return Err(format!("push_sweep failed: {j:?}"));
         }
         Ok(())
     }
 
+    pub fn step(&self, steps: usize) -> Result<(), String> {
+        let _ = self.rpc("manip_req", "step", &format!(r#"{{"steps":{steps}}}"#))?;
+        Ok(())
+    }
+
     pub fn stop(&self) -> Result<(), String> {
-        let _ = self.rpc("motion_req", "stop", "{}")?;
+        let _ = self.rpc("nav_req", "stop", "{}")?;
         Ok(())
     }
 }

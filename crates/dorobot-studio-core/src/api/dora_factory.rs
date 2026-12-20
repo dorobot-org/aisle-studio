@@ -25,12 +25,18 @@ pub struct JudgeCheckSummary {
 pub struct FrozenDoraSkill {
     pub skill_dir: PathBuf,
     pub outer_agent: String,
+    pub verification_tier: String,
     pub solved_on_round: u64,
     pub ticks: u64,
     pub sim_time_s: f64,
     pub wall_time_s: f64,
     pub video_frames: usize,
     pub passed: bool,
+    pub gate_passed_count: Option<usize>,
+    pub gate_trials: Option<usize>,
+    pub gate_ratio: Option<f64>,
+    pub gate_pass_rate: Option<f64>,
+    pub atomic_services: Vec<String>,
     pub tilt_deg: Option<f64>,
     pub contacts_count: usize,
     pub checks: Vec<JudgeCheckSummary>,
@@ -183,6 +189,8 @@ fn load_frozen_skill_in(base_dir: &Path, skill_id: &str) -> Option<FrozenDoraSki
     }
     let skill_json = read_json(&dir.join("skill.json"))?;
     let verdict_json = read_json(&dir.join("verdict.json")).unwrap_or(Value::Null);
+    let gate_json = read_json(&dir.join("gate_report.json")).unwrap_or(Value::Null);
+    let comp_json = read_json(&dir.join("atomic_composition.json")).unwrap_or(Value::Null);
 
     let outer_agent = skill_json["outer_agent"]
         .as_str()
@@ -203,8 +211,42 @@ fn load_frozen_skill_in(base_dir: &Path, skill_id: &str) -> Option<FrozenDoraSki
         .unwrap_or(0.0);
     let passed = skill_json["passed"]
         .as_bool()
+        .or_else(|| gate_json["gate_passed"].as_bool())
         .or_else(|| verdict_json["passed"].as_bool())
         .unwrap_or(false);
+    let gate_passed_count = gate_json["passed_count"]
+        .as_u64()
+        .or_else(|| skill_json["gate"]["passed_count"].as_u64())
+        .map(|n| n as usize);
+    let gate_trials = gate_json["trials_requested"]
+        .as_u64()
+        .or_else(|| skill_json["gate"]["trials_requested"].as_u64())
+        .map(|n| n as usize);
+    let gate_ratio = gate_json["gate_ratio"]
+        .as_f64()
+        .or_else(|| skill_json["gate"]["gate_ratio"].as_f64());
+    let gate_pass_rate = gate_json["pass_rate"]
+        .as_f64()
+        .or_else(|| skill_json["gate"]["pass_rate"].as_f64());
+    let atomic_services: Vec<String> = comp_json["services_used"]
+        .as_array()
+        .or_else(|| skill_json["atomic_services"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let verification_tier = skill_json["verification_tier"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if gate_trials.is_some_and(|n| n > 1) && passed {
+                "gate-verified".to_owned()
+            } else if passed {
+                "scene-verified".to_owned()
+            } else {
+                "draft-unverified".to_owned()
+            }
+        });
 
     let checks_src = skill_json["checks"]
         .as_array()
@@ -256,12 +298,18 @@ fn load_frozen_skill_in(base_dir: &Path, skill_id: &str) -> Option<FrozenDoraSki
         mp4_path: find_mp4_for_skill_in(base_dir, skill_id, &dir),
         skill_dir: dir,
         outer_agent,
+        verification_tier,
         solved_on_round,
         ticks,
         sim_time_s,
         wall_time_s,
         video_frames,
         passed,
+        gate_passed_count,
+        gate_trials,
+        gate_ratio,
+        gate_pass_rate,
+        atomic_services,
         tilt_deg,
         contacts_count,
         checks,
@@ -358,7 +406,17 @@ pub fn list_scenarios(studio_root: &Path) -> io::Result<Vec<DoraScenarioSummary>
 
 pub fn read_skill_source_bundle(skill: &FrozenDoraSkill) -> String {
     let mut out = String::new();
-    out.push_str("# === dataflow.yml (4-node Dora 1.1.0 Arrow IPC graph) ===\n");
+    if let Ok(comp) = fs::read_to_string(skill.skill_dir.join("atomic_composition.json")) {
+        out.push_str("# === atomic_composition.json (Dora 1.1.0 Atomic Service Graph) ===\n");
+        out.push_str(&comp);
+        out.push('\n');
+    }
+    if let Ok(gate) = fs::read_to_string(skill.skill_dir.join("gate_report.json")) {
+        out.push_str("\n# === gate_report.json (Multi-Trial Same-Sim Gate Verdict) ===\n");
+        out.push_str(&gate);
+        out.push('\n');
+    }
+    out.push_str("\n# === dataflow.yml (Dora 1.1.0 Arrow IPC Atomic Service Graph) ===\n");
     match fs::read_to_string(&skill.dataflow_path) {
         Ok(s) => out.push_str(&s),
         Err(_) => out.push_str("(dataflow.yml not found)\n"),
@@ -939,10 +997,13 @@ fn write_default_dora_dataflow(pkg_dir: &Path, sid: &str) -> io::Result<()> {
     args: --role arena
     env:
       ARENA_URL: "http://127.0.0.1:8766"
+      DORA_ATOMIC_GRAPH: "1"
     inputs:
-      arena_req: motion_node/arena_req
+      nav_arena_req: nav_node/nav_arena_req
+      manip_arena_req: manip_node/manip_arena_req
     outputs:
-      - arena_res
+      - nav_arena_res
+      - manip_arena_res
 
   - id: perception_node
     path: {node}
@@ -954,35 +1015,210 @@ fn write_default_dora_dataflow(pkg_dir: &Path, sid: &str) -> io::Result<()> {
     outputs:
       - perceive_res
 
-  - id: motion_node
+  - id: nav_node
     path: {node}
-    args: --role motion
+    args: --role nav
     inputs:
-      motion_req: skill_node/motion_req
-      arena_res: arena_node/arena_res
+      nav_req: skill_node/nav_req
+      nav_arena_res: arena_node/nav_arena_res
     outputs:
-      - arena_req
-      - motion_res
+      - nav_arena_req
+      - nav_res
+
+  - id: manip_node
+    path: {node}
+    args: --role manip
+    inputs:
+      manip_req: skill_node/manip_req
+      manip_arena_res: arena_node/manip_arena_res
+    outputs:
+      - manip_arena_req
+      - manip_res
 
   - id: skill_node
     path: {node}
     args: --role skill-bridge
     env:
+      DORA_ATOMIC_GRAPH: "1"
       SKILL_RUNTIME: "binary"
       SKILL_BIN: "{bin}"
       DORA_SKILL_ID: "{sid}"
     inputs:
       perceive_res: perception_node/perceive_res
-      motion_res: motion_node/motion_res
+      nav_res: nav_node/nav_res
+      manip_res: manip_node/manip_res
     outputs:
       - perceive_req
-      - motion_req
+      - nav_req
+      - manip_req
 "#,
         node = node_bin.display(),
         bin = skill_bin.display(),
         sid = sid,
     );
     fs::write(pkg_dir.join("dataflow.yml"), yaml)
+}
+
+/// Synthesizes real simulator-side `judge_predicates` from a room scene, task instruction,
+/// and optional live `/debug/eval` snapshot so imported scenes and ARP trajectories are evaluated
+/// on actual task completion (not just `zero_contacts` + `wheel_guard_ok`).
+pub fn infer_scene_task_predicates(
+    scene: &Value,
+    instruction: &str,
+    eval_opt: Option<&Value>,
+) -> Vec<Value> {
+    let objects = scene["objects"].as_array().cloned().unwrap_or_default();
+    let movable_objs: Vec<&Value> = objects
+        .iter()
+        .filter(|o| o["movable"].as_bool().unwrap_or(false))
+        .collect();
+    let static_surfaces: Vec<&Value> = objects
+        .iter()
+        .filter(|o| {
+            let name = o["name"].as_str().unwrap_or("").to_ascii_lowercase();
+            !o["movable"].as_bool().unwrap_or(false)
+                && o["dimensions_m"][2].as_f64().unwrap_or(0.0) >= 0.20
+                && !name.contains("backrest")
+                && !name.contains("wall")
+                && !name.contains("barrier")
+        })
+        .collect();
+
+    let mut predicates = Vec::new();
+
+    // 1. If we have a live `/debug/eval` snapshot from a passing interactive ARP session,
+    //    derive exact placement or displacement predicates from observed physical outcomes!
+    if let Some(ev) = eval_opt {
+        let mut placed_surfaces: Vec<String> = Vec::new();
+        let mut placed_cubes: Vec<String> = Vec::new();
+        if let Some(obj_map) = ev["objects"].as_object() {
+            for (name, st) in obj_map {
+                let Some(pos) = st["pos_m"].as_array().filter(|a| a.len() >= 3) else {
+                    continue;
+                };
+                let fx = pos[0].as_f64().unwrap_or(0.0);
+                let fy = pos[1].as_f64().unwrap_or(0.0);
+                let fz = pos[2].as_f64().unwrap_or(0.0);
+                // Check if object is resting atop any static surface
+                let on_surf = static_surfaces.iter().find(|s| {
+                    let sx = s["position_m"][0].as_f64().unwrap_or(0.0);
+                    let sy = s["position_m"][1].as_f64().unwrap_or(0.0);
+                    let hx = s["dimensions_m"][0].as_f64().unwrap_or(0.2) * 0.5 + 0.06;
+                    let hy = s["dimensions_m"][1].as_f64().unwrap_or(0.2) * 0.5 + 0.06;
+                    let sz = s["dimensions_m"][2].as_f64().unwrap_or(0.4);
+                    (fx - sx).abs() <= hx && (fy - sy).abs() <= hy && fz >= sz - 0.04
+                });
+                if let Some(s) = on_surf {
+                    if let Some(sname) = s["name"].as_str() {
+                        if !placed_surfaces.iter().any(|x| x == sname) {
+                            placed_surfaces.push(sname.to_owned());
+                        }
+                        placed_cubes.push(name.clone());
+                    }
+                } else if let Some(init) = st["initial_pos_m"].as_array().filter(|a| a.len() >= 2) {
+                    let ix = init[0].as_f64().unwrap_or(fx);
+                    let iy = init[1].as_f64().unwrap_or(fy);
+                    let moved = (fx - ix).hypot(fy - iy);
+                    if moved >= 0.22 {
+                        predicates.push(json!({
+                            "name": sanitize_scenario_id(&format!("{name}_moved")),
+                            "type": "object_moved_by",
+                            "object": name,
+                            "min_distance_m": (moved * 0.75).max(0.20)
+                        }));
+                    }
+                }
+            }
+        }
+        if !placed_cubes.is_empty() {
+            for cname in placed_cubes {
+                let pred_name = sanitize_scenario_id(&format!("{cname}_placed"));
+                if placed_surfaces.len() > 1 {
+                    predicates.push(json!({
+                        "name": pred_name,
+                        "type": "object_on_any_surface",
+                        "object": cname,
+                        "surfaces": placed_surfaces,
+                        "min_lift_m": 0.12
+                    }));
+                } else if let Some(s0) = placed_surfaces.first() {
+                    predicates.push(json!({
+                        "name": pred_name,
+                        "type": "object_on_surface",
+                        "object": cname,
+                        "surface": s0,
+                        "min_lift_m": 0.12
+                    }));
+                }
+            }
+        }
+    }
+
+    // 2. Otherwise infer from task instruction + scene furniture & movable targets.
+    if predicates.is_empty() && !movable_objs.is_empty() {
+        let low = instruction.to_ascii_lowercase();
+        let mentions_chair = low.contains("chair") || instruction.contains("椅");
+        let mentions_table = low.contains("table") || low.contains("desk") || instruction.contains("桌");
+        let mentions_place = mentions_chair
+            || mentions_table
+            || low.contains("place")
+            || low.contains("collect")
+            || low.contains("onto")
+            || low.contains("pick")
+            || instruction.contains("放")
+            || instruction.contains("抓");
+
+        let candidate_surfaces: Vec<String> = static_surfaces
+            .iter()
+            .filter_map(|s| s["name"].as_str())
+            .filter(|name| {
+                let nl = name.to_ascii_lowercase();
+                if mentions_chair && !mentions_table {
+                    nl.contains("chair")
+                } else if mentions_table && !mentions_chair {
+                    nl.contains("table") || nl.contains("desk") || nl.contains("bench")
+                } else {
+                    nl.contains("chair") || nl.contains("table") || nl.contains("desk") || nl.contains("bench")
+                }
+            })
+            .map(str::to_owned)
+            .collect();
+
+        if mentions_place && !candidate_surfaces.is_empty() {
+            for obj in &movable_objs {
+                let Some(oname) = obj["name"].as_str() else { continue };
+                let pred_name = sanitize_scenario_id(&format!("{oname}_placed"));
+                if candidate_surfaces.len() > 1 {
+                    predicates.push(json!({
+                        "name": pred_name,
+                        "type": "object_on_any_surface",
+                        "object": oname,
+                        "surfaces": candidate_surfaces,
+                        "min_lift_m": 0.12
+                    }));
+                } else {
+                    predicates.push(json!({
+                        "name": pred_name,
+                        "type": "object_on_surface",
+                        "object": oname,
+                        "surface": candidate_surfaces[0],
+                        "min_lift_m": 0.12
+                    }));
+                }
+            }
+        }
+    }
+
+    predicates.push(json!({
+        "name": "zero_obstacle_contacts",
+        "type": "zero_contacts",
+        "allow": []
+    }));
+    predicates.push(json!({
+        "name": "upright_supported",
+        "type": "wheel_guard_ok"
+    }));
+    predicates
 }
 
 fn find_dora_node_bin() -> PathBuf {
@@ -1452,15 +1688,22 @@ pub fn distill_trial_to_dora_skill(
     })
 }
 
-/// Saves a skill distilled directly from a successful interactive ARP `robot-exec/2` session.
-pub fn save_distilled_arp_skill(
+/// Saves a draft Dora 1.1.0 skill + trajectory + scenario with real inferred judge predicates
+/// from an interactive ARP `robot-exec/2` session.
+///
+/// NOTE: Never fakes `passed: true`! Marks `verification_tier: "draft-unverified"` and `passed: false`
+/// until `dora_skill_factory --rsi --trajectory ... --gate-trials N --gate-ratio R` verifies and freezes it.
+pub fn save_distilled_arp_skill_with_trajectory(
     aisle_root: &Path,
     id: &str,
     title: &str,
     instruction: &str,
     skill_src: &str,
-    motion_count: usize,
-) -> io::Result<PathBuf> {
+    trajectory_json: &Value,
+    explicit_predicates: Option<Vec<Value>>,
+    eval_snapshot: Option<&Value>,
+    outer_agent: &str,
+) -> io::Result<(PathBuf, PathBuf, PathBuf)> {
     let out_factory = user_factory_dir_in(aisle_root);
     let sc_dir = out_factory.join("scenarios");
     let pkg_dir = out_factory.join("skills").join(id);
@@ -1477,6 +1720,11 @@ pub fn save_distilled_arp_skill(
         .filter(|o| o["movable"].as_bool().unwrap_or(false))
         .filter_map(|o| o["name"].as_str().map(str::to_owned))
         .collect();
+    let predicates = explicit_predicates
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| infer_scene_task_predicates(&scene, instruction, eval_snapshot));
+
+    let scenario_path = sc_dir.join(format!("{id}.json"));
     let scenario = json!({
         "id": id,
         "title": title,
@@ -1487,48 +1735,85 @@ pub fn save_distilled_arp_skill(
         "dynamic_objects": dyn_objs,
         "scene": scene,
         "instruction": instruction,
-        "judge_predicates": [
-            { "name": "zero_obstacle_contacts", "type": "zero_contacts", "allow": [] },
-            { "name": "upright_supported", "type": "wheel_guard_ok" }
-        ],
+        "judge_predicates": predicates,
     });
     fs::write(
-        sc_dir.join(format!("{id}.json")),
+        &scenario_path,
         serde_json::to_vec_pretty(&scenario).map_err(io::Error::other)?,
+    )?;
+
+    let trajectory_path = pkg_dir.join("trajectory.json");
+    fs::write(
+        &trajectory_path,
+        serde_json::to_vec_pretty(trajectory_json).map_err(io::Error::other)?,
     )?;
     fs::write(pkg_dir.join("skill_node.rs"), skill_src)?;
     write_default_dora_dataflow(&pkg_dir, id)?;
-    write_dora_skill_manifest_and_launcher(
-        &pkg_dir,
-        id,
-        title,
-        "arp-robot-exec-2",
-        "arp-distilled",
-    )?;
+    // Do NOT emit `manifest.json` / executable `main` on unverified drafts — only `freeze_skill_package`
+    // after passing the multi-trial Gate promotes a skill into `Task -> Skill library`!
+    let _ = fs::remove_file(pkg_dir.join("manifest.json"));
+    let _ = fs::remove_file(pkg_dir.join("main"));
+    let motion_count = trajectory_json["steps"]
+        .as_array()
+        .map_or(0, Vec::len);
     let skill_meta = json!({
         "id": id,
         "title": title,
-        "outer_agent": "arp-robot-exec-2",
-        "runtime": "dora1.1.0+arp-distilled",
+        "outer_agent": outer_agent,
+        "runtime": "dora1.1.0-atomic+draft",
         "dora_version": "1.1.0",
-        "verification_tier": "arp-distilled",
+        "verification_tier": "draft-unverified",
         "language": "rust",
-        "passed": true,
-        "solved_on_round": 1,
+        "passed": false,
+        "solved_on_round": 0,
         "recorded_motions": motion_count,
         "checks": [
-            { "name": "arp_session_recorded", "type": "arp_exec_v2", "passed": true, "detail": format!("{motion_count} ARP robot-exec/2 motions recorded") }
+            {
+                "name": "gate_verification_pending",
+                "type": "rsi_gate",
+                "passed": false,
+                "detail": format!("{motion_count} ARP trajectory steps recorded; awaiting Dora 1.1.0 multi-trial Gate verification")
+            }
         ],
     });
     fs::write(
         pkg_dir.join("skill.json"),
         serde_json::to_vec_pretty(&skill_meta).map_err(io::Error::other)?,
     )?;
+    Ok((scenario_path, trajectory_path, pkg_dir))
+}
+
+/// Legacy compatibility wrapper — saves ARP draft package without faking `passed: true`.
+pub fn save_distilled_arp_skill(
+    aisle_root: &Path,
+    id: &str,
+    title: &str,
+    instruction: &str,
+    skill_src: &str,
+    motion_count: usize,
+) -> io::Result<PathBuf> {
+    let traj = json!({
+        "schema": "dorobot.rsi.trajectory/1",
+        "scenario_id": id,
+        "outer_agent": "arp-robot-exec-2",
+        "steps": (0..motion_count).map(|i| json!({ "seq": i + 1, "service": "manip_node", "op": "step", "args": {} })).collect::<Vec<_>>(),
+    });
+    let (_, _, pkg_dir) = save_distilled_arp_skill_with_trajectory(
+        aisle_root,
+        id,
+        title,
+        instruction,
+        skill_src,
+        &traj,
+        None,
+        None,
+        "arp-robot-exec-2",
+    )?;
     Ok(pkg_dir)
 }
 
 /// Imports the active AISLE Studio Scene Editor room (`nexus-env.json`) + active task into
-/// `<aisle_root>/dora_skill_factory/scenarios/<id>.json` with 1 click.
+/// `<aisle_root>/dora_skill_factory/scenarios/<id>.json` with task-aware physical judge predicates.
 pub fn import_studio_scene_as_scenario(
     aisle_root: &Path,
     task_name: Option<&str>,
@@ -1560,6 +1845,7 @@ pub fn import_studio_scene_as_scenario(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Inspect and manipulate the movable objects cleanly without hitting furniture.");
+    let predicates = infer_scene_task_predicates(&scene, instr, None);
     let doc = json!({
         "id": id,
         "title": title,
@@ -1570,10 +1856,7 @@ pub fn import_studio_scene_as_scenario(
         "dynamic_objects": dyn_objs,
         "scene": scene,
         "instruction": instr,
-        "judge_predicates": [
-            { "name": "zero_obstacle_contacts", "type": "zero_contacts", "allow": [] },
-            { "name": "upright_supported", "type": "wheel_guard_ok" }
-        ],
+        "judge_predicates": predicates,
     });
     let sc_dir = user_factory_dir_in(aisle_root).join("scenarios");
     fs::create_dir_all(&sc_dir)?;
@@ -1751,5 +2034,100 @@ mod tests {
         let listed = list_scenarios_with_user(tmp.path(), Some(&user_factory_dir_in(&aisle_root))).unwrap();
         assert_eq!(listed.len(), 1);
         assert!(listed[0].frozen.is_some());
+    }
+
+    #[test]
+    fn arp_draft_never_fakes_passed_and_gate_metadata_parses_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let aisle_root = tmp.path().join("aisle");
+        fs::create_dir_all(&aisle_root).unwrap();
+        fs::write(
+            aisle_root.join("nexus-env.json"),
+            serde_json::to_vec(&json!({
+                "gravity_z": -9.81,
+                "friction": 0.9,
+                "objects": [
+                    { "id": "chair1", "name": "Chair 1", "position_m": [1.0, 1.0, 0.0], "dimensions_m": [0.44, 0.44, 0.45], "yaw_deg": 0.0, "movable": false },
+                    { "id": "chair2", "name": "Chair 2", "position_m": [1.0, -1.0, 0.0], "dimensions_m": [0.44, 0.44, 0.45], "yaw_deg": 0.0, "movable": false },
+                    { "id": "chair1_br", "name": "Chair 1 backrest", "position_m": [1.2, 1.0, 0.45], "dimensions_m": [0.06, 0.44, 0.45], "yaw_deg": 0.0, "movable": false },
+                    { "id": "red1", "name": "Red Cube 1", "position_m": [0.3, 0.2, 0.015], "dimensions_m": [0.03, 0.03, 0.03], "yaw_deg": 0.0, "movable": true }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let (sc_path, traj_path, pkg_dir) = save_distilled_arp_skill_with_trajectory(
+            &aisle_root,
+            "collect_chairs_arp",
+            "Collect cubes onto chairs",
+            "Pick up Red Cube 1 and place it onto Chair 1 or Chair 2.",
+            "use crate::sdk::NanoSkill; pub fn run(skill: &NanoSkill) -> Result<(), String> { skill.stop() }",
+            &json!({ "schema": "dorobot.rsi.trajectory/1", "scenario_id": "collect_chairs_arp", "outer_agent": "codex", "steps": [] }),
+            None,
+            None,
+            "codex",
+        )
+        .unwrap();
+        assert!(sc_path.is_file());
+        assert!(traj_path.is_file());
+
+        // Real task predicates inferred (NOT just zero_contacts!)
+        let sc = read_json(&sc_path).unwrap();
+        let preds = sc["judge_predicates"].as_array().unwrap();
+        assert!(
+            preds.iter().any(|p| p["type"] == "object_on_any_surface" && p["object"] == "Red Cube 1"),
+            "expected inferred object_on_any_surface predicate, got {preds:?}"
+        );
+
+        // Draft MUST NOT fake passed=true!
+        let user_dir = user_factory_dir_in(&aisle_root);
+        let listed = list_scenarios_with_user(tmp.path(), Some(&user_dir)).unwrap();
+        let f = listed[0].frozen.as_ref().unwrap();
+        assert!(!f.passed);
+        assert_eq!(f.verification_tier, "draft-unverified");
+
+        // Now simulate a real Gate freeze writing gate_report.json + atomic_composition.json
+        fs::write(
+            pkg_dir.join("gate_report.json"),
+            serde_json::to_vec(&json!({
+                "trials_requested": 5,
+                "trials_executed": 5,
+                "passed_count": 4,
+                "pass_rate": 0.8,
+                "gate_ratio": 0.8,
+                "gate_passed": true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            pkg_dir.join("atomic_composition.json"),
+            serde_json::to_vec(&json!({
+                "services_used": ["perception_node", "nav_node", "manip_node"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            pkg_dir.join("skill.json"),
+            serde_json::to_vec(&json!({
+                "id": "collect_chairs_arp",
+                "outer_agent": "codex",
+                "verification_tier": "gate-verified",
+                "passed": true,
+                "solved_on_round": 1
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let listed2 = list_scenarios_with_user(tmp.path(), Some(&user_dir)).unwrap();
+        let f2 = listed2[0].frozen.as_ref().unwrap();
+        assert!(f2.passed);
+        assert_eq!(f2.verification_tier, "gate-verified");
+        assert_eq!(f2.gate_passed_count, Some(4));
+        assert_eq!(f2.gate_trials, Some(5));
+        assert_eq!(f2.atomic_services.len(), 3);
     }
 }

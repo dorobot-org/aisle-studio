@@ -1,9 +1,10 @@
-//! Native AISLE Studio workspace pane for the Dora 0.4.1 Atomic Skill Factory.
+//! Native AISLE Studio workspace pane for the Dora 1.1.0 Atomic Skill Factory & Full-Auto Gate RSI.
 //!
-//! Lets operators browse all physics scenarios & frozen Dora Skill Packages, scrub 640×400 3D
-//! simulation videos and keyframes, inspect anti-cheat audited pure-Rust `skill_node.rs` + `dataflow.yml`,
-//! replay frozen skills offline (0 LLM calls), trigger outer-loop Codex synthesis or 2× MP4
-//! video export, and author new custom scenarios right inside AISLE Studio.
+//! Lets operators run end-to-end Gate RSI (Codex / Antigravity explore trajectory -> distill into
+//! 5-node atomic Dora 1.1.0 services -> multi-trial same-sim Gate >= ratio -> auto-freeze),
+//! browse physics scenarios & frozen Dora Skill Packages, scrub 640×400 3D videos and keyframes,
+//! inspect anti-cheat audited pure-Rust `skill_node.rs` + `dataflow.yml` + `gate_report.json`,
+//! Gate-verify frozen skills offline (0 LLM calls), export 2× MP4 videos, and author/import scenes.
 
 use crate::replay_scrubber::{ReplayCursor, ReplayScrubberAction, ReplayScrubberWidgetExt};
 use dorobot_studio_core::{
@@ -27,6 +28,7 @@ use std::{
 };
 
 const COLOR_CHOICES: [&str; 6] = ["red", "green", "blue", "yellow", "cyan", "purple"];
+const AGENT_CHOICES: [&str; 4] = ["codex", "agy", "claude", "octos"];
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -59,18 +61,31 @@ script_mod! {
                     df_start_arena := Tool{text:"Start"}
                 }
                 df_arena_status := Body{max_lines:2 text:""}
-                Section{text:"Dora 1.1.0 Execution"}
+                Section{text:"Auto-RSI & Gate Config (Dora 1.1.0)"}
                 Bar{
-                    df_replay_btn := mod.widgets.ux.PrimaryButton{width:Fill height:36 min_height:36 text:"Replay frozen skill"}
+                    Section{width:Fit text:"Agent"}
+                    df_rsi_agent := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
+                }
+                Bar{
+                    Section{width:Fit text:"Trials"}
+                    df_gate_trials := Field{width:54 text:"5" empty_text:"5"}
+                    Section{width:Fit text:"Gate %"}
+                    df_gate_ratio := Field{width:54 text:"80" empty_text:"80"}
+                    Section{width:Fit text:"±cm"}
+                    df_gate_perturb := Field{width:50 text:"2" empty_text:"2"}
+                }
+                Bar{
+                    df_rsi_btn := mod.widgets.ux.PrimaryButton{width:Fill height:36 min_height:36 text:"Auto-RSI (Explore → Dora → Gate)"}
                     df_stop_btn := mod.widgets.ux.StopButton{height:36 min_height:36 text:"Stop"}
                 }
                 Bar{
-                    df_codex_btn := Tool{width:Fill text:"Run Codex outer loop"}
-                    df_mp4_btn := Tool{width:Fill text:"Export 2× MP4"}
+                    df_replay_btn := Tool{width:Fill text:"Verify Gate (N trials)"}
+                    df_codex_btn := Tool{width:Fill text:"Direct Agent Loop"}
                 }
                 Bar{
-                    df_open_folder := Tool{width:Fill text:"Open skill folder"}
-                    df_open_mp4 := Tool{width:Fill text:"Play 2× MP4"}
+                    df_mp4_btn := Tool{width:Fill text:"Export 2× MP4"}
+                    df_open_folder := Tool{width:Fill text:"Skill folder"}
+                    df_open_mp4 := Tool{width:Fill text:"Play MP4"}
                 }
                 df_status := Body{max_lines:3 text:""}
                 Bar{
@@ -167,6 +182,8 @@ pub struct DoraFactoryPane {
     #[rust]
     new_color_idx: usize,
     #[rust]
+    rsi_agent_idx: usize,
+    #[rust]
     arena_status: String,
     #[rust]
     status_note: String,
@@ -242,7 +259,9 @@ impl DoraFactoryPane {
                 .iter()
                 .map(|s| {
                     let badge = match &s.frozen {
-                        Some(f) if f.passed => "✓",
+                        Some(f) if f.passed && f.verification_tier == "gate-verified" => "✓",
+                        Some(f) if f.passed => "◉",
+                        Some(f) if f.verification_tier == "draft-unverified" => "○",
                         Some(_) => "!",
                         None => "○",
                     };
@@ -286,6 +305,53 @@ impl DoraFactoryPane {
         let cdd = self.view.drop_down(cx, ids!(df_new_color));
         cdd.set_labels(cx, color_labels);
         cdd.set_selected_item(cx, self.new_color_idx.min(COLOR_CHOICES.len() - 1));
+
+        let agent_labels: Vec<String> = vec![
+            "Codex (codex)".into(),
+            "Antigravity (agy)".into(),
+            "Claude Code (claude)".into(),
+            "Octos (octos)".into(),
+        ];
+        let add = self.view.drop_down(cx, ids!(df_rsi_agent));
+        add.set_labels(cx, agent_labels);
+        add.set_selected_item(cx, self.rsi_agent_idx.min(AGENT_CHOICES.len() - 1));
+    }
+
+    fn read_gate_args(&self, cx: &mut Cx) -> (String, usize, f64, f64) {
+        let agent = AGENT_CHOICES
+            .get(self.rsi_agent_idx)
+            .copied()
+            .unwrap_or("codex")
+            .to_owned();
+        let trials = self
+            .view
+            .text_input(cx, ids!(df_gate_trials))
+            .text()
+            .trim()
+            .parse::<usize>()
+            .unwrap_or(5)
+            .clamp(1, 50);
+        let ratio_pct = self
+            .view
+            .text_input(cx, ids!(df_gate_ratio))
+            .text()
+            .trim()
+            .parse::<f64>()
+            .unwrap_or(80.0);
+        let ratio = if ratio_pct > 1.0 {
+            (ratio_pct / 100.0).clamp(0.01, 1.0)
+        } else {
+            ratio_pct.clamp(0.01, 1.0)
+        };
+        let perturb_cm = self
+            .view
+            .text_input(cx, ids!(df_gate_perturb))
+            .text()
+            .trim()
+            .parse::<f64>()
+            .unwrap_or(2.0)
+            .clamp(0.0, 20.0);
+        (agent, trials, ratio, perturb_cm / 100.0)
     }
 
     fn spawn_arena_probe(&mut self, cx: &mut Cx) {
@@ -433,11 +499,13 @@ impl DoraFactoryPane {
                 (ids!(df_left) as &[LiveId], Themed::Bg),
                 (ids!(df_right), Themed::Bg),
                 (ids!(df_scenario_choice), Themed::Bg),
+                (ids!(df_rsi_agent), Themed::Bg),
                 (ids!(df_new_template), Themed::Bg),
                 (ids!(df_new_color), Themed::Bg),
                 (ids!(df_refresh), Themed::Both),
                 (ids!(df_check_arena), Themed::Both),
                 (ids!(df_start_arena), Themed::Both),
+                (ids!(df_replay_btn), Themed::Both),
                 (ids!(df_codex_btn), Themed::Both),
                 (ids!(df_mp4_btn), Themed::Both),
                 (ids!(df_open_folder), Themed::Both),
@@ -490,12 +558,12 @@ impl DoraFactoryPane {
             .count();
         let summary_text = if zh {
             format!(
-                "通用 4 节点 Dora 0.4.1 原子积木 · 已冻结 {frozen_count} / {} 个真实物理场景（零特权防作弊审计）",
+                "5 节点原子化 Dora 1.1.0 Gate RSI · 已验证 {frozen_count} / {} 个真实物理场景（全自动探索 → 蒸馏 → 多轮 Gate 验收）",
                 self.scenarios.len()
             )
         } else {
             format!(
-                "4-node Dora 0.4.1 atomic primitives · {frozen_count} / {} physics scenarios frozen (AST anti-cheat audited)",
+                "5-node atomic Dora 1.1.0 Gate RSI · {frozen_count} / {} physics scenarios verified (Explore → Distill → Multi-Trial Gate)",
                 self.scenarios.len()
             )
         };
@@ -534,7 +602,8 @@ impl DoraFactoryPane {
             .is_some();
 
         for (id, enabled) in [
-            (ids!(df_replay_btn) as &[LiveId], has_frozen && !self.running),
+            (ids!(df_rsi_btn) as &[LiveId], cur.is_some() && !self.running),
+            (ids!(df_replay_btn), has_frozen && !self.running),
             (ids!(df_codex_btn), cur.is_some() && !self.running),
             (ids!(df_mp4_btn), has_frozen && !self.running),
             (ids!(df_stop_btn), self.running),
@@ -554,20 +623,36 @@ impl DoraFactoryPane {
             let metrics = if let Some(f) = &sc.frozen {
                 let mut lines = Vec::new();
                 let verdict = if f.passed {
-                    if zh { "✓ 已通过并冻结" } else { "✓ PASSED & FROZEN" }
+                    if f.verification_tier == "gate-verified" {
+                        if zh { "✓ GATE 已验收并冻结" } else { "✓ GATE VERIFIED & FROZEN" }
+                    } else if zh {
+                        "✓ 已通过并冻结"
+                    } else {
+                        "✓ PASSED & FROZEN"
+                    }
+                } else if f.verification_tier == "draft-unverified" {
+                    if zh { "○ 草稿（待 Gate 验收）" } else { "○ DRAFT (PENDING GATE)" }
                 } else if zh {
-                    "✗ 未通过"
+                    "✗ 未通过 Gate"
                 } else {
-                    "✗ FAILED"
+                    "✗ GATE FAILED"
                 };
                 let tilt_str = f
                     .tilt_deg
                     .map(|t| format!("{t:.2}°"))
                     .unwrap_or_else(|| "-".into());
                 lines.push(format!(
-                    "{verdict} · agent {} · round {}",
-                    f.outer_agent, f.solved_on_round
+                    "{verdict} [{}] · agent {} · round {}",
+                    f.verification_tier, f.outer_agent, f.solved_on_round
                 ));
+                if let (Some(p), Some(n)) = (f.gate_passed_count, f.gate_trials) {
+                    let rate = f.gate_pass_rate.unwrap_or(p as f64 / n.max(1) as f64) * 100.0;
+                    let req = f.gate_ratio.unwrap_or(0.80) * 100.0;
+                    lines.push(format!("Gate: {p}/{n} ({rate:.0}% · threshold ≥ {req:.0}%)"));
+                }
+                if !f.atomic_services.is_empty() {
+                    lines.push(format!("Dora 1.1.0 services: {}", f.atomic_services.join(" + ")));
+                }
                 lines.push(format!(
                     "{:.2} s sim ({} ticks) · {} frames · {} contacts · tilt {}",
                     f.sim_time_s, f.ticks, f.video_frames, f.contacts_count, tilt_str
@@ -585,13 +670,13 @@ impl DoraFactoryPane {
                 lines.join("\n")
             } else if zh {
                 format!(
-                    "○ 尚未冻结技能 · {} 个场景物体 · {} 项物理裁判规则\n点击「运行 Codex 外环」自动生成并验真。",
+                    "○ 尚未冻结技能 · {} 个场景物体 · {} 项物理裁判规则\n点击「Auto-RSI」全自动探索轨迹 → 蒸馏原子 Dora 技能 → 多轮 Gate 验收。",
                     sc.object_count,
                     sc.predicate_names.len()
                 )
             } else {
                 format!(
-                    "○ Not yet frozen · {} scene objects · {} judge predicates\nClick Run Codex outer loop to synthesize & verify.",
+                    "○ Not yet frozen · {} scene objects · {} judge predicates\nClick Auto-RSI to explore trajectory → distill atomic Dora services → verify multi-trial Gate.",
                     sc.object_count,
                     sc.predicate_names.len()
                 )
@@ -628,9 +713,9 @@ impl DoraFactoryPane {
         } else {
             let text = if self.log_lines.is_empty() {
                 if zh {
-                    "尚无运行日志。点击左侧「回放冻结技能」或「运行 Codex 外环」。".into()
+                    "尚无运行日志。点击左侧「Auto-RSI」全自动探索轨迹并过 Gate，或点击「Verify Gate」验证已冻结技能。".into()
                 } else {
-                    "No Dora Factory run started yet. Click Replay frozen skill or Run Codex outer loop.".into()
+                    "No Dora Factory run started yet. Click Auto-RSI (Explore → Dora → Gate) or Verify Gate (N trials).".into()
                 }
             } else {
                 self.log_lines.join("\n")
@@ -665,7 +750,7 @@ impl DoraFactoryPane {
         self.view.label(cx, ids!(df_right_meta)).set_text(
             cx,
             if sc.frozen.is_some() {
-                "Dora 0.4.1 · AST anti-cheat verified"
+                "Dora 1.1.0 · 5-node atomic services · AST anti-cheat verified"
             } else {
                 "Scenario JSON definition"
             },
@@ -690,9 +775,9 @@ impl DoraFactoryPane {
             self.view.label(cx, ids!(df_video_hint)).set_text(
                 cx,
                 if zh {
-                    "该场景尚未冻结录制视频。点击左侧「运行 Codex 外环」生成并录制 3D 物理视频。"
+                    "该场景尚未冻结录制视频。点击左侧「Auto-RSI」全自动探索、蒸馏并通过 Gate 验收。".into()
                 } else {
-                    "No frozen simulation video yet. Click Run Codex outer loop to synthesize & record."
+                    "No frozen simulation video yet. Click Auto-RSI (Explore → Dora → Gate) to synthesize & verify.".into()
                 },
             );
             self.view.video_player(cx, ids!(df_player)).clear(cx);
@@ -807,6 +892,13 @@ impl DoraFactoryPane {
         {
             self.new_color_idx = idx;
         }
+        if let Some(idx) = self
+            .view
+            .drop_down(cx, ids!(df_rsi_agent))
+            .selected(actions)
+        {
+            self.rsi_agent_idx = idx;
+        }
         if self.view.button(cx, ids!(df_refresh)).clicked(actions) {
             self.reload_catalog(cx, None);
             self.spawn_arena_probe(cx);
@@ -827,21 +919,69 @@ impl DoraFactoryPane {
                 }
             }
         }
-        if self.view.button(cx, ids!(df_replay_btn)).clicked(actions) {
+        if self.view.button(cx, ids!(df_rsi_btn)).clicked(actions) {
             if let Some(sc) = self.current().cloned() {
+                let (agent, trials, ratio, perturb_m) = self.read_gate_args(cx);
                 self.spawn_orchestrate_job(
                     cx,
-                    format!("Replay {}", sc.id),
-                    vec!["--replay-skill".into(), sc.id],
+                    format!(
+                        "Auto-RSI ({agent}, {trials} trials ≥ {:.0}%) · {}",
+                        ratio * 100.0,
+                        sc.id
+                    ),
+                    vec![
+                        "--rsi".into(),
+                        "--scenario".into(),
+                        sc.id,
+                        "--outer-agent".into(),
+                        agent,
+                        "--gate-trials".into(),
+                        trials.to_string(),
+                        "--gate-ratio".into(),
+                        format!("{ratio:.3}"),
+                        "--gate-perturb-xy".into(),
+                        format!("{perturb_m:.4}"),
+                    ],
+                );
+            }
+        }
+        if self.view.button(cx, ids!(df_replay_btn)).clicked(actions) {
+            if let Some(sc) = self.current().cloned() {
+                let (_, trials, ratio, perturb_m) = self.read_gate_args(cx);
+                self.spawn_orchestrate_job(
+                    cx,
+                    format!("Gate Verify ({trials} trials ≥ {:.0}%) · {}", ratio * 100.0, sc.id),
+                    vec![
+                        "--replay-skill".into(),
+                        sc.id,
+                        "--gate-trials".into(),
+                        trials.to_string(),
+                        "--gate-ratio".into(),
+                        format!("{ratio:.3}"),
+                        "--gate-perturb-xy".into(),
+                        format!("{perturb_m:.4}"),
+                    ],
                 );
             }
         }
         if self.view.button(cx, ids!(df_codex_btn)).clicked(actions) {
             if let Some(sc) = self.current().cloned() {
+                let (agent, trials, ratio, perturb_m) = self.read_gate_args(cx);
                 self.spawn_orchestrate_job(
                     cx,
-                    format!("Codex outer loop · {}", sc.id),
-                    vec!["--scenario".into(), sc.id],
+                    format!("Direct {agent} loop ({trials} trials ≥ {:.0}%) · {}", ratio * 100.0, sc.id),
+                    vec![
+                        "--scenario".into(),
+                        sc.id,
+                        "--outer-agent".into(),
+                        agent,
+                        "--gate-trials".into(),
+                        trials.to_string(),
+                        "--gate-ratio".into(),
+                        format!("{ratio:.3}"),
+                        "--gate-perturb-xy".into(),
+                        format!("{perturb_m:.4}"),
+                    ],
                 );
             }
         }

@@ -1,0 +1,1919 @@
+//! Automated Gate RSI Engine for Pure-Rust Dora 1.1.0 Atomic Skills.
+//!
+//! Implements the closed-loop RSI primitives:
+//!   1. `RsiTrajectory` / `RsiTrajectoryStep`: canonical recorded trajectory schema shared across
+//!      Phase 1 Agent Exploration (`ExplorationProxy`) and interactive ARP `robot-exec/2` sessions.
+//!   2. `ExplorationProxy`: anti-cheat local HTTP proxy in front of `nano_sim_server` that blocks
+//!      `/debug/*` and `/reset`, exposes atomic perception/navigation/manipulation endpoints, saves
+//!      camera snapshots for multimodal agents (Codex / Antigravity), and records every step.
+//!   3. `compile_trajectory_to_rust_skill` & `analyze_atomic_composition`: zero-no-op compiler from
+//!      a recorded trajectory into a 5-node atomic Dora 1.1.0 pure-Rust `skill_node.rs` +
+//!      `AtomicServiceComposition` DAG manifest (`arena_node`, `perception_node`, `nav_node`,
+//!      `manip_node`, `skill_node`).
+//!   4. `GateConfig`, `GateReport`, `build_perturbed_trial_reset`: multi-trial same-simulation
+//!      acceptance Gate evaluator with deterministic obstacle-safe perturbations and early-stop math.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::http::{http_bytes, http_json};
+
+const BASE_Z_M: f64 = 0.036;
+const GRIP_OPEN_RAD: f64 = -0.295;
+const GRIP_CLOSED_RAD: f64 = 0.42;
+const GRIP_PUSH_RAD: f64 = 0.65;
+
+pub const ATOMIC_GRAPH_NODES: [&str; 5] = [
+    "arena_node",
+    "perception_node",
+    "nav_node",
+    "manip_node",
+    "skill_node",
+];
+
+// ============================================================================
+// 1. Canonical Trajectory & Atomic Service Composition Types
+// ============================================================================
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RsiTrajectoryStep {
+    pub seq: usize,
+    /// Atomic Dora service owning this step: `"perception_node"`, `"nav_node"`, or `"manip_node"`.
+    pub service: String,
+    /// Canonical atomic op name (e.g. `perceive`, `nav_plan`, `drive_to_xy`, `grasp_floor_object`).
+    pub op: String,
+    pub args: Value,
+    #[serde(default)]
+    pub pre_odom: Option<[f64; 3]>,
+    #[serde(default)]
+    pub post_odom: Option<[f64; 3]>,
+    #[serde(default = "default_true")]
+    pub ok: bool,
+    #[serde(default)]
+    pub observation_summary: Option<Value>,
+    #[serde(default)]
+    pub wall_ms: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RsiTrajectory {
+    #[serde(default = "default_traj_schema")]
+    pub schema: String,
+    pub scenario_id: String,
+    pub outer_agent: String,
+    #[serde(default)]
+    pub steps: Vec<RsiTrajectoryStep>,
+    #[serde(default)]
+    pub explore_verdict: Option<Value>,
+}
+
+fn default_traj_schema() -> String {
+    "dorobot.rsi.trajectory/1".to_owned()
+}
+
+impl RsiTrajectory {
+    pub fn new(scenario_id: impl Into<String>, outer_agent: impl Into<String>) -> Self {
+        Self {
+            schema: default_traj_schema(),
+            scenario_id: scenario_id.into(),
+            outer_agent: outer_agent.into(),
+            steps: Vec::new(),
+            explore_verdict: None,
+        }
+    }
+
+    pub fn format_compact_ir(&self) -> String {
+        let mut lines = Vec::new();
+        lines.push(format!(
+            "Trajectory (agent={}, steps={}):",
+            self.outer_agent,
+            self.steps.len()
+        ));
+        for st in &self.steps {
+            let odom = match (st.pre_odom, st.post_odom) {
+                (Some(a), Some(b)) => format!(
+                    " odom=[{:.2},{:.2},{:.0}deg]->[{:.2},{:.2},{:.0}deg]",
+                    a[0],
+                    a[1],
+                    a[2].to_degrees(),
+                    b[0],
+                    b[1],
+                    b[2].to_degrees()
+                ),
+                (Some(a), None) => format!(
+                    " odom=[{:.2},{:.2},{:.0}deg]",
+                    a[0],
+                    a[1],
+                    a[2].to_degrees()
+                ),
+                _ => String::new(),
+            };
+            let obs = st
+                .observation_summary
+                .as_ref()
+                .map(|v| format!(" obs={v}"))
+                .unwrap_or_default();
+            let status = if st.ok { "ok" } else { "err" };
+            lines.push(format!(
+                "  #{:02} [{}::{}] ({status}) args={}{}{}",
+                st.seq, st.service, st.op, st.args, odom, obs
+            ));
+        }
+        lines.join("\n")
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AtomicServiceComposition {
+    pub schema: String,
+    pub dora_version: String,
+    pub graph_nodes: Vec<String>,
+    pub services_used: Vec<String>,
+    pub operations_used: Vec<String>,
+    pub perception_grounded: bool,
+    pub source_trajectory_steps: usize,
+    pub distill_mode: String,
+}
+
+/// Maps an atomic op or ARP motion kind to its owning Dora 1.1.0 service node.
+pub fn service_for_op(op: &str) -> &'static str {
+    match op {
+        "sense" | "perceive" | "detect" | "observe" | "snapshot" => "perception_node",
+        "nav_plan"
+        | "move_to"
+        | "drive_to_xy"
+        | "follow_waypoints"
+        | "drive_distance"
+        | "strafe_distance"
+        | "turn_by"
+        | "turn_to_yaw"
+        | "drive_wheel"
+        | "stop" => "nav_node",
+        _ => "manip_node",
+    }
+}
+
+/// Statically analyzes pure-Rust `skill_node.rs` to produce an `AtomicServiceComposition`
+/// documenting which atomic Dora 1.1.0 service nodes and primitives the skill composes.
+pub fn analyze_atomic_composition(
+    skill_code: &str,
+    source_trajectory_steps: usize,
+    distill_mode: &str,
+) -> AtomicServiceComposition {
+    let checks: &[(&str, &str, &str)] = &[
+        ("skill.sense(", "perception_node", "sense"),
+        ("skill.perceive(", "perception_node", "perceive"),
+        ("skill.nav_plan(", "nav_node", "nav_plan"),
+        ("skill.drive_to_xy(", "nav_node", "drive_to_xy"),
+        ("skill.follow_waypoints(", "nav_node", "follow_waypoints"),
+        ("skill.drive_distance(", "nav_node", "drive_distance"),
+        ("skill.strafe_distance(", "nav_node", "strafe_distance"),
+        ("skill.turn_by(", "nav_node", "turn_by"),
+        ("skill.turn_to_yaw(", "nav_node", "turn_to_yaw"),
+        ("skill.stop(", "nav_node", "stop"),
+        ("skill.nav_posture(", "manip_node", "nav_posture"),
+        ("skill.observe_posture(", "manip_node", "observe_posture"),
+        ("skill.carry_posture(", "manip_node", "carry_posture"),
+        ("skill.home_posture(", "manip_node", "home_posture"),
+        ("skill.head_look(", "manip_node", "head_look"),
+        ("skill.move_arm_ik(", "manip_node", "move_arm_ik"),
+        ("skill.arm_relative(", "manip_node", "arm_relative"),
+        ("skill.set_joints(", "manip_node", "set_joints"),
+        ("skill.open_gripper(", "manip_node", "open_gripper"),
+        ("skill.close_gripper(", "manip_node", "close_gripper"),
+        ("skill.grasp_floor_object(", "manip_node", "grasp_floor_object"),
+        ("skill.cradle_carry_lift(", "manip_node", "cradle_carry_lift"),
+        (
+            "skill.cradle_place_on_surface(",
+            "manip_node",
+            "cradle_place_on_surface",
+        ),
+        ("skill.push_sweep(", "manip_node", "push_sweep"),
+        ("skill.step(", "manip_node", "step"),
+    ];
+
+    let mut services = BTreeSet::new();
+    let mut ops = BTreeSet::new();
+    let mut perception_grounded = false;
+    for &(needle, svc, op) in checks {
+        if skill_code.contains(needle) {
+            services.insert(svc.to_owned());
+            ops.insert(op.to_owned());
+            if op == "perceive" {
+                perception_grounded = true;
+            }
+        }
+    }
+
+    AtomicServiceComposition {
+        schema: "dorobot.dora.atomic_composition/1".to_owned(),
+        dora_version: "1.1.0".to_owned(),
+        graph_nodes: ATOMIC_GRAPH_NODES.iter().map(|s| (*s).to_owned()).collect(),
+        services_used: services.into_iter().collect(),
+        operations_used: ops.into_iter().collect(),
+        perception_grounded,
+        source_trajectory_steps,
+        distill_mode: distill_mode.to_owned(),
+    }
+}
+
+// ============================================================================
+// 2. Deterministic Zero-No-Op Trajectory -> Pure-Rust Dora Skill Compiler
+// ============================================================================
+
+/// Compiles a recorded `RsiTrajectory` into an executable, anti-cheat-clean Pure-Rust
+/// Dora 1.1.0 `skill_node.rs` composing `perception_node`, `nav_node`, and `manip_node`
+/// over `crate::sdk::NanoSkill` (zero `println!` no-ops for real robot actions).
+pub fn compile_trajectory_to_rust_skill(scenario: &Value, traj: &RsiTrajectory) -> String {
+    let title = scenario["title"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&traj.scenario_id);
+
+    let mut static_obs_lines = Vec::new();
+    if let Some(objects) = scenario["scene"]["objects"].as_array() {
+        for o in objects {
+            if o["movable"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let name = o["name"].as_str().unwrap_or("obstacle").replace('"', "'");
+            let px = o["position_m"][0].as_f64().unwrap_or(0.0);
+            let py = o["position_m"][1].as_f64().unwrap_or(0.0);
+            let dx = o["dimensions_m"][0].as_f64().unwrap_or(0.2);
+            let dy = o["dimensions_m"][1].as_f64().unwrap_or(0.2);
+            let yaw = o["yaw_deg"].as_f64().unwrap_or(0.0);
+            static_obs_lines.push(format!(
+                "    Obstacle {{ name: \"{name}\", center: [{px:.4}, {py:.4}], half: [{:.4}, {:.4}], yaw_deg: {yaw:.2} }},",
+                dx * 0.5,
+                dy * 0.5
+            ));
+        }
+    }
+
+    let uses_nav_plan = traj.steps.iter().any(|s| s.op == "nav_plan" || s.op == "move_to");
+    let mut out = String::new();
+    out.push_str(&format!(
+        "//! RSI Distilled Pure-Rust Dora 1.1.0 Atomic Skill: {title}\n\
+         //! Source trajectory: {} ({} steps, outer_agent={})\n\
+         //! Composes atomic Dora 1.1.0 services: perception_node + nav_node + manip_node.\n\n",
+        traj.scenario_id,
+        traj.steps.len(),
+        traj.outer_agent
+    ));
+    if uses_nav_plan && !static_obs_lines.is_empty() {
+        out.push_str("use crate::sdk::{NanoSkill, Obstacle};\n\n");
+        out.push_str("const OBSTACLES: &[Obstacle<'static>] = &[\n");
+        for l in &static_obs_lines {
+            out.push_str(l);
+            out.push('\n');
+        }
+        out.push_str("];\n\n");
+    } else {
+        out.push_str("use crate::sdk::NanoSkill;\n\n");
+    }
+
+    out.push_str("pub fn run(skill: &NanoSkill) -> Result<(), String> {\n");
+    out.push_str("    let _ = skill.sense()?;\n");
+
+    for st in &traj.steps {
+        if !st.ok {
+            continue;
+        }
+        let a = &st.args;
+        match st.op.as_str() {
+            "sense" => {
+                out.push_str("    let _ = skill.sense()?;\n");
+            }
+            "perceive" | "detect" | "observe" => {
+                let colors: Vec<String> = a["colors"]
+                    .as_array()
+                    .or_else(|| a["detect_colors"].as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(|s| format!("\"{}\"", s.replace('"', ""))))
+                    .collect();
+                let colors_lit = if colors.is_empty() {
+                    "\"red\", \"blue\"".to_owned()
+                } else {
+                    colors.join(", ")
+                };
+                let cube_h = a["cube_height_m"].as_f64().unwrap_or(0.04);
+                let det_table = a["detect_table"].as_bool().unwrap_or(false);
+                let scan_obs = a["scan_obstacles"].as_bool().unwrap_or(false);
+                let mut h_pairs = Vec::new();
+                if let Some(obj) = a["object_heights_m"].as_object() {
+                    for (k, v) in obj {
+                        if let Some(h) = v.as_f64() {
+                            h_pairs.push(format!("(\"{}\", {:.4})", k.replace('"', ""), h));
+                        }
+                    }
+                }
+                let h_lit = h_pairs.join(", ");
+                out.push_str(&format!(
+                    "    let _ = skill.perceive(&[{colors_lit}], {cube_h:.4}, &[{h_lit}], {det_table}, {scan_obs})?;\n"
+                ));
+            }
+            "nav_posture" => out.push_str("    skill.nav_posture()?;\n"),
+            "observe_posture" => out.push_str("    skill.observe_posture()?;\n"),
+            "carry_posture" => out.push_str("    skill.carry_posture()?;\n"),
+            "home_posture" => out.push_str("    skill.home_posture()?;\n"),
+            "arm_named" => {
+                let pose = a["pose"]
+                    .as_str()
+                    .or_else(|| a["name"].as_str())
+                    .unwrap_or("nav");
+                match pose.trim().to_ascii_lowercase().as_str() {
+                    "observe" => out.push_str("    skill.observe_posture()?;\n"),
+                    "carry" => out.push_str("    skill.carry_posture()?;\n"),
+                    "home" => out.push_str("    skill.home_posture()?;\n"),
+                    _ => out.push_str("    skill.nav_posture()?;\n"),
+                }
+            }
+            "head_look" => {
+                let pan = a["pan_rad"].as_f64().unwrap_or(0.0);
+                let tilt = a["tilt_rad"].as_f64().unwrap_or(0.55);
+                out.push_str(&format!("    skill.head_look({pan:.4}, {tilt:.4})?;\n"));
+            }
+            "drive_distance" => {
+                let d = a["distance_m"].as_f64().unwrap_or(0.0);
+                let spd = a["speed_m_s"].as_f64().unwrap_or(0.12);
+                out.push_str(&format!("    skill.drive_distance({d:.4}, {spd:.4})?;\n"));
+            }
+            "strafe_distance" => {
+                let d = a["distance_m"].as_f64().unwrap_or(0.0);
+                let spd = a["speed_m_s"].as_f64().unwrap_or(0.08);
+                out.push_str(&format!("    skill.strafe_distance({d:.4}, {spd:.4})?;\n"));
+            }
+            "turn_by" => {
+                let ang = a["angle_deg"].as_f64().unwrap_or(0.0);
+                let rate = a["turn_rate"].as_f64().unwrap_or(0.45);
+                out.push_str(&format!("    skill.turn_by({ang:.3}, {rate:.3})?;\n"));
+            }
+            "turn_to_yaw" => {
+                let yaw = a["target_yaw_deg"]
+                    .as_f64()
+                    .or_else(|| a["yaw_deg"].as_f64())
+                    .or_else(|| a["yaw_rad"].as_f64().map(|r| r.to_degrees()))
+                    .unwrap_or(0.0);
+                let rate = a["turn_rate"].as_f64().unwrap_or(0.45);
+                out.push_str(&format!("    skill.turn_to_yaw({yaw:.3}, {rate:.3})?;\n"));
+            }
+            "move_to" | "drive_to_xy" => {
+                let x = a["x_m"]
+                    .as_f64()
+                    .or_else(|| a["target_xy"][0].as_f64())
+                    .unwrap_or(0.0);
+                let y = a["y_m"]
+                    .as_f64()
+                    .or_else(|| a["target_xy"][1].as_f64())
+                    .unwrap_or(0.0);
+                let spd = a["speed_m_s"].as_f64().unwrap_or(0.15);
+                let tol = a["tol_m"].as_f64().unwrap_or(0.05);
+                let clearance = a["clearance_m"].as_f64().unwrap_or(0.24);
+                if st.op == "move_to" && !static_obs_lines.is_empty() {
+                    out.push_str(&format!(
+                        "    {{\n        let s = skill.sense()?;\n        let wps = skill.nav_plan([s.odometry.x_m, s.odometry.y_m], [{x:.4}, {y:.4}], OBSTACLES, {clearance:.3}, None).unwrap_or_else(|_| vec![[{x:.4}, {y:.4}]]);\n        if !wps.is_empty() {{\n            skill.follow_waypoints(&wps, {spd:.3}, {tol:.3})?;\n        }}\n    }}\n"
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "    skill.drive_to_xy([{x:.4}, {y:.4}], {spd:.3}, {tol:.3})?;\n"
+                    ));
+                }
+                if let Some(yaw_deg) = a["yaw_deg"]
+                    .as_f64()
+                    .or_else(|| a["yaw_rad"].as_f64().map(|r| r.to_degrees()))
+                {
+                    out.push_str(&format!("    skill.turn_to_yaw({yaw_deg:.2}, 0.55)?;\n"));
+                }
+            }
+            "follow_waypoints" => {
+                let spd = a["speed_m_s"].as_f64().unwrap_or(0.14);
+                let tol = a["tol_m"].as_f64().unwrap_or(0.06);
+                let pts: Vec<String> = a["waypoints"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| Some(format!("[{:.4}, {:.4}]", p[0].as_f64()?, p[1].as_f64()?)))
+                    .collect();
+                if !pts.is_empty() {
+                    out.push_str(&format!(
+                        "    skill.follow_waypoints(&[{}], {spd:.3}, {tol:.3})?;\n",
+                        pts.join(", ")
+                    ));
+                }
+            }
+            "nav_plan" => {
+                let goal_x = a["goal"][0].as_f64().unwrap_or(0.0);
+                let goal_y = a["goal"][1].as_f64().unwrap_or(0.0);
+                let clearance = a["clearance_m"].as_f64().unwrap_or(0.25);
+                if !static_obs_lines.is_empty() {
+                    out.push_str(&format!(
+                        "    {{\n        let s = skill.sense()?;\n        let _ = skill.nav_plan([s.odometry.x_m, s.odometry.y_m], [{goal_x:.4}, {goal_y:.4}], OBSTACLES, {clearance:.3}, None)?;\n    }}\n"
+                    ));
+                }
+            }
+            "move_arm_ik" | "arm_pose" => {
+                let arr = a["target_xyz"].as_array().or_else(|| a["xyz_m"].as_array());
+                if let Some(xyz) = arr.filter(|v| v.len() >= 3) {
+                    let x = xyz[0].as_f64().unwrap_or(0.31);
+                    let y = xyz[1].as_f64().unwrap_or(0.17);
+                    let z = xyz[2].as_f64().unwrap_or(0.10);
+                    let mode = a["mode"].as_str().unwrap_or("down").replace('"', "");
+                    let cw = a["cube_width_m"].as_f64().unwrap_or(0.04);
+                    let steps = a["steps"].as_u64().unwrap_or(65).clamp(10, 250);
+                    out.push_str(&format!(
+                        "    skill.move_arm_ik([{x:.4}, {y:.4}, {z:.4}], \"{mode}\", {cw:.4}, {steps})?;\n"
+                    ));
+                }
+            }
+            "arm_relative" => {
+                let arr = a["delta_xyz"]
+                    .as_array()
+                    .or_else(|| a["delta_xyz_m"].as_array());
+                if let Some(dxyz) = arr.filter(|v| v.len() >= 3) {
+                    let dx = dxyz[0].as_f64().unwrap_or(0.0);
+                    let dy = dxyz[1].as_f64().unwrap_or(0.0);
+                    let dz = dxyz[2].as_f64().unwrap_or(0.0);
+                    let mode = a["mode"].as_str().unwrap_or("nearby").replace('"', "");
+                    let steps = a["steps"].as_u64().unwrap_or(60).clamp(10, 250);
+                    out.push_str(&format!(
+                        "    skill.arm_relative([{dx:.4}, {dy:.4}, {dz:.4}], \"{mode}\", {steps})?;\n"
+                    ));
+                }
+            }
+            "set_joints" | "arm_joints" => {
+                let map = a["values"]
+                    .as_object()
+                    .or_else(|| a["joints"].as_object())
+                    .or_else(|| a["targets"].as_object());
+                if let Some(m) = map {
+                    let mut pairs = Vec::new();
+                    for (k, v) in m {
+                        if let Some(val) = v.as_f64() {
+                            pairs.push(format!("(\"{}\", {:.5})", k.replace('"', ""), val));
+                        }
+                    }
+                    if !pairs.is_empty() {
+                        let steps = a["steps"].as_u64().unwrap_or(55).clamp(5, 250);
+                        out.push_str(&format!(
+                            "    skill.set_joints(&[{}], {steps})?;\n",
+                            pairs.join(", ")
+                        ));
+                    }
+                }
+            }
+            "open_gripper" => {
+                let val = a["val"].as_f64().unwrap_or(GRIP_OPEN_RAD);
+                out.push_str(&format!("    skill.open_gripper({val:.4})?;\n"));
+            }
+            "close_gripper" => {
+                let val = a["val"].as_f64().unwrap_or(GRIP_CLOSED_RAD);
+                out.push_str(&format!("    skill.close_gripper({val:.4})?;\n"));
+            }
+            "gripper" => {
+                let arm = a["arm"].as_str().unwrap_or("left");
+                let target_rad = if let Some(w_m) = a["width_m"].as_f64() {
+                    if w_m <= 0.036 {
+                        0.72
+                    } else if w_m <= 0.045 {
+                        0.55
+                    } else {
+                        0.42
+                    }
+                } else {
+                    let opening = a["opening"]
+                        .as_f64()
+                        .or_else(|| a["position"].as_f64())
+                        .unwrap_or(1.0)
+                        .clamp(0.0, 1.0);
+                    0.65 - opening * (0.65 - GRIP_OPEN_RAD)
+                };
+                if arm.eq_ignore_ascii_case("right") {
+                    out.push_str(&format!(
+                        "    skill.set_joints(&[(\"right_j6_gripper\", {target_rad:.4})], 45)?;\n"
+                    ));
+                } else if target_rad < 0.0 {
+                    out.push_str(&format!("    skill.open_gripper({target_rad:.4})?;\n"));
+                } else {
+                    out.push_str(&format!("    skill.close_gripper({target_rad:.4})?;\n"));
+                }
+            }
+            "grasp_floor_object" => {
+                let x = a["target_xy"][0].as_f64().unwrap_or(0.31);
+                let y = a["target_xy"][1].as_f64().unwrap_or(0.17);
+                let w = a["object_width_m"].as_f64().unwrap_or(0.04);
+                let h = a["object_height_m"].as_f64().unwrap_or(0.04);
+                out.push_str(&format!(
+                    "    let _ = skill.grasp_floor_object([{x:.4}, {y:.4}], {w:.4}, {h:.4})?;\n"
+                ));
+            }
+            "cradle_carry_lift" => {
+                let w = a["cube_width_m"].as_f64().unwrap_or(0.04);
+                out.push_str(&format!("    skill.cradle_carry_lift({w:.4})?;\n"));
+            }
+            "cradle_place_on_surface" => {
+                let sz = a["surface_z_m"].as_f64().unwrap_or(0.44);
+                let rx = a["reach_x_m"].as_f64().unwrap_or(0.44);
+                let ry = a["reach_y_m"].as_f64().unwrap_or(0.16);
+                let cw = a["cube_width_m"].as_f64().unwrap_or(0.04);
+                out.push_str(&format!(
+                    "    skill.cradle_place_on_surface({sz:.4}, {rx:.4}, {ry:.4}, {cw:.4})?;\n"
+                ));
+            }
+            "push_sweep" => {
+                let x = a["approach_xyz"][0].as_f64().unwrap_or(0.33);
+                let y = a["approach_xyz"][1].as_f64().unwrap_or(0.03);
+                let z = a["approach_xyz"][2].as_f64().unwrap_or(0.055);
+                let dist = a["push_distance_m"].as_f64().unwrap_or(0.40);
+                let spd = a["push_speed_m_s"].as_f64().unwrap_or(0.09);
+                let ret = a["retreat_m"].as_f64().unwrap_or(0.14);
+                out.push_str(&format!(
+                    "    skill.push_sweep([{x:.4}, {y:.4}, {z:.4}], {dist:.4}, {spd:.4}, {ret:.4})?;\n"
+                ));
+            }
+            "step" => {
+                let steps = a["steps"].as_u64().unwrap_or(20).clamp(1, 500);
+                out.push_str(&format!("    skill.step({steps})?;\n"));
+            }
+            "stop" => out.push_str("    skill.stop()?;\n"),
+            _ => {}
+        }
+    }
+
+    out.push_str("    skill.stop()?;\n");
+    out.push_str("    Ok(())\n");
+    out.push_str("}\n");
+    out
+}
+
+// ============================================================================
+// 3. Multi-Trial Same-Sim Gate Config, Safe Perturbations & Report
+// ============================================================================
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GateConfig {
+    pub trials: usize,
+    pub gate_ratio: f64,
+    pub perturb_xy_m: f64,
+    pub perturb_yaw_deg: f64,
+    pub early_stop_on_impossible: bool,
+}
+
+impl Default for GateConfig {
+    fn default() -> Self {
+        Self {
+            trials: 5,
+            gate_ratio: 0.80,
+            perturb_xy_m: 0.02,
+            perturb_yaw_deg: 3.0,
+            early_stop_on_impossible: true,
+        }
+    }
+}
+
+impl GateConfig {
+    pub fn normalized(&self) -> Self {
+        Self {
+            trials: self.trials.clamp(1, 50),
+            gate_ratio: self.gate_ratio.clamp(0.01, 1.0),
+            perturb_xy_m: self.perturb_xy_m.clamp(0.0, 0.25),
+            perturb_yaw_deg: self.perturb_yaw_deg.clamp(0.0, 45.0),
+            early_stop_on_impossible: self.early_stop_on_impossible,
+        }
+    }
+
+    pub fn min_required_passes(&self) -> usize {
+        let n = self.trials.max(1);
+        let r = self.gate_ratio.clamp(0.01, 1.0);
+        ((n as f64) * r - 1e-9).ceil().max(1.0).min(n as f64) as usize
+    }
+
+    pub fn is_gate_impossible(&self, failed_so_far: usize) -> bool {
+        if !self.early_stop_on_impossible {
+            return false;
+        }
+        let max_allowed_failures = self.trials.saturating_sub(self.min_required_passes());
+        failed_so_far > max_allowed_failures
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GateTrialResult {
+    pub trial: usize,
+    pub seed: u64,
+    pub perturbation: Value,
+    pub passed: bool,
+    pub ticks: u64,
+    pub sim_time_s: f64,
+    pub wall_time_s: f64,
+    pub contacts_count: usize,
+    pub peak_tilt_deg: f64,
+    pub dora_rc: i32,
+    pub timed_out: bool,
+    pub failed_checks: Vec<String>,
+    pub checks: Value,
+    #[serde(default)]
+    pub log_tail: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GateReport {
+    pub schema: String,
+    pub scenario_id: String,
+    pub trials_requested: usize,
+    pub trials_executed: usize,
+    pub passed_count: usize,
+    pub pass_rate: f64,
+    pub gate_ratio: f64,
+    pub min_required_passes: usize,
+    pub gate_passed: bool,
+    pub early_stopped: bool,
+    pub perturb_xy_m: f64,
+    pub perturb_yaw_deg: f64,
+    pub trials: Vec<GateTrialResult>,
+}
+
+impl GateReport {
+    pub fn from_trials(
+        scenario_id: &str,
+        cfg: &GateConfig,
+        trials: Vec<GateTrialResult>,
+        early_stopped: bool,
+    ) -> Self {
+        let cfg = cfg.normalized();
+        let trials_executed = trials.len();
+        let passed_count = trials.iter().filter(|t| t.passed).count();
+        let min_req = cfg.min_required_passes();
+        let pass_rate = if cfg.trials == 0 {
+            0.0
+        } else {
+            passed_count as f64 / cfg.trials as f64
+        };
+        let gate_passed = passed_count >= min_req && pass_rate + 1e-9 >= cfg.gate_ratio;
+        Self {
+            schema: "dorobot.rsi.gate_report/1".to_owned(),
+            scenario_id: scenario_id.to_owned(),
+            trials_requested: cfg.trials,
+            trials_executed,
+            passed_count,
+            pass_rate,
+            gate_ratio: cfg.gate_ratio,
+            min_required_passes: min_req,
+            gate_passed,
+            early_stopped,
+            perturb_xy_m: cfg.perturb_xy_m,
+            perturb_yaw_deg: cfg.perturb_yaw_deg,
+            trials,
+        }
+    }
+
+    pub fn summarize_failure_feedback(&self) -> String {
+        let mut out = format!(
+            "GATE FAILED: passed {}/{} trials ({:.1}%, required >= {}/{} = {:.0}%){}.\n",
+            self.passed_count,
+            self.trials_requested,
+            self.pass_rate * 100.0,
+            self.min_required_passes,
+            self.trials_requested,
+            self.gate_ratio * 100.0,
+            if self.early_stopped {
+                " [early-stopped after gate became unreachable]"
+            } else {
+                ""
+            }
+        );
+        for tr in &self.trials {
+            if tr.passed {
+                out.push_str(&format!(
+                    "  - Trial {}: PASS (ticks={}, sim={:.2}s, perturb={})\n",
+                    tr.trial, tr.ticks, tr.sim_time_s, tr.perturbation
+                ));
+            } else {
+                out.push_str(&format!(
+                    "  - Trial {}: FAIL (dora_rc={}, timeout={}, contacts={}, peak_tilt={:.2}deg, perturb={})\n",
+                    tr.trial,
+                    tr.dora_rc,
+                    tr.timed_out,
+                    tr.contacts_count,
+                    tr.peak_tilt_deg,
+                    tr.perturbation
+                ));
+                for fc in &tr.failed_checks {
+                    out.push_str(&format!("      * {fc}\n"));
+                }
+                if !tr.log_tail.trim().is_empty() {
+                    out.push_str("      Log tail:\n");
+                    for line in tr.log_tail.lines().take(12) {
+                        out.push_str(&format!("        {line}\n"));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in `[-1.0, 1.0]`.
+    fn next_signed(&mut self) -> f64 {
+        let u = (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64);
+        u * 2.0 - 1.0
+    }
+}
+
+fn point_clear_of_static_obstacles(x: f64, y: f64, margin: f64, static_objs: &[&Value]) -> bool {
+    for o in static_objs {
+        let ox = o["position_m"][0].as_f64().unwrap_or(0.0);
+        let oy = o["position_m"][1].as_f64().unwrap_or(0.0);
+        let hx = o["dimensions_m"][0].as_f64().unwrap_or(0.1) * 0.5 + margin;
+        let hy = o["dimensions_m"][1].as_f64().unwrap_or(0.1) * 0.5 + margin;
+        let yaw = o["yaw_deg"].as_f64().unwrap_or(0.0).to_radians();
+        let dx = x - ox;
+        let dy = y - oy;
+        let lx = dx * yaw.cos() + dy * yaw.sin();
+        let ly = -dx * yaw.sin() + dy * yaw.cos();
+        if lx.abs() < hx && ly.abs() < hy {
+            return false;
+        }
+    }
+    true
+}
+
+/// Builds a deterministic `/reset` payload for Gate trial `trial_idx` (`1..=N`).
+/// Trial 1 is ALWAYS unperturbed nominal; trials `2..=N` apply obstacle-safe seeded jitter
+/// to `robot_start` and `movable` objects so the Gate validates genuine closed-loop robustness.
+pub fn build_perturbed_trial_reset(
+    scenario: &Value,
+    trial_idx: usize,
+    cfg: &GateConfig,
+) -> (u64, Value, Value) {
+    let sid = scenario["id"].as_str().unwrap_or("scenario");
+    let seed = fnv1a_64(sid.as_bytes())
+        .wrapping_add((trial_idx as u64).wrapping_mul(0x9e3779b97f4a7c15));
+    let mut scene = scenario["scene"].clone();
+    let mut robot_start = [
+        scenario["robot_start"][0].as_f64().unwrap_or(0.0),
+        scenario["robot_start"][1].as_f64().unwrap_or(0.0),
+        scenario["robot_start"][2].as_f64().unwrap_or(0.0),
+    ];
+
+    if trial_idx <= 1 || (cfg.perturb_xy_m <= 1e-6 && cfg.perturb_yaw_deg <= 1e-6) {
+        let payload = json!({
+            "scene": scene,
+            "robot_start": robot_start,
+            "dynamic_objects": scenario.get("dynamic_objects").cloned().unwrap_or_else(|| json!([])),
+        });
+        let summary = json!({
+            "nominal": true,
+            "robot_delta": [0.0, 0.0, 0.0],
+            "objects_perturbed": 0
+        });
+        return (seed, payload, summary);
+    }
+
+    let mut rng = SplitMix64(seed);
+    let orig_objects = scenario["scene"]["objects"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let static_refs: Vec<&Value> = orig_objects
+        .iter()
+        .filter(|o| !o["movable"].as_bool().unwrap_or(false))
+        .collect();
+
+    let mut r_dx = 0.0;
+    let mut r_dy = 0.0;
+    let r_dyaw = rng.next_signed() * cfg.perturb_yaw_deg.to_radians();
+    for _ in 0..8 {
+        let cdx = rng.next_signed() * cfg.perturb_xy_m;
+        let cdy = rng.next_signed() * cfg.perturb_xy_m;
+        if point_clear_of_static_obstacles(
+            robot_start[0] + cdx,
+            robot_start[1] + cdy,
+            0.25,
+            &static_refs,
+        ) {
+            r_dx = cdx;
+            r_dy = cdy;
+            break;
+        }
+    }
+    robot_start[0] += r_dx;
+    robot_start[1] += r_dy;
+    robot_start[2] += r_dyaw;
+
+    let mut objs_perturbed = 0usize;
+    if let Some(objs) = scene["objects"].as_array_mut() {
+        for obj in objs.iter_mut() {
+            if !obj["movable"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let ox = obj["position_m"][0].as_f64().unwrap_or(0.0);
+            let oy = obj["position_m"][1].as_f64().unwrap_or(0.0);
+            let oz = obj["position_m"][2].as_f64().unwrap_or(0.0);
+            let half = obj["dimensions_m"][0]
+                .as_f64()
+                .unwrap_or(0.04)
+                .max(obj["dimensions_m"][1].as_f64().unwrap_or(0.04))
+                * 0.5;
+            for _ in 0..8 {
+                let dx = rng.next_signed() * cfg.perturb_xy_m;
+                let dy = rng.next_signed() * cfg.perturb_xy_m;
+                if point_clear_of_static_obstacles(ox + dx, oy + dy, half + 0.04, &static_refs) {
+                    obj["position_m"] = json!([ox + dx, oy + dy, oz]);
+                    objs_perturbed += 1;
+                    break;
+                }
+            }
+        }
+    }
+
+    let payload = json!({
+        "scene": scene,
+        "robot_start": robot_start,
+        "dynamic_objects": scenario.get("dynamic_objects").cloned().unwrap_or_else(|| json!([])),
+    });
+    let summary = json!({
+        "nominal": false,
+        "robot_delta": [
+            (r_dx * 1000.0).round() / 1000.0,
+            (r_dy * 1000.0).round() / 1000.0,
+            (r_dyaw.to_degrees() * 10.0).round() / 10.0
+        ],
+        "objects_perturbed": objs_perturbed
+    });
+    (seed, payload, summary)
+}
+
+// ============================================================================
+// 4. Phase 1 Anti-Cheat Recording Exploration Proxy
+// ============================================================================
+
+/// Local HTTP exploration proxy launched during Phase 1 so outer agents (Codex / Antigravity)
+/// can drive Adora Nano interactively using onboard sensors & atomic primitives while every
+/// action is recorded into an `RsiTrajectory` and all `/debug/*` + `/reset` routes are blocked.
+pub struct ExplorationProxy {
+    port: u16,
+    stop: Arc<AtomicBool>,
+    trajectory: Arc<Mutex<RsiTrajectory>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl ExplorationProxy {
+    pub fn start(
+        arena_url: String,
+        scenario_id: String,
+        outer_agent: String,
+        camera_dir: PathBuf,
+    ) -> std::io::Result<Self> {
+        let _ = fs::create_dir_all(&camera_dir);
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        listener.set_nonblocking(true)?;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let trajectory = Arc::new(Mutex::new(RsiTrajectory::new(scenario_id, outer_agent)));
+        let stop_bg = Arc::clone(&stop);
+        let traj_bg = Arc::clone(&trajectory);
+
+        let handle = std::thread::Builder::new()
+            .name("rsi-explore-proxy".into())
+            .spawn(move || {
+                while !stop_bg.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = handle_proxy_client(
+                                stream,
+                                &arena_url,
+                                &camera_dir,
+                                &traj_bg,
+                            );
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(15));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })?;
+
+        Ok(Self {
+            port,
+            stop,
+            trajectory,
+            handle: Some(handle),
+        })
+    }
+
+    pub fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    pub fn snapshot_trajectory(&self) -> RsiTrajectory {
+        self.trajectory
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| RsiTrajectory::new("", ""))
+    }
+
+    pub fn stop_and_take_trajectory(mut self) -> RsiTrajectory {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+        self.snapshot_trajectory()
+    }
+}
+
+impl Drop for ExplorationProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn write_http_response(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        _ => "Internal Server Error",
+    };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+fn write_http_json(stream: &mut TcpStream, status: u16, val: &Value) {
+    let bytes = serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec());
+    write_http_response(stream, status, "application/json", &bytes);
+}
+
+fn read_odom(arena_url: &str) -> Option<[f64; 3]> {
+    let s = http_json(arena_url, "GET", "/sense", None).ok()?;
+    let od = &s["odometry"];
+    Some([
+        od["x_m"].as_f64().unwrap_or(0.0),
+        od["y_m"].as_f64().unwrap_or(0.0),
+        od["yaw_rad"].as_f64().unwrap_or(0.0),
+    ])
+}
+
+fn wrap_angle(a: f64) -> f64 {
+    let pi = std::f64::consts::PI;
+    let tau = 2.0 * pi;
+    let mut r = (a + pi) % tau;
+    if r < 0.0 {
+        r += tau;
+    }
+    r - pi
+}
+
+fn proxy_turn_to_yaw(arena_url: &str, target_yaw_rad: f64, turn_rate: f64) -> Value {
+    let tol = 3.0_f64.to_radians();
+    let mut last = json!({ "ok": true });
+    for _ in 0..45 {
+        let Some((_, _, yaw)) = read_odom(arena_url).map(|o| (o[0], o[1], o[2])) else {
+            return json!({ "ok": false, "error": "sense failed" });
+        };
+        let err = wrap_angle(target_yaw_rad - yaw);
+        if err.abs() <= tol {
+            break;
+        }
+        let mut rate = (err * 1.9).clamp(-turn_rate.abs(), turn_rate.abs());
+        if rate.abs() < 0.14 {
+            rate = 0.14 * err.signum();
+        }
+        let steps = (err.abs() / rate.abs().max(0.12) / 0.01).clamp(5.0, 22.0) as usize;
+        last = match http_json(
+            arena_url,
+            "POST",
+            "/act/wheel",
+            Some(&json!({
+                "speed_m_s": 0.0,
+                "strafe_m_s": 0.0,
+                "turn_rad_s": rate,
+                "steps": steps,
+                "brake": true,
+            })),
+        ) {
+            Ok(v) => v,
+            Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+        };
+        if !last["wheel_guard"]["ok"].as_bool().unwrap_or(true) {
+            break;
+        }
+    }
+    let _ = http_json(arena_url, "POST", "/act/stop", Some(&json!({})));
+    last
+}
+
+fn proxy_drive_distance(arena_url: &str, distance_m: f64, speed_m_s: f64) -> Value {
+    let Some(start) = read_odom(arena_url) else {
+        return json!({ "ok": false, "error": "sense failed" });
+    };
+    let sign = if distance_m >= 0.0 { 1.0 } else { -1.0 };
+    let target = distance_m.abs();
+    let mut last = json!({ "ok": true });
+    for _ in 0..60 {
+        let Some(cur) = read_odom(arena_url) else {
+            return json!({ "ok": false, "error": "sense failed" });
+        };
+        let dx = cur[0] - start[0];
+        let dy = cur[1] - start[1];
+        let proj = (dx * start[2].cos() + dy * start[2].sin()) * sign;
+        let rem = target - proj;
+        if rem <= 0.008 {
+            break;
+        }
+        let spd = speed_m_s.abs().min((rem * 2.2).max(0.055)) * sign;
+        let steps = (rem / spd.abs().max(0.05) / 0.01).clamp(5.0, 24.0) as usize;
+        let yaw_err = wrap_angle(start[2] - cur[2]);
+        last = match http_json(
+            arena_url,
+            "POST",
+            "/act/wheel",
+            Some(&json!({
+                "speed_m_s": spd,
+                "strafe_m_s": 0.0,
+                "turn_rad_s": (yaw_err * 1.4).clamp(-0.35, 0.35),
+                "steps": steps,
+                "brake": rem < 0.05,
+            })),
+        ) {
+            Ok(v) => v,
+            Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+        };
+        if !last["wheel_guard"]["ok"].as_bool().unwrap_or(true) {
+            break;
+        }
+    }
+    let _ = http_json(arena_url, "POST", "/act/stop", Some(&json!({})));
+    last
+}
+
+fn proxy_strafe_distance(arena_url: &str, distance_m: f64, speed_m_s: f64) -> Value {
+    let Some(start) = read_odom(arena_url) else {
+        return json!({ "ok": false, "error": "sense failed" });
+    };
+    let sign = if distance_m >= 0.0 { 1.0 } else { -1.0 };
+    let target = distance_m.abs();
+    let mut last = json!({ "ok": true });
+    for _ in 0..50 {
+        let Some(cur) = read_odom(arena_url) else {
+            return json!({ "ok": false, "error": "sense failed" });
+        };
+        let dx = cur[0] - start[0];
+        let dy = cur[1] - start[1];
+        let proj = (-dx * start[2].sin() + dy * start[2].cos()) * sign;
+        let rem = target - proj;
+        if rem <= 0.008 {
+            break;
+        }
+        let spd = speed_m_s.abs().min((rem * 2.0).max(0.05)) * sign;
+        let steps = (rem / spd.abs().max(0.05) / 0.01).clamp(5.0, 22.0) as usize;
+        let yaw_err = wrap_angle(start[2] - cur[2]);
+        last = match http_json(
+            arena_url,
+            "POST",
+            "/act/wheel",
+            Some(&json!({
+                "speed_m_s": 0.0,
+                "strafe_m_s": spd,
+                "turn_rad_s": (yaw_err * 1.5).clamp(-0.35, 0.35),
+                "steps": steps,
+                "brake": rem < 0.05,
+            })),
+        ) {
+            Ok(v) => v,
+            Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+        };
+        if !last["wheel_guard"]["ok"].as_bool().unwrap_or(true) {
+            break;
+        }
+    }
+    let _ = http_json(arena_url, "POST", "/act/stop", Some(&json!({})));
+    last
+}
+
+fn proxy_drive_to_xy(arena_url: &str, tx: f64, ty: f64, speed: f64, tol: f64) -> Value {
+    let mut last = json!({ "ok": true });
+    for _ in 0..80 {
+        let Some(cur) = read_odom(arena_url) else {
+            return json!({ "ok": false, "error": "sense failed" });
+        };
+        let dx = tx - cur[0];
+        let dy = ty - cur[1];
+        let dist = dx.hypot(dy);
+        if dist <= tol {
+            break;
+        }
+        let heading = dy.atan2(dx);
+        let err = wrap_angle(heading - cur[2]);
+        if err.abs() > 0.30 {
+            last = proxy_turn_to_yaw(arena_url, heading, 0.55);
+            continue;
+        }
+        let spd = speed.abs().min((dist * 1.8).max(0.06));
+        let steps = (dist / spd.max(0.06) / 0.01).clamp(6.0, 28.0) as usize;
+        last = match http_json(
+            arena_url,
+            "POST",
+            "/act/wheel",
+            Some(&json!({
+                "speed_m_s": spd,
+                "strafe_m_s": 0.0,
+                "turn_rad_s": (err * 1.6).clamp(-0.45, 0.45),
+                "steps": steps,
+                "brake": dist < 0.08,
+            })),
+        ) {
+            Ok(v) => v,
+            Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+        };
+        if !last["wheel_guard"]["ok"].as_bool().unwrap_or(true) {
+            break;
+        }
+    }
+    let _ = http_json(arena_url, "POST", "/act/stop", Some(&json!({})));
+    last
+}
+
+fn proxy_move_arm_ik(
+    arena_url: &str,
+    xyz: [f64; 3],
+    mode: &str,
+    cube_width_m: f64,
+    steps: usize,
+    gripper: Option<f64>,
+) -> Value {
+    let ik = match http_json(
+        arena_url,
+        "POST",
+        "/kinematics/ik",
+        Some(&json!({
+            "target_xyz": xyz,
+            "mode": mode,
+            "cube_width_m": cube_width_m,
+        })),
+    ) {
+        Ok(v) => v,
+        Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+    };
+    let mut vals = ik["values"].as_object().cloned().unwrap_or_default();
+    if vals.is_empty() {
+        return json!({ "ok": false, "error": format!("IK returned empty values: {ik}") });
+    }
+    if let Some(g) = gripper {
+        vals.insert("left_j6_gripper".to_owned(), json!(g));
+    }
+    match http_json(
+        arena_url,
+        "POST",
+        "/act/joint",
+        Some(&json!({ "values": vals, "steps": steps, "settle_steps": 12 })),
+    ) {
+        Ok(mut res) => {
+            if let Some(m) = res.as_object_mut() {
+                m.insert("ik_error_m".to_owned(), ik["error_m"].clone());
+                m.insert(
+                    "self_collision_margin_m".to_owned(),
+                    ik["self_collision_margin_m"].clone(),
+                );
+            }
+            res
+        }
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+fn execute_atomic_proxy_op(arena_url: &str, op: &str, args: &Value) -> Value {
+    match op {
+        "nav_posture" => http_json(
+            arena_url,
+            "POST",
+            "/act/joint",
+            Some(&json!({
+                "values": {
+                    "head_pan_joint": 0.0, "head_tilt_joint": 0.55,
+                    "left_j1_yaw": 0.0, "left_j2_pitch": 0.15, "left_j3_pitch": -1.40, "left_j4_pitch": -0.65, "left_j5_roll": 0.0, "left_j6_gripper": -0.25,
+                    "right_j1_yaw": 0.0, "right_j2_pitch": 0.15, "right_j3_pitch": -1.40, "right_j4_pitch": -0.65, "right_j5_roll": 0.0, "right_j6_gripper": 0.40
+                },
+                "steps": args["steps"].as_u64().unwrap_or(55),
+                "settle_steps": 12
+            })),
+        )
+        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+        "observe_posture" => http_json(
+            arena_url,
+            "POST",
+            "/act/joint",
+            Some(&json!({
+                "values": {
+                    "head_pan_joint": 0.0, "head_tilt_joint": 0.62,
+                    "left_j1_yaw": 0.20, "left_j2_pitch": 0.0, "left_j3_pitch": 0.35, "left_j4_pitch": -1.00, "left_j5_roll": 0.0, "left_j6_gripper": -0.25,
+                    "right_j1_yaw": -0.20, "right_j2_pitch": 0.0, "right_j3_pitch": 0.35, "right_j4_pitch": -1.00, "right_j5_roll": 0.0, "right_j6_gripper": -0.25
+                },
+                "steps": args["steps"].as_u64().unwrap_or(55),
+                "settle_steps": 12
+            })),
+        )
+        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+        "carry_posture" => http_json(
+            arena_url,
+            "POST",
+            "/act/joint",
+            Some(&json!({
+                "values": {
+                    "head_pan_joint": 0.0, "head_tilt_joint": 0.45,
+                    "left_j1_yaw": 0.0, "left_j2_pitch": 0.05, "left_j3_pitch": -0.95, "left_j4_pitch": -0.67, "left_j5_roll": 1.35,
+                    "right_j1_yaw": 0.0, "right_j2_pitch": 0.15, "right_j3_pitch": -1.40, "right_j4_pitch": -0.65, "right_j5_roll": 0.0, "right_j6_gripper": 0.40
+                },
+                "steps": args["steps"].as_u64().unwrap_or(55),
+                "settle_steps": 12
+            })),
+        )
+        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+        "home_posture" => http_json(
+            arena_url,
+            "POST",
+            "/act/joint",
+            Some(&json!({
+                "values": {
+                    "head_pan_joint": 0.0, "head_tilt_joint": 0.0,
+                    "left_j1_yaw": 0.0, "left_j2_pitch": 0.0, "left_j3_pitch": 0.0, "left_j4_pitch": 0.0, "left_j5_roll": 0.0,
+                    "right_j1_yaw": 0.0, "right_j2_pitch": 0.0, "right_j3_pitch": 0.0, "right_j4_pitch": 0.0, "right_j5_roll": 0.0
+                },
+                "steps": args["steps"].as_u64().unwrap_or(55),
+                "settle_steps": 12
+            })),
+        )
+        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+        "head_look" => http_json(
+            arena_url,
+            "POST",
+            "/act/joint",
+            Some(&json!({
+                "values": {
+                    "head_pan_joint": args["pan_rad"].as_f64().unwrap_or(0.0),
+                    "head_tilt_joint": args["tilt_rad"].as_f64().unwrap_or(0.55)
+                },
+                "steps": args["steps"].as_u64().unwrap_or(28),
+                "settle_steps": 6
+            })),
+        )
+        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+        "drive_distance" => proxy_drive_distance(
+            arena_url,
+            args["distance_m"].as_f64().unwrap_or(0.0),
+            args["speed_m_s"].as_f64().unwrap_or(0.12),
+        ),
+        "strafe_distance" => proxy_strafe_distance(
+            arena_url,
+            args["distance_m"].as_f64().unwrap_or(0.0),
+            args["speed_m_s"].as_f64().unwrap_or(0.08),
+        ),
+        "turn_to_yaw" => proxy_turn_to_yaw(
+            arena_url,
+            args["target_yaw_deg"]
+                .as_f64()
+                .or_else(|| args["yaw_deg"].as_f64())
+                .unwrap_or(0.0)
+                .to_radians(),
+            args["turn_rate"].as_f64().unwrap_or(0.45),
+        ),
+        "turn_by" => {
+            let cur_yaw = read_odom(arena_url).map(|o| o[2]).unwrap_or(0.0);
+            let delta = args["angle_deg"].as_f64().unwrap_or(0.0).to_radians();
+            proxy_turn_to_yaw(
+                arena_url,
+                wrap_angle(cur_yaw + delta),
+                args["turn_rate"].as_f64().unwrap_or(0.45),
+            )
+        }
+        "drive_to_xy" | "move_to" => {
+            let tx = args["target_xy"][0]
+                .as_f64()
+                .or_else(|| args["x_m"].as_f64())
+                .unwrap_or(0.0);
+            let ty = args["target_xy"][1]
+                .as_f64()
+                .or_else(|| args["y_m"].as_f64())
+                .unwrap_or(0.0);
+            let spd = args["speed_m_s"].as_f64().unwrap_or(0.14);
+            let tol = args["tol_m"].as_f64().unwrap_or(0.06);
+            proxy_drive_to_xy(arena_url, tx, ty, spd, tol)
+        }
+        "follow_waypoints" => {
+            let spd = args["speed_m_s"].as_f64().unwrap_or(0.14);
+            let tol = args["tol_m"].as_f64().unwrap_or(0.06);
+            let mut last = json!({ "ok": true });
+            if let Some(wps) = args["waypoints"].as_array() {
+                for wp in wps {
+                    let tx = wp[0].as_f64().unwrap_or(0.0);
+                    let ty = wp[1].as_f64().unwrap_or(0.0);
+                    last = proxy_drive_to_xy(arena_url, tx, ty, spd, tol);
+                    if !last["ok"].as_bool().unwrap_or(false) {
+                        return last;
+                    }
+                }
+            }
+            last
+        }
+        "move_arm_ik" | "arm_pose" => {
+            let xyz = args["target_xyz"]
+                .as_array()
+                .or_else(|| args["xyz_m"].as_array())
+                .filter(|a| a.len() >= 3)
+                .map(|a| {
+                    [
+                        a[0].as_f64().unwrap_or(0.31),
+                        a[1].as_f64().unwrap_or(0.17),
+                        a[2].as_f64().unwrap_or(0.10),
+                    ]
+                })
+                .unwrap_or([0.31, 0.17, 0.10]);
+            proxy_move_arm_ik(
+                arena_url,
+                xyz,
+                args["mode"].as_str().unwrap_or("down"),
+                args["cube_width_m"].as_f64().unwrap_or(0.04),
+                args["steps"].as_u64().unwrap_or(65) as usize,
+                args["gripper"].as_f64(),
+            )
+        }
+        "arm_relative" => {
+            let fk = http_json(arena_url, "POST", "/kinematics/fk", Some(&json!({})))
+                .unwrap_or_else(|_| json!({}));
+            let cur = fk["left_grip_xyz_base"]
+                .as_array()
+                .filter(|a| a.len() >= 3)
+                .map(|a| {
+                    [
+                        a[0].as_f64().unwrap_or(0.30),
+                        a[1].as_f64().unwrap_or(0.16),
+                        a[2].as_f64().unwrap_or(0.30),
+                    ]
+                })
+                .unwrap_or([0.30, 0.16, 0.30]);
+            let d = args["delta_xyz"]
+                .as_array()
+                .or_else(|| args["delta_xyz_m"].as_array());
+            let target = if let Some(da) = d.filter(|a| a.len() >= 3) {
+                [
+                    cur[0] + da[0].as_f64().unwrap_or(0.0),
+                    cur[1] + da[1].as_f64().unwrap_or(0.0),
+                    cur[2] + da[2].as_f64().unwrap_or(0.0),
+                ]
+            } else {
+                cur
+            };
+            proxy_move_arm_ik(
+                arena_url,
+                target,
+                args["mode"].as_str().unwrap_or("nearby"),
+                args["cube_width_m"].as_f64().unwrap_or(0.04),
+                args["steps"].as_u64().unwrap_or(60) as usize,
+                args["gripper"].as_f64(),
+            )
+        }
+        "set_joints" => http_json(
+            arena_url,
+            "POST",
+            "/act/joint",
+            Some(&json!({
+                "values": args["values"],
+                "steps": args["steps"].as_u64().unwrap_or(55),
+                "settle_steps": 10
+            })),
+        )
+        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+        "open_gripper" => http_json(
+            arena_url,
+            "POST",
+            "/act/joint",
+            Some(&json!({
+                "values": { "left_j6_gripper": args["val"].as_f64().unwrap_or(GRIP_OPEN_RAD) },
+                "steps": 35,
+                "settle_steps": 8
+            })),
+        )
+        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+        "close_gripper" => http_json(
+            arena_url,
+            "POST",
+            "/act/joint",
+            Some(&json!({
+                "values": { "left_j6_gripper": args["val"].as_f64().unwrap_or(GRIP_CLOSED_RAD) },
+                "steps": 40,
+                "settle_steps": 16
+            })),
+        )
+        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+        "grasp_floor_object" => {
+            let tx = args["target_xy"][0].as_f64().unwrap_or(0.31);
+            let ty = args["target_xy"][1].as_f64().unwrap_or(0.17);
+            let w = args["object_width_m"].as_f64().unwrap_or(0.04);
+            let h = args["object_height_m"].as_f64().unwrap_or(0.04);
+            let grasp_z = (h * 0.5 - BASE_Z_M).clamp(-0.025, 0.020);
+            let _ = execute_atomic_proxy_op(arena_url, "open_gripper", &json!({}));
+            for (z, steps) in [
+                (grasp_z + 0.14, 55usize),
+                (grasp_z + 0.07, 40),
+                (grasp_z + 0.025, 35),
+                (grasp_z, 35),
+            ] {
+                let r = proxy_move_arm_ik(
+                    arena_url,
+                    [tx, ty, z],
+                    "down",
+                    w,
+                    steps,
+                    Some(GRIP_OPEN_RAD),
+                );
+                if !r["ok"].as_bool().unwrap_or(false) {
+                    return r;
+                }
+            }
+            let pinch = if w <= 0.036 { 0.72 } else { GRIP_CLOSED_RAD };
+            let _ = execute_atomic_proxy_op(arena_url, "close_gripper", &json!({ "val": pinch }));
+            let _ = proxy_move_arm_ik(
+                arena_url,
+                [tx, ty, grasp_z + 0.14],
+                "down",
+                w,
+                55,
+                Some(pinch),
+            );
+            execute_atomic_proxy_op(arena_url, "carry_posture", &json!({ "steps": 90 }))
+        }
+        "cradle_carry_lift" => {
+            execute_atomic_proxy_op(arena_url, "carry_posture", &json!({ "steps": 90 }))
+        }
+        "cradle_place_on_surface" => {
+            let surface_z = args["surface_z_m"].as_f64().unwrap_or(0.44);
+            let rx = args["reach_x_m"].as_f64().unwrap_or(0.445);
+            let ry = args["reach_y_m"].as_f64().unwrap_or(0.16);
+            let cw = args["cube_width_m"].as_f64().unwrap_or(0.04);
+            let place_z = surface_z - BASE_Z_M + cw * 0.5 + 0.04;
+            let hover_z = (place_z + 0.08).min(0.62);
+            let r1 = proxy_move_arm_ik(arena_url, [0.24, ry, hover_z], "supported", cw, 55, Some(GRIP_CLOSED_RAD));
+            if !r1["ok"].as_bool().unwrap_or(false) {
+                return r1;
+            }
+            let r2 = proxy_move_arm_ik(arena_url, [rx, ry, hover_z], "supported", cw, 55, Some(GRIP_CLOSED_RAD));
+            if !r2["ok"].as_bool().unwrap_or(false) {
+                return r2;
+            }
+            let r3 = proxy_move_arm_ik(arena_url, [rx, ry, place_z], "supported", cw, 40, Some(GRIP_CLOSED_RAD));
+            if !r3["ok"].as_bool().unwrap_or(false) {
+                return r3;
+            }
+            let _ = execute_atomic_proxy_op(arena_url, "open_gripper", &json!({}));
+            let _ = proxy_move_arm_ik(arena_url, [(rx - 0.14).max(0.20), ry, (place_z + 0.06).min(0.60)], "free", cw, 45, Some(GRIP_OPEN_RAD));
+            execute_atomic_proxy_op(arena_url, "nav_posture", &json!({ "steps": 60 }))
+        }
+        "push_sweep" => {
+            let a = &args["approach_xyz"];
+            let xyz = [
+                a[0].as_f64().unwrap_or(0.33),
+                a[1].as_f64().unwrap_or(0.03),
+                a[2].as_f64().unwrap_or(0.055),
+            ];
+            let r = proxy_move_arm_ik(arena_url, xyz, "push", 0.04, 60, Some(GRIP_PUSH_RAD));
+            if !r["ok"].as_bool().unwrap_or(false) {
+                return r;
+            }
+            let res = proxy_drive_distance(
+                arena_url,
+                args["push_distance_m"].as_f64().unwrap_or(0.40),
+                args["push_speed_m_s"].as_f64().unwrap_or(0.09),
+            );
+            let ret = args["retreat_m"].as_f64().unwrap_or(0.14);
+            if ret > 0.01 {
+                let _ = proxy_drive_distance(arena_url, -ret.abs(), 0.08);
+            }
+            let _ = execute_atomic_proxy_op(arena_url, "observe_posture", &json!({ "steps": 55 }));
+            res
+        }
+        "step" => http_json(
+            arena_url,
+            "POST",
+            "/act/step",
+            Some(&json!({ "steps": args["steps"].as_u64().unwrap_or(20) })),
+        )
+        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+        "stop" => http_json(arena_url, "POST", "/act/stop", Some(&json!({})))
+            .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+        other => json!({ "ok": false, "error": format!("Unknown atomic exploration op: {other}") }),
+    }
+}
+
+fn handle_proxy_client(
+    stream: TcpStream,
+    arena_url: &str,
+    camera_dir: &Path,
+    trajectory: &Arc<Mutex<RsiTrajectory>>,
+) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut writer = stream;
+    let mut req_line = String::new();
+    if reader.read_line(&mut req_line)? == 0 {
+        return Ok(());
+    }
+    let parts: Vec<&str> = req_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        write_http_json(&mut writer, 400, &json!({ "ok": false, "error": "Bad HTTP request" }));
+        return Ok(());
+    }
+    let method = parts[0];
+    let path = parts[1].split('?').next().unwrap_or(parts[1]);
+
+    let mut content_len: usize = 0;
+    loop {
+        let mut h = String::new();
+        let n = reader.read_line(&mut h)?;
+        if n == 0 || h == "\r\n" || h == "\n" {
+            break;
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_len = v.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    let mut body_bytes = vec![0u8; content_len.min(4 * 1024 * 1024)];
+    if !body_bytes.is_empty() {
+        reader.read_exact(&mut body_bytes)?;
+    }
+    let body_json: Value = if body_bytes.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&body_bytes).unwrap_or_else(|_| json!({}))
+    };
+
+    // Strict anti-cheat boundary: block ALL privileged simulator endpoints during exploration!
+    if path.starts_with("/debug") || path == "/reset" || path.starts_with("/video") {
+        write_http_json(
+            &mut writer,
+            403,
+            &json!({
+                "ok": false,
+                "error": format!("Anti-cheat proxy blocked privileged route '{path}'. Use only onboard /sense, /perceive, /camera/*, /nav/plan, /kinematics/*, and /atomic/*.")
+            }),
+        );
+        return Ok(());
+    }
+
+    let t0 = Instant::now();
+    let pre_odom = read_odom(arena_url);
+
+    // Camera snapshots (also saved to camera_dir so multimodal agents can inspect PNGs)
+    if method == "GET" && path.starts_with("/camera/") && path.ends_with(".png") {
+        match http_bytes(arena_url, path) {
+            Ok(bytes) => {
+                if let Some(fname) = path.rsplit('/').next() {
+                    let _ = fs::write(camera_dir.join(fname), &bytes);
+                }
+                write_http_response(&mut writer, 200, "image/png", &bytes);
+            }
+            Err(e) => {
+                write_http_json(&mut writer, 502, &json!({ "ok": false, "error": e.to_string() }));
+            }
+        }
+        return Ok(());
+    }
+
+    let (record_op, record_args, response, obs_summary): (Option<&str>, Value, Value, Option<Value>) =
+        match (method, path) {
+            ("GET", "/health") => (
+                None,
+                json!({}),
+                json!({ "ok": true, "proxy": "rsi-exploration-proxy", "anti_cheat": true }),
+                None,
+            ),
+            ("GET", "/sense") => {
+                let res = http_json(arena_url, "GET", "/sense", None)
+                    .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+                (Some("sense"), json!({}), res, None)
+            }
+            ("POST", "/perceive") | ("POST", "/vision/detect") => {
+                let det = http_json(arena_url, "POST", "/vision/detect", Some(&body_json));
+                let sense = http_json(arena_url, "GET", "/sense", None);
+                // Refresh head + left_wrist snapshots on disk for visual inspection
+                for cam in ["head", "left_wrist", "observer"] {
+                    if let Ok(png) = http_bytes(arena_url, &format!("/camera/{cam}.png")) {
+                        let _ = fs::write(camera_dir.join(format!("{cam}.png")), png);
+                    }
+                }
+                match (det, sense) {
+                    (Ok(mut d), Ok(s)) => {
+                        if let Some(m) = d.as_object_mut() {
+                            m.insert("ok".into(), json!(true));
+                            m.insert("odometry".into(), s["odometry"].clone());
+                            m.insert("wheel_guard".into(), s["wheel_guard"].clone());
+                            m.insert(
+                                "saved_cameras".into(),
+                                json!({
+                                    "head": camera_dir.join("head.png").to_string_lossy(),
+                                    "left_wrist": camera_dir.join("left_wrist.png").to_string_lossy(),
+                                    "observer": camera_dir.join("observer.png").to_string_lossy(),
+                                }),
+                            );
+                        }
+                        let summary = json!({
+                            "cubes": d["cubes"],
+                            "table_edge": d["table_edge"],
+                        });
+                        (Some("perceive"), body_json.clone(), d, Some(summary))
+                    }
+                    (Err(e), _) | (_, Err(e)) => (
+                        Some("perceive"),
+                        body_json.clone(),
+                        json!({ "ok": false, "error": e.to_string() }),
+                        None,
+                    ),
+                }
+            }
+            ("POST", "/nav/plan") => {
+                let res = http_json(arena_url, "POST", "/nav/plan", Some(&body_json))
+                    .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+                (Some("nav_plan"), body_json.clone(), res, None)
+            }
+            ("POST", "/kinematics/ik") => {
+                let res = http_json(arena_url, "POST", "/kinematics/ik", Some(&body_json))
+                    .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+                (None, json!({}), res, None)
+            }
+            ("POST", "/kinematics/fk") => {
+                let res = http_json(arena_url, "POST", "/kinematics/fk", Some(&body_json))
+                    .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+                (None, json!({}), res, None)
+            }
+            ("POST", p) if p.starts_with("/atomic/") => {
+                let op_name = &p["/atomic/".len()..];
+                let res = execute_atomic_proxy_op(arena_url, op_name, &body_json);
+                (Some(op_name), body_json.clone(), res, None)
+            }
+            ("POST", "/act/joint") => {
+                let res = http_json(arena_url, "POST", "/act/joint", Some(&body_json))
+                    .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+                (Some("set_joints"), body_json.clone(), res, None)
+            }
+            ("POST", "/act/stop") => {
+                let res = http_json(arena_url, "POST", "/act/stop", Some(&json!({})))
+                    .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+                (Some("stop"), json!({}), res, None)
+            }
+            _ => {
+                write_http_json(
+                    &mut writer,
+                    404,
+                    &json!({ "ok": false, "error": format!("Unknown proxy route {method} {path}") }),
+                );
+                return Ok(());
+            }
+        };
+
+    let post_odom = read_odom(arena_url);
+    let ok = response["ok"].as_bool().unwrap_or(true) && response.get("error").is_none();
+
+    if let Some(op) = record_op {
+        // Avoid cluttering the trajectory with repeated bare `/sense` polls; keep perception & motion!
+        if op != "sense" {
+            if let Ok(mut tr) = trajectory.lock() {
+                let seq = tr.steps.len() + 1;
+                tr.steps.push(RsiTrajectoryStep {
+                    seq,
+                    service: service_for_op(op).to_owned(),
+                    op: op.to_owned(),
+                    args: record_args,
+                    pre_odom,
+                    post_odom,
+                    ok,
+                    observation_summary: obs_summary,
+                    wall_ms: t0.elapsed().as_millis() as u64,
+                });
+            }
+        }
+    }
+
+    let http_status = if ok { 200 } else { 400 };
+    write_http_json(&mut writer, http_status, &response);
+    Ok(())
+}
+
+// ============================================================================
+// Unit Tests
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::audit_rust_skill_source;
+    use crate::http::http_request;
+
+    #[test]
+    fn gate_threshold_and_early_stop_math_is_exact() {
+        let cfg = GateConfig {
+            trials: 5,
+            gate_ratio: 0.80,
+            perturb_xy_m: 0.02,
+            perturb_yaw_deg: 3.0,
+            early_stop_on_impossible: true,
+        };
+        assert_eq!(cfg.min_required_passes(), 4);
+        assert!(!cfg.is_gate_impossible(0));
+        assert!(!cfg.is_gate_impossible(1)); // still can get 4/5
+        assert!(cfg.is_gate_impossible(2)); // max possible 3/5 < 4
+
+        let cfg3 = GateConfig {
+            trials: 3,
+            gate_ratio: 0.80,
+            ..cfg
+        };
+        assert_eq!(cfg3.min_required_passes(), 3);
+        assert!(cfg3.is_gate_impossible(1));
+    }
+
+    #[test]
+    fn perturbed_trial_reset_is_nominal_on_trial_1_and_safe_on_later_trials() {
+        let scenario = json!({
+            "id": "01_slalom_inspect",
+            "robot_start": [0.0, 0.0, 0.0],
+            "dynamic_objects": ["Red Cube"],
+            "scene": {
+                "objects": [
+                    { "name": "Barrier", "position_m": [0.78, 0.20, 0.0], "dimensions_m": [0.14, 0.86, 0.52], "yaw_deg": 0.0, "movable": false },
+                    { "name": "Red Cube", "position_m": [0.50, 0.10, 0.02], "dimensions_m": [0.04, 0.04, 0.04], "yaw_deg": 0.0, "movable": true }
+                ]
+            }
+        });
+        let cfg = GateConfig::default();
+        let (_, r1, s1) = build_perturbed_trial_reset(&scenario, 1, &cfg);
+        assert_eq!(s1["nominal"], true);
+        assert_eq!(r1["robot_start"], json!([0.0, 0.0, 0.0]));
+
+        let (seed2a, r2a, s2a) = build_perturbed_trial_reset(&scenario, 2, &cfg);
+        let (seed2b, r2b, _) = build_perturbed_trial_reset(&scenario, 2, &cfg);
+        assert_eq!(seed2a, seed2b);
+        assert_eq!(r2a, r2b);
+        assert_eq!(s2a["nominal"], false);
+        assert_eq!(s2a["objects_perturbed"], 1);
+        let rx = r2a["robot_start"][0].as_f64().unwrap();
+        assert!(rx.abs() <= cfg.perturb_xy_m + 1e-9);
+    }
+
+    #[test]
+    fn trajectory_compiler_emits_zero_noop_anti_cheat_clean_atomic_skill() {
+        let scenario = json!({
+            "id": "test_rsi_pick",
+            "title": "Test RSI Pick",
+            "scene": {
+                "objects": [
+                    { "name": "Wood Table", "position_m": [0.9, 0.0, 0.0], "dimensions_m": [0.8, 0.6, 0.45], "yaw_deg": 0.0, "movable": false }
+                ]
+            }
+        });
+        let mut traj = RsiTrajectory::new("test_rsi_pick", "codex");
+        traj.steps = vec![
+            RsiTrajectoryStep {
+                seq: 1,
+                service: "manip_node".into(),
+                op: "observe_posture".into(),
+                args: json!({}),
+                pre_odom: Some([0.0, 0.0, 0.0]),
+                post_odom: Some([0.0, 0.0, 0.0]),
+                ok: true,
+                observation_summary: None,
+                wall_ms: 100,
+            },
+            RsiTrajectoryStep {
+                seq: 2,
+                service: "perception_node".into(),
+                op: "perceive".into(),
+                args: json!({ "colors": ["red"], "cube_height_m": 0.04, "detect_table": true }),
+                pre_odom: Some([0.0, 0.0, 0.0]),
+                post_odom: Some([0.0, 0.0, 0.0]),
+                ok: true,
+                observation_summary: Some(json!({ "cubes": { "red": {} } })),
+                wall_ms: 80,
+            },
+            RsiTrajectoryStep {
+                seq: 3,
+                service: "nav_node".into(),
+                op: "move_to".into(),
+                args: json!({ "x_m": 0.35, "y_m": 0.12, "yaw_deg": 10.0 }),
+                pre_odom: Some([0.0, 0.0, 0.0]),
+                post_odom: Some([0.35, 0.12, 0.17]),
+                ok: true,
+                observation_summary: None,
+                wall_ms: 400,
+            },
+            RsiTrajectoryStep {
+                seq: 4,
+                service: "manip_node".into(),
+                op: "arm_pose".into(),
+                args: json!({ "xyz_m": [0.31, 0.17, 0.05], "mode": "down" }),
+                pre_odom: None,
+                post_odom: None,
+                ok: true,
+                observation_summary: None,
+                wall_ms: 200,
+            },
+            RsiTrajectoryStep {
+                seq: 5,
+                service: "manip_node".into(),
+                op: "gripper".into(),
+                args: json!({ "opening": 0.0 }),
+                pre_odom: None,
+                post_odom: None,
+                ok: true,
+                observation_summary: None,
+                wall_ms: 150,
+            },
+        ];
+
+        let code = compile_trajectory_to_rust_skill(&scenario, &traj);
+        assert!(audit_rust_skill_source(&code).is_empty(), "audit failed:\n{code}");
+        assert!(code.contains("skill.observe_posture()?"));
+        assert!(code.contains("skill.perceive(&[\"red\"]"));
+        assert!(code.contains("skill.nav_plan("));
+        assert!(code.contains("skill.move_arm_ik([0.3100, 0.1700, 0.0500]"));
+        assert!(code.contains("skill.close_gripper("));
+        assert!(!code.contains("println!(\"[skill] step"));
+
+        let comp = analyze_atomic_composition(&code, traj.steps.len(), "deterministic");
+        assert!(comp.perception_grounded);
+        assert!(comp.services_used.contains(&"perception_node".to_owned()));
+        assert!(comp.services_used.contains(&"nav_node".to_owned()));
+        assert!(comp.services_used.contains(&"manip_node".to_owned()));
+    }
+
+    #[test]
+    fn exploration_proxy_blocks_debug_and_reset_routes() {
+        let tmp = std::env::temp_dir().join("rsi_proxy_test_cams");
+        let proxy = ExplorationProxy::start(
+            "http://127.0.0.1:9".to_owned(),
+            "test_sc".to_owned(),
+            "codex".to_owned(),
+            tmp,
+        )
+        .unwrap();
+        let url = proxy.base_url();
+        let (st_health, _) = http_request(&url, "GET", "/health", None, 5).unwrap();
+        assert_eq!(st_health, 200);
+        let (st_debug, _) = http_request(&url, "GET", "/debug/eval", None, 5).unwrap();
+        assert_eq!(st_debug, 403);
+        let (st_judge, _) = http_request(&url, "POST", "/debug/judge", Some(b"{}"), 5).unwrap();
+        assert_eq!(st_judge, 403);
+        let (st_reset, _) = http_request(&url, "POST", "/reset", Some(b"{}"), 5).unwrap();
+        assert_eq!(st_reset, 403);
+        let traj = proxy.stop_and_take_trajectory();
+        assert_eq!(traj.scenario_id, "test_sc");
+        assert!(traj.steps.is_empty());
+    }
+}

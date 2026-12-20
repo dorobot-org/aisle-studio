@@ -87,6 +87,16 @@ fn sources(studio_root: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() && path.join("manifest.json").is_file() && path.join("main").is_file() {
+                    // Never promote unverified / gate-failed drafts into Task -> Skill library.
+                    if let Ok(bytes) = fs::read(path.join("skill.json")) {
+                        if let Ok(meta) = serde_json::from_slice::<Value>(&bytes) {
+                            let passed = meta["passed"].as_bool().unwrap_or(true);
+                            let tier = meta["verification_tier"].as_str().unwrap_or("");
+                            if !passed || tier == "draft-unverified" || tier == "gate-failed" {
+                                continue;
+                            }
+                        }
+                    }
                     if let Some(sid) = path.file_name().and_then(|s| s.to_str()) {
                         map.insert(format!("Dora Factory · {sid}"), path);
                     }

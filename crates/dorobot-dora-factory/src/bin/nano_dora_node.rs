@@ -1,12 +1,14 @@
-//! Pure-Rust Native Dora 1.1.0 Atomic Nodes for Adora Nano (`0` Python).
+//! Pure-Rust Native Dora 1.1.0 Atomic Service Nodes for Adora Nano (`0` Python).
 //!
-//! One fast native binary supporting all 4 Dora dataflow roles via `--role`:
-//!   - `--role arena`:        Pure-Rust HTTP bridge to `nano_sim_server` (onboard routes only).
-//!   - `--role perception`:   Pure-RGB onboard vision (`detect`, `sense`, `snapshot`).
-//!   - `--role motion`:       Composable motion & manipulation primitives over Dora `arena_req`/`arena_res`.
+//! One fast native binary supporting all Dora atomic service roles via `--role`:
+//!   - `--role arena`:        Pure-Rust HTTP HAL bridge to `nano_sim_server` (onboard routes only).
+//!   - `--role perception`:   Atomic perception service (`detect`, `sense`, `snapshot`).
+//!   - `--role nav`:          Atomic navigation service (`nav_plan`, `drive_*`, `strafe_*`, `turn_*`, `follow_waypoints`, `stop`).
+//!   - `--role manip`:        Atomic manipulation service (`*_posture`, `head_look`, `move_arm_ik`, `arm_relative`, `set_joints`, `*_gripper`, `grasp_*`, `cradle_*`, `push_sweep`).
+//!   - `--role motion`:       Legacy combined motion role for backward compatibility with 4-node skills.
 //!   - `--role skill-bridge`: Runs a zero-dep pure-Rust skill (via `makepad/relax` JIT or frozen
-//!                            `rustc --release` binary) and relays its requests strictly onto
-//!                            real Dora 1.1.0 Arrow IPC (`perceive_req`, `motion_req`).
+//!                            `rustc --release` binary) and dispatches every request over real
+//!                            Dora 1.1.0 Arrow IPC (`perceive_req`, `nav_req`, `manip_req`, or legacy `motion_req`).
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
@@ -78,6 +80,58 @@ fn observe_posture() -> Value {
     })
 }
 
+fn carry_posture() -> Value {
+    json!({
+        "head_pan_joint": 0.0,
+        "head_tilt_joint": 0.45,
+        "left_j1_yaw": 0.0,
+        "left_j2_pitch": 0.05,
+        "left_j3_pitch": -0.95,
+        "left_j4_pitch": -0.67,
+        "left_j5_roll": 1.35,
+        "right_j1_yaw": 0.0,
+        "right_j2_pitch": 0.15,
+        "right_j3_pitch": -1.40,
+        "right_j4_pitch": -0.65,
+        "right_j5_roll": 0.0,
+        "right_j6_gripper": 0.40,
+    })
+}
+
+fn home_posture() -> Value {
+    json!({
+        "head_pan_joint": 0.0,
+        "head_tilt_joint": 0.0,
+        "left_j1_yaw": 0.0,
+        "left_j2_pitch": 0.0,
+        "left_j3_pitch": 0.0,
+        "left_j4_pitch": 0.0,
+        "left_j5_roll": 0.0,
+        "left_j6_gripper": -0.25,
+        "right_j1_yaw": 0.0,
+        "right_j2_pitch": 0.0,
+        "right_j3_pitch": 0.0,
+        "right_j4_pitch": 0.0,
+        "right_j5_roll": 0.0,
+        "right_j6_gripper": -0.25,
+    })
+}
+
+fn is_nav_op(op: &str) -> bool {
+    matches!(
+        op,
+        "drive_wheel"
+            | "drive_distance"
+            | "strafe_distance"
+            | "turn_by"
+            | "turn_to_yaw"
+            | "nav_plan"
+            | "drive_to_xy"
+            | "follow_waypoints"
+            | "stop"
+    )
+}
+
 fn send_json(node: &mut DoraNode, topic: &str, msg: &Value) -> Result<(), String> {
     let text = serde_json::to_string(msg).map_err(|e| e.to_string())?;
     let arr = StringArray::from(vec![text.as_str()]);
@@ -112,12 +166,18 @@ fn decode_arrow_json(data: &DoraArray) -> Value {
 fn run_arena_role(arena_url: &str) -> Result<(), String> {
     let (mut node, mut events) =
         DoraNode::init_from_env().map_err(|e| format!("DoraNode::init_from_env: {e}"))?;
+    let atomic_graph = std::env::var("DORA_ATOMIC_GRAPH").as_deref() == Ok("1");
+    let mut nav_closed = false;
+    let mut manip_closed = false;
     while let Some(ev) = events.recv() {
         match ev {
             Event::Input { id, data, .. } => {
-                if id.as_str() != "arena_req" {
-                    continue;
-                }
+                let res_topic = match id.as_str() {
+                    "arena_req" => "arena_res",
+                    "nav_arena_req" => "nav_arena_res",
+                    "manip_arena_req" => "manip_arena_res",
+                    _ => continue,
+                };
                 let msg = decode_arrow_json(&data);
                 let req_id = msg["req_id"].as_str().unwrap_or("").to_owned();
                 let op = msg["op"].as_str().unwrap_or("");
@@ -139,11 +199,26 @@ fn run_arena_role(arena_url: &str) -> Result<(), String> {
                 };
                 send_json(
                     &mut node,
-                    "arena_res",
+                    res_topic,
                     &json!({ "req_id": req_id, "op": op, "result": result_val }),
                 )?;
             }
-            Event::InputClosed { id } if id.as_str() == "arena_req" => break,
+            Event::InputClosed { id } => match id.as_str() {
+                "arena_req" if !atomic_graph => break,
+                "nav_arena_req" => {
+                    nav_closed = true;
+                    if atomic_graph && nav_closed && manip_closed {
+                        break;
+                    }
+                }
+                "manip_arena_req" => {
+                    manip_closed = true;
+                    if atomic_graph && nav_closed && manip_closed {
+                        break;
+                    }
+                }
+                _ => {}
+            },
             Event::Stop(_) => break,
             _ => {}
         }
@@ -222,12 +297,24 @@ fn run_perception_role(arena_url: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MotionServiceScope {
+    All,
+    NavOnly,
+    ManipOnly,
+}
+
 struct MotionExecutor {
     node: DoraNode,
     events: EventStream,
     pending_motion: VecDeque<Value>,
     stopped: bool,
     seq: u64,
+    req_in: &'static str,
+    res_out: &'static str,
+    arena_req_out: &'static str,
+    arena_res_in: &'static str,
+    scope: MotionServiceScope,
 }
 
 impl MotionExecutor {
@@ -235,7 +322,7 @@ impl MotionExecutor {
         self.seq += 1;
         let req_id = format!("m{:08x}", self.seq);
         let payload = json!({ "req_id": req_id, "op": op, "args": args });
-        if let Err(e) = send_json(&mut self.node, "arena_req", &payload) {
+        if let Err(e) = send_json(&mut self.node, self.arena_req_out, &payload) {
             self.stopped = true;
             return json!({ "ok": false, "error": e });
         }
@@ -243,15 +330,17 @@ impl MotionExecutor {
             match ev {
                 Event::Input { id, data, .. } => {
                     let msg = decode_arrow_json(&data);
-                    if id.as_str() == "arena_res" && msg["req_id"].as_str() == Some(req_id.as_str()) {
+                    if id.as_str() == self.arena_res_in
+                        && msg["req_id"].as_str() == Some(req_id.as_str())
+                    {
                         return msg["result"].clone();
                     }
-                    if id.as_str() == "motion_req" {
+                    if id.as_str() == self.req_in {
                         self.pending_motion.push_back(msg);
                     }
                 }
                 Event::InputClosed { id }
-                    if id.as_str() == "motion_req" || id.as_str() == "arena_res" =>
+                    if id.as_str() == self.req_in || id.as_str() == self.arena_res_in =>
                 {
                     self.stopped = true;
                     return json!({ "ok": false, "error": "Dora input closed" });
@@ -672,12 +761,33 @@ impl MotionExecutor {
     fn handle(&mut self, req: &Value) -> Value {
         let op = req["op"].as_str().unwrap_or("");
         let args = &req["args"];
+        match self.scope {
+            MotionServiceScope::NavOnly if !is_nav_op(op) => {
+                return json!({
+                    "ok": false,
+                    "error": format!("nav_node refused non-navigation op '{op}' (route to manip_node)")
+                });
+            }
+            MotionServiceScope::ManipOnly if is_nav_op(op) => {
+                return json!({
+                    "ok": false,
+                    "error": format!("manip_node refused navigation op '{op}' (route to nav_node)")
+                });
+            }
+            _ => {}
+        }
         match op {
             "nav_posture" => {
                 self.act_joint(nav_posture(), args["steps"].as_u64().unwrap_or(55) as usize, 12)
             }
             "observe_posture" => {
                 self.act_joint(observe_posture(), args["steps"].as_u64().unwrap_or(55) as usize, 12)
+            }
+            "carry_posture" => {
+                self.act_joint(carry_posture(), args["steps"].as_u64().unwrap_or(55) as usize, 12)
+            }
+            "home_posture" => {
+                self.act_joint(home_posture(), args["steps"].as_u64().unwrap_or(55) as usize, 12)
             }
             "head_look" => {
                 let mut m = Map::new();
@@ -754,6 +864,35 @@ impl MotionExecutor {
                     args["gripper"].as_f64(),
                 )
             }
+            "arm_relative" => {
+                let dxyz = &args["delta_xyz"];
+                let fk = self.arena_call("fk", json!({}));
+                let cur = fk["left_grip_xyz_base"]
+                    .as_array()
+                    .or_else(|| fk["left_ee_xyz"].as_array())
+                    .filter(|a| a.len() >= 3)
+                    .map(|a| {
+                        [
+                            a[0].as_f64().unwrap_or(0.30),
+                            a[1].as_f64().unwrap_or(0.16),
+                            a[2].as_f64().unwrap_or(0.30),
+                        ]
+                    })
+                    .unwrap_or([0.30, 0.16, 0.30]);
+                let target = [
+                    cur[0] + dxyz[0].as_f64().unwrap_or(0.0),
+                    cur[1] + dxyz[1].as_f64().unwrap_or(0.0),
+                    cur[2] + dxyz[2].as_f64().unwrap_or(0.0),
+                ];
+                self.move_arm_ik(
+                    target,
+                    args["mode"].as_str().unwrap_or("nearby"),
+                    args["cube_width_m"].as_f64().unwrap_or(0.04),
+                    args["steps"].as_u64().unwrap_or(60) as usize,
+                    args["settle_steps"].as_u64().unwrap_or(10) as usize,
+                    args["gripper"].as_f64(),
+                )
+            }
             "open_gripper" => self.act_joint(
                 json!({ "left_j6_gripper": args["val"].as_f64().unwrap_or(GRIP_OPEN_RAD) }),
                 35,
@@ -807,7 +946,13 @@ impl MotionExecutor {
     }
 }
 
-fn run_motion_role() -> Result<(), String> {
+fn run_motion_service_role(
+    scope: MotionServiceScope,
+    req_in: &'static str,
+    res_out: &'static str,
+    arena_req_out: &'static str,
+    arena_res_in: &'static str,
+) -> Result<(), String> {
     let (node, events) =
         DoraNode::init_from_env().map_err(|e| format!("DoraNode::init_from_env: {e}"))?;
     let mut exec = MotionExecutor {
@@ -816,17 +961,22 @@ fn run_motion_role() -> Result<(), String> {
         pending_motion: VecDeque::new(),
         stopped: false,
         seq: 0,
+        req_in,
+        res_out,
+        arena_req_out,
+        arena_res_in,
+        scope,
     };
     while !exec.stopped {
         let next_req = if let Some(m) = exec.pending_motion.pop_front() {
             Some(m)
         } else {
             match exec.events.recv() {
-                Some(Event::Input { id, data, .. }) if id.as_str() == "motion_req" => {
+                Some(Event::Input { id, data, .. }) if id.as_str() == exec.req_in => {
                     Some(decode_arrow_json(&data))
                 }
                 Some(Event::InputClosed { id })
-                    if id.as_str() == "motion_req" || id.as_str() == "arena_res" =>
+                    if id.as_str() == exec.req_in || id.as_str() == exec.arena_res_in =>
                 {
                     break;
                 }
@@ -843,7 +993,7 @@ fn run_motion_role() -> Result<(), String> {
             }
             send_json(
                 &mut exec.node,
-                "motion_res",
+                exec.res_out,
                 &json!({ "req_id": req_id, "op": op, "result": result }),
             )?;
         }
@@ -901,6 +1051,7 @@ fn run_skill_bridge_role() -> Result<(), String> {
         }
     };
 
+    let atomic_graph = std::env::var("DORA_ATOMIC_GRAPH").as_deref() == Ok("1");
     let mut writer = stream.try_clone().map_err(|e| e.to_string())?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -919,17 +1070,42 @@ fn run_skill_bridge_role() -> Result<(), String> {
         let req: Value = serde_json::from_str(trimmed)
             .map_err(|e| format!("Invalid bridge RPC JSON: {e}"))?;
         let topic = req["topic"].as_str().unwrap_or("");
-        let (out_topic, in_topic) = match topic {
-            "perceive_req" => ("perceive_req", "perceive_res"),
-            "motion_req" => ("motion_req", "motion_res"),
-            other => {
-                let err_line = serde_json::to_string(&json!({
-                    "ok": false,
-                    "error": format!("Forbidden bridge topic '{other}'")
-                }))
-                .unwrap();
-                let _ = writeln!(writer, "{err_line}");
-                continue;
+        let op_name = req["op"].as_str().unwrap_or("");
+        let (out_topic, in_topic) = if atomic_graph {
+            match topic {
+                "perceive_req" => ("perceive_req", "perceive_res"),
+                "nav_req" => ("nav_req", "nav_res"),
+                "manip_req" => ("manip_req", "manip_res"),
+                "motion_req" => {
+                    if is_nav_op(op_name) {
+                        ("nav_req", "nav_res")
+                    } else {
+                        ("manip_req", "manip_res")
+                    }
+                }
+                other => {
+                    let err_line = serde_json::to_string(&json!({
+                        "ok": false,
+                        "error": format!("Forbidden bridge topic '{other}'")
+                    }))
+                    .unwrap();
+                    let _ = writeln!(writer, "{err_line}");
+                    continue;
+                }
+            }
+        } else {
+            match topic {
+                "perceive_req" => ("perceive_req", "perceive_res"),
+                "motion_req" | "nav_req" | "manip_req" => ("motion_req", "motion_res"),
+                other => {
+                    let err_line = serde_json::to_string(&json!({
+                        "ok": false,
+                        "error": format!("Forbidden bridge topic '{other}'")
+                    }))
+                    .unwrap();
+                    let _ = writeln!(writer, "{err_line}");
+                    continue;
+                }
             }
         };
         seq += 1;
@@ -987,10 +1163,30 @@ fn main() {
     let res = match role.as_str() {
         "arena" => run_arena_role(&arena_url),
         "perception" => run_perception_role(&arena_url),
-        "motion" => run_motion_role(),
+        "nav" => run_motion_service_role(
+            MotionServiceScope::NavOnly,
+            "nav_req",
+            "nav_res",
+            "nav_arena_req",
+            "nav_arena_res",
+        ),
+        "manip" => run_motion_service_role(
+            MotionServiceScope::ManipOnly,
+            "manip_req",
+            "manip_res",
+            "manip_arena_req",
+            "manip_arena_res",
+        ),
+        "motion" => run_motion_service_role(
+            MotionServiceScope::All,
+            "motion_req",
+            "motion_res",
+            "arena_req",
+            "arena_res",
+        ),
         "skill-bridge" => run_skill_bridge_role(),
         other => Err(format!(
-            "Usage: nano_dora_node --role <arena|perception|motion|skill-bridge> (got '{other}')"
+            "Usage: nano_dora_node --role <arena|perception|nav|manip|motion|skill-bridge> (got '{other}')"
         )),
     };
     if let Err(e) = res {

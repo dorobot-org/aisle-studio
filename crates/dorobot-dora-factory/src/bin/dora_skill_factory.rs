@@ -1,10 +1,25 @@
-//! 100% Pure-Rust Dora 1.1.0 Atomic Skill Factory Orchestrator (0 Python).
+//! 100% Pure-Rust Dora 1.1.0 Atomic Skill Factory & Full-Auto Gate RSI Orchestrator (0 Python).
 //!
-//! Runs outer-loop Agent (Codex / Antigravity / Claude / Octos) <-> Relax JIT / rustc
-//! <-> 4-node native Rust Dora 1.1.0 <-> Metal Arena,
-//! freezes passing skills into standalone native ARM64/x86-64 binaries (`skills/<id>/skill_node`)
-//! plus standard `manifest.json` packages discoverable by Task -> Skill library,
-//! replays frozen skills offline (0 LLM calls), and optionally encodes 2x H.264 MP4 videos.
+//! Supports three modes over the 5-node atomic Dora 1.1.0 service graph
+//! (`arena_node`, `perception_node`, `nav_node`, `manip_node`, `skill_node`):
+//!   1. `--rsi --scenario <id>` (Full-Auto Gate RSI):
+//!      - Phase 1 (Explore): Codex / Antigravity (`agy`) / Claude / Octos drives Adora Nano via
+//!        an anti-cheat local `ExplorationProxy` (blocks `/debug/*` & `/reset`) to discover a
+//!        passing trajectory (`trajectory.json`), verified by the independent simulator judge.
+//!        (Or pass `--trajectory <path.json>` to distill an existing ARP/exploration trajectory.)
+//!      - Phase 2 (Distill): Converts the verified trajectory into a closed-loop pure-Rust Dora
+//!        1.1.0 skill (`skill_node.rs`) composing atomic services (`perception_node`, `nav_node`,
+//!        `manip_node`), passing static anti-cheat audit and native `rustc --release` / Relax check.
+//!      - Phase 3 (Gate Verify): Runs `N` independent same-simulation trials (trial 1 nominal,
+//!        trials `2..=N` obstacle-safe deterministic perturbations) over the real 5-node Dora 1.1.0
+//!        Arrow IPC graph and checks `passed_count / N >= gate_ratio` (with impossible-gate early-stop).
+//!      - Phase 4 (Auto-Repair): If below Gate, feeds structured per-trial failure evidence + logs
+//!        back to the outer agent and iterates automatically up to `--max-rounds`.
+//!      - Phase 5 (Auto-Freeze): ONLY when `pass_rate >= gate_ratio`, freezes the standalone binary
+//!        + 5-node `dataflow.yml` + `atomic_composition.json` + `trajectory.json` + `gate_report.json`
+//!        + `manifest.json` (`verification_tier: "gate-verified"`) into `skills/<id>/`.
+//!   2. `--run-frozen <id>` (Offline Replay / Multi-Trial Gate Verification, 0 LLM calls).
+//!   3. `--scenario <id>` (Direct Outer-Loop Authoring + Multi-Trial Gate Verification).
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -15,41 +30,58 @@ use std::time::{Duration, Instant};
 
 use dorobot_dora_factory::audit::audit_rust_skill_source;
 use dorobot_dora_factory::http::{http_bytes, http_json};
+use dorobot_dora_factory::rsi::{
+    analyze_atomic_composition, build_perturbed_trial_reset, compile_trajectory_to_rust_skill,
+    AtomicServiceComposition, ExplorationProxy, GateConfig, GateReport, GateTrialResult,
+    RsiTrajectory, ATOMIC_GRAPH_NODES,
+};
 use serde_json::{json, Value};
 
-const RUST_SDK_REFERENCE: &str = r#"### Pure-Rust Dora 1.1.0 Skill SDK (`crate::sdk::NanoSkill`)
+const RUST_SDK_REFERENCE: &str = r#"### Pure-Rust Dora 1.1.0 Atomic Service SDK (`crate::sdk::NanoSkill`)
 Write ONLY `skill_node.rs` (zero external crates, pure `std` + `crate::sdk`) exporting:
 ```rust
-use crate::sdk::{clamp, obj_world_xy, CubeDetection, NanoSkill, Obstacle, Perception, TableEdge};
+use crate::sdk::{clamp, dist2, obj_world_xy, CubeDetection, NanoSkill, Obstacle, Perception, TableEdge};
 
 pub fn run(skill: &NanoSkill) -> Result<(), String> {
     // ...
     Ok(())
 }
 ```
-Every method below travels over real 4-node Dora 1.1.0 Arrow IPC (`skill_node` -> `perception_node` / `motion_node` -> `arena_node`):
+Every method below travels over the real 5-node Dora 1.1.0 Arrow IPC atomic service graph:
+`skill_node` -> (`perception_node` | `nav_node` | `manip_node`) -> `arena_node`:
 
-1. **Perception (`perception_node`)**:
+1. **Atomic Perception Service (`perception_node`)**:
    - `skill.sense() -> Result<SenseState, String>` (`odometry { x_m, y_m, yaw_rad, yaw_deg }`, `wheel_guard_ok`, `tilt_deg`, `peak_tilt_deg`)
    - `skill.perceive(colors: &[&str], cube_height_m: f64, object_heights: &[(&str, f64)], detect_table: bool, scan_obstacles: bool) -> Result<Perception, String>`
      - `det.odometry`, `det.wheel_guard_ok`, `det.cube("red") -> Option<&CubeDetection>` (`base_xy: [f64; 2]`, `distance_m`, `bearing_rad`, `estimated_width_m`, `held_in_left_wrist`)
      - `det.table_edge: Option<TableEdge>` (`distance_m`, `height_m`, `normal: [nx, ny]`, `midpoint_xy: [mx, my]`)
 
-2. **Motion & Manipulation (`motion_node`)**:
-   - `skill.nav_posture() -> Result<(), String>`
-   - `skill.observe_posture() -> Result<(), String>`
-   - `skill.head_look(pan_rad: f64, tilt_rad: f64) -> Result<(), String>`
+2. **Atomic Navigation Service (`nav_node`)**:
+   - `skill.nav_plan(start: [f64; 2], goal: [f64; 2], obstacles: &[Obstacle], clearance_m: f64, bounds: Option<[f64; 4]>) -> Result<Vec<[f64; 2]>, String>`
+   - `skill.drive_to_xy(target_xy: [f64; 2], speed_m_s: f64, tol_m: f64) -> Result<(), String>`
+   - `skill.follow_waypoints(waypoints: &[[f64; 2]], speed_m_s: f64, tol_m: f64) -> Result<(), String>`
    - `skill.drive_distance(distance_m: f64, speed_m_s: f64) -> Result<(), String>`
    - `skill.strafe_distance(distance_m: f64, speed_m_s: f64) -> Result<(), String>`
    - `skill.turn_to_yaw(target_yaw_deg: f64, turn_rate: f64) -> Result<(), String>`
    - `skill.turn_by(angle_deg: f64, turn_rate: f64) -> Result<(), String>`
-   - `skill.nav_plan(start: [f64; 2], goal: [f64; 2], obstacles: &[Obstacle], clearance_m: f64, bounds: Option<[f64; 4]>) -> Result<Vec<[f64; 2]>, String>`
-   - `skill.drive_to_xy(target_xy: [f64; 2], speed_m_s: f64, tol_m: f64) -> Result<(), String>`
-   - `skill.follow_waypoints(waypoints: &[[f64; 2]], speed_m_s: f64, tol_m: f64) -> Result<(), String>`
-   - `skill.grasp_floor_object(target_xy: [f64; 2], obj_w: f64, obj_h: f64) -> Result<f64, String>` (returns IK error m; uses 5-point Cartesian descent + balanced 0.42 pinch + 220-step smooth wrist curl; best target base_xy is `x in [0.292, 0.328], y in [0.152, 0.188]`)
-   - `skill.cradle_place_on_surface(surface_z_m: f64, reach_x_m: f64, reach_y_m: f64, cube_width_m: f64) -> Result<(), String>` (dock perpendicular to `table_edge.normal` at `distance_m ~ 0.365 m`, NEVER `< 0.33 m`!)
-   - `skill.push_sweep(approach_xyz: [f64; 3], push_distance_m: f64, push_speed_m_s: f64, retreat_m: f64) -> Result<(), String>` (align crate behind paddle at `x in [0.40, 0.45], y in [-0.01, 0.06]`)
    - `skill.stop() -> Result<(), String>`
+
+3. **Atomic Manipulation Service (`manip_node`)**:
+   - `skill.nav_posture() -> Result<(), String>`
+   - `skill.observe_posture() -> Result<(), String>`
+   - `skill.carry_posture() -> Result<(), String>`
+   - `skill.home_posture() -> Result<(), String>`
+   - `skill.head_look(pan_rad: f64, tilt_rad: f64) -> Result<(), String>`
+   - `skill.move_arm_ik(target_xyz: [f64; 3], mode: &str, cube_width_m: f64, steps: usize) -> Result<(), String>`
+   - `skill.arm_relative(delta_xyz: [f64; 3], mode: &str, steps: usize) -> Result<(), String>`
+   - `skill.set_joints(values: &[(&str, f64)], steps: usize) -> Result<(), String>`
+   - `skill.open_gripper(val_rad: f64) -> Result<(), String>`
+   - `skill.close_gripper(val_rad: f64) -> Result<(), String>`
+   - `skill.grasp_floor_object(target_xy: [f64; 2], obj_w: f64, obj_h: f64) -> Result<f64, String>` (best target base_xy: `x in [0.292, 0.328], y in [0.152, 0.188]`)
+   - `skill.cradle_carry_lift(cube_width_m: f64) -> Result<(), String>`
+   - `skill.cradle_place_on_surface(surface_z_m: f64, reach_x_m: f64, reach_y_m: f64, cube_width_m: f64) -> Result<(), String>` (dock perpendicular to `table_edge.normal` at `distance_m ~ 0.365 m`, NEVER `< 0.33 m`!)
+   - `skill.push_sweep(approach_xyz: [f64; 3], push_distance_m: f64, push_speed_m_s: f64, retreat_m: f64) -> Result<(), String>`
+   - `skill.step(steps: usize) -> Result<(), String>`
 
 STRICT PROHIBITION: NEVER use `std::net`, `TcpStream`, `std::fs`, `std::process`, `unsafe`, or `/debug/*`. Use ONLY `NanoSkill`!
 "#;
@@ -74,6 +106,36 @@ struct Cli {
     sim_fps: u32,
     speed: f64,
     freeze_after: bool,
+    // Full-Auto Gate RSI flags
+    rsi_mode: bool,
+    trajectory_path: Option<PathBuf>,
+    distill_mode: String, // auto | agent | deterministic
+    explore_rounds: usize,
+    gate_trials: Option<usize>,
+    gate_ratio: f64,
+    gate_perturb_xy: Option<f64>,
+    gate_perturb_yaw_deg: Option<f64>,
+    gate_early_stop: bool,
+}
+
+impl Cli {
+    fn effective_gate_config(&self, default_trials: usize) -> GateConfig {
+        let trials = self.gate_trials.unwrap_or(default_trials).clamp(1, 50);
+        let perturb_xy_m = self
+            .gate_perturb_xy
+            .unwrap_or(if trials > 1 { 0.02 } else { 0.0 });
+        let perturb_yaw_deg = self
+            .gate_perturb_yaw_deg
+            .unwrap_or(if trials > 1 { 3.0 } else { 0.0 });
+        GateConfig {
+            trials,
+            gate_ratio: self.gate_ratio,
+            perturb_xy_m,
+            perturb_yaw_deg,
+            early_stop_on_impossible: self.gate_early_stop,
+        }
+        .normalized()
+    }
 }
 
 fn find_exe_candidates(env_key: &str, candidates: &[PathBuf], fallback: &str) -> PathBuf {
@@ -96,7 +158,8 @@ fn parse_cli() -> Result<Cli, String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let mut studio_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut workspace_dir: Option<PathBuf> = None;
-    let mut arena_url = std::env::var("ARENA_URL").unwrap_or_else(|_| "http://127.0.0.1:8766".to_owned());
+    let mut arena_url =
+        std::env::var("ARENA_URL").unwrap_or_else(|_| "http://127.0.0.1:8766".to_owned());
     let mut dora_candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         dora_candidates.push(exe.with_file_name("dora"));
@@ -121,7 +184,10 @@ fn parse_cli() -> Result<Cli, String> {
         .or(default_relax);
     let mut codex_bin = find_exe_candidates(
         "CODEX_BIN",
-        &[PathBuf::from("/opt/homebrew/bin/codex"), home.join(".local/bin/codex")],
+        &[
+            home.join(".local/bin/codex"),
+            PathBuf::from("/opt/homebrew/bin/codex"),
+        ],
         "codex",
     );
     let mut ffmpeg_candidates = Vec::new();
@@ -145,6 +211,15 @@ fn parse_cli() -> Result<Cli, String> {
     let mut sim_fps = 10u32;
     let mut speed = 2.0f64;
     let mut freeze_after = true;
+    let mut rsi_mode = false;
+    let mut trajectory_path = None;
+    let mut distill_mode = "auto".to_owned();
+    let mut explore_rounds = 3usize;
+    let mut gate_trials: Option<usize> = None;
+    let mut gate_ratio = 0.80_f64;
+    let mut gate_perturb_xy: Option<f64> = None;
+    let mut gate_perturb_yaw_deg: Option<f64> = None;
+    let mut gate_early_stop = true;
 
     let mut i = 1;
     while i < args.len() {
@@ -172,7 +247,19 @@ fn parse_cli() -> Result<Cli, String> {
             "--no-freeze" => { freeze_after = false; i += 1; }
             "--sim-fps" | "--video-fps" => { sim_fps = next(i)?.parse().map_err(|_| "bad --sim-fps")?; i += 2; }
             "--speed" => { speed = next(i)?.parse().map_err(|_| "bad --speed")?; i += 2; }
-            // Silently tolerate legacy --python-bin flag if passed by old scripts
+            "--rsi" => { rsi_mode = true; i += 1; }
+            "--trajectory" => { trajectory_path = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--distill-mode" => { distill_mode = next(i)?; i += 2; }
+            "--explore-rounds" => { explore_rounds = next(i)?.parse().map_err(|_| "bad --explore-rounds")?; i += 2; }
+            "--gate-trials" => { gate_trials = Some(next(i)?.parse().map_err(|_| "bad --gate-trials")?); i += 2; }
+            "--gate-ratio" => {
+                let raw: f64 = next(i)?.parse().map_err(|_| "bad --gate-ratio")?;
+                gate_ratio = if raw > 1.0 && raw <= 100.0 { raw / 100.0 } else { raw };
+                i += 2;
+            }
+            "--gate-perturb-xy" => { gate_perturb_xy = Some(next(i)?.parse().map_err(|_| "bad --gate-perturb-xy")?); i += 2; }
+            "--gate-perturb-yaw-deg" => { gate_perturb_yaw_deg = Some(next(i)?.parse().map_err(|_| "bad --gate-perturb-yaw-deg")?); i += 2; }
+            "--no-gate-early-stop" => { gate_early_stop = false; i += 1; }
             "--python-bin" => { i += 2; }
             other => return Err(format!("Unknown argument: {other}")),
         }
@@ -190,12 +277,21 @@ fn parse_cli() -> Result<Cli, String> {
         run_frozen,
         skill_file,
         outer_agent,
-        max_rounds,
+        max_rounds: max_rounds.max(1),
         round,
         record_video,
         sim_fps,
         speed,
         freeze_after,
+        rsi_mode,
+        trajectory_path,
+        distill_mode,
+        explore_rounds: explore_rounds.max(1),
+        gate_trials,
+        gate_ratio: gate_ratio.clamp(0.01, 1.0),
+        gate_perturb_xy,
+        gate_perturb_yaw_deg,
+        gate_early_stop,
     })
 }
 
@@ -221,7 +317,9 @@ fn find_nano_dora_node(studio_root: &Path) -> Result<PathBuf, String> {
     Err("Missing `nano_dora_node` binary (build with `cargo build -p dorobot-dora-factory --release`)".to_owned())
 }
 
-fn write_dataflow_yaml(
+/// Writes the 5-node atomic service-oriented Dora 1.1.0 Arrow IPC dataflow:
+/// `arena_node` <-> (`nav_node`, `manip_node`) <-> `skill_node` <-> `perception_node`.
+fn write_atomic_dataflow_yaml(
     out_path: &Path,
     dora_node_bin: &Path,
     arena_url: &str,
@@ -236,14 +334,16 @@ fn write_dataflow_yaml(
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "relax".to_owned());
         format!(
-            "      SKILL_RUNTIME: \"relax\"\n      RELAX_BIN: \"{rb}\"\n      SKILL_PKG_DIR: \"{}\"\n      SKILL_PKG_NAME: \"nano_dora_skill\"",
+            "      DORA_ATOMIC_GRAPH: \"1\"\n      SKILL_RUNTIME: \"relax\"\n      RELAX_BIN: \"{rb}\"\n      SKILL_PKG_DIR: \"{}\"\n      SKILL_PKG_NAME: \"nano_dora_skill\"",
             runner_dir.display()
         )
     } else {
         let sb = frozen_bin
             .map(|p| p.display().to_string())
             .unwrap_or_default();
-        format!("      SKILL_RUNTIME: \"binary\"\n      SKILL_BIN: \"{sb}\"")
+        format!(
+            "      DORA_ATOMIC_GRAPH: \"1\"\n      SKILL_RUNTIME: \"binary\"\n      SKILL_BIN: \"{sb}\""
+        )
     };
 
     let yaml = format!(
@@ -253,10 +353,13 @@ fn write_dataflow_yaml(
     args: --role arena
     env:
       ARENA_URL: "{arena_url}"
+      DORA_ATOMIC_GRAPH: "1"
     inputs:
-      arena_req: motion_node/arena_req
+      nav_arena_req: nav_node/nav_arena_req
+      manip_arena_req: manip_node/manip_arena_req
     outputs:
-      - arena_res
+      - nav_arena_res
+      - manip_arena_res
 
   - id: perception_node
     path: {node_path}
@@ -268,15 +371,25 @@ fn write_dataflow_yaml(
     outputs:
       - perceive_res
 
-  - id: motion_node
+  - id: nav_node
     path: {node_path}
-    args: --role motion
+    args: --role nav
     inputs:
-      motion_req: skill_node/motion_req
-      arena_res: arena_node/arena_res
+      nav_req: skill_node/nav_req
+      nav_arena_res: arena_node/nav_arena_res
     outputs:
-      - arena_req
-      - motion_res
+      - nav_arena_req
+      - nav_res
+
+  - id: manip_node
+    path: {node_path}
+    args: --role manip
+    inputs:
+      manip_req: skill_node/manip_req
+      manip_arena_res: arena_node/manip_arena_res
+    outputs:
+      - manip_arena_req
+      - manip_res
 
   - id: skill_node
     path: {node_path}
@@ -285,10 +398,12 @@ fn write_dataflow_yaml(
 {skill_env}
     inputs:
       perceive_res: perception_node/perceive_res
-      motion_res: motion_node/motion_res
+      nav_res: nav_node/nav_res
+      manip_res: manip_node/manip_res
     outputs:
       - perceive_req
-      - motion_req
+      - nav_req
+      - manip_req
 "#
     );
     fs::write(out_path, yaml)
@@ -429,10 +544,7 @@ fn run_dora_with_timeout(
 
     let _ = t_out.join();
     let _ = t_err.join();
-    let mut text = captured
-        .lock()
-        .map(|s| s.clone())
-        .unwrap_or_default();
+    let mut text = captured.lock().map(|s| s.clone()).unwrap_or_default();
     if timed_out {
         text.push_str(&format!("\n--- TIMEOUT ({timeout_s}s) ---\n"));
     }
@@ -517,40 +629,27 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn prompt_outer_agent_rust(
+fn write_rsi_status(factory_dir: &Path, sid: &str, payload: &Value) {
+    let p = factory_dir.join("runs").join(format!("{sid}_rsi_status.json"));
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(payload) {
+        let _ = fs::write(p, bytes);
+    }
+}
+
+/// Runs an outer agent (`codex` | `agy` | `claude` | `octos`) non-interactively.
+/// When `allow_shell_tools` is true (Phase 1 Trajectory Exploration), enables full tool execution
+/// so the agent can call the local `ExplorationProxy` HTTP endpoints & inspect camera PNGs.
+fn invoke_outer_agent(
     outer_agent: &str,
     codex_bin: &Path,
     studio_root: &Path,
-    scenario: &Value,
-    round_num: usize,
-    prev_code: Option<&str>,
-    prev_feedback: Option<&str>,
-    out_rs_path: &Path,
+    prompt: &str,
+    out_msg: &Path,
+    allow_shell_tools: bool,
 ) -> Result<String, String> {
-    let mut prompt = format!(
-        "You are authoring a pure-Rust inner-loop Dora 1.1.0 skill (`skill_node.rs`) for Adora Nano.\n\n\
-         ### Scenario: {} — {}\n\
-         ### Task Instruction:\n{}\n\n\
-         ### Physical Judge Criteria (for awareness; NEVER access /debug/*):\n{}\n\n\
-         {}\n",
-        scenario["id"].as_str().unwrap_or(""),
-        scenario["title"].as_str().unwrap_or(""),
-        scenario["instruction"].as_str().unwrap_or(""),
-        serde_json::to_string_pretty(&scenario["judge_predicates"]).unwrap_or_default(),
-        RUST_SDK_REFERENCE
-    );
-    if let (Some(code), Some(fb)) = (prev_code, prev_feedback) {
-        prompt.push_str(&format!(
-            "\n### Round {} Failure Feedback:\n{}\n\n### Previous `skill_node.rs`:\n```rust\n{}\n```\n\
-             Fix the physical or compile issue cleanly.",
-            round_num.saturating_sub(1),
-            fb,
-            code
-        ));
-    }
-    prompt.push_str("\nOutput ONLY the complete valid Rust source code for `skill_node.rs` inside one ```rust ... ``` fenced block.");
-
-    let out_msg = out_rs_path.with_extension("agent_reply.txt");
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let reply = match outer_agent.trim().to_ascii_lowercase().as_str() {
         "claude" | "claude-code" | "claudecode" => {
@@ -559,9 +658,13 @@ fn prompt_outer_agent_rust(
                 &[home.join(".local/bin/claude"), PathBuf::from("/opt/homebrew/bin/claude")],
                 "claude",
             );
-            let out = Command::new(&claude)
-                .current_dir(studio_root)
-                .args(["-p", &prompt])
+            let mut cmd = Command::new(&claude);
+            cmd.current_dir(studio_root);
+            if allow_shell_tools {
+                cmd.arg("--dangerously-skip-permissions");
+            }
+            let out = cmd
+                .args(["-p", prompt])
                 .output()
                 .map_err(|e| format!("Failed to invoke claude ({}): {e}", claude.display()))?;
             if !out.status.success() {
@@ -572,7 +675,7 @@ fn prompt_outer_agent_rust(
                 ));
             }
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let _ = fs::write(&out_msg, &text);
+            let _ = fs::write(out_msg, &text);
             text
         }
         "agy" | "antigravity" => {
@@ -581,9 +684,18 @@ fn prompt_outer_agent_rust(
                 &[home.join(".local/bin/agy"), PathBuf::from("/opt/homebrew/bin/agy")],
                 "agy",
             );
-            let out = Command::new(&agy)
-                .current_dir(studio_root)
-                .args(["chat", "-p", &prompt])
+            let mut cmd = Command::new(&agy);
+            cmd.current_dir(studio_root).args([
+                "-p",
+                prompt,
+                "--output-format",
+                "text",
+                "--disable-slash-commands",
+            ]);
+            if allow_shell_tools {
+                cmd.arg("--dangerously-skip-permissions");
+            }
+            let out = cmd
                 .output()
                 .map_err(|e| format!("Failed to invoke agy ({}): {e}", agy.display()))?;
             if !out.status.success() {
@@ -594,7 +706,7 @@ fn prompt_outer_agent_rust(
                 ));
             }
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let _ = fs::write(&out_msg, &text);
+            let _ = fs::write(out_msg, &text);
             text
         }
         "octos" => {
@@ -605,7 +717,7 @@ fn prompt_outer_agent_rust(
             );
             let out = Command::new(&octos)
                 .current_dir(studio_root)
-                .args(["run", &prompt])
+                .args(["run", prompt])
                 .output()
                 .map_err(|e| format!("Failed to invoke octos ({}): {e}", octos.display()))?;
             if !out.status.success() {
@@ -616,28 +728,31 @@ fn prompt_outer_agent_rust(
                 ));
             }
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let _ = fs::write(&out_msg, &text);
+            let _ = fs::write(out_msg, &text);
             text
         }
         _ => {
-            let status = Command::new(codex_bin)
-                .current_dir(studio_root)
-                .args([
-                    "exec",
-                    "--skip-git-repo-check",
-                    "-o",
-                    &out_msg.to_string_lossy(),
-                    &prompt,
-                ])
+            let mut cmd = Command::new(codex_bin);
+            cmd.current_dir(studio_root)
+                .args(["exec", "--skip-git-repo-check"]);
+            if allow_shell_tools {
+                cmd.arg("--dangerously-bypass-approvals-and-sandbox");
+            }
+            let status = cmd
+                .args(["-o", &out_msg.to_string_lossy(), prompt])
                 .status()
                 .map_err(|e| format!("Failed to invoke codex: {e}"))?;
             if !status.success() {
                 return Err(format!("codex exec exited with {status}"));
             }
-            fs::read_to_string(&out_msg).map_err(|e| e.to_string())?
+            fs::read_to_string(out_msg).map_err(|e| e.to_string())?
         }
     };
-    let extracted = if let Some(s) = reply.find("```rust") {
+    Ok(reply)
+}
+
+fn extract_rust_fenced_code(reply: &str) -> String {
+    if let Some(s) = reply.find("```rust") {
         let rest = &reply[s + 7..];
         rest.split("```").next().unwrap_or(rest).trim().to_owned()
     } else if let Some(s) = reply.find("```") {
@@ -645,38 +760,236 @@ fn prompt_outer_agent_rust(
         rest.split("```").next().unwrap_or(rest).trim().to_owned()
     } else {
         reply.trim().to_owned()
-    };
+    }
+}
+
+/// Phase 1: Outer agent (`codex` / `agy` / `claude` / `octos`) autonomously drives Adora Nano
+/// through the anti-cheat `ExplorationProxy` to discover a passing trajectory (`trajectory.json`).
+fn run_phase1_explore_trajectory(
+    cli: &Cli,
+    factory_dir: &Path,
+    scenario: &Value,
+) -> Result<RsiTrajectory, String> {
+    let sid = scenario["id"].as_str().unwrap_or("scenario");
+    let mut prev_explore_fb: Option<String> = None;
+
+    for attempt in 1..=cli.explore_rounds {
+        let explore_dir = factory_dir.join("runs").join(format!("{sid}_explore_r{attempt}"));
+        let cam_dir = explore_dir.join("cameras");
+        let _ = fs::create_dir_all(&cam_dir);
+
+        println!(
+            "[rsi] PHASE 1/5 EXPLORE ({sid}) · agent={} · attempt {attempt}/{}",
+            cli.outer_agent, cli.explore_rounds
+        );
+        let _ = io::stdout().flush();
+        write_rsi_status(
+            factory_dir,
+            sid,
+            &json!({
+                "phase": "explore",
+                "attempt": attempt,
+                "explore_rounds": cli.explore_rounds,
+                "outer_agent": cli.outer_agent,
+                "message": format!("Agent {} exploring trajectory ({attempt}/{})", cli.outer_agent, cli.explore_rounds),
+            }),
+        );
+
+        // Reset arena to nominal scenario start
+        http_json(
+            &cli.arena_url,
+            "POST",
+            "/reset",
+            Some(&json!({
+                "scene": scenario["scene"],
+                "robot_start": scenario.get("robot_start").cloned().unwrap_or_else(|| json!([0.0, 0.0, 0.0])),
+                "dynamic_objects": scenario.get("dynamic_objects").cloned().unwrap_or_else(|| json!([])),
+            })),
+        )
+        .map_err(|e| format!("Arena /reset failed before explore: {e}"))?;
+
+        let proxy = ExplorationProxy::start(
+            cli.arena_url.clone(),
+            sid.to_owned(),
+            cli.outer_agent.clone(),
+            cam_dir.clone(),
+        )
+        .map_err(|e| format!("Failed to start ExplorationProxy: {e}"))?;
+        let proxy_url = proxy.base_url();
+
+        let mut prompt = format!(
+            "You are running Phase 1 (Autonomous Trajectory Exploration) of AISLE Studio's Gate RSI loop for Adora Nano.\n\
+             Drive the live robot step-by-step using `curl` against the anti-cheat Exploration Proxy at `{proxy_url}` until the task succeeds!\n\
+             Every call you make is automatically recorded into `trajectory.json` for Phase 2 Dora 1.1.0 atomic skill distillation.\n\n\
+             ### Scenario: {sid} — {}\n\
+             ### Task Instruction:\n{}\n\n\
+             ### Judge Success Criteria (for awareness; `/debug/*` is strictly blocked by proxy):\n{}\n\n\
+             ### Available Exploration Proxy Endpoints (`{proxy_url}`):\n\
+             - `GET  {proxy_url}/sense` -> odometry, encoders, wheel_guard\n\
+             - `POST {proxy_url}/perceive` -> onboard RGB detection (e.g. `{{\"colors\":[\"yellow\"],\"cube_height_m\":0.04,\"object_heights_m\":{{\"yellow\":0.18}},\"detect_table\":false,\"scan_obstacles\":false}}`); also saves live PNGs to `{}`\n\
+             - `POST {proxy_url}/nav/plan` -> A* planner (`{{\"start\":[x,y],\"goal\":[gx,gy],\"obstacles\":[...],\"clearance_m\":0.28}}`)\n\
+             - `POST {proxy_url}/atomic/nav_posture` / `/atomic/observe_posture` / `/atomic/carry_posture` / `/atomic/head_look`\n\
+             - `POST {proxy_url}/atomic/follow_waypoints` (`{{\"waypoints\":[[x,y],...],\"speed_m_s\":0.14,\"tol_m\":0.06}}`)\n\
+             - `POST {proxy_url}/atomic/drive_to_xy` (`{{\"target_xy\":[x,y],\"speed_m_s\":0.14,\"tol_m\":0.05}}`)\n\
+             - `POST {proxy_url}/atomic/drive_distance` / `/atomic/strafe_distance` / `/atomic/turn_to_yaw` / `/atomic/turn_by`\n\
+             - `POST {proxy_url}/atomic/grasp_floor_object` (`{{\"target_xy\":[x,y],\"object_width_m\":0.04,\"object_height_m\":0.04}}`)\n\
+             - `POST {proxy_url}/atomic/cradle_place_on_surface` (`{{\"surface_z_m\":0.44,\"reach_x_m\":0.44,\"reach_y_m\":0.16,\"cube_width_m\":0.04}}`)\n\
+             - `POST {proxy_url}/atomic/push_sweep` (`{{\"approach_xyz\":[0.33,0.03,0.055],\"push_distance_m\":0.40,\"push_speed_m_s\":0.09,\"retreat_m\":0.14}}`)\n\
+             - `POST {proxy_url}/atomic/move_arm_ik` / `/atomic/arm_relative` / `/atomic/open_gripper` / `/atomic/close_gripper` / `/atomic/stop`\n\n\
+             Execute the task now via `curl` against `{proxy_url}`. When finished, call `POST {proxy_url}/atomic/stop` and briefly summarize your trajectory.",
+            scenario["title"].as_str().unwrap_or(sid),
+            scenario["instruction"].as_str().unwrap_or(""),
+            serde_json::to_string_pretty(&scenario["judge_predicates"]).unwrap_or_default(),
+            cam_dir.display(),
+        );
+        if let Some(fb) = &prev_explore_fb {
+            prompt.push_str(&format!(
+                "\n\n### Previous Exploration Attempt Failure Feedback:\n{fb}\nAdjust your trajectory to pass every judge predicate cleanly."
+            ));
+        }
+
+        let agent_res = invoke_outer_agent(
+            &cli.outer_agent,
+            &cli.codex_bin,
+            &cli.studio_root,
+            &prompt,
+            &explore_dir.join("explore_agent_reply.txt"),
+            true,
+        );
+        let mut traj = proxy.stop_and_take_trajectory();
+
+        if let Err(e) = agent_res {
+            eprintln!("[rsi] Phase 1 explore attempt {attempt} agent error: {e}");
+            prev_explore_fb = Some(format!("Agent error: {e}"));
+            continue;
+        }
+
+        let verdict = http_json(
+            &cli.arena_url,
+            "POST",
+            "/debug/judge",
+            Some(&json!({
+                "predicates": scenario["judge_predicates"],
+                "write_result_path": explore_dir.join("explore_verdict.json").to_string_lossy(),
+            })),
+        )
+        .map_err(|e| format!("Judge failed after explore: {e}"))?;
+        let passed = verdict["passed"].as_bool().unwrap_or(false);
+        traj.explore_verdict = Some(verdict.clone());
+        let traj_path = explore_dir.join("trajectory.json");
+        let _ = fs::write(
+            &traj_path,
+            serde_json::to_vec_pretty(&traj).unwrap_or_default(),
+        );
+        print_verdict(
+            &format!("explore r{attempt}"),
+            passed,
+            &verdict,
+            0.0,
+            0,
+            0,
+            &format!("{}+proxy", cli.outer_agent),
+        );
+
+        if passed && !traj.steps.is_empty() {
+            println!(
+                "[rsi] PHASE 1/5 EXPLORE PASSED ({} recorded atomic steps -> {})",
+                traj.steps.len(),
+                traj_path.display()
+            );
+            return Ok(traj);
+        }
+
+        prev_explore_fb = Some(format!(
+            "Recorded {} steps, judge passed={passed}.\nChecks:\n{}\nTrajectory:\n{}",
+            traj.steps.len(),
+            serde_json::to_string_pretty(&verdict["checks"]).unwrap_or_default(),
+            traj.format_compact_ir()
+        ));
+    }
+
+    Err(format!(
+        "Phase 1 exploration failed to produce a passing trajectory for {sid} within {} attempt(s).",
+        cli.explore_rounds
+    ))
+}
+
+fn prompt_outer_agent_rust(
+    outer_agent: &str,
+    codex_bin: &Path,
+    studio_root: &Path,
+    scenario: &Value,
+    round_num: usize,
+    trajectory: Option<&RsiTrajectory>,
+    gate_cfg: &GateConfig,
+    prev_code: Option<&str>,
+    prev_feedback: Option<&str>,
+    out_rs_path: &Path,
+) -> Result<String, String> {
+    let mut prompt = format!(
+        "You are authoring/distilling a pure-Rust inner-loop Dora 1.1.0 atomic skill (`skill_node.rs`) for Adora Nano.\n\
+         Your skill runs inside a 5-node Dora 1.1.0 Arrow IPC service graph (`arena_node`, `perception_node`, `nav_node`, `manip_node`, `skill_node`)\n\
+         and MUST pass a multi-trial Gate of {trials} trials (pass rate >= {pct:.0}%, with ±{pxy:.3} m / ±{pyaw:.1} deg perturbations on trials 2..={trials}).\n\n\
+         ### Scenario: {} — {}\n\
+         ### Task Instruction:\n{}\n\n\
+         ### Physical Judge Criteria (for awareness; NEVER access /debug/*):\n{}\n\n\
+         {}\n",
+        scenario["id"].as_str().unwrap_or(""),
+        scenario["title"].as_str().unwrap_or(""),
+        scenario["instruction"].as_str().unwrap_or(""),
+        serde_json::to_string_pretty(&scenario["judge_predicates"]).unwrap_or_default(),
+        RUST_SDK_REFERENCE,
+        trials = gate_cfg.trials,
+        pct = gate_cfg.gate_ratio * 100.0,
+        pxy = gate_cfg.perturb_xy_m,
+        pyaw = gate_cfg.perturb_yaw_deg,
+    );
+    if let Some(traj) = trajectory {
+        prompt.push_str(&format!(
+            "\n### Verified Agent Trajectory from Phase 1 Exploration (Distill & Generalize!):\n\
+             Convert this passing trajectory into a CLOSED-LOOP, perception-grounded composition of atomic Dora services\n\
+             (`perception_node` + `nav_node` + `manip_node`). Do NOT blindly replay hardcoded movable-object coordinates—use\n\
+             `skill.perceive(...)` and `skill.nav_plan(...)` so it passes perturbed Gate trials reliably!\n\
+             ```\n{}\n```\n",
+            traj.format_compact_ir()
+        ));
+    }
+    if let (Some(code), Some(fb)) = (prev_code, prev_feedback) {
+        prompt.push_str(&format!(
+            "\n### Round {} Gate / Compile Failure Feedback:\n{}\n\n### Previous `skill_node.rs`:\n```rust\n{}\n```\n\
+             Fix the physical, robustness, or compile issue cleanly so all Gate trials pass.",
+            round_num.saturating_sub(1),
+            fb,
+            code
+        ));
+    }
+    prompt.push_str("\nOutput ONLY the complete valid Rust source code for `skill_node.rs` inside one ```rust ... ``` fenced block.");
+
+    let out_msg = out_rs_path.with_extension("agent_reply.txt");
+    let reply = invoke_outer_agent(outer_agent, codex_bin, studio_root, &prompt, &out_msg, false)?;
+    let extracted = extract_rust_fenced_code(&reply);
     fs::write(out_rs_path, &extracted).map_err(|e| e.to_string())?;
     Ok(extracted)
 }
 
-fn execute_episode(
+fn execute_episode_with_reset(
     cli: &Cli,
     dora_node_bin: &Path,
     runner_dir: &Path,
     scenario: &Value,
+    reset_payload: &Value,
     run_dir: &Path,
     use_relax: bool,
     frozen_bin: Option<&Path>,
     record_video: bool,
-) -> Result<(bool, Value, i32, f64, usize, f64, String), String> {
+) -> Result<(bool, Value, i32, f64, usize, f64, String, bool), String> {
     if run_dir.exists() {
         let _ = fs::remove_dir_all(run_dir);
     }
     fs::create_dir_all(run_dir).map_err(|e| e.to_string())?;
 
     let t0 = Instant::now();
-    http_json(
-        &cli.arena_url,
-        "POST",
-        "/reset",
-        Some(&json!({
-            "scene": scenario["scene"],
-            "robot_start": scenario.get("robot_start").cloned().unwrap_or_else(|| json!([0.0, 0.0, 0.0])),
-            "dynamic_objects": scenario.get("dynamic_objects").cloned().unwrap_or_else(|| json!([])),
-        })),
-    )
-    .map_err(|e| e.to_string())?;
+    http_json(&cli.arena_url, "POST", "/reset", Some(reset_payload)).map_err(|e| e.to_string())?;
 
     let mut actual_sim_fps = cli.sim_fps as f64;
     if record_video {
@@ -700,7 +1013,7 @@ fn execute_episode(
     }
 
     let df_path = run_dir.join("dataflow.yml");
-    write_dataflow_yaml(
+    write_atomic_dataflow_yaml(
         &df_path,
         dora_node_bin,
         &cli.arena_url,
@@ -713,7 +1026,7 @@ fn execute_episode(
 
     let timeout_s = scenario["timeout_s"].as_u64().unwrap_or(360).max(480) + 300;
     println!(
-        "[dora_skill_factory] Launching 4-node Dora dataflow ({}, timeout {}s)...",
+        "[dora_skill_factory] Launching 5-node atomic Dora 1.1.0 dataflow ({}, timeout {}s)...",
         df_path.display(),
         timeout_s
     );
@@ -743,9 +1056,187 @@ fn execute_episode(
     .map_err(|e| e.to_string())?;
     let wall_s = t0.elapsed().as_secs_f64();
     let passed = verdict["passed"].as_bool().unwrap_or(false) && !timed_out;
-    Ok((passed, verdict, rc, wall_s, frames, actual_sim_fps, log_text))
+    Ok((passed, verdict, rc, wall_s, frames, actual_sim_fps, log_text, timed_out))
 }
 
+/// Phase 3: Same-Simulation Multi-Trial Acceptance Gate.
+/// Runs `gate_cfg.trials` episodes over the real 5-node atomic Dora 1.1.0 dataflow,
+/// computes exact pass rate (`passed_count / trials`), and early-stops if unreachable.
+#[allow(clippy::too_many_arguments)]
+fn run_gate_verification(
+    cli: &Cli,
+    factory_dir: &Path,
+    dora_node_bin: &Path,
+    runner_dir: &Path,
+    scenario: &Value,
+    round_dir: &Path,
+    use_relax: bool,
+    frozen_bin: Option<&Path>,
+    gate_cfg: &GateConfig,
+    rt_label: &str,
+    tag_prefix: &str,
+) -> Result<(GateReport, PathBuf, Value, f64, usize, f64), String> {
+    let sid = scenario["id"].as_str().unwrap_or("scenario");
+    let min_req = gate_cfg.min_required_passes();
+    println!(
+        "[rsi] PHASE 3/5 GATE ({sid}) · {} trial(s), required >= {min_req}/{} ({:.0}%), perturb=±{:.3}m / ±{:.1}°",
+        gate_cfg.trials,
+        gate_cfg.trials,
+        gate_cfg.gate_ratio * 100.0,
+        gate_cfg.perturb_xy_m,
+        gate_cfg.perturb_yaw_deg
+    );
+    let _ = io::stdout().flush();
+
+    let mut trial_results = Vec::new();
+    let mut failed_so_far = 0usize;
+    let mut early_stopped = false;
+    let mut best_run_dir = round_dir.join("trial_1");
+    let mut best_verdict = json!({});
+    let mut best_wall_s = 0.0;
+    let mut best_frames = 0usize;
+    let mut best_fps = cli.sim_fps as f64;
+    let mut have_passing_run = false;
+
+    for t in 1..=gate_cfg.trials {
+        let trial_dir = round_dir.join(format!("trial_{t}"));
+        let (seed, reset_payload, perturb_summary) =
+            build_perturbed_trial_reset(scenario, t, gate_cfg);
+        let record_this_trial = cli.record_video && t == 1;
+
+        write_rsi_status(
+            factory_dir,
+            sid,
+            &json!({
+                "phase": "gate",
+                "trial": t,
+                "gate_trials": gate_cfg.trials,
+                "gate_passed_so_far": trial_results.iter().filter(|r: &&GateTrialResult| r.passed).count(),
+                "gate_ratio": gate_cfg.gate_ratio,
+                "message": format!("Gate trial {t}/{} (perturb={})", gate_cfg.trials, perturb_summary),
+            }),
+        );
+
+        let (passed, verdict, rc, wall_s, frames, actual_fps, log_text, timed_out) =
+            execute_episode_with_reset(
+                cli,
+                dora_node_bin,
+                runner_dir,
+                scenario,
+                &reset_payload,
+                &trial_dir,
+                use_relax,
+                frozen_bin,
+                record_this_trial,
+            )?;
+
+        print_verdict(
+            &format!("{tag_prefix} gate {t}/{}", gate_cfg.trials),
+            passed,
+            &verdict,
+            wall_s,
+            frames,
+            rc,
+            rt_label,
+        );
+
+        let failed_checks: Vec<String> = verdict["checks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| !c["passed"].as_bool().unwrap_or(false))
+            .map(|c| {
+                format!(
+                    "{}: {}",
+                    c["name"].as_str().unwrap_or("check"),
+                    c["detail"].as_str().unwrap_or("failed")
+                )
+            })
+            .collect();
+        let contacts_count = verdict["eval"]["contacts"]
+            .as_object()
+            .map_or(0, |m| m.len());
+        let peak_tilt_deg = verdict["eval"]["wheel_guard"]["peak_tilt_deg"]
+            .as_f64()
+            .or_else(|| verdict["eval"]["wheel_guard"]["tilt_deg"].as_f64())
+            .unwrap_or(0.0);
+        let log_tail: String = log_text
+            .lines()
+            .rev()
+            .take(25)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        if passed && !have_passing_run {
+            best_run_dir = trial_dir.clone();
+            best_verdict = verdict.clone();
+            best_wall_s = wall_s;
+            best_frames = frames;
+            best_fps = actual_fps;
+            have_passing_run = true;
+        } else if !have_passing_run && t == 1 {
+            best_run_dir = trial_dir.clone();
+            best_verdict = verdict.clone();
+            best_wall_s = wall_s;
+            best_frames = frames;
+            best_fps = actual_fps;
+        }
+
+        if !passed {
+            failed_so_far += 1;
+        }
+
+        trial_results.push(GateTrialResult {
+            trial: t,
+            seed,
+            perturbation: perturb_summary,
+            passed,
+            ticks: verdict["tick"].as_u64().unwrap_or(0),
+            sim_time_s: verdict["sim_time_s"].as_f64().unwrap_or(0.0),
+            wall_time_s: (wall_s * 100.0).round() / 100.0,
+            contacts_count,
+            peak_tilt_deg,
+            dora_rc: rc,
+            timed_out,
+            failed_checks,
+            checks: verdict["checks"].clone(),
+            log_tail,
+        });
+
+        if gate_cfg.is_gate_impossible(failed_so_far) && t < gate_cfg.trials {
+            early_stopped = true;
+            println!(
+                "[rsi] GATE EARLY-STOP after trial {t}/{}: {failed_so_far} failure(s) make >= {min_req}/{} ({:.0}%) unreachable.",
+                gate_cfg.trials,
+                gate_cfg.trials,
+                gate_cfg.gate_ratio * 100.0
+            );
+            break;
+        }
+    }
+
+    let report = GateReport::from_trials(sid, gate_cfg, trial_results, early_stopped);
+    let _ = fs::write(
+        round_dir.join("gate_report.json"),
+        serde_json::to_vec_pretty(&report).unwrap_or_default(),
+    );
+    println!(
+        "[rsi] GATE SUMMARY ({sid}): passed={}/{} ({:.1}%, threshold={:.0}%, gate_passed={})",
+        report.passed_count,
+        report.trials_requested,
+        report.pass_rate * 100.0,
+        report.gate_ratio * 100.0,
+        report.gate_passed
+    );
+    let _ = io::stdout().flush();
+
+    Ok((report, best_run_dir, best_verdict, best_wall_s, best_frames, best_fps))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn freeze_skill_package(
     factory_dir: &Path,
     dora_node_bin: &Path,
@@ -755,6 +1246,9 @@ fn freeze_skill_package(
     skill_code: &str,
     run_dir: &Path,
     verdict: &Value,
+    gate_report: &GateReport,
+    composition: &AtomicServiceComposition,
+    trajectory: Option<&RsiTrajectory>,
     outer_agent: &str,
     solved_round: usize,
     wall_s: f64,
@@ -772,8 +1266,8 @@ fn freeze_skill_package(
     let frozen_bin = pkg_dir.join("skill_node");
     fs::copy(&built_bin, &frozen_bin).map_err(|e| e.to_string())?;
 
-    // Write pure-Rust production dataflow.yml (0 Python!)
-    write_dataflow_yaml(
+    // Write pure-Rust 5-node atomic service production dataflow.yml (0 Python!)
+    write_atomic_dataflow_yaml(
         &pkg_dir.join("dataflow.yml"),
         dora_node_bin,
         arena_url,
@@ -783,6 +1277,25 @@ fn freeze_skill_package(
         Some(&frozen_bin),
     )
     .map_err(|e| e.to_string())?;
+
+    // Persist Gate report, Atomic Service Composition DAG, and source Trajectory
+    fs::write(
+        pkg_dir.join("gate_report.json"),
+        serde_json::to_vec_pretty(gate_report).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        pkg_dir.join("atomic_composition.json"),
+        serde_json::to_vec_pretty(composition).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    if let Some(tr) = trajectory {
+        fs::write(
+            pkg_dir.join("trajectory.json"),
+            serde_json::to_vec_pretty(tr).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+    }
 
     // Sync evidence files
     for fname in ["result.json", "recording.json", "frame.png", "dora.log"] {
@@ -809,6 +1322,12 @@ fn freeze_skill_package(
         let _ = copy_dir_recursive(&run_dir.join("camera"), &pkg_dir.join("camera"));
     }
 
+    let verification_tier = if gate_report.trials_requested > 1 {
+        "gate-verified"
+    } else {
+        "scene-verified"
+    };
+
     let skill_meta = json!({
         "id": sid,
         "title": scenario["title"],
@@ -816,7 +1335,8 @@ fn freeze_skill_package(
         "runtime": runtime_label,
         "dora_version": "1.1.0",
         "language": "rust",
-        "passed": true,
+        "verification_tier": verification_tier,
+        "passed": gate_report.gate_passed,
         "solved_on_round": solved_round,
         "ticks": verdict["tick"],
         "sim_time_s": verdict["sim_time_s"],
@@ -830,6 +1350,20 @@ fn freeze_skill_package(
                 .and_then(|v| v["video_frames"].as_u64())
                 .unwrap_or(0) as usize
         },
+        "gate": {
+            "trials_requested": gate_report.trials_requested,
+            "trials_executed": gate_report.trials_executed,
+            "passed_count": gate_report.passed_count,
+            "pass_rate": gate_report.pass_rate,
+            "gate_ratio": gate_report.gate_ratio,
+            "min_required_passes": gate_report.min_required_passes,
+            "gate_passed": gate_report.gate_passed,
+            "perturb_xy_m": gate_report.perturb_xy_m,
+            "perturb_yaw_deg": gate_report.perturb_yaw_deg,
+        },
+        "atomic_services": composition.services_used,
+        "atomic_graph_nodes": ATOMIC_GRAPH_NODES,
+        "perception_grounded": composition.perception_grounded,
         "checks": verdict["checks"],
     });
     fs::write(
@@ -838,8 +1372,6 @@ fn freeze_skill_package(
     )
     .map_err(|e| e.to_string())?;
 
-    // Emit standard AISLE / Octos skill manifest + executable `main` entrypoint so this frozen
-    // Dora 1.1.0 skill is immediately discoverable in Task -> Skill library (`spec_catalog.rs`).
     let desc = scenario["title"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
@@ -847,7 +1379,12 @@ fn freeze_skill_package(
     let manifest = json!({
         "name": format!("dora-skill-{sid}"),
         "version": "1.1.0",
-        "description": format!("Frozen Dora 1.1.0 skill: {desc}"),
+        "description": format!(
+            "Frozen Dora 1.1.0 atomic skill ({verification_tier} {}/{}={:.0}%): {desc}",
+            gate_report.passed_count,
+            gate_report.trials_requested,
+            gate_report.pass_rate * 100.0
+        ),
         "timeout_secs": scenario["timeout_s"].as_u64().unwrap_or(300),
         "requires_network": false,
         "dora": {
@@ -855,7 +1392,12 @@ fn freeze_skill_package(
             "scenario_id": sid,
             "runtime": runtime_label,
             "outer_agent": outer_agent,
-            "verification_tier": "scene-verified",
+            "verification_tier": verification_tier,
+            "atomic_services": composition.services_used,
+            "gate_passed_count": gate_report.passed_count,
+            "gate_trials": gate_report.trials_requested,
+            "gate_ratio": gate_report.gate_ratio,
+            "gate_pass_rate": gate_report.pass_rate,
         },
         "aisle": {
             "verb": format!("vendor.dorobot.dora.skill.{sid}"),
@@ -899,6 +1441,25 @@ fn print_verdict(tag: &str, passed: bool, verdict: &Value, wall_s: f64, frames: 
             );
         }
     }
+    let _ = io::stdout().flush();
+}
+
+fn sync_runner_sdk_files(builtin_runner: &Path, dst_runner: &Path) {
+    if !builtin_runner.is_dir() {
+        return;
+    }
+    if !dst_runner.join("Cargo.toml").is_file() {
+        let _ = copy_dir_recursive(builtin_runner, dst_runner);
+        return;
+    }
+    let _ = fs::create_dir_all(dst_runner.join("src"));
+    for rel in ["Cargo.toml", "src/sdk.rs", "src/json.rs", "src/main.rs"] {
+        let src = builtin_runner.join(rel);
+        let dst = dst_runner.join(rel);
+        if src.is_file() {
+            let _ = fs::copy(&src, &dst);
+        }
+    }
 }
 
 fn main() {
@@ -937,9 +1498,7 @@ fn main() {
     let _ = fs::create_dir_all(factory_dir.join("runs"));
     let runner_dir = if factory_dir != builtin_factory_dir {
         let dst = factory_dir.join("rust_skill_runner");
-        if !dst.join("Cargo.toml").is_file() && builtin_factory_dir.join("rust_skill_runner").is_dir() {
-            let _ = copy_dir_recursive(&builtin_factory_dir.join("rust_skill_runner"), &dst);
-        }
+        sync_runner_sdk_files(&builtin_factory_dir.join("rust_skill_runner"), &dst);
         dst
     } else {
         builtin_factory_dir.join("rust_skill_runner")
@@ -961,7 +1520,9 @@ fn main() {
         }
     };
 
-    // Mode 1: Replay frozen pure-Rust skill (0 LLM calls, 0 Python!)
+    // =========================================================================
+    // Mode 1: Replay frozen pure-Rust skill OR run Multi-Trial Gate verification
+    // =========================================================================
     if let Some(sid) = cli.run_frozen.as_deref() {
         let sc_path = resolve_scenario_path(sid);
         let pkg_dir = resolve_skill_dir(sid);
@@ -1013,21 +1574,39 @@ fn main() {
             }
         };
 
-        let rt_label = if want_relax { "relax-jit+dora1.1.0" } else { "rustc-native+dora1.1.0" };
+        let rt_label = if want_relax {
+            "relax-jit+dora1.1.0-atomic"
+        } else {
+            "rustc-native+dora1.1.0-atomic"
+        };
+        let gate_cfg = cli.effective_gate_config(1);
         let run_dir = factory_dir.join("runs").join(format!("_rust_run_{sid}"));
-        match execute_episode(
+        let _ = fs::create_dir_all(&run_dir);
+        let comp = analyze_atomic_composition(&skill_code, 0, "frozen-replay");
+
+        match run_gate_verification(
             &cli,
+            &factory_dir,
             &dora_node_bin,
             &runner_dir,
             &scenario,
             &run_dir,
             want_relax,
             frozen_bin_opt.as_deref(),
-            cli.record_video,
+            &gate_cfg,
+            rt_label,
+            sid,
         ) {
-            Ok((passed, verdict, rc, wall_s, frames, actual_fps, _)) => {
-                print_verdict(sid, passed, &verdict, wall_s, frames, rc, rt_label);
-                if !passed {
+            Ok((gate_report, best_dir, verdict, wall_s, frames, actual_fps)) => {
+                if !gate_report.gate_passed {
+                    eprintln!(
+                        "[{sid}] GATE REJECTED ({}/{} = {:.1}% < {:.0}%):\n{}",
+                        gate_report.passed_count,
+                        gate_report.trials_requested,
+                        gate_report.pass_rate * 100.0,
+                        gate_report.gate_ratio * 100.0,
+                        gate_report.summarize_failure_feedback()
+                    );
                     std::process::exit(1);
                 }
                 if cli.freeze_after {
@@ -1038,15 +1617,24 @@ fn main() {
                         &cli.arena_url,
                         &scenario,
                         &skill_code,
-                        &run_dir,
+                        &best_dir,
                         &verdict,
+                        &gate_report,
+                        &comp,
+                        None,
                         "rust-dora-factory",
                         1,
                         wall_s,
                         frames,
                         rt_label,
                     ) {
-                        Ok(p) => println!("[{sid}] FROZEN PURE-RUST DORA SKILL -> {}", p.display()),
+                        Ok(p) => println!(
+                            "[{sid}] FROZEN 5-NODE ATOMIC DORA SKILL ({}/{}, {:.0}%) -> {}",
+                            gate_report.passed_count,
+                            gate_report.trials_requested,
+                            gate_report.pass_rate * 100.0,
+                            p.display()
+                        ),
                         Err(e) => {
                             eprintln!("[{sid}] Freeze failed: {e}");
                             std::process::exit(1);
@@ -1056,7 +1644,7 @@ fn main() {
                 if cli.record_video {
                     let out_fps = actual_fps * cli.speed;
                     let mp4 = factory_dir.join("videos").join(format!("{sid}_2x.mp4"));
-                    match encode_mp4(&cli.ffmpeg_bin, &run_dir.join("camera"), &mp4, out_fps) {
+                    match encode_mp4(&cli.ffmpeg_bin, &best_dir.join("camera"), &mp4, out_fps) {
                         Ok(info) => println!("[{sid}] ENCODED MP4 -> {} ({info})", mp4.display()),
                         Err(e) => {
                             eprintln!("[{sid}] ffmpeg error: {e}");
@@ -1066,16 +1654,20 @@ fn main() {
                 }
             }
             Err(e) => {
-                eprintln!("[{sid}] Episode failed: {e}");
+                eprintln!("[{sid}] Gate verification error: {e}");
                 std::process::exit(1);
             }
         }
         return;
     }
 
-    // Mode 2: Outer-loop authoring / verification for a scenario (`--scenario <id>`)
+    // =========================================================================
+    // Mode 2 & 3: Full-Auto Gate RSI (`--rsi --scenario <id>`) OR Direct Authoring
+    // =========================================================================
     let Some(sid) = cli.scenario.as_deref() else {
-        eprintln!("Usage: dora_skill_factory --run-frozen <id> | --scenario <id> [--skill-file <path.rs>] [--outer-agent codex] [--runtime auto|relax|rustc]");
+        eprintln!(
+            "Usage:\n  dora_skill_factory --rsi --scenario <id> [--outer-agent codex|agy|claude|octos] [--gate-trials 5] [--gate-ratio 0.80] [--trajectory <path.json>] [--distill-mode auto|deterministic]\n  dora_skill_factory --run-frozen <id> [--gate-trials N] [--gate-ratio R]\n  dora_skill_factory --scenario <id> [--skill-file <path.rs>] [--outer-agent codex|agy]"
+        );
         std::process::exit(2);
     };
     let sc_path = resolve_scenario_path(sid);
@@ -1089,12 +1681,53 @@ fn main() {
         }
     };
 
+    let gate_cfg = cli.effective_gate_config(if cli.rsi_mode { 5 } else { 1 });
+
+    // Phase 1: Acquire verified trajectory (either loaded from `--trajectory` or explored live by Codex/AGY)
+    let trajectory: Option<RsiTrajectory> = if let Some(tp) = &cli.trajectory_path {
+        match fs::read_to_string(tp).and_then(|s| {
+            serde_json::from_str::<RsiTrajectory>(&s).map_err(|e| io::Error::other(e.to_string()))
+        }) {
+            Ok(tr) => {
+                println!(
+                    "[rsi] PHASE 1/5 EXPLORE (loaded verified trajectory: {} steps from {})",
+                    tr.steps.len(),
+                    tp.display()
+                );
+                Some(tr)
+            }
+            Err(e) => {
+                eprintln!("[rsi] Failed to read --trajectory {}: {e}", tp.display());
+                std::process::exit(1);
+            }
+        }
+    } else if cli.rsi_mode && cli.skill_file.is_none() {
+        match run_phase1_explore_trajectory(&cli, &factory_dir, &scenario) {
+            Ok(tr) => Some(tr),
+            Err(e) => {
+                eprintln!("[rsi] {e}");
+                write_rsi_status(
+                    &factory_dir,
+                    sid,
+                    &json!({ "phase": "failed", "passed": false, "message": e }),
+                );
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+
     let use_relax_iter = match cli.runtime.as_str() {
         "relax" => cli.relax_bin.is_some(),
         "rustc" | "binary" => false,
         _ => cli.relax_bin.is_some(),
     };
-    let rt_label = if use_relax_iter { "relax-jit+dora1.1.0" } else { "rustc+dora1.1.0" };
+    let rt_label = if use_relax_iter {
+        "relax-jit+dora1.1.0-atomic"
+    } else {
+        "rustc-native+dora1.1.0-atomic"
+    };
     let rounds: Vec<usize> = match cli.round {
         Some(r) => vec![r],
         None => (1..=cli.max_rounds).collect(),
@@ -1102,33 +1735,72 @@ fn main() {
 
     let mut prev_code: Option<String> = None;
     let mut prev_fb: Option<String> = None;
+    let deterministic_only = cli.distill_mode.eq_ignore_ascii_case("deterministic");
 
     for rnum in rounds {
-        let run_dir = factory_dir.join("runs").join(format!("{sid}_r{rnum}"));
-        let _ = fs::create_dir_all(&run_dir);
-        let code = if let Some(sf) = &cli.skill_file {
+        let round_dir = factory_dir.join("runs").join(format!("{sid}_r{rnum}"));
+        let _ = fs::create_dir_all(&round_dir);
+
+        // Phase 2 (or Phase 4 Repair): Produce atomic Dora 1.1.0 `skill_node.rs`
+        let phase_tag = if rnum == 1 { "PHASE 2/5 DISTILL" } else { "PHASE 4/5 REPAIR" };
+        println!(
+            "[rsi] {phase_tag} ({sid}) · round {rnum}/{} · agent={} · mode={} · runtime={rt_label}",
+            cli.max_rounds, cli.outer_agent, cli.distill_mode
+        );
+        let _ = io::stdout().flush();
+        write_rsi_status(
+            &factory_dir,
+            sid,
+            &json!({
+                "phase": if rnum == 1 { "distill" } else { "repair" },
+                "round": rnum,
+                "max_rounds": cli.max_rounds,
+                "outer_agent": cli.outer_agent,
+                "gate_trials": gate_cfg.trials,
+                "gate_ratio": gate_cfg.gate_ratio,
+                "message": format!("{phase_tag} round {rnum}/{}", cli.max_rounds),
+            }),
+        );
+
+        let (code, distill_label) = if let Some(sf) = &cli.skill_file {
             match fs::read_to_string(sf) {
-                Ok(c) => c,
+                Ok(c) => (c, "skill-file"),
                 Err(e) => {
                     eprintln!("[round {rnum}] Failed to read {}: {e}", sf.display());
                     std::process::exit(1);
                 }
             }
+        } else if deterministic_only && rnum == 1 {
+            let Some(tr) = trajectory.as_ref() else {
+                eprintln!("[round {rnum}] --distill-mode deterministic requires a trajectory");
+                std::process::exit(1);
+            };
+            let src = compile_trajectory_to_rust_skill(&scenario, tr);
+            let _ = fs::write(round_dir.join("skill_node.rs"), &src);
+            (src, "deterministic-trajectory")
         } else {
-            println!("=== [{}] Authoring pure-Rust skill_node.rs for {sid} (round {rnum}, runtime={rt_label}) ===", cli.outer_agent);
             match prompt_outer_agent_rust(
                 &cli.outer_agent,
                 &cli.codex_bin,
                 &cli.studio_root,
                 &scenario,
                 rnum,
+                trajectory.as_ref(),
+                &gate_cfg,
                 prev_code.as_deref(),
                 prev_fb.as_deref(),
-                &run_dir.join("skill_node.rs"),
+                &round_dir.join("skill_node.rs"),
             ) {
-                Ok(c) => c,
+                Ok(c) => (
+                    c,
+                    if trajectory.is_some() {
+                        "trajectory-distilled-agent"
+                    } else {
+                        "direct-agent"
+                    },
+                ),
                 Err(e) => {
-                    eprintln!("[round {rnum}] Codex error: {e}");
+                    eprintln!("[round {rnum}] Outer agent error: {e}");
                     prev_fb = Some(e);
                     continue;
                 }
@@ -1141,11 +1813,27 @@ fn main() {
             eprintln!("[round {rnum}] {msg}");
             prev_code = Some(code);
             prev_fb = Some(msg);
-            if cli.skill_file.is_some() {
+            if cli.skill_file.is_some() || deterministic_only {
                 std::process::exit(1);
             }
             continue;
         }
+
+        let comp = analyze_atomic_composition(
+            &code,
+            trajectory.as_ref().map_or(0, |t| t.steps.len()),
+            distill_label,
+        );
+        let _ = fs::write(
+            round_dir.join("atomic_composition.json"),
+            serde_json::to_vec_pretty(&comp).unwrap_or_default(),
+        );
+        println!(
+            "[rsi] Atomic Dora 1.1.0 composition: services={:?} · ops={} · perception_grounded={}",
+            comp.services_used,
+            comp.operations_used.len(),
+            comp.perception_grounded
+        );
 
         if let Err(e) = fs::write(runner_dir.join("src/skill_node.rs"), &code) {
             eprintln!("[round {rnum}] Write runner failed: {e}");
@@ -1156,7 +1844,7 @@ fn main() {
             eprintln!("[round {rnum}] {msg}");
             prev_code = Some(code);
             prev_fb = Some(msg);
-            if cli.skill_file.is_some() {
+            if cli.skill_file.is_some() || deterministic_only {
                 std::process::exit(1);
             }
             continue;
@@ -1170,77 +1858,156 @@ fn main() {
                 Err(e) => {
                     prev_code = Some(code);
                     prev_fb = Some(e);
+                    if cli.skill_file.is_some() || deterministic_only {
+                        std::process::exit(1);
+                    }
                     continue;
                 }
             }
         };
 
-        println!("=== [{}] Running {sid} round {rnum} via real 4-node pure-Rust Dora 1.1.0 ({rt_label}) ===", cli.outer_agent);
-        match execute_episode(
+        // Phase 3: Same-Simulation Multi-Trial Gate Verification over 5-node atomic Dora 1.1.0!
+        match run_gate_verification(
             &cli,
+            &factory_dir,
             &dora_node_bin,
             &runner_dir,
             &scenario,
-            &run_dir,
+            &round_dir,
             use_relax_iter,
             built_opt.as_deref(),
-            cli.record_video,
+            &gate_cfg,
+            rt_label,
+            &format!("round {rnum}"),
         ) {
-            Ok((passed, verdict, rc, wall_s, frames, actual_fps, log_text)) => {
-                print_verdict(&format!("round {rnum}"), passed, &verdict, wall_s, frames, rc, rt_label);
-                if passed {
-                    match freeze_skill_package(
-                        &factory_dir,
-                        &dora_node_bin,
-                        &runner_dir,
-                        &cli.arena_url,
-                        &scenario,
-                        &code,
-                        &run_dir,
-                        &verdict,
-                        &cli.outer_agent,
-                        rnum,
-                        wall_s,
-                        frames,
-                        rt_label,
-                    ) {
-                        Ok(pkg) => println!("[round {rnum}] FROZEN REUSABLE PURE-RUST DORA SKILL -> {}", pkg.display()),
-                        Err(e) => {
-                            eprintln!("[round {rnum}] Freeze failed: {e}");
-                            std::process::exit(1);
+            Ok((gate_report, best_dir, verdict, wall_s, frames, actual_fps)) => {
+                if gate_report.gate_passed {
+                    println!(
+                        "[rsi] PHASE 5/5 FREEZE ({sid}) · GATE PASSED {}/{} ({:.1}% >= {:.0}%)",
+                        gate_report.passed_count,
+                        gate_report.trials_requested,
+                        gate_report.pass_rate * 100.0,
+                        gate_report.gate_ratio * 100.0
+                    );
+                    if cli.freeze_after {
+                        match freeze_skill_package(
+                            &factory_dir,
+                            &dora_node_bin,
+                            &runner_dir,
+                            &cli.arena_url,
+                            &scenario,
+                            &code,
+                            &best_dir,
+                            &verdict,
+                            &gate_report,
+                            &comp,
+                            trajectory.as_ref(),
+                            &cli.outer_agent,
+                            rnum,
+                            wall_s,
+                            frames,
+                            rt_label,
+                        ) {
+                            Ok(pkg) => {
+                                println!(
+                                    "[round {rnum}] FROZEN GATE-VERIFIED ATOMIC DORA 1.1.0 SKILL -> {}",
+                                    pkg.display()
+                                );
+                                write_rsi_status(
+                                    &factory_dir,
+                                    sid,
+                                    &json!({
+                                        "phase": "frozen",
+                                        "passed": true,
+                                        "round": rnum,
+                                        "gate_passed_count": gate_report.passed_count,
+                                        "gate_trials": gate_report.trials_requested,
+                                        "gate_pass_rate": gate_report.pass_rate,
+                                        "gate_ratio": gate_report.gate_ratio,
+                                        "skill_dir": pkg.display().to_string(),
+                                        "message": format!(
+                                            "Gate passed {}/{} ({:.0}% >= {:.0}%) -> frozen to Skill Library",
+                                            gate_report.passed_count,
+                                            gate_report.trials_requested,
+                                            gate_report.pass_rate * 100.0,
+                                            gate_report.gate_ratio * 100.0
+                                        ),
+                                    }),
+                                );
+                            }
+                            Err(e) => {
+                                eprintln!("[round {rnum}] Freeze failed: {e}");
+                                std::process::exit(1);
+                            }
                         }
                     }
                     if cli.record_video {
                         let out_fps = actual_fps * cli.speed;
                         let mp4 = factory_dir.join("videos").join(format!("{sid}_2x.mp4"));
-                        let _ = encode_mp4(&cli.ffmpeg_bin, &run_dir.join("camera"), &mp4, out_fps);
+                        let _ = encode_mp4(&cli.ffmpeg_bin, &best_dir.join("camera"), &mp4, out_fps);
                     }
                     return;
                 }
-                let tail: String = log_text
-                    .lines()
-                    .rev()
-                    .take(25)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect::<Vec<_>>()
-                    .join("\n");
+
+                // Gate NOT passed -> DO NOT freeze! Feed structured evidence to Phase 4 Auto-Repair.
+                let fb = gate_report.summarize_failure_feedback();
+                eprintln!("[rsi] Round {rnum} below Gate threshold — refusing to freeze:\n{fb}");
                 prev_code = Some(code);
-                prev_fb = Some(format!(
-                    "Judge verdict:\n{}\n\nSkill log tail:\n{}",
-                    serde_json::to_string_pretty(&verdict["checks"]).unwrap_or_default(),
-                    tail
-                ));
+                prev_fb = Some(fb);
+                if cli.skill_file.is_some() || deterministic_only {
+                    write_rsi_status(
+                        &factory_dir,
+                        sid,
+                        &json!({
+                            "phase": "gate_failed",
+                            "passed": false,
+                            "round": rnum,
+                            "gate_passed_count": gate_report.passed_count,
+                            "gate_trials": gate_report.trials_requested,
+                            "gate_pass_rate": gate_report.pass_rate,
+                            "gate_ratio": gate_report.gate_ratio,
+                            "message": format!(
+                                "Gate failed {}/{} ({:.0}% < {:.0}%)",
+                                gate_report.passed_count,
+                                gate_report.trials_requested,
+                                gate_report.pass_rate * 100.0,
+                                gate_report.gate_ratio * 100.0
+                            ),
+                        }),
+                    );
+                    std::process::exit(1);
+                }
             }
             Err(e) => {
                 eprintln!("[round {rnum}] Execution error: {e}");
                 prev_code = Some(code);
                 prev_fb = Some(e);
+                if cli.skill_file.is_some() || deterministic_only {
+                    std::process::exit(1);
+                }
             }
         }
     }
 
-    eprintln!("[dora_skill_factory] Scenario {sid} did not pass within requested rounds.");
+    eprintln!(
+        "[dora_skill_factory] Scenario {sid} did not pass Gate ({:.0}% over {} trials) within {} round(s).",
+        gate_cfg.gate_ratio * 100.0,
+        gate_cfg.trials,
+        cli.max_rounds
+    );
+    write_rsi_status(
+        &factory_dir,
+        sid,
+        &json!({
+            "phase": "gate_failed",
+            "passed": false,
+            "message": format!(
+                "Did not reach Gate {:.0}% over {} trials within {} round(s)",
+                gate_cfg.gate_ratio * 100.0,
+                gate_cfg.trials,
+                cli.max_rounds
+            ),
+        }),
+    );
     std::process::exit(1);
 }

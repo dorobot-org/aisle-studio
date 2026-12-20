@@ -1,3 +1,4 @@
-//! 100% pure-Rust Dora 0.4.1 Atomic Skill Factory (0 Python).
+//! 100% pure-Rust Dora 1.1.0 Atomic Skill Factory & Automated Gate RSI Engine (0 Python).
 pub mod audit;
 pub mod http;
+pub mod rsi;
