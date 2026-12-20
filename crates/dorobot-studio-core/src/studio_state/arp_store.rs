@@ -309,6 +309,7 @@ impl ArpExecStore {
             Some(crate::survey::task::SceneGoal::General {
                 target_objects,
                 target_surfaces,
+                ..
             }) => (target_objects.clone(), target_surfaces.clone()),
             _ => saved
                 .as_ref()

@@ -230,6 +230,7 @@ impl StudioControlBus {
             Some(crate::survey::task::SceneGoal::General {
                 target_objects,
                 target_surfaces,
+                ..
             }) => (target_objects.clone(), target_surfaces.clone()),
             _ => active_saved
                 .as_ref()
