@@ -979,7 +979,7 @@ print(json.dumps({"jsonrpc":"2.0","method":"projection/envelope","params":{"kind
 #[test]
 fn live_installed_cli_protocol_handshakes_verify_codex_octos_and_probes() {
     let probes = probe_all_runtimes();
-    assert_eq!(probes.len(), 3);
+    assert_eq!(probes.len(), RuntimeKind::ALL.len());
 
     let dir = temp_dir("live-cli");
     let bridge_bin = PathBuf::from(env!("CARGO_BIN_EXE_aisle-mcp-bridge"));

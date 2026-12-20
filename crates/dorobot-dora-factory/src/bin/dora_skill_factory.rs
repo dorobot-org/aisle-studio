@@ -32,8 +32,8 @@ use dorobot_dora_factory::audit::audit_rust_skill_source;
 use dorobot_dora_factory::http::{http_bytes, http_json};
 use dorobot_dora_factory::rsi::{
     analyze_atomic_composition, build_perturbed_trial_reset, compile_trajectory_to_rust_skill,
-    AtomicServiceComposition, ExplorationProxy, GateConfig, GateReport, GateTrialResult,
-    RsiTrajectory, ATOMIC_GRAPH_NODES,
+    publish_gate_evidence_trial, AtomicServiceComposition, ExplorationProxy, GateConfig,
+    GateReport, GateTrialResult, RsiTrajectory, ATOMIC_GRAPH_NODES,
 };
 use serde_json::{json, Value};
 
@@ -90,13 +90,20 @@ STRICT PROHIBITION: NEVER use `std::net`, `TcpStream`, `std::fs`, `std::process`
 struct Cli {
     studio_root: PathBuf,
     workspace_dir: Option<PathBuf>,
+    evidence_dir: Option<PathBuf>,
     arena_url: String,
     dora_bin: PathBuf,
     relax_bin: Option<PathBuf>,
     codex_bin: PathBuf,
+    agent_profile: Option<PathBuf>,
+    agent_model: Option<String>,
+    agent_effort: Option<String>,
+    agent_timeout_s: u64,
     ffmpeg_bin: PathBuf,
     runtime: String, // auto | relax | binary | rustc
     scenario: Option<String>,
+    scenario_file: Option<PathBuf>,
+    out_dir: Option<PathBuf>,
     run_frozen: Option<String>,
     skill_file: Option<PathBuf>,
     outer_agent: String,
@@ -158,6 +165,7 @@ fn parse_cli() -> Result<Cli, String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let mut studio_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut workspace_dir: Option<PathBuf> = None;
+    let mut evidence_dir: Option<PathBuf> = None;
     let mut arena_url =
         std::env::var("ARENA_URL").unwrap_or_else(|_| "http://127.0.0.1:8766".to_owned());
     let mut dora_candidates = Vec::new();
@@ -190,6 +198,10 @@ fn parse_cli() -> Result<Cli, String> {
         ],
         "codex",
     );
+    let mut agent_profile: Option<PathBuf> = None;
+    let mut agent_model: Option<String> = None;
+    let mut agent_effort: Option<String> = None;
+    let mut agent_timeout_s: u64 = 600;
     let mut ffmpeg_candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         ffmpeg_candidates.push(exe.with_file_name("ffmpeg"));
@@ -202,6 +214,8 @@ fn parse_cli() -> Result<Cli, String> {
     let mut ffmpeg_bin = find_exe_candidates("FFMPEG_BIN", &ffmpeg_candidates, "ffmpeg");
     let mut runtime = "auto".to_owned();
     let mut scenario = None;
+    let mut scenario_file = None;
+    let mut out_dir = None;
     let mut run_frozen = None;
     let mut skill_file = None;
     let mut outer_agent = "codex".to_owned();
@@ -231,13 +245,20 @@ fn parse_cli() -> Result<Cli, String> {
         match args[i].as_str() {
             "--studio-root" => { studio_root = PathBuf::from(next(i)?); i += 2; }
             "--workspace-dir" => { workspace_dir = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--evidence-dir" => { evidence_dir = Some(PathBuf::from(next(i)?)); i += 2; }
             "--arena" => { arena_url = next(i)?; i += 2; }
             "--dora-bin" => { dora_bin = PathBuf::from(next(i)?); i += 2; }
             "--relax-bin" => { relax_bin = Some(PathBuf::from(next(i)?)); i += 2; }
-            "--codex-bin" => { codex_bin = PathBuf::from(next(i)?); i += 2; }
+            "--codex-bin" | "--agent-bin" => { codex_bin = PathBuf::from(next(i)?); i += 2; }
+            "--agent-profile" => { agent_profile = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--model" => { agent_model = Some(next(i)?); i += 2; }
+            "--reasoning-effort" => { agent_effort = Some(next(i)?); i += 2; }
+            "--agent-timeout-s" => { agent_timeout_s = next(i)?.parse().map_err(|_| "bad --agent-timeout-s")?; i += 2; }
             "--ffmpeg" => { ffmpeg_bin = PathBuf::from(next(i)?); i += 2; }
             "--runtime" => { runtime = next(i)?; i += 2; }
             "--scenario" => { scenario = Some(next(i)?); i += 2; }
+            "--scenario-file" => { scenario_file = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--out-dir" => { out_dir = Some(PathBuf::from(next(i)?)); i += 2; }
             "--run-frozen" | "--replay-skill" => { run_frozen = Some(next(i)?); i += 2; }
             "--skill-file" => { skill_file = Some(PathBuf::from(next(i)?)); i += 2; }
             "--outer-agent" => { outer_agent = next(i)?; i += 2; }
@@ -267,13 +288,20 @@ fn parse_cli() -> Result<Cli, String> {
     Ok(Cli {
         studio_root,
         workspace_dir,
+        evidence_dir,
         arena_url: arena_url.trim_end_matches('/').to_owned(),
         dora_bin,
         relax_bin,
         codex_bin,
+        agent_profile,
+        agent_model,
+        agent_effort,
+        agent_timeout_s: agent_timeout_s.max(30),
         ffmpeg_bin,
         runtime,
         scenario,
+        scenario_file,
+        out_dir,
         run_frozen,
         skill_file,
         outer_agent,
@@ -293,6 +321,19 @@ fn parse_cli() -> Result<Cli, String> {
         gate_perturb_yaw_deg,
         gate_early_stop,
     })
+}
+
+fn resolve_evidence_dir(cli: &Cli, factory_dir: &Path) -> Option<PathBuf> {
+    if cli.out_dir.is_some() {
+        return None;
+    }
+    if let Some(dir) = cli.evidence_dir.as_ref() {
+        return Some(dir.clone());
+    }
+    if factory_dir.file_name().and_then(|s| s.to_str()) == Some("dora_skill_factory") {
+        return factory_dir.parent().map(Path::to_path_buf);
+    }
+    None
 }
 
 fn find_nano_dora_node(studio_root: &Path) -> Result<PathBuf, String> {
@@ -639,116 +680,127 @@ fn write_rsi_status(factory_dir: &Path, sid: &str, payload: &Value) {
     }
 }
 
-/// Runs an outer agent (`codex` | `agy` | `claude` | `octos`) non-interactively.
-/// When `allow_shell_tools` is true (Phase 1 Trajectory Exploration), enables full tool execution
-/// so the agent can call the local `ExplorationProxy` HTTP endpoints & inspect camera PNGs.
+/// Runs an outer agent (`codex` | `agy` | `claude` | `octos`) through the unified
+/// `dorobot-agent-bridge` Agent Harness (`run_prompt_streaming`), sharing PATH discovery,
+/// `agent_profile.json` model/effort inheritance, wall/idle timeouts, and real-time
+/// structured `[agent:*]` progress logs across all Studio components.
 fn invoke_outer_agent(
+    cli: &Cli,
     outer_agent: &str,
-    codex_bin: &Path,
-    studio_root: &Path,
     prompt: &str,
     out_msg: &Path,
     allow_shell_tools: bool,
 ) -> Result<String, String> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let reply = match outer_agent.trim().to_ascii_lowercase().as_str() {
-        "claude" | "claude-code" | "claudecode" => {
-            let claude = find_exe_candidates(
-                "CLAUDE_BIN",
-                &[home.join(".local/bin/claude"), PathBuf::from("/opt/homebrew/bin/claude")],
-                "claude",
-            );
-            let mut cmd = Command::new(&claude);
-            cmd.current_dir(studio_root);
-            if allow_shell_tools {
-                cmd.arg("--dangerously-skip-permissions");
-            }
-            let out = cmd
-                .args(["-p", prompt])
-                .output()
-                .map_err(|e| format!("Failed to invoke claude ({}): {e}", claude.display()))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "claude exited with {}: {}",
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr)
-                ));
-            }
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let _ = fs::write(out_msg, &text);
-            text
-        }
-        "agy" | "antigravity" => {
-            let agy = find_exe_candidates(
-                "AGY_BIN",
-                &[home.join(".local/bin/agy"), PathBuf::from("/opt/homebrew/bin/agy")],
-                "agy",
-            );
-            let mut cmd = Command::new(&agy);
-            cmd.current_dir(studio_root).args([
-                "-p",
-                prompt,
-                "--output-format",
-                "text",
-                "--disable-slash-commands",
-            ]);
-            if allow_shell_tools {
-                cmd.arg("--dangerously-skip-permissions");
-            }
-            let out = cmd
-                .output()
-                .map_err(|e| format!("Failed to invoke agy ({}): {e}", agy.display()))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "agy exited with {}: {}",
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr)
-                ));
-            }
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let _ = fs::write(out_msg, &text);
-            text
-        }
-        "octos" => {
-            let octos = find_exe_candidates(
-                "OCTOS_BIN",
-                &[home.join(".local/bin/octos"), home.join(".cargo/bin/octos")],
-                "octos",
-            );
-            let out = Command::new(&octos)
-                .current_dir(studio_root)
-                .args(["run", prompt])
-                .output()
-                .map_err(|e| format!("Failed to invoke octos ({}): {e}", octos.display()))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "octos exited with {}: {}",
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr)
-                ));
-            }
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let _ = fs::write(out_msg, &text);
-            text
-        }
-        _ => {
-            let mut cmd = Command::new(codex_bin);
-            cmd.current_dir(studio_root)
-                .args(["exec", "--skip-git-repo-check"]);
-            if allow_shell_tools {
-                cmd.arg("--dangerously-bypass-approvals-and-sandbox");
-            }
-            let status = cmd
-                .args(["-o", &out_msg.to_string_lossy(), prompt])
-                .status()
-                .map_err(|e| format!("Failed to invoke codex: {e}"))?;
-            if !status.success() {
-                return Err(format!("codex exec exited with {status}"));
-            }
-            fs::read_to_string(out_msg).map_err(|e| e.to_string())?
-        }
+    use dorobot_agent_bridge::{
+        load_profile_from_path, run_prompt_streaming, AgentPolicy, AgentRunSpec, BridgeEvent,
+        RuntimeKind, SandboxMode, TurnStop,
     };
-    Ok(reply)
+    let runtime = RuntimeKind::parse_alias(outer_agent).unwrap_or(RuntimeKind::Codex);
+    let saved_profile = cli
+        .agent_profile
+        .as_deref()
+        .and_then(load_profile_from_path);
+    let model = cli.agent_model.clone().or_else(|| {
+        saved_profile
+            .as_ref()
+            .filter(|p| p.runtime == runtime && !p.model_or_profile.trim().is_empty())
+            .map(|p| p.model_or_profile.clone())
+    });
+    let effort = cli.agent_effort.clone().or_else(|| {
+        saved_profile
+            .as_ref()
+            .filter(|p| p.runtime == runtime && !p.reasoning_effort.trim().is_empty())
+            .map(|p| p.reasoning_effort.clone())
+    });
+    let binary_override = if runtime == RuntimeKind::Codex && cli.codex_bin.is_file() {
+        Some(cli.codex_bin.clone())
+    } else {
+        None
+    };
+    let wall_s = if allow_shell_tools {
+        cli.agent_timeout_s
+    } else {
+        cli.agent_timeout_s.min(360)
+    };
+    let spec = AgentRunSpec {
+        runtime,
+        binary_override,
+        model,
+        reasoning_effort: effort,
+        cwd: cli.studio_root.clone(),
+        sandbox: if allow_shell_tools {
+            SandboxMode::DangerFullAccess
+        } else {
+            SandboxMode::ReadOnly
+        },
+        policy: if allow_shell_tools {
+            AgentPolicy::FullAccess
+        } else {
+            AgentPolicy::PreviewFirst
+        },
+        turn_id: if allow_shell_tools {
+            "dora-factory-explore".into()
+        } else {
+            "dora-factory-distill".into()
+        },
+        prompt: prompt.to_owned(),
+        ack_timeout: runtime.default_ack_timeout(),
+        idle_timeout: Duration::from_secs(if allow_shell_tools { 300 } else { 180 }),
+        wall_timeout: Some(Duration::from_secs(wall_s)),
+    };
+    println!(
+        "[agent:start] runtime={} model={} sandbox={:?} timeout={}s",
+        spec.runtime.display_name(),
+        spec.model.as_deref().unwrap_or("default"),
+        spec.sandbox,
+        wall_s
+    );
+    let _ = io::stdout().flush();
+
+    let stop = TurnStop::default();
+    let res = run_prompt_streaming(
+        &spec,
+        |ev| {
+            match ev {
+                BridgeEvent::ToolStarted { name, detail, .. } => {
+                    let brief: String = detail.chars().take(120).collect();
+                    println!("[agent:tool] {name}: {brief}");
+                    let _ = io::stdout().flush();
+                }
+                BridgeEvent::ToolCompleted {
+                    name, ok, detail, ..
+                } => {
+                    let brief: String = detail.chars().take(120).collect();
+                    let st = if ok { "ok" } else { "err" };
+                    println!("[agent:tool:done] {name} ({st}): {brief}");
+                    let _ = io::stdout().flush();
+                }
+                BridgeEvent::PlanUpdated { summary } => {
+                    println!("[agent:plan] {summary}");
+                    let _ = io::stdout().flush();
+                }
+                BridgeEvent::Notice(message) => {
+                    println!("[agent:notice] {message}");
+                    let _ = io::stdout().flush();
+                }
+                _ => {}
+            }
+            Ok(())
+        },
+        &stop,
+    )
+    .map_err(|e| format!("Unified AgentHarness ({}) failed: {e}", spec.runtime.display_name()))?;
+
+    println!(
+        "[agent:done] runtime={} elapsed={:.1}s tool_calls={} reply_chars={}",
+        res.runtime.display_name(),
+        res.elapsed.as_secs_f64(),
+        res.tool_calls,
+        res.reply.len()
+    );
+    let _ = io::stdout().flush();
+    let _ = fs::write(out_msg, &res.reply);
+    Ok(res.reply)
 }
 
 fn extract_rust_fenced_code(reply: &str) -> String {
@@ -849,9 +901,8 @@ fn run_phase1_explore_trajectory(
         }
 
         let agent_res = invoke_outer_agent(
+            cli,
             &cli.outer_agent,
-            &cli.codex_bin,
-            &cli.studio_root,
             &prompt,
             &explore_dir.join("explore_agent_reply.txt"),
             true,
@@ -915,9 +966,7 @@ fn run_phase1_explore_trajectory(
 }
 
 fn prompt_outer_agent_rust(
-    outer_agent: &str,
-    codex_bin: &Path,
-    studio_root: &Path,
+    cli: &Cli,
     scenario: &Value,
     round_num: usize,
     trajectory: Option<&RsiTrajectory>,
@@ -966,7 +1015,7 @@ fn prompt_outer_agent_rust(
     prompt.push_str("\nOutput ONLY the complete valid Rust source code for `skill_node.rs` inside one ```rust ... ``` fenced block.");
 
     let out_msg = out_rs_path.with_extension("agent_reply.txt");
-    let reply = invoke_outer_agent(outer_agent, codex_bin, studio_root, &prompt, &out_msg, false)?;
+    let reply = invoke_outer_agent(cli, &cli.outer_agent, &prompt, &out_msg, false)?;
     let extracted = extract_rust_fenced_code(&reply);
     fs::write(out_rs_path, &extracted).map_err(|e| e.to_string())?;
     Ok(extracted)
@@ -1531,7 +1580,11 @@ fn main() {
     // Mode 1: Replay frozen pure-Rust skill OR run Multi-Trial Gate verification
     // =========================================================================
     if let Some(sid) = cli.run_frozen.as_deref() {
-        let sc_path = resolve_scenario_path(sid);
+        let sc_path = cli
+            .scenario_file
+            .clone()
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| resolve_scenario_path(sid));
         let pkg_dir = resolve_skill_dir(sid);
         let rs_path = pkg_dir.join("skill_node.rs");
         let bin_path = pkg_dir.join("skill_node");
@@ -1605,6 +1658,50 @@ fn main() {
             sid,
         ) {
             Ok((gate_report, best_dir, verdict, wall_s, frames, actual_fps)) => {
+                if let Some(target_out) = cli.out_dir.as_deref() {
+                    let _ = fs::create_dir_all(target_out);
+                    for fname in [
+                        "gpu_frames.json",
+                        "recording.json",
+                        "dataflow.yml",
+                        "dora.log",
+                        "verdict.json",
+                        "result.json",
+                    ] {
+                        let src = best_dir.join(fname);
+                        if src.is_file() {
+                            let _ = fs::copy(&src, target_out.join(fname));
+                        }
+                    }
+                    let kf_src = best_dir.join("keyframes");
+                    if kf_src.is_dir() {
+                        let _ = copy_dir_recursive(&kf_src, &target_out.join("keyframes"));
+                    }
+                    if let Ok(bytes) = serde_json::to_vec_pretty(&verdict) {
+                        let _ = fs::write(target_out.join("verdict.json"), bytes);
+                    }
+                    if let Ok(bytes) = serde_json::to_vec_pretty(&gate_report) {
+                        let _ = fs::write(target_out.join("gate_report.json"), bytes);
+                    }
+                } else if let Some(ev_root) = resolve_evidence_dir(&cli, &factory_dir) {
+                    match publish_gate_evidence_trial(
+                        &ev_root,
+                        &scenario,
+                        &best_dir,
+                        &verdict,
+                        &gate_report,
+                        &comp,
+                        None,
+                        "rust-dora-factory",
+                        rt_label,
+                        wall_s,
+                        frames,
+                        actual_fps,
+                    ) {
+                        Ok(dir) => println!("[rsi] PUBLISHED EVIDENCE -> {}", dir.display()),
+                        Err(e) => eprintln!("[rsi] Evidence publish skipped: {e}"),
+                    }
+                }
                 if !gate_report.gate_passed {
                     eprintln!(
                         "[{sid}] GATE REJECTED ({}/{} = {:.1}% < {:.0}%):\n{}",
@@ -1789,9 +1886,7 @@ fn main() {
             (src, "deterministic-trajectory")
         } else {
             match prompt_outer_agent_rust(
-                &cli.outer_agent,
-                &cli.codex_bin,
-                &cli.studio_root,
+                &cli,
                 &scenario,
                 rnum,
                 trajectory.as_ref(),
@@ -1890,6 +1985,25 @@ fn main() {
             &format!("round {rnum}"),
         ) {
             Ok((gate_report, best_dir, verdict, wall_s, frames, actual_fps)) => {
+                if let Some(ev_root) = resolve_evidence_dir(&cli, &factory_dir) {
+                    match publish_gate_evidence_trial(
+                        &ev_root,
+                        &scenario,
+                        &best_dir,
+                        &verdict,
+                        &gate_report,
+                        &comp,
+                        trajectory.as_ref(),
+                        &cli.outer_agent,
+                        rt_label,
+                        wall_s,
+                        frames,
+                        actual_fps,
+                    ) {
+                        Ok(dir) => println!("[rsi] PUBLISHED EVIDENCE -> {}", dir.display()),
+                        Err(e) => eprintln!("[rsi] Evidence publish skipped: {e}"),
+                    }
+                }
                 if gate_report.gate_passed {
                     println!(
                         "[rsi] PHASE 5/5 FREEZE ({sid}) · GATE PASSED {}/{} ({:.1}% >= {:.0}%)",

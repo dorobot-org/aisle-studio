@@ -158,6 +158,43 @@ impl Panel {
             self.sync_evidence_evaluation(cx, w);
             return;
         }
+        let dora_gate = w.evidence["kind"].as_str() == Some("dora-gate");
+        let lang = dorobot_studio_core::i18n::language();
+        let zh_ev = lang == dorobot_studio_core::i18n::Language::Chinese;
+        let dora_verdict: Option<String> = if dora_gate {
+            let passed = w.evidence["task_success"]
+                .as_bool()
+                .or_else(|| w.evidence["passed"].as_bool())
+                .unwrap_or(false);
+            let gp = w.evidence["gate"]["passed_count"].as_u64();
+            let gt = w.evidence["gate"]["trials_requested"].as_u64();
+            Some(match (gp, gt) {
+                (Some(p), Some(n)) if n > 0 => {
+                    if zh_ev {
+                        if passed {
+                            format!("门禁通过 · {p}/{n}")
+                        } else {
+                            format!("门禁未通过 · {p}/{n}")
+                        }
+                    } else if passed {
+                        format!("Gate Passed · {p}/{n}")
+                    } else {
+                        format!("Gate Failed · {p}/{n}")
+                    }
+                }
+                _ => {
+                    if zh_ev {
+                        if passed { "门禁通过".into() } else { "门禁未通过".into() }
+                    } else if passed {
+                        "Gate Passed".into()
+                    } else {
+                        "Gate Failed".into()
+                    }
+                }
+            })
+        } else {
+            None
+        };
         let verdict = match w.evidence["task_success"].as_bool() {
             Some(true) => "Passed",
             Some(false) => "Failed",
@@ -170,30 +207,45 @@ impl Panel {
             }
         };
         let room = paired_room.filter(|_| self.detailed_trial.is_none());
-        let title = room.map(|_| format!("Room comparison · layout {}", w.evidence["seed"]));
+        let title = if let Some(_) = room {
+            Some(format!("Room comparison · layout {}", w.evidence["seed"]))
+        } else if dora_gate {
+            let t = w.evidence["title"]
+                .as_str()
+                .or_else(|| w.evidence["scenario_id"].as_str())
+                .unwrap_or("Dora Skill");
+            Some(if zh_ev {
+                format!("Dora 门禁验收 · {t}")
+            } else {
+                format!("Dora Gate · {t}")
+            })
+        } else {
+            None
+        };
         self.label(
             cx,
             ids!(summary_title),
             title.as_deref().unwrap_or("Task outcome"),
         );
-        let verdict_text = room.map_or(verdict, |r| r.outcome.as_str());
+        let verdict_text = room.map_or_else(
+            || dora_verdict.as_deref().unwrap_or(verdict),
+            |r| r.outcome.as_str(),
+        );
         self.label(cx, ids!(verdict), verdict_text);
-        let verdict_col = if verdict_text.eq_ignore_ascii_case("Passed")
-            || verdict_text.contains("通过")
-        {
-            if light > 0.5 {
-                vec4(0.082, 0.502, 0.239, 1.0)
-            } else {
-                vec4(0.204, 0.827, 0.600, 1.0)
-            }
-        } else if verdict_text.eq_ignore_ascii_case("Failed")
-            || verdict_text.contains("失败")
+        let verdict_col = if verdict_text.contains("Failed")
             || verdict_text.contains("未通过")
+            || verdict_text.contains("失败")
         {
             if light > 0.5 {
                 vec4(0.863, 0.149, 0.149, 1.0)
             } else {
                 vec4(0.973, 0.443, 0.443, 1.0)
+            }
+        } else if verdict_text.contains("Passed") || verdict_text.contains("通过") {
+            if light > 0.5 {
+                vec4(0.082, 0.502, 0.239, 1.0)
+            } else {
+                vec4(0.204, 0.827, 0.600, 1.0)
             }
         } else if light > 0.5 {
             vec4(0.110, 0.118, 0.137, 1.0)
@@ -202,7 +254,82 @@ impl Panel {
         };
         let mut verdict_w = self.root.widget(cx, ids!(verdict));
         script_apply_eval!(cx, verdict_w, { draw_text +: { color: #(verdict_col) } });
-        let text = if transfer {
+        let text = if dora_gate {
+            let mut lines = Vec::new();
+            let g = &w.evidence["gate"];
+            let gp = g["passed_count"].as_u64().unwrap_or(0);
+            let gt = g["trials_requested"].as_u64().unwrap_or(1).max(1);
+            let rate = g["pass_rate"].as_f64().unwrap_or(0.0) * 100.0;
+            let ratio = g["gate_ratio"].as_f64().unwrap_or(0.8) * 100.0;
+            let perturb_cm = g["perturb_xy_m"].as_f64().unwrap_or(0.0) * 100.0;
+            let agent = w.evidence["outer_agent"].as_str().unwrap_or("dora");
+            let rt = w.evidence["runtime"].as_str().unwrap_or("dora-1.1.0");
+            lines.push(if zh_ev {
+                format!(
+                    "门禁通过率：{gp}/{gt}（{rate:.0}% · 阈值 ≥ {ratio:.0}%）· 扰动 ±{perturb_cm:.1} cm · {agent} · {rt}"
+                )
+            } else {
+                format!(
+                    "Gate pass rate: {gp}/{gt} ({rate:.0}% · threshold ≥ {ratio:.0}%) · perturb ±{perturb_cm:.1} cm · {agent} · {rt}"
+                )
+            });
+            let services: Vec<&str> = w.evidence["atomic_services"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .collect();
+            let grounded = w.evidence["perception_grounded"].as_bool().unwrap_or(false);
+            if !services.is_empty() {
+                lines.push(if zh_ev {
+                    format!(
+                        "5 节点原子服务：{}{}",
+                        services.join(" · "),
+                        if grounded { " · 感知闭环" } else { "" }
+                    )
+                } else {
+                    format!(
+                        "Atomic Dora services: {}{}",
+                        services.join(" · "),
+                        if grounded { " · perception-grounded" } else { "" }
+                    )
+                });
+            }
+            let sim_s = w.evidence["sim_time_s"].as_f64().unwrap_or(0.0);
+            let ticks = w.evidence["steps"].as_u64().unwrap_or(0);
+            let wall_s = w.evidence["wall_time_s"].as_f64().unwrap_or(0.0);
+            let tilt = w.evidence["peak_tilt_deg"].as_f64().unwrap_or(0.0);
+            let contacts = w.evidence["contacts_count"].as_u64().unwrap_or(0);
+            lines.push(if zh_ev {
+                format!(
+                    "物理指标：仿真 {sim_s:.2} s（{ticks} 步）· 耗时 {wall_s:.2} s · 峰值倾角 {tilt:.2}° · 障碍碰撞 {contacts} 次"
+                )
+            } else {
+                format!(
+                    "Physics: {sim_s:.2} s sim ({ticks} ticks) · {wall_s:.2} s wall · peak tilt {tilt:.2}° · {contacts} obstacle contact(s)"
+                )
+            });
+            let mut failed_checks = Vec::new();
+            let mut passed_checks = Vec::new();
+            for chk in w.evidence["checks"].as_array().into_iter().flatten() {
+                let ok = chk["passed"].as_bool().unwrap_or(false);
+                let name = chk["name"].as_str().unwrap_or("check");
+                let detail = chk["detail"].as_str().unwrap_or("");
+                let row = if detail.is_empty() {
+                    format!("{} {name}", if ok { "✓" } else { "✗" })
+                } else {
+                    format!("{} {name} · {detail}", if ok { "✓" } else { "✗" })
+                };
+                if ok {
+                    passed_checks.push(row);
+                } else {
+                    failed_checks.push(row);
+                }
+            }
+            lines.extend(failed_checks);
+            lines.extend(passed_checks);
+            lines.join("\n")
+        } else if transfer {
             let mut lines = vec![];
             if w.evidence["wrist_clearance"] == true {
                 lines.push("Wrist clearance".to_string());
@@ -655,6 +782,12 @@ impl Panel {
                     .as_str()
                     .unwrap_or("")
             )
+        } else if dora_gate {
+            if zh_ev {
+                "打开运行文件夹可查看 gate_report.json、atomic_composition.json、gpu_frames.json 与 dora.log。".to_owned()
+            } else {
+                "Open the run folder for gate_report.json, atomic_composition.json, gpu_frames.json and dora.log.".to_owned()
+            }
         } else if w.evidence["task_success"].is_boolean() {
             "Open the run folder for controller.json, trajectory.json and gpu_frames.json.".to_owned()
         } else {
@@ -679,13 +812,14 @@ impl Panel {
             .button(cx, ids!(replay))
             .set_enabled(cx, !w.busy());
         self.label(cx, ids!(detail), room.map_or(text.as_str(), |r| r.detail.as_str()));
+        let ev_replay = self.root.metal_replay_view(cx, ids!(ev_replay));
         let trace: Vec<_> = w.trace.iter().map(|&x| x as f64).collect();
         let video_disabled = w.evidence["video_trace"].as_bool() == Some(false);
         let expected_vframes = w.evidence["video_frames"]
             .as_u64()
             .or_else(|| w.evidence["gpu_frames"].as_u64())
             .unwrap_or(0) as usize;
-        let current_vframes = self.ev_gpu_frames.len().max(self.run_video_frames.len());
+        let current_vframes = ev_replay.frame_count().max(self.run_video_frames.len());
         let now = std::time::Instant::now();
         let need_scan = self.run_video_dir != w.selected
             || (w.busy()
@@ -696,56 +830,55 @@ impl Panel {
         if need_scan {
             self.run_video_dir = w.selected.clone();
             self.run_video_scan_at = Some(now);
-            self.ev_gpu_frames.clear();
-            self.ev_gpu_shown = None;
-            self.ev_gpu_state.reset_pose_cache();
+            ev_replay.clear_gpu_frames();
             self.run_video_frames.clear();
             self.run_video_shown = None;
             if let Some(dir) = w.selected.as_deref() {
                 let gpu_path = dir.join("gpu_frames.json");
-                if !video_disabled && gpu_path.is_file() {
-                    if let Ok((frames, fps)) = dorobot_nexus_native::load_gpu_replay_frames(&gpu_path) {
-                        self.ev_gpu_frames = frames;
-                        self.ev_gpu_fps = fps;
-                    }
-                }
-                if self.ev_gpu_frames.is_empty() {
+                let loaded = if !video_disabled && gpu_path.is_file() {
+                    ev_replay.reload_gpu_frames(&gpu_path)
+                } else {
+                    0
+                };
+                if loaded == 0 {
                     // Read-only fallback for legacy pre-migration runs on disk that only have PNGs.
                     self.run_video_frames = collect_run_video_frames(dir, video_disabled);
                 }
             }
             if self.run_video_frames.is_empty() {
-                self.root.video_player(cx, ids!(ev_video)).clear(cx);
+                ev_replay.clear_legacy_rgb(cx);
             }
         }
-        let has_gpu_video = !self.ev_gpu_frames.is_empty();
+        let has_gpu_video = ev_replay.has_gpu_frames();
         let video_len = if has_gpu_video {
-            self.ev_gpu_frames.len()
+            ev_replay.frame_count()
         } else {
             self.run_video_frames.len()
         };
         let has_video = video_len > 0;
         let has_trace = !trace.is_empty();
-        let video_fps = if has_gpu_video && self.ev_gpu_fps > 0 {
-            self.ev_gpu_fps
+        let video_fps = if has_gpu_video && ev_replay.fps() > 0 {
+            ev_replay.fps()
         } else {
             w.evidence["video_fps"]
                 .as_u64()
                 .map(|v| (v as u32).clamp(1, 60))
                 .unwrap_or(20)
         };
-        let lang = dorobot_studio_core::i18n::language();
-        let effective_mode = if has_video {
+        let effective_mode = if has_video && !has_trace {
+            EvidenceViewMode::Video
+        } else if has_video {
             self.ev_view_mode
         } else {
             EvidenceViewMode::Curve
         };
         let show_video = has_video && matches!(effective_mode, EvidenceViewMode::Both | EvidenceViewMode::Video);
-        let show_curve = !has_video || matches!(effective_mode, EvidenceViewMode::Both | EvidenceViewMode::Curve);
+        let show_curve = has_trace && (!has_video || matches!(effective_mode, EvidenceViewMode::Both | EvidenceViewMode::Curve));
         self.root.widget(cx, ids!(ev_video_box)).set_visible(cx, show_video);
-        self.root.widget(cx, ids!(ev_gpu_view)).set_visible(cx, show_video && has_gpu_video);
-        self.root.widget(cx, ids!(ev_video)).set_visible(cx, show_video && !has_gpu_video);
-        let zh_ev = lang == dorobot_studio_core::i18n::Language::Chinese;
+        self.root.widget(cx, ids!(ev_replay)).set_visible(cx, show_video);
+        self.root
+            .widget(cx, ids!(ev_video_label))
+            .set_visible(cx, show_video && !has_gpu_video);
         self.root
             .button(cx, ids!(ev_view_both))
             .set_text(cx, if zh_ev { "3D + 曲线" } else { "3D + Curve" });
@@ -755,27 +888,10 @@ impl Panel {
         self.root
             .button(cx, ids!(ev_view_curve))
             .set_text(cx, if zh_ev { "仅曲线" } else { "Curve" });
-        for (btn, win, en_lbl, zh_lbl) in [
-            (ids!(ev_cam_0) as &[LiveId], SimViewWindow::Operator, "3/4", "3/4"),
-            (ids!(ev_cam_1), SimViewWindow::TopDown, "Top", "俯视"),
-            (ids!(ev_cam_2), SimViewWindow::SideProfile, "Side", "侧视"),
-            (ids!(ev_cam_3), SimViewWindow::RobotHead, "Head", "头部"),
-        ] {
-            self.root.button(cx, btn).set_text(cx, if zh_ev { zh_lbl } else { en_lbl });
-            let wgt = self.root.widget(cx, btn);
-            wgt.set_visible(cx, show_video && has_gpu_video);
-            frame::sync_nav_button(cx, &wgt, self.ev_gpu_win == win, light);
-        }
         self.label(
             cx,
             ids!(ev_video_label),
-            if has_gpu_video {
-                if lang == dorobot_studio_core::i18n::Language::Chinese {
-                    "Metal 3D 原生回放（可拖拽旋转/缩放）"
-                } else {
-                    "Metal 3D native replay (orbit/zoom)"
-                }
-            } else if lang == dorobot_studio_core::i18n::Language::Chinese {
+            if zh_ev {
                 "历史静态帧回放"
             } else {
                 "Legacy recorded frames"
@@ -786,9 +902,9 @@ impl Panel {
         frame::sync_nav_button(cx, &self.root.widget(cx, ids!(ev_view_both)), effective_mode == EvidenceViewMode::Both, light);
         frame::sync_nav_button(cx, &self.root.widget(cx, ids!(ev_view_video)), effective_mode == EvidenceViewMode::Video, light);
         frame::sync_nav_button(cx, &self.root.widget(cx, ids!(ev_view_curve)), effective_mode == EvidenceViewMode::Curve, light);
-        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(ev_view_both)), has_video);
+        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(ev_view_both)), has_video && has_trace);
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(ev_view_video)), has_video);
-        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(ev_view_curve)), true);
+        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(ev_view_curve)), has_trace);
         let video_status = if has_gpu_video {
             if lang == dorobot_studio_core::i18n::Language::Chinese {
                 format!("Metal 3D 轨迹已录制 · {} 帧 · {} fps", video_len, video_fps)
@@ -888,49 +1004,9 @@ impl Panel {
             .set_visible(cx, has_timeline);
 
         let video_idx = if has_gpu_video {
-            let idx = map_timeline_index(self.run_replay.index, timeline_len, self.ev_gpu_frames.len());
+            let idx = map_timeline_index(self.run_replay.index, timeline_len, ev_replay.frame_count());
             if show_video {
-                let frame = self.ev_gpu_frames[idx].clone();
-                let wanted_robot = if frame.robot.eq_ignore_ascii_case("G1") {
-                    Robot::G1
-                } else {
-                    Robot::Nano
-                };
-                let viewer_ref = self.root.robot_view(cx, ids!(ev_gpu_view));
-                if self.ev_gpu_loaded_robot != Some(wanted_robot) {
-                    let urdf = wanted_robot.model();
-                    if let Some(dir) = urdf.parent() {
-                        if self.ev_gpu_model.request(Some((urdf.clone(), dir.to_path_buf()))) {
-                            viewer_ref.clear_robot(cx);
-                            self.ev_gpu_loaded_robot = None;
-                            self.ev_gpu_state.reset_pose_cache();
-                            self.ev_gpu_shown = None;
-                        }
-                    }
-                }
-                if let Some(Ok(model)) = self.ev_gpu_model.take_ready() {
-                    if let Some(mut viewer) = viewer_ref.borrow_mut() {
-                        viewer.set_robot(cx, model);
-                        run_gpu::init_studio_light(cx, &mut viewer);
-                    };
-                    self.ev_gpu_loaded_robot = Some(wanted_robot);
-                    self.ev_gpu_state.reset_pose_cache();
-                    self.ev_gpu_shown = None;
-                }
-                if self.ev_gpu_loaded_robot == Some(wanted_robot)
-                    && self.ev_gpu_shown != Some((idx, self.ev_gpu_win))
-                {
-                    if let Some(mut viewer) = viewer_ref.borrow_mut() {
-                        run_gpu::apply_live_scene_frame(
-                            cx,
-                            &mut viewer,
-                            &mut self.ev_gpu_state,
-                            &frame,
-                            self.ev_gpu_win,
-                        );
-                    };
-                    self.ev_gpu_shown = Some((idx, self.ev_gpu_win));
-                }
+                ev_replay.sync_external_index(cx, idx, light);
             }
             Some(idx)
         } else if has_video {
@@ -939,9 +1015,7 @@ impl Panel {
                 let frame_path = &self.run_video_frames[idx];
                 if self.run_video_shown.as_ref().map(|(p, i)| (p, *i)) != Some((frame_path, idx)) {
                     if let Ok((fw, fh, rgb)) = dorobot_nexus_native::load_rgb_frame(frame_path) {
-                        self.root
-                            .video_player(cx, ids!(ev_video))
-                            .set_frame(cx, fw, fh, &rgb);
+                        ev_replay.set_legacy_rgb(cx, fw, fh, &rgb);
                         self.run_video_shown = Some((frame_path.clone(), idx));
                     }
                 }

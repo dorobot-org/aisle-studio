@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 /// Finder launches Studio with a system PATH. Keep explicit shell overrides first,
 /// then look in the usual user and package-manager installation directories.
-pub(crate) fn agent_path() -> OsString {
+pub fn agent_path() -> OsString {
     search_path(
         env::var_os("PATH").as_deref(),
         env::var_os("HOME").as_deref().map(Path::new),
@@ -48,6 +48,19 @@ fn search_path(
     env::join_paths(dirs).expect("all search directories are valid PATH entries")
 }
 
+pub fn is_executable_file(candidate: &Path) -> bool {
+    let Ok(metadata) = candidate.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    metadata.is_file()
+}
+
 pub fn which_binary(name: &str) -> Option<PathBuf> {
     find_in_path(name, &agent_path())
 }
@@ -56,18 +69,7 @@ fn find_in_path(name: &str, path: &OsStr) -> Option<PathBuf> {
     env::split_paths(path)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(name))
-        .find(|candidate| {
-            let Ok(metadata) = candidate.metadata() else {
-                return false;
-            };
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            }
-            #[cfg(not(unix))]
-            metadata.is_file()
-        })
+        .find(|candidate| is_executable_file(candidate))
 }
 
 #[cfg(all(test, unix))]

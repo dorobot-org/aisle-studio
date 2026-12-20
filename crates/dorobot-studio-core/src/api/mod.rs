@@ -28,6 +28,7 @@ mod observation;
 pub mod qualification;
 pub mod scene;
 pub mod scene_composition;
+pub mod skill_registry;
 pub mod spec_catalog;
 pub mod supported;
 pub mod telemetry;

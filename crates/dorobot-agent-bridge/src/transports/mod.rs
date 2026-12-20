@@ -8,13 +8,12 @@ pub mod octos;
 pub use crate::runtime_path::which_binary;
 use crate::security::apply_sanitized_env;
 use crate::types::{
-    AgentError, BridgeEvent, LocalAgentProfile, ProviderProbe, RuntimeKind, TurnOutcome,
+    AgentError, BridgeEvent, LocalAgentProfile, ProviderProbe, RuntimeKind,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
 
 /// Lets the owner of an agent turn end it (Stop All, a new prompt, a change of safety policy).
 /// The runtime process is killed within a moment and the turn returns `AgentError::Cancelled`.
@@ -27,31 +26,6 @@ impl TurnStop {
     }
     pub fn is_stopped(&self) -> bool {
         self.0.load(Ordering::Acquire)
-    }
-}
-
-/// Waits for the next event of a running turn in short slices, so that a stop request ends the
-/// wait within a moment instead of after the runtime's whole idle allowance (`idle`).
-fn next_turn_event(
-    stop: &TurnStop,
-    idle: Duration,
-    mut poll: impl FnMut(Duration) -> Result<Option<BridgeEvent>, AgentError>,
-) -> Result<Option<BridgeEvent>, AgentError> {
-    const SLICE: Duration = Duration::from_millis(200);
-    let mut quiet = Duration::ZERO;
-    loop {
-        if stop.is_stopped() {
-            return Err(AgentError::Cancelled { outcome_unknown: true });
-        }
-        match poll(SLICE.min(idle)) {
-            Err(AgentError::Timeout(_)) => {
-                quiet += SLICE;
-                if quiet >= idle {
-                    return Err(AgentError::Timeout(idle.as_millis() as u64));
-                }
-            }
-            other => return other,
-        }
     }
 }
 
@@ -315,223 +289,19 @@ pub fn run_native_turn_with_binary<F>(
 where
     F: Fn(),
 {
-    let model = (!profile.model_or_profile.trim().is_empty())
-        .then(|| profile.model_or_profile.clone());
-    let yolo = profile.yolo_runtimes.contains(&profile.runtime);
-
-    match profile.runtime {
-        RuntimeKind::Codex => {
-            // Read-only sandbox with every Codex approval request declined, unless the operator
-            // saved the opt-in Full access policy or Codex YOLO runtime permissions.
-            let sandbox = if yolo {
-                codex::CodexSandbox::DangerFullAccess
-            } else {
-                codex::CodexSandbox::for_policy(profile.policy)
-            };
-            let cfg = codex::CodexLaunchConfig::native(
-                bin,
-                cwd.to_path_buf(),
-                model.clone(),
-                sandbox,
-            );
-            let mut session = codex::CodexAppServerSession::spawn(&cfg, None)?;
-            session.initialize()?;
-            let thread_id = session.thread_start(cwd, sandbox)?;
-            forward_turn_event(
-                tx,
-                BridgeEvent::SessionReady {
-                    runtime: RuntimeKind::Codex,
-                    protocol: "codex app-server --listen stdio://".into(),
-                    session_id: Some(thread_id.clone()),
-                },
-                &on_signal,
-            )?;
-            session.turn_start_with_options(
-                &thread_id,
-                prompt,
-                sandbox,
-                model.as_deref(),
-                (!profile.reasoning_effort.trim().is_empty())
-                    .then_some(profile.reasoning_effort.as_str()),
-            )?;
-
-            let mut reply = String::new();
-            let mut final_msg: Option<String> = None;
-            // An unsandboxed turn may sit in one long command (a build, a test run) without output.
-            let idle = Duration::from_secs(if sandbox.accepts_runtime_approvals() { 900 } else { 90 });
-            let ended = (|| {
-                while let Some(ev) = next_turn_event(stop, idle, |slice| {
-                    // A stopped turn gets no further request accepted, whatever the policy.
-                    session.next_event(slice, |_method, _params| {
-                        sandbox.accepts_runtime_approvals() && !stop.is_stopped()
-                    })
-                })? {
-                    let done = matches!(ev, BridgeEvent::TurnCompleted { .. });
-                    match &ev {
-                        BridgeEvent::AssistantDelta { text, .. } => reply.push_str(text),
-                        BridgeEvent::AssistantMessage { text, .. } => {
-                            final_msg = Some(text.clone());
-                        }
-                        _ => {}
-                    }
-                    forward_turn_event(tx, ev, &on_signal)?;
-                    if done {
-                        break;
-                    }
-                }
-                Ok(())
-            })();
-            session.interrupt_and_kill();
-            ended?;
-            Ok(final_msg.unwrap_or(reply))
-        }
-        RuntimeKind::Antigravity => {
-            let effort = (!profile.reasoning_effort.trim().is_empty())
-                .then(|| profile.reasoning_effort.clone());
-            let cfg = antigravity::AgyHarnessConfig {
-                binary: bin,
-                cwd: cwd.to_path_buf(),
-                model: model.clone(),
-                effort: effort.clone(),
-                policy: profile.policy,
-                yolo,
-                resume_session_id: None,
-                creds: None,
-                mcp_bridge_exe: None,
-                mcp_bridge_args: Vec::new(),
-                ack_timeout_ms: antigravity::AGY_ACKNOWLEDGEMENT_MS,
-            };
-            let client = antigravity::AgyHarnessClient::connect(cfg)?;
-            forward_turn_event(
-                tx,
-                BridgeEvent::SessionReady {
-                    runtime: RuntimeKind::Antigravity,
-                    protocol: "agy acp --stdio".into(),
-                    session_id: Some(client.session_id().to_owned()),
-                },
-                &on_signal,
-            )?;
-            let (turn_tx, turn_rx) = mpsc::channel::<BridgeEvent>();
-            client.start_turn(
-                prompt.to_owned(),
-                model,
-                effort,
-                turn_tx,
-                Arc::new(|| {}),
-            )?;
-            let mut reply = String::new();
-            let mut final_msg: Option<String> = None;
-            loop {
-                if stop.is_stopped() {
-                    let _ = client.interrupt_turn();
-                    client.shutdown();
-                    return Err(AgentError::Cancelled { outcome_unknown: false });
-                }
-                match turn_rx.recv_timeout(Duration::from_millis(100)) {
-                    Ok(ev) => {
-                        let done = matches!(ev, BridgeEvent::TurnCompleted { .. });
-                        match &ev {
-                            BridgeEvent::AssistantDelta { text, .. } => reply.push_str(text),
-                            BridgeEvent::AssistantMessage { text, .. } => final_msg = Some(text.clone()),
-                            _ => {}
-                        }
-                        forward_turn_event(tx, ev, &on_signal)?;
-                        if done {
-                            break;
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-            client.shutdown();
-            Ok(final_msg.unwrap_or(reply))
-        }
-        RuntimeKind::ClaudeCode => {
-            let mut cfg = claude::ClaudeLaunchConfig::native(bin, cwd.to_path_buf(), model);
-            cfg.bypass_permissions = yolo;
-            let mut runner = claude::ClaudeTurnRunner::start(&cfg, prompt, None)?;
-            let mut reply = String::new();
-            let mut final_msg: Option<String> = None;
-            let idle = runner.idle_allowance();
-            let ended = (|| {
-                while let Some(ev) = next_turn_event(stop, idle, |slice| runner.next_event_within(slice))? {
-                    let done = matches!(ev, BridgeEvent::TurnCompleted { .. });
-                    match &ev {
-                        BridgeEvent::AssistantDelta { text, .. } => reply.push_str(text),
-                        BridgeEvent::AssistantMessage { text, .. } => final_msg = Some(text.clone()),
-                        _ => {}
-                    }
-                    forward_turn_event(tx, ev, &on_signal)?;
-                    if done {
-                        break;
-                    }
-                }
-                Ok(())
-            })();
-            runner.interrupt_and_kill();
-            ended?;
-            Ok(final_msg.unwrap_or(reply))
-        }
-        RuntimeKind::Octos => {
-            let profile_name = model
-                .clone()
-                .filter(|s| octos::is_valid_profile_id(s))
-                .unwrap_or_else(|| "default".into());
-            let cfg = octos::OctosLaunchConfig {
-                binary: bin,
-                mode: octos::OctosMode::OupStdio,
-                solo_full_access: yolo,
-                cwd: cwd.to_path_buf(),
-                instance_data_dir: None,
-                provider: None,
-                model: None,
-                ack_timeout_ms: 45_000,
-            };
-            let mut session = octos::OctosStdioSession::spawn(&cfg, None)?;
-            session.handshake()?;
-            let session_id = session.open_session(&profile_name, cwd)?;
-            forward_turn_event(
-                tx,
-                BridgeEvent::SessionReady {
-                    runtime: RuntimeKind::Octos,
-                    protocol: octos::OUP_PROTOCOL.into(),
-                    session_id: Some(session_id.clone()),
-                },
-                &on_signal,
-            )?;
-            let _ = turn_id;
-            session.send_turn(&session_id, prompt)?;
-            let mut reply = String::new();
-            let mut final_msg: Option<String> = None;
-            let ended = (|| {
-                let idle = if yolo || profile.policy.unrestricted_runtime() {
-                    Duration::from_secs(900)
-                } else {
-                    Duration::from_secs(300)
-                };
-                while let Some(ev) =
-                    next_turn_event(stop, idle, |slice| session.next_event(slice))?
-                {
-                    let done = matches!(ev, BridgeEvent::TurnCompleted { .. });
-                    match &ev {
-                        BridgeEvent::AssistantDelta { text, .. } => reply.push_str(text),
-                        BridgeEvent::AssistantMessage { text, .. } => final_msg = Some(text.clone()),
-                        _ => {}
-                    }
-                    forward_turn_event(tx, ev, &on_signal)?;
-                    if done {
-                        break;
-                    }
-                }
-                Ok(())
-            })();
-            session.interrupt_and_kill();
-            ended?;
-            let _ = TurnOutcome::Completed;
-            Ok(final_msg.unwrap_or(reply))
-        }
-    }
+    let mut spec = crate::harness::AgentRunSpec::from_profile(
+        profile,
+        cwd.to_path_buf(),
+        turn_id,
+        prompt,
+    );
+    spec.binary_override = Some(bin);
+    let res = crate::harness::run_prompt_streaming(
+        &spec,
+        |ev| forward_turn_event(tx, ev, &on_signal),
+        stop,
+    )?;
+    Ok(res.reply)
 }
 
 fn read_binary_version(path: &std::path::Path) -> Option<String> {

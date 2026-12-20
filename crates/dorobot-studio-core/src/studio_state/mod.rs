@@ -522,6 +522,9 @@ impl ToolHandler for StudioControlBus {
 static PENDING_RUN_SUB_MODE: std::sync::OnceLock<Mutex<Option<String>>> =
     std::sync::OnceLock::new();
 
+static PENDING_DORA_FACTORY_SCENARIO: std::sync::OnceLock<Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
 /// Requests a sub-mode switch on the Run tab (`live`, `batch`, or `dora_factory`).
 pub fn request_run_sub_mode(sub_mode: &str) {
     let slot = PENDING_RUN_SUB_MODE.get_or_init(|| Mutex::new(None));
@@ -533,5 +536,22 @@ pub fn request_run_sub_mode(sub_mode: &str) {
 /// Drains any pending Run tab sub-mode switch requested by `shell.navigate`.
 pub fn take_pending_run_sub_mode() -> Option<String> {
     let slot = PENDING_RUN_SUB_MODE.get_or_init(|| Mutex::new(None));
+    slot.lock().ok().and_then(|mut g| g.take())
+}
+
+/// Requests that Dora Skill Factory pre-select a specific scenario/skill ID when opened.
+pub fn request_dora_factory_scenario(scenario_id: Option<&str>) {
+    let slot = PENDING_DORA_FACTORY_SCENARIO.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = slot.lock() {
+        *g = scenario_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
+}
+
+/// Drains any pending Dora Skill Factory scenario pre-selection.
+pub fn take_pending_dora_factory_scenario() -> Option<String> {
+    let slot = PENDING_DORA_FACTORY_SCENARIO.get_or_init(|| Mutex::new(None));
     slot.lock().ok().and_then(|mut g| g.take())
 }

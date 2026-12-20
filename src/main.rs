@@ -11,11 +11,10 @@ use dorobot_agent_bridge::ControlSocketServer;
 use dorobot_agent_bridge::{
     probe_all_runtimes, run_native_ctl_cli, serve_env_mcp_stdio, types::AccountPreference,
     which_binary, write_owner_only_file, AgentControllable, AgentError, AgentOrigin, AgentPolicy,
-    AgyHarnessClient, AgyHarnessConfig, ApprovalState, BridgeCredentials, BridgeEvent, ChatItem,
-    ChatModel, ClaudeLaunchConfig, ClaudeTurnRunner, CodexHarnessClient, CodexHarnessConfig,
-    CodexSandbox, HostSecurityDispatcher, LocalAgentProfile, OctosHarnessClient,
-    OctosHarnessConfig, OctosPermissionProfile, PreviewStatus, ProviderProbe, QuestionOption,
-    RuntimeKind, SafetyTier, ToolRunStatus,
+    AgyHarnessConfig, ApprovalState, BridgeCredentials, BridgeEvent, ChatItem, ChatModel,
+    ClaudeLaunchConfig, ClaudeTurnRunner, CodexHarnessConfig, CodexSandbox,
+    HostSecurityDispatcher, LocalAgentProfile, OctosHarnessConfig, OctosPermissionProfile,
+    PreviewStatus, ProviderProbe, QuestionOption, RuntimeKind, SafetyTier, ToolRunStatus,
 };
 use dorobot_plugin_aisle::{
     scene_editor::SceneEditorPaneWidgetRefExt, task_binding::TaskBindingWidgetRefExt,
@@ -730,13 +729,9 @@ struct App {
     #[rust]
     pending_runtime_question: Option<(RuntimeKind, String, String, Vec<QuestionOption>)>,
     #[rust]
-    octos_harness: Arc<std::sync::Mutex<Option<OctosHarnessClient>>>,
-    #[rust]
-    codex_harness: Arc<std::sync::Mutex<Option<CodexHarnessClient>>>,
+    agent_harness: Arc<std::sync::Mutex<dorobot_agent_bridge::AgentHarness>>,
     #[rust]
     codex_thread_id: Option<String>,
-    #[rust]
-    agy_harness: Arc<std::sync::Mutex<Option<AgyHarnessClient>>>,
     #[rust]
     agy_session_id: Option<String>,
     #[rust]
@@ -1191,6 +1186,11 @@ impl App {
         self.set_onboarding_open(false);
         if self.pages.selected() != Some(page) {
             self.pages.select(page).expect("Registered page");
+            if page == "aisle_evidence" {
+                self.backend.dispatch(Intent::Aisle(AisleAction::RefreshHistory {
+                    select_newest: false,
+                }));
+            }
             if let Some(w) = self.backend.aisle() {
                 if let Err(error) = w.remember_page(page) { log!("Could not save last Studio page: {}", error); }
             }
@@ -1801,37 +1801,18 @@ impl App {
         }
     }
 
-    fn shutdown_octos_harness(&self) {
-        if let Some(client) = self
-            .octos_harness
+    fn shutdown_runtime_harness(&self, runtime: RuntimeKind) {
+        self.agent_harness
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            client.shutdown();
-        }
+            .shutdown_runtime(runtime);
     }
 
-    fn shutdown_codex_harness(&self) {
-        if let Some(client) = self
-            .codex_harness
+    fn shutdown_all_harnesses(&self) {
+        self.agent_harness
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            client.shutdown();
-        }
-    }
-
-    fn shutdown_agy_harness(&self) {
-        if let Some(client) = self
-            .agy_harness
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            client.shutdown();
-        }
+            .shutdown_all();
     }
 
     fn respond_runtime_approval(
@@ -1841,32 +1822,10 @@ impl App {
         approve: bool,
         note: &str,
     ) {
-        match runtime {
-            RuntimeKind::Octos => {
-                let guard = self.octos_harness.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(client) = guard.as_ref() {
-                    let _ = client.respond_approval(
-                        approval_id.to_owned(),
-                        approve,
-                        None,
-                        Some(note.to_owned()),
-                    );
-                }
-            }
-            RuntimeKind::Codex => {
-                let guard = self.codex_harness.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(client) = guard.as_ref() {
-                    let _ = client.respond_approval(approval_id.to_owned(), approve);
-                }
-            }
-            RuntimeKind::Antigravity => {
-                let guard = self.agy_harness.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(client) = guard.as_ref() {
-                    let _ = client.respond_approval(approval_id.to_owned(), approve);
-                }
-            }
-            RuntimeKind::ClaudeCode => {}
-        }
+        self.agent_harness
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .respond_approval(runtime, approval_id, approve, note);
     }
 
     fn respond_runtime_question(
@@ -1876,32 +1835,10 @@ impl App {
         selected_labels: Vec<String>,
         free_text: Option<String>,
     ) -> Result<(), AgentError> {
-        match runtime {
-            RuntimeKind::Octos => {
-                let guard = self.octos_harness.lock().unwrap_or_else(|e| e.into_inner());
-                match guard.as_ref() {
-                    Some(client) => client.respond_question(question_id, selected_labels, free_text),
-                    None => Err(AgentError::ProcessFailed("Octos harness unavailable".into())),
-                }
-            }
-            RuntimeKind::Codex => {
-                let guard = self.codex_harness.lock().unwrap_or_else(|e| e.into_inner());
-                match guard.as_ref() {
-                    Some(client) => client.respond_question(question_id, selected_labels, free_text),
-                    None => Err(AgentError::ProcessFailed("Codex harness unavailable".into())),
-                }
-            }
-            RuntimeKind::Antigravity => {
-                let guard = self.agy_harness.lock().unwrap_or_else(|e| e.into_inner());
-                match guard.as_ref() {
-                    Some(client) => client.respond_question(question_id, selected_labels, free_text),
-                    None => Err(AgentError::ProcessFailed("Antigravity harness unavailable".into())),
-                }
-            }
-            RuntimeKind::ClaudeCode => Err(AgentError::InvalidArgs(
-                "Claude Code does not support mid-turn questions".into(),
-            )),
-        }
+        self.agent_harness
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .respond_question(runtime, question_id, selected_labels, free_text)
     }
 
     /// Ends the agent turn in flight, if there is one: Claude subprocesses are killed, while
@@ -1928,36 +1865,10 @@ impl App {
             return;
         }
         stop.stop();
-        if let Some(client) = self
-            .octos_harness
+        self.agent_harness
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
-            if client.active_turn_id().is_some() {
-                let _ = client.interrupt_turn();
-            }
-        }
-        if let Some(client) = self
-            .codex_harness
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
-            if client.active_turn_id().is_some() {
-                let _ = client.interrupt_turn();
-            }
-        }
-        if let Some(client) = self
-            .agy_harness
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
-            if client.active_turn_id().is_some() {
-                let _ = client.interrupt_turn();
-            }
-        }
+            .interrupt_active_turns();
         self.agent_rx = None;
         self.agent_streaming_active = false;
         self.pending_native_actions.clear();
@@ -3540,23 +3451,12 @@ impl App {
         // inject the follow-up into the running turn without cancelling it. Fall back to stopping
         // the turn and starting a fresh one if the runtime doesn't support steering or rejects it.
         if self.agent_turn_in_flight() {
-            let steered = match self.agent_profile.runtime {
-                RuntimeKind::Octos => self
-                    .octos_harness
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                    .and_then(|client| client.steer_turn(prompt.clone()).ok())
-                    .is_some(),
-                RuntimeKind::Codex => self
-                    .codex_harness
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                    .and_then(|client| client.steer_turn(prompt.clone()).ok())
-                    .is_some(),
-                RuntimeKind::Antigravity | RuntimeKind::ClaudeCode => false,
-            };
+            let steered = self
+                .agent_harness
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .steer_turn(self.agent_profile.runtime, prompt.clone())
+                .unwrap_or(false);
             if steered {
                 let snippet: String = prompt.chars().take(120).collect();
                 self.agent_feed.push(AgentFeedItem::Tool {
@@ -3728,27 +3628,16 @@ impl App {
             Some(w) if w.busy() => "preparing",
             _ => "idle",
         };
+        let has_live = self
+            .agent_harness
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .has_live_session(runtime);
         let include_history = match runtime {
             RuntimeKind::ClaudeCode => self.claude_session_id.is_none(),
-            RuntimeKind::Octos => self
-                .octos_harness
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_none(),
-            RuntimeKind::Codex => {
-                self.codex_harness
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_none()
-                    && self.codex_thread_id.is_none()
-            }
-            RuntimeKind::Antigravity => {
-                self.agy_harness
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_none()
-                    && self.agy_session_id.is_none()
-            }
+            RuntimeKind::Octos => !has_live,
+            RuntimeKind::Codex => !has_live && self.codex_thread_id.is_none(),
+            RuntimeKind::Antigravity => !has_live && self.agy_session_id.is_none(),
         };
         let recent_history_block = {
             let prior = &self.agent_feed[..self.agent_feed.len().saturating_sub(1)];
@@ -3840,7 +3729,7 @@ impl App {
                  AISLE Studio's live MCP tools (`shell_*`, `robot_*`, `scene_*`, `survey_*`, `task_*`, `run_*`, `evidence_*` — e.g. `scene_get_state`, `scene_patch`, `scene_save_revision`, `task_bind_scene`, `run_start_simulation`) \
                  are registered in your tool catalog when connected; prefer calling them directly (and verify state after mutating) or emit AISLE_ACTION lines as needed."
             );
-            let harness_slot = Arc::clone(&self.octos_harness);
+            let harness = Arc::clone(&self.agent_harness);
             let creds = self.bridge_creds.clone();
             let mcp_bridge_exe = std::env::current_exe().ok();
             let instance_data_dir =
@@ -3856,9 +3745,7 @@ impl App {
                 .name("aisle-octos-harness-turn".into())
                 .spawn(move || {
                     let run_res: Result<(), AgentError> = (|| {
-                        let bin = which_binary("octos").ok_or_else(|| {
-                            AgentError::ProcessFailed("`octos` CLI not found locally".into())
-                        })?;
+                        let bin = dorobot_agent_bridge::resolve_binary(RuntimeKind::Octos, None)?;
                         let desired = OctosHarnessConfig {
                             binary: bin,
                             profile_id: profile_name.clone(),
@@ -3871,28 +3758,11 @@ impl App {
                             ack_timeout_ms: 45_000,
                         };
                         let (turn_tx, turn_rx) = mpsc::channel::<BridgeEvent>();
-                        let session_id;
-                        let mcp_tools;
                         {
-                            let mut guard = harness_slot.lock().unwrap_or_else(|e| e.into_inner());
-                            let need_reconnect = match guard.as_ref() {
-                                Some(existing) => !existing.compatible_with(&desired),
-                                None => true,
-                            };
-                            if need_reconnect {
-                                if let Some(old) = guard.take() {
-                                    old.shutdown();
-                                }
-                                let connected = OctosHarnessClient::connect(desired.clone())?;
-                                *guard = Some(connected);
-                            } else if let Some(existing) = guard.as_mut() {
-                                if existing.config().permission != desired.permission {
-                                    existing.update_permission(desired.permission)?;
-                                }
-                            }
-                            let client = guard.as_ref().expect("octos harness connected");
-                            session_id = client.session_id().to_owned();
-                            mcp_tools = client.mcp_tool_count();
+                            let mut guard = harness.lock().unwrap_or_else(|e| e.into_inner());
+                            let client = guard.ensure_octos(desired)?;
+                            let session_id = client.session_id().to_owned();
+                            let mcp_tools = client.mcp_tool_count();
                             let _ = tx.send(BridgeEvent::SessionReady {
                                 runtime: RuntimeKind::Octos,
                                 protocol: if mcp_tools > 0 {
@@ -3900,7 +3770,7 @@ impl App {
                                 } else {
                                     "octos-ui/v1alpha1 · persistent".into()
                                 },
-                                session_id: Some(session_id.clone()),
+                                session_id: Some(session_id),
                             });
                             SignalToUI::set_ui_signal();
                             client.start_turn(
@@ -3913,11 +3783,10 @@ impl App {
                         let mut saw_text = false;
                         loop {
                             if stop.is_stopped() {
-                                if let Some(client) =
-                                    harness_slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-                                {
-                                    let _ = client.interrupt_turn();
-                                }
+                                let _ = harness
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .interrupt_turn(RuntimeKind::Octos);
                                 return Err(AgentError::Cancelled { outcome_unknown: false });
                             }
                             match turn_rx.recv_timeout(std::time::Duration::from_millis(100)) {
@@ -3980,7 +3849,7 @@ impl App {
                  AISLE Studio's live MCP tools (`shell_*`, `robot_*`, `scene_*`, `survey_*`, `task_*`, `run_*`, `evidence_*` — e.g. `scene_get_state`, `scene_patch`, `scene_save_revision`, `task_bind_scene`, `run_start_simulation`) \
                  are attached under MCP server `aisle_studio` when connected; prefer calling them directly (and verify state after mutating) or emit AISLE_ACTION lines as needed."
             );
-            let harness_slot = Arc::clone(&self.codex_harness);
+            let harness = Arc::clone(&self.agent_harness);
             let creds = self.bridge_creds.clone();
             let mcp_bridge_exe = std::env::current_exe().ok();
             let sandbox = if yolo {
@@ -3996,9 +3865,7 @@ impl App {
                 .name("aisle-codex-harness-turn".into())
                 .spawn(move || {
                     let run_res: Result<(), AgentError> = (|| {
-                        let bin = which_binary("codex").ok_or_else(|| {
-                            AgentError::ProcessFailed("`codex` CLI not found locally".into())
-                        })?;
+                        let bin = dorobot_agent_bridge::resolve_binary(RuntimeKind::Codex, None)?;
                         let desired = CodexHarnessConfig {
                             binary: bin,
                             cwd: cwd.clone(),
@@ -4013,26 +3880,12 @@ impl App {
                             ack_timeout_ms: 60_000,
                         };
                         let (turn_tx, turn_rx) = mpsc::channel::<BridgeEvent>();
-                        let thread_id;
-                        let resumed;
-                        let mcp_tools;
                         {
-                            let mut guard = harness_slot.lock().unwrap_or_else(|e| e.into_inner());
-                            let need_reconnect = match guard.as_ref() {
-                                Some(existing) => !existing.compatible_with(&desired),
-                                None => true,
-                            };
-                            if need_reconnect {
-                                if let Some(old) = guard.take() {
-                                    old.shutdown();
-                                }
-                                let connected = CodexHarnessClient::connect(desired.clone())?;
-                                *guard = Some(connected);
-                            }
-                            let client = guard.as_ref().expect("codex harness connected");
-                            thread_id = client.thread_id().to_owned();
-                            resumed = client.was_resumed();
-                            mcp_tools = client.mcp_tool_count();
+                            let mut guard = harness.lock().unwrap_or_else(|e| e.into_inner());
+                            let client = guard.ensure_codex(desired)?;
+                            let thread_id = client.thread_id().to_owned();
+                            let resumed = client.was_resumed();
+                            let mcp_tools = client.mcp_tool_count();
                             let thread_state = if resumed { "resumed" } else { "persistent" };
                             let _ = tx.send(BridgeEvent::SessionReady {
                                 runtime: RuntimeKind::Codex,
@@ -4041,7 +3894,7 @@ impl App {
                                 } else {
                                     format!("app-server · {thread_state}")
                                 },
-                                session_id: Some(thread_id.clone()),
+                                session_id: Some(thread_id),
                             });
                             SignalToUI::set_ui_signal();
                             client.start_turn(
@@ -4057,11 +3910,10 @@ impl App {
                         let mut saw_text = false;
                         loop {
                             if stop.is_stopped() {
-                                if let Some(client) =
-                                    harness_slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-                                {
-                                    let _ = client.interrupt_turn();
-                                }
+                                let _ = harness
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .interrupt_turn(RuntimeKind::Codex);
                                 return Err(AgentError::Cancelled { outcome_unknown: false });
                             }
                             match turn_rx.recv_timeout(std::time::Duration::from_millis(100)) {
@@ -4124,7 +3976,7 @@ impl App {
                  AISLE Studio's live MCP tools (`shell_*`, `robot_*`, `scene_*`, `survey_*`, `task_*`, `run_*`, `evidence_*` — e.g. `scene_get_state`, `scene_patch`, `scene_save_revision`, `task_bind_scene`, `run_start_simulation`) \
                  are attached under MCP server `aisle_studio` when connected; prefer calling them directly (and verify state after mutating) or emit AISLE_ACTION lines as needed."
             );
-            let harness_slot = Arc::clone(&self.agy_harness);
+            let harness = Arc::clone(&self.agent_harness);
             let creds = self.bridge_creds.clone();
             let mcp_bridge_exe = std::env::current_exe().ok();
             let model_opt = (!model.trim().is_empty()).then_some(model.clone());
@@ -4135,9 +3987,8 @@ impl App {
                 .name("aisle-agy-harness-turn".into())
                 .spawn(move || {
                     let run_res: Result<(), AgentError> = (|| {
-                        let bin = which_binary("agy").ok_or_else(|| {
-                            AgentError::ProcessFailed("`agy` CLI not found locally".into())
-                        })?;
+                        let bin =
+                            dorobot_agent_bridge::resolve_binary(RuntimeKind::Antigravity, None)?;
                         let desired = AgyHarnessConfig {
                             binary: bin,
                             cwd: cwd.clone(),
@@ -4152,26 +4003,12 @@ impl App {
                             ack_timeout_ms: 60_000,
                         };
                         let (turn_tx, turn_rx) = mpsc::channel::<BridgeEvent>();
-                        let session_id;
-                        let resumed;
-                        let mcp_attached;
                         {
-                            let mut guard = harness_slot.lock().unwrap_or_else(|e| e.into_inner());
-                            let need_reconnect = match guard.as_ref() {
-                                Some(existing) => !existing.compatible_with(&desired),
-                                None => true,
-                            };
-                            if need_reconnect {
-                                if let Some(old) = guard.take() {
-                                    old.shutdown();
-                                }
-                                let connected = AgyHarnessClient::connect(desired.clone())?;
-                                *guard = Some(connected);
-                            }
-                            let client = guard.as_ref().expect("agy harness connected");
-                            session_id = client.session_id().to_owned();
-                            resumed = client.was_resumed();
-                            mcp_attached = client.mcp_attached();
+                            let mut guard = harness.lock().unwrap_or_else(|e| e.into_inner());
+                            let client = guard.ensure_antigravity(desired)?;
+                            let session_id = client.session_id().to_owned();
+                            let resumed = client.was_resumed();
+                            let mcp_attached = client.mcp_attached();
                             let session_state = if resumed { "resumed" } else { "persistent" };
                             let _ = tx.send(BridgeEvent::SessionReady {
                                 runtime: RuntimeKind::Antigravity,
@@ -4180,7 +4017,7 @@ impl App {
                                 } else {
                                     format!("ACP v1 · {session_state}")
                                 },
-                                session_id: Some(session_id.clone()),
+                                session_id: Some(session_id),
                             });
                             SignalToUI::set_ui_signal();
                             client.start_turn(
@@ -4195,11 +4032,10 @@ impl App {
                         let mut saw_text = false;
                         loop {
                             if stop.is_stopped() {
-                                if let Some(client) =
-                                    harness_slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-                                {
-                                    let _ = client.interrupt_turn();
-                                }
+                                let _ = harness
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .interrupt_turn(RuntimeKind::Antigravity);
                                 return Err(AgentError::Cancelled { outcome_unknown: false });
                             }
                             match turn_rx.recv_timeout(std::time::Duration::from_millis(100)) {
@@ -6177,12 +6013,22 @@ impl App {
                     None => i18n::text(self.language, "Task"),
                 };
                 let task_line = if controller_matches {
-                    let joint = w.plan["joint"].as_str().unwrap_or("left_j2_pitch");
-                    let delta = w.plan["delta_rad"].as_f64().unwrap_or(0.0);
-                    format!(
-                        "✓  {task_prefix} · {} ({joint} {delta:+.3} rad)",
-                        i18n::text(self.language, "Ready to run"),
-                    )
+                    if w.plan["kind"].as_str() == Some("dora-skill") {
+                        let sid = w.plan["spec_skill"]["package"]["title"]
+                            .as_str()
+                            .or_else(|| w.plan["spec_skill"]["package"]["scenario_id"].as_str())
+                            .unwrap_or("Dora Skill");
+                        format!(
+                            "✓  {task_prefix} · Dora 1.1.0 ({sid})",
+                        )
+                    } else {
+                        let joint = w.plan["joint"].as_str().unwrap_or("left_j2_pitch");
+                        let delta = w.plan["delta_rad"].as_f64().unwrap_or(0.0);
+                        format!(
+                            "✓  {task_prefix} · {} ({joint} {delta:+.3} rad)",
+                            i18n::text(self.language, "Ready to run"),
+                        )
+                    }
                 } else if w.prepared.is_some() {
                     format!(
                         "⚠  {task_prefix} · {}",
@@ -7158,9 +7004,7 @@ impl MatchEvent for App {
                 self.setup_profile_mut().connected = false;
                 self.agent_profile.connected = false;
                 self.stop_agent_turn("the agent was disconnected");
-                self.shutdown_octos_harness();
-                self.shutdown_codex_harness();
-                self.shutdown_agy_harness();
+                self.shutdown_all_harnesses();
                 self.store_agent_profile();
                 self.sync(cx);
                 return;
@@ -7201,21 +7045,21 @@ impl MatchEvent for App {
                         || workspace_changed
                         || (before == AgentPolicy::FullAccess) != (after == AgentPolicy::FullAccess)
                     {
-                        self.shutdown_octos_harness();
+                        self.shutdown_runtime_harness(RuntimeKind::Octos);
                     }
                     if self.agent_profile.runtime != RuntimeKind::Codex
                         || after != before
                         || yolo_changed
                         || workspace_changed
                     {
-                        self.shutdown_codex_harness();
+                        self.shutdown_runtime_harness(RuntimeKind::Codex);
                     }
                     if self.agent_profile.runtime != RuntimeKind::Antigravity
                         || after != before
                         || yolo_changed
                         || workspace_changed
                     {
-                        self.shutdown_agy_harness();
+                        self.shutdown_runtime_harness(RuntimeKind::Antigravity);
                     }
                     if workspace_changed {
                         self.codex_thread_id = None;
@@ -7397,8 +7241,15 @@ impl MatchEvent for App {
         if self.ui.button(cx, ids!(aisle_task.next_run)).clicked(actions)
             || self.ui.button(cx, ids!(aisle_robot.run_preflight_trial)).clicked(actions) {
             self.navigate("aisle_run");
-        } else if self.ui.button(cx, ids!(aisle_run.open_evidence)).clicked(actions)
-            || self.ui.button(cx, ids!(aisle_run.dora_open_evidence)).clicked(actions) {
+        } else if self.ui.button(cx, ids!(aisle_run.dora_open_evidence)).clicked(actions) {
+            self.backend.dispatch(Intent::Aisle(AisleAction::RefreshHistory {
+                select_newest: true,
+            }));
+            self.navigate("aisle_evidence");
+        } else if self.ui.button(cx, ids!(aisle_run.open_evidence)).clicked(actions) {
+            self.backend.dispatch(Intent::Aisle(AisleAction::RefreshHistory {
+                select_newest: false,
+            }));
             self.navigate("aisle_evidence");
         } else if self.ui.button(cx, ids!(aisle_evidence.ev_catalog.ev_edit_scene)).clicked(actions) {
             if let Some(name) = self
@@ -7419,6 +7270,13 @@ impl MatchEvent for App {
         } else if self.ui.button(cx, ids!(aisle_run.check_robot)).clicked(actions)
             || self.ui.button(cx, ids!(aisle_run.review_robot_empty)).clicked(actions) {
             self.navigate("aisle_robot");
+        } else if self.ui.button(cx, ids!(aisle_task.skill_evolve_rsi)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_task.open_skill_factory)).clicked(actions)
+        {
+            dorobot_studio_core::studio_state::request_run_sub_mode("dora_factory");
+            self.navigate("aisle_run");
+        } else if self.ui.button(cx, ids!(aisle_task.open_skill_library)).clicked(actions) {
+            self.select_task_view(cx, TaskView::Skills);
         } else if self.ui.button(cx, ids!(aisle_run.dora_factory_pane.df_edit_task_btn)).clicked(actions) {
             self.navigate("aisle_task");
             self.select_task_view(cx, TaskView::Scene);
@@ -7770,6 +7628,19 @@ impl App {
                                 (ids!(aisle_task.newer), "切换到下一版控制器修订", "Later controller revision", TooltipPosition::Top),
                                 (ids!(aisle_task.codex), "让已连接的智能体根据任务指令生成控制器代码", "Synthesize controller with connected Agent", TooltipPosition::Right),
                                 (ids!(aisle_task.reference), "离线快速生成确定性基线控制器（无需 LLM）", "Generate deterministic baseline controller offline", TooltipPosition::Right),
+                                (ids!(aisle_task.open_skill_library), "在统一技能库中挑选已有 Dora 冻结技能、SPEC 包或内置基线", "Pick a frozen Dora skill, SPEC package, or built-in baseline", TooltipPosition::Top),
+                                (ids!(aisle_task.open_skill_factory), "前往「运行 → 技能工厂」用 Auto-RSI 自动进化并门禁冻结 5 节点 Dora 技能", "Open Run -> Skill Factory (Auto-RSI) to evolve & freeze a 5-node Dora skill", TooltipPosition::Top),
+                            ]);
+                        } else if self.task_view == TaskView::Skills {
+                            candidates.extend([
+                                (ids!(aisle_task.skill_filter_all) as &[LiveId], "显示统一技能库中的全部技能", "Show all unified Skill Registry entries", TooltipPosition::Bottom),
+                                (ids!(aisle_task.skill_filter_dora), "仅筛选已验收冻结的 5 节点 Dora 1.1.0 技能", "Filter verified frozen 5-node Dora 1.1.0 skills", TooltipPosition::Bottom),
+                                (ids!(aisle_task.skill_filter_spec), "仅筛选已安装的 SPEC / Octos 技能包", "Filter installed SPEC / Octos skill packages", TooltipPosition::Bottom),
+                                (ids!(aisle_task.skill_filter_baseline), "仅筛选内置确定性基线控制器（0 LLM）", "Filter built-in deterministic baseline controllers", TooltipPosition::Bottom),
+                                (ids!(aisle_task.skill_use), "锁定所选技能并立即准备就绪（跳过手动生成）", "Pin selected skill and prepare controller immediately", TooltipPosition::Bottom),
+                                (ids!(aisle_task.skill_clear), "取消技能锁定，恢复默认直连 AISLE 控制器合成", "Clear pinned skill and return to direct AISLE synthesis", TooltipPosition::Bottom),
+                                (ids!(aisle_task.skill_evolve_rsi), "跳转到「运行 → 技能工厂」运行 Auto-RSI 进化或复验此技能", "Jump to Run -> Skill Factory (Auto-RSI) to evolve or verify", TooltipPosition::Bottom),
+                                (ids!(aisle_task.skill_refresh), "重新扫描 Dora 冻结技能、SPEC 包与内置基线", "Rescan Dora skills, SPEC packages, and baselines", TooltipPosition::Bottom),
                             ]);
                         }
                     }
@@ -7800,10 +7671,13 @@ impl App {
                             (ids!(aisle_run.dora_factory_pane.df_tab_video), "查看实时 Metal 3D 物理考场与回放视口", "View live Metal 3D arena & replay viewport", TooltipPosition::Bottom),
                             (ids!(aisle_run.dora_factory_pane.df_tab_code), "查看当前任务已生成的 5 节点 Dora 技能源码", "Inspect generated 5-node Dora skill source code", TooltipPosition::Bottom),
                             (ids!(aisle_run.dora_factory_pane.df_tab_log), "查看 Auto-RSI 与多轮门禁验收的实时终端日志", "Inspect live Auto-RSI & Gate verification log", TooltipPosition::Bottom),
-                            (ids!(aisle_run.dora_factory_pane.df_cam_0), "操作员 3/4 透视视角（支持鼠标拖拽旋转、滚轮缩放）", "Operator 3/4 camera (drag to orbit, scroll to zoom)", TooltipPosition::Bottom),
-                            (ids!(aisle_run.dora_factory_pane.df_cam_1), "正上方俯视视角，便于观察全局路径与障碍物", "Top-down overview camera", TooltipPosition::Bottom),
-                            (ids!(aisle_run.dora_factory_pane.df_cam_2), "侧面轮廓视角，便于观察抓放高度与底盘倾角", "Side profile camera", TooltipPosition::Bottom),
-                            (ids!(aisle_run.dora_factory_pane.df_cam_3), "机器人头部第一人称 RGB 相机视角", "Robot head first-person camera", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_replay.cam_0), "操作员 3/4 透视视角（支持鼠标拖拽旋转、滚轮缩放）", "Operator 3/4 camera (drag to orbit, scroll to zoom)", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_replay.cam_1), "正上方俯视视角，便于观察全局路径与障碍物", "Top-down overview camera", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_replay.cam_2), "侧面轮廓视角，便于观察抓放高度与底盘倾角", "Side profile camera", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_replay.cam_3), "机器人头部第一人称 RGB 相机视角", "Robot head first-person camera", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_factory_pane.df_replay.scrubber.play), "播放 / 暂停 Metal 3D 技能回放", "Play / Pause Metal 3D skill replay", TooltipPosition::Top),
+                            (ids!(aisle_run.dora_factory_pane.df_replay.scrubber.back), "单步回退到上一帧", "Step back one frame", TooltipPosition::Top),
+                            (ids!(aisle_run.dora_factory_pane.df_replay.scrubber.forward), "单步前进到下一帧", "Step forward one frame", TooltipPosition::Top),
                         ]);
                     }
                     "aisle_evidence" => {
@@ -7811,6 +7685,14 @@ impl App {
                             (ids!(aisle_evidence.ev_view_both) as &[LiveId], "同屏并排显示 3D 回放与目标接触曲线", "Show 3D replay and curve side by side", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.ev_view_video), "全宽显示 3D 回放画面", "Full-width 3D replay view", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.ev_view_curve), "全宽显示目标表面接触曲线", "Full-width metric curve view", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_replay.cam_0), "操作员 3/4 透视视角（支持鼠标拖拽旋转、滚轮缩放）", "Operator 3/4 camera (drag to orbit, scroll to zoom)", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_replay.cam_1), "正上方俯视视角，便于观察全局路径与障碍物", "Top-down overview camera", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_replay.cam_2), "侧面轮廓视角，便于观察抓放高度与底盘倾角", "Side profile camera", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_replay.cam_3), "机器人头部第一人称 RGB 相机视角", "Robot head first-person camera", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_catalog.trial_replay.cam_0), "操作员 3/4 透视视角（支持鼠标拖拽旋转、滚轮缩放）", "Operator 3/4 camera (drag to orbit, scroll to zoom)", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_catalog.trial_replay.cam_1), "正上方俯视视角", "Top-down overview camera", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_catalog.trial_replay.cam_2), "侧面轮廓视角", "Side profile camera", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_catalog.trial_replay.cam_3), "机器人头部视角", "Robot head camera", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.run_scrubber.play), "播放 / 暂停仿真回放", "Play / Pause replay", TooltipPosition::Top),
                             (ids!(aisle_evidence.run_scrubber.back), "单步回退到上一帧", "Step back one frame", TooltipPosition::Top),
                             (ids!(aisle_evidence.run_scrubber.forward), "单步前进到下一帧", "Step forward one frame", TooltipPosition::Top),

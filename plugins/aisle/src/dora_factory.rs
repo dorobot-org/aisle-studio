@@ -6,21 +6,16 @@
 //! inspect anti-cheat audited pure-Rust `skill_node.rs` + `dataflow.yml` + `gate_report.json`,
 //! Gate-verify frozen skills offline (0 LLM calls), export 2× MP4 videos, and author/import scenes.
 
-use crate::replay_scrubber::{ReplayCursor, ReplayScrubberAction, ReplayScrubberWidgetExt};
-use crate::run_gpu::{self, LiveGpuState};
-use dorobot_nexus_native::{LiveSceneFrame, SimViewWindow};
+use crate::metal_replay_view::{MetalReplayAction, MetalReplayViewWidgetExt};
+use crate::replay_scrubber::{ReplayCursor, ReplayScrubberAction};
+use crate::run_gpu;
+use dorobot_nexus_native::LiveSceneFrame;
 use dorobot_studio_core::{
-    api::{
-        aisle::Robot,
-        dora_factory::{self, DoraScenarioSummary, ScenarioSource},
-    },
-    data::robot_model::RobotModelLoader,
+    api::dora_factory::{self, DoraScenarioSummary, ScenarioSource},
     i18n, runtime,
     ui::frame::{self, Themed},
-    widgets::video_player::VideoPlayerWidgetExt,
 };
 use dorobot_studio_plugin::*;
-use makepad_urdf_player::robot_view::RobotViewWidgetExt;
 use std::{
     io::{BufRead, BufReader},
     path::PathBuf,
@@ -176,12 +171,6 @@ script_mod! {
                 df_right_meta := Section{width:Fill max_lines:1 text_overflow:Ellipsis text:""}
             }
             df_video_panel := View{width:Fill height:Fill flow:Down spacing:8
-                df_cam_bar := Bar{visible:false
-                    df_cam_0 := Tool{text:"Operator 3/4"}
-                    df_cam_1 := Tool{text:"Top-down"}
-                    df_cam_2 := Tool{text:"Side"}
-                    df_cam_3 := Tool{text:"Robot Head"}
-                }
                 df_kf_bar := Bar{
                     df_kf_0 := Tool{text:"Start"}
                     df_kf_1 := Tool{text:"Mid"}
@@ -190,19 +179,7 @@ script_mod! {
                     df_kf_4 := Tool{text:"Robot Head"}
                 }
                 df_video_hint := Body{visible:false max_lines:3 text:""}
-                df_player_wrap := View{width:Fill height:Fill
-                    df_gpu_view := RobotView{
-                        visible:false
-                        width:Fill height:Fill
-                        keyboard_controls:false
-                        sky_zenith: #xC2CCD9
-                        sky_horizon: #xE0E6EE
-                        ground_color: #x8A8F99
-                        ground2_color: #x8A8F99
-                    }
-                    df_player := VideoPlayer{width:Fill height:Fill}
-                }
-                df_scrubber := ReplayScrubber{visible:false}
+                df_replay := MetalReplayView{width:Fill height:Fill show_scrubber:true compact_cam_labels:false}
             }
             df_code_panel := ScrollYView{visible:false width:Fill height:Fill flow:Down padding:8
                 df_code_text := Body{max_lines:0 text:""}
@@ -212,6 +189,13 @@ script_mod! {
             }
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum DoraFactoryAction {
+    #[default]
+    None,
+    JobFinished,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -277,27 +261,17 @@ pub struct DoraFactoryPane {
     #[rust]
     cached_code_text: String,
     #[rust]
-    gpu_model: RobotModelLoader,
-    #[rust]
-    gpu_model_loaded: bool,
-    #[rust]
-    gpu_state: LiveGpuState,
-    #[rust]
-    gpu_win_idx: u8,
-    #[rust]
     live_gpu_frame: Option<LiveSceneFrame>,
     #[rust]
     live_caption: String,
-    #[rust]
-    cached_gpu_replay_key: Option<PathBuf>,
-    #[rust]
-    cached_gpu_replay: Vec<LiveSceneFrame>,
     #[rust]
     arena_preview_bridge: run_gpu::ArenaLiveBridge,
     #[rust]
     cached_preview_key: Option<PathBuf>,
     #[rust]
     cached_preview_frame: Option<LiveSceneFrame>,
+    #[rust]
+    pending_job_finished: bool,
 }
 
 impl DoraFactoryPane {
@@ -328,8 +302,7 @@ impl DoraFactoryPane {
             self.selected = 0;
         }
         self.cached_code_id = None;
-        self.cached_gpu_replay_key = None;
-        self.cached_gpu_replay.clear();
+        self.view.metal_replay_view(cx, ids!(df_replay)).clear_gpu_frames();
         self.cached_preview_key = None;
         self.cached_preview_frame = None;
         self.shown_frame = None;
@@ -496,6 +469,11 @@ impl DoraFactoryPane {
                     }
                 }
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                cmd.process_group(0);
+            }
             let mut child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) => {
@@ -545,7 +523,10 @@ impl DoraFactoryPane {
             });
             if let Some(out) = stdout {
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    if line.starts_with("[rsi] ") || line.starts_with("[arena] ") {
+                    if line.starts_with("[rsi] ")
+                        || line.starts_with("[arena] ")
+                        || line.starts_with("[agent:")
+                    {
                         let _ = tx.send(RunnerMsg::LiveStatus(line.clone()));
                     }
                     let _ = tx.send(RunnerMsg::Log(line));
@@ -583,6 +564,15 @@ impl DoraFactoryPane {
         self.cancel_flag.store(true, Ordering::SeqCst);
         if let Ok(mut guard) = self.active_child.lock() {
             if let Some(child) = guard.as_mut() {
+                #[cfg(unix)]
+                {
+                    let pgid = child.id() as i32;
+                    if pgid > 0 {
+                        let _ = std::process::Command::new("/bin/kill")
+                            .args(["-TERM", &format!("-{pgid}")])
+                            .status();
+                    }
+                }
                 let _ = child.kill();
             }
         }
@@ -625,6 +615,7 @@ impl DoraFactoryPane {
         }
         if finished {
             self.rx = None;
+            self.pending_job_finished = true;
             if need_reload {
                 self.reload_catalog(cx, None);
                 self.right_tab = RightTab::Video;
@@ -653,10 +644,6 @@ impl DoraFactoryPane {
                 (ids!(df_tab_video), Themed::Both),
                 (ids!(df_tab_code), Themed::Both),
                 (ids!(df_tab_log), Themed::Both),
-                (ids!(df_cam_0), Themed::Both),
-                (ids!(df_cam_1), Themed::Both),
-                (ids!(df_cam_2), Themed::Both),
-                (ids!(df_cam_3), Themed::Both),
                 (ids!(df_kf_0), Themed::Both),
                 (ids!(df_kf_1), Themed::Both),
                 (ids!(df_kf_2), Themed::Both),
@@ -693,8 +680,26 @@ impl DoraFactoryPane {
     pub fn sync(&mut self, cx: &mut Cx) {
         if !self.loaded {
             self.loaded = true;
-            self.reload_catalog(cx, None);
+            // Sync initial outer-agent choice with Studio's unified `agent_profile.json`.
+            if let Some(raw) =
+                std::fs::read(dorobot_studio_core::runtime::user_data().join("agent_profile.json")).ok()
+            {
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) {
+                    self.rsi_agent_idx = match val["runtime"].as_str() {
+                        Some("antigravity") => 1,
+                        Some("claude_code") => 2,
+                        Some("octos") => 3,
+                        _ => 0,
+                    };
+                }
+            }
+            let pending = dorobot_studio_core::studio_state::take_pending_dora_factory_scenario();
+            self.reload_catalog(cx, pending.as_deref());
             self.spawn_arena_probe(cx);
+        } else if let Some(pending) =
+            dorobot_studio_core::studio_state::take_pending_dora_factory_scenario()
+        {
+            self.reload_catalog(cx, Some(&pending));
         } else if !self.running
             && self
                 .last_catalog_sync
@@ -1043,43 +1048,9 @@ impl DoraFactoryPane {
         );
     }
 
-    fn ensure_gpu_robot_loaded(&mut self, cx: &mut Cx) {
-        if !self.gpu_model_loaded {
-            let model_path = Robot::Nano.model();
-            self.gpu_model.request(Some((
-                model_path.clone(),
-                model_path.parent().unwrap().into(),
-            )));
-        }
-        if let Some(Ok(robot)) = self.gpu_model.take_ready() {
-            let viewer_ref = self.view.robot_view(cx, ids!(df_gpu_view));
-            if let Some(mut viewer) = viewer_ref.borrow_mut() {
-                viewer.set_robot(cx, robot);
-                run_gpu::init_studio_light(cx, &mut viewer);
-                self.gpu_model_loaded = true;
-                self.gpu_state.reset_pose_cache();
-            };
-        }
-    }
-
-    fn sync_gpu_cam_buttons(&self, cx: &mut Cx) {
-        let light = frame::light_mode();
-        let zh = i18n::language() == i18n::Language::Chinese;
-        let active_win = SimViewWindow::from_u8(self.gpu_win_idx);
-        for (id, win, en_lbl, zh_lbl) in [
-            (ids!(df_cam_0) as &[LiveId], SimViewWindow::Operator, "Operator 3/4", "操作员 3/4"),
-            (ids!(df_cam_1), SimViewWindow::TopDown, "Top-down", "俯视"),
-            (ids!(df_cam_2), SimViewWindow::SideProfile, "Side", "侧视"),
-            (ids!(df_cam_3), SimViewWindow::RobotHead, "Robot head", "头部相机"),
-        ] {
-            self.view.button(cx, id).set_text(cx, if zh { zh_lbl } else { en_lbl });
-            frame::sync_nav_button(cx, &self.view.widget(cx, id), active_win == win, light);
-        }
-    }
-
     fn sync_video_panel(&mut self, cx: &mut Cx, cur: Option<&DoraScenarioSummary>, zh: bool) {
-        self.ensure_gpu_robot_loaded(cx);
-        let active_win = SimViewWindow::from_u8(self.gpu_win_idx);
+        let light = frame::light_mode();
+        let replay = self.view.metal_replay_view(cx, ids!(df_replay));
         let kf_ids: [&[LiveId]; 5] = [
             ids!(df_kf_0),
             ids!(df_kf_1),
@@ -1091,33 +1062,18 @@ impl DoraFactoryPane {
         // 1. LIVE NATIVE METAL GPU 3D MODE while an Auto-RSI or Multi-Trial Gate job is running!
         if self.running {
             self.arena_preview_bridge.set_enabled(false);
-            self.view.widget(cx, ids!(df_cam_bar)).set_visible(cx, true);
             self.view.widget(cx, ids!(df_kf_bar)).set_visible(cx, false);
-            self.sync_gpu_cam_buttons(cx);
-            self.view.widget(cx, ids!(df_scrubber)).set_visible(cx, false);
-            self.view.widget(cx, ids!(df_player)).set_visible(cx, false);
-
             if let Some(frame) = self.live_gpu_frame.clone() {
-                self.view.widget(cx, ids!(df_gpu_view)).set_visible(cx, true);
                 self.view.widget(cx, ids!(df_video_hint)).set_visible(cx, false);
-                let viewer_ref = self.view.robot_view(cx, ids!(df_gpu_view));
-                if let Some(mut viewer) = viewer_ref.borrow_mut() {
-                    run_gpu::apply_live_scene_frame(
-                        cx,
-                        &mut viewer,
-                        &mut self.gpu_state,
-                        &frame,
-                        active_win,
-                    );
-                };
-                let cadence = self.gpu_state.cadence_label();
+                replay.show_single_frame(cx, &frame, light);
+                let cadence = replay.cadence_label();
                 let cap = format!(
                     "LIVE · {cadence} · tick {} · {}",
                     frame.tick, self.live_caption
                 );
                 self.view.label(cx, ids!(df_right_meta)).set_text(cx, &cap);
             } else {
-                self.view.widget(cx, ids!(df_gpu_view)).set_visible(cx, false);
+                replay.show_live_waiting(cx, light);
                 self.view.widget(cx, ids!(df_video_hint)).set_visible(cx, true);
                 self.view.label(cx, ids!(df_video_hint)).set_text(
                     cx,
@@ -1157,25 +1113,11 @@ impl DoraFactoryPane {
             };
 
             self.view.widget(cx, ids!(df_kf_bar)).set_visible(cx, false);
-            self.view.widget(cx, ids!(df_player)).set_visible(cx, false);
-            self.view.widget(cx, ids!(df_scrubber)).set_visible(cx, false);
-            self.view.video_player(cx, ids!(df_player)).clear(cx);
+            replay.clear_legacy_rgb(cx);
             self.shown_frame = None;
 
             if let Some((frame, is_live)) = preview_frame {
-                self.view.widget(cx, ids!(df_cam_bar)).set_visible(cx, true);
-                self.sync_gpu_cam_buttons(cx);
-                self.view.widget(cx, ids!(df_gpu_view)).set_visible(cx, true);
-                let viewer_ref = self.view.robot_view(cx, ids!(df_gpu_view));
-                if let Some(mut viewer) = viewer_ref.borrow_mut() {
-                    run_gpu::apply_live_scene_frame(
-                        cx,
-                        &mut viewer,
-                        &mut self.gpu_state,
-                        &frame,
-                        active_win,
-                    );
-                }
+                replay.show_single_frame(cx, &frame, light);
                 let (_, g_trials, g_ratio, g_perturb_m) = self.read_gate_args(cx);
                 let g_pct = (g_ratio * 100.0).round() as u32;
                 let g_cm = (g_perturb_m * 100.0).round() as u32;
@@ -1202,10 +1144,9 @@ impl DoraFactoryPane {
                 self.view
                     .label(cx, ids!(df_video_hint))
                     .set_text(cx, &judge_banner);
-                let light_now = frame::light_mode();
                 let meta_col = if is_live {
-                    if light_now > 0.5 { vec4(0.082, 0.502, 0.239, 1.0) } else { vec4(0.204, 0.827, 0.600, 1.0) }
-                } else if light_now > 0.5 {
+                    if light > 0.5 { vec4(0.082, 0.502, 0.239, 1.0) } else { vec4(0.204, 0.827, 0.600, 1.0) }
+                } else if light > 0.5 {
                     vec4(0.357, 0.384, 0.439, 1.0)
                 } else {
                     vec4(0.659, 0.690, 0.737, 1.0)
@@ -1225,8 +1166,7 @@ impl DoraFactoryPane {
                 };
                 self.view.label(cx, ids!(df_right_meta)).set_text(cx, &meta);
             } else {
-                self.view.widget(cx, ids!(df_cam_bar)).set_visible(cx, false);
-                self.view.widget(cx, ids!(df_gpu_view)).set_visible(cx, false);
+                replay.clear(cx);
                 self.view.widget(cx, ids!(df_video_hint)).set_visible(cx, true);
                 self.view.label(cx, ids!(df_video_hint)).set_text(
                     cx,
@@ -1244,84 +1184,55 @@ impl DoraFactoryPane {
 
         // 2. OFFLINE NATIVE METAL GPU 3D REPLAY when `gpu_frames.json` exists!
         let gpu_path = f.skill_dir.join("gpu_frames.json");
-        if gpu_path.is_file() {
-            if self.cached_gpu_replay_key.as_ref() != Some(&gpu_path) {
-                self.cached_gpu_replay_key = Some(gpu_path.clone());
-                self.cached_gpu_replay = dorobot_nexus_native::load_gpu_replay_frames(&gpu_path)
-                    .map(|(frames, _)| frames)
-                    .unwrap_or_default();
-                self.cursor_key = None;
-            }
-        } else if self.cached_gpu_replay_key.is_some() {
-            self.cached_gpu_replay_key = None;
-            self.cached_gpu_replay.clear();
-        }
+        let gpu_total = if gpu_path.is_file() {
+            replay.load_gpu_frames_cached(&gpu_path)
+        } else {
+            replay.clear_gpu_frames();
+            0
+        };
 
-        if !self.cached_gpu_replay.is_empty() {
+        if gpu_total > 0 {
             let sc_id = cur.map(|s| s.id.clone()).unwrap_or_default();
-            let total = self.cached_gpu_replay.len();
-            let key = (format!("gpu:{sc_id}"), total);
+            let key = (format!("gpu:{sc_id}"), gpu_total);
             if self.cursor_key.as_ref() != Some(&key) {
-                self.cursor.reset(total);
-                self.cursor.seek_index(total - 1);
+                self.cursor.reset(gpu_total);
+                self.cursor.seek_index(gpu_total - 1);
                 self.cursor_key = Some(key);
                 self.pinned_keyframe = None;
             } else {
-                self.cursor.set_len(total);
-                let step_ms = if total >= 250 && f.sim_time_s > 1.0 {
-                    ((f.sim_time_s * 500.0) / total as f64).round().clamp(33.0, 100.0) as u64
+                self.cursor.set_len(gpu_total);
+                let step_ms = if gpu_total >= 250 && f.sim_time_s > 1.0 {
+                    ((f.sim_time_s * 500.0) / gpu_total as f64).round().clamp(33.0, 100.0) as u64
                 } else {
                     50
                 };
                 self.cursor.advance(Instant::now(), step_ms);
             }
-            self.view.widget(cx, ids!(df_cam_bar)).set_visible(cx, true);
             self.view.widget(cx, ids!(df_kf_bar)).set_visible(cx, false);
-            self.sync_gpu_cam_buttons(cx);
             self.view.widget(cx, ids!(df_video_hint)).set_visible(cx, false);
-            self.view.widget(cx, ids!(df_player)).set_visible(cx, false);
-            self.view.widget(cx, ids!(df_gpu_view)).set_visible(cx, true);
-            self.view.widget(cx, ids!(df_scrubber)).set_visible(cx, true);
-
-            let idx = self.cursor.index.min(total - 1);
-            let frame = self.cached_gpu_replay[idx].clone();
-            let viewer_ref = self.view.robot_view(cx, ids!(df_gpu_view));
-            if let Some(mut viewer) = viewer_ref.borrow_mut() {
-                run_gpu::apply_live_scene_frame(
-                    cx,
-                    &mut viewer,
-                    &mut self.gpu_state,
-                    &frame,
-                    active_win,
-                );
-            }
+            let idx = self.cursor.index.min(gpu_total - 1);
             let caption = if zh {
                 format!(
                     "Metal 3D · 帧 {} / {} · 2× 回放 · 仿真 {:.2} s（可鼠标拖拽旋转/缩放）",
                     idx + 1,
-                    total,
+                    gpu_total,
                     f.sim_time_s
                 )
             } else {
                 format!(
                     "Metal 3D · frame {} / {} · 2× replay · {:.2} s sim (orbit/zoom enabled)",
                     idx + 1,
-                    total,
+                    gpu_total,
                     f.sim_time_s
                 )
             };
-            self.view
-                .replay_scrubber(cx, ids!(df_scrubber))
-                .sync(cx, &self.cursor, &caption);
+            replay.sync_playback(cx, &self.cursor, &caption, light);
             self.view.label(cx, ids!(df_right_meta)).set_text(cx, &caption);
             return;
         }
 
         // 3. Fallback for legacy pre-existing frozen skills without `gpu_frames.json` yet
-        self.view.widget(cx, ids!(df_cam_bar)).set_visible(cx, false);
         self.view.widget(cx, ids!(df_kf_bar)).set_visible(cx, true);
-        self.view.widget(cx, ids!(df_gpu_view)).set_visible(cx, false);
-        self.view.widget(cx, ids!(df_player)).set_visible(cx, true);
 
         for (i, id) in kf_ids.iter().enumerate() {
             if let Some((lbl, _)) = f.keyframes.get(i) {
@@ -1356,7 +1267,6 @@ impl DoraFactoryPane {
         }
 
         self.view.widget(cx, ids!(df_video_hint)).set_visible(cx, total == 0);
-        self.view.widget(cx, ids!(df_scrubber)).set_visible(cx, total > 0);
 
         let (frame_to_show, caption) = if let Some((kf_label, kf_path)) = &self.pinned_keyframe {
             (
@@ -1389,14 +1299,12 @@ impl DoraFactoryPane {
         if let Some(path) = frame_to_show {
             if self.shown_frame.as_ref() != Some(&path) {
                 if let Ok((w, h, rgb)) = dorobot_nexus_native::load_rgb_frame(&path) {
-                    self.view.video_player(cx, ids!(df_player)).set_frame(cx, w, h, &rgb);
+                    replay.set_legacy_rgb(cx, w, h, &rgb);
                     self.shown_frame = Some(path);
                 }
             }
         }
-        self.view
-            .replay_scrubber(cx, ids!(df_scrubber))
-            .sync(cx, &self.cursor, &caption);
+        replay.sync_legacy_mode(cx, &self.cursor, &caption, total > 0);
         self.view
             .label(cx, ids!(df_right_meta))
             .set_text(cx, &caption);
@@ -1549,17 +1457,6 @@ impl DoraFactoryPane {
             }
         }
 
-        for (id, idx) in [
-            (ids!(df_cam_0) as &[LiveId], 0u8),
-            (ids!(df_cam_1), 1u8),
-            (ids!(df_cam_2), 2u8),
-            (ids!(df_cam_3), 3u8),
-        ] {
-            if self.view.button(cx, id).clicked(actions) {
-                self.gpu_win_idx = idx;
-            }
-        }
-
         for (id, tab) in [
             (ids!(df_tab_video) as &[LiveId], RightTab::Video),
             (ids!(df_tab_code), RightTab::Code),
@@ -1593,27 +1490,29 @@ impl DoraFactoryPane {
 
         match self
             .view
-            .replay_scrubber(cx, ids!(df_scrubber))
+            .metal_replay_view(cx, ids!(df_replay))
             .action(actions)
         {
-            ReplayScrubberAction::Seek(v) => {
+            MetalReplayAction::Scrubber(ReplayScrubberAction::Seek(v)) => {
                 self.pinned_keyframe = None;
                 self.cursor.pause();
                 self.cursor.seek_norm(v);
             }
-            ReplayScrubberAction::TogglePlay => {
+            MetalReplayAction::Scrubber(ReplayScrubberAction::TogglePlay) => {
                 self.pinned_keyframe = None;
                 self.cursor.toggle_play(Instant::now());
             }
-            ReplayScrubberAction::StepBack => {
+            MetalReplayAction::Scrubber(ReplayScrubberAction::StepBack) => {
                 self.pinned_keyframe = None;
                 self.cursor.step_back();
             }
-            ReplayScrubberAction::StepForward => {
+            MetalReplayAction::Scrubber(ReplayScrubberAction::StepForward) => {
                 self.pinned_keyframe = None;
                 self.cursor.step_forward();
             }
-            ReplayScrubberAction::None => {}
+            MetalReplayAction::CameraChanged(_)
+            | MetalReplayAction::Scrubber(ReplayScrubberAction::None)
+            | MetalReplayAction::None => {}
         }
     }
 }
@@ -1624,12 +1523,23 @@ impl DoraFactoryPaneRef {
             inner.sync(cx);
         }
     }
+
+    pub fn job_finished(&self, actions: &Actions) -> bool {
+        actions
+            .find_widget_action(self.widget_uid())
+            .is_some_and(|a| matches!(a.cast(), DoraFactoryAction::JobFinished))
+    }
 }
 
 impl Widget for DoraFactoryPane {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         if !self.view.visible {
             return;
+        }
+        self.drain_messages(cx);
+        if self.pending_job_finished {
+            self.pending_job_finished = false;
+            cx.widget_action(self.widget_uid(), DoraFactoryAction::JobFinished);
         }
         let actions = cx.capture_actions(|cx| self.view.handle_event(cx, event, scope));
         self.handle_panel_actions(cx, &actions);

@@ -5,7 +5,6 @@ use crate::survey::scene::agent_edit::Proposal;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::fs;
 use std::path::Path;
 
 const ALLOWED_ACTIONS: &[&str] = &[
@@ -226,19 +225,19 @@ pub fn propose(sheet: &Value, provider: &str, studio_root: &Path) -> Result<Prop
     );
 
     let profile_path = crate::runtime::user_data().join("agent_profile.json");
-    let mut profile = fs::read(&profile_path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<dorobot_agent_bridge::LocalAgentProfile>(&b).ok())
-        .unwrap_or_default();
-    if profile.policy.unrestricted_runtime() {
-        profile.policy = dorobot_agent_bridge::AgentPolicy::default();
-    }
-    profile.yolo_runtimes.clear();
-    profile.runtime = match provider {
-        "octos-deepseek" => dorobot_agent_bridge::RuntimeKind::Octos,
-        "codex" => dorobot_agent_bridge::RuntimeKind::Codex,
-        _ => profile.runtime,
+    let profile = dorobot_agent_bridge::load_profile_from_path(&profile_path).unwrap_or_default();
+    let runtime_override = match provider {
+        "octos-deepseek" => Some(dorobot_agent_bridge::RuntimeKind::Octos),
+        "codex" => Some(dorobot_agent_bridge::RuntimeKind::Codex),
+        _ => None,
     };
+    let spec = dorobot_agent_bridge::AgentRunSpec::read_only_from_profile(
+        &profile,
+        runtime_override,
+        studio_root.to_path_buf(),
+        "scene-composition",
+        prompt.clone(),
+    );
 
     let request_bytes = serde_json::to_vec(&json!({
         "provider": provider,
@@ -247,16 +246,10 @@ pub fn propose(sheet: &Value, provider: &str, studio_root: &Path) -> Result<Prop
     .map_err(|e| e.to_string())?;
     let request_sha256 = sha256_hex(&request_bytes);
 
-    let (tx, _rx) = std::sync::mpsc::channel();
-    let reply = dorobot_agent_bridge::run_native_turn(
-        &profile,
-        &prompt,
-        studio_root,
-        "scene-composition",
-        &tx,
-        || {},
-    )
-    .map_err(|e| format!("Scene proposal failed: {e}"))?;
+    let stop = dorobot_agent_bridge::TurnStop::default();
+    let reply = dorobot_agent_bridge::run_prompt_streaming(&spec, |_| Ok(()), &stop)
+        .map_err(|e| format!("Scene proposal failed: {e}"))?
+        .reply;
     let reply_sha256 = sha256_hex(reply.as_bytes());
     let choice = extract_json_object(&reply)?;
     let plan = resolve_references(choice, sheet)?;

@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -2082,6 +2082,215 @@ fn handle_proxy_client(
 }
 
 // ============================================================================
+// 5. Unified AISLE Studio Evidence Publisher (Dora Gate -> `<aisle_root>/*-run`)
+// ============================================================================
+
+fn sanitize_trial_slug(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(36));
+    let mut prev_sep = false;
+    for ch in raw.chars() {
+        if out.len() >= 36 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if (ch == '-' || ch == '_' || ch == ' ') && !prev_sep && !out.is_empty() {
+            out.push('-');
+            prev_sep = true;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "skill".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn copy_dir_files(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)?.flatten() {
+        let p = entry.path();
+        let target = dst.join(entry.file_name());
+        if p.is_dir() {
+            copy_dir_files(&p, &target)?;
+        } else if p.is_file() {
+            fs::copy(&p, &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Publish a completed Dora 1.1.0 Gate verification run (whether passed or failed) into
+/// AISLE Studio's main `<user_data>/aisle` Evidence directory as a `{ts}-Nano-dora-{sid}-run`
+/// trial so it immediately appears in `5 证据` with native Metal 3D replay (`gpu_frames.json`),
+/// Gate metrics, 5-node atomic services, and failed-first physical judge checks.
+///
+/// Invariants:
+/// - Writes `rsi_trajectory.json` (NEVER `trajectory.json`, which main Evidence expects as an array).
+/// - Atomically renames `result.json.tmp` -> `result.json` LAST so `Workbench::refresh_history`
+///   never observes a partially-written trial directory.
+#[allow(clippy::too_many_arguments)]
+pub fn publish_gate_evidence_trial(
+    evidence_root: &Path,
+    scenario: &Value,
+    best_run_dir: &Path,
+    verdict: &Value,
+    gate_report: &GateReport,
+    composition: &AtomicServiceComposition,
+    trajectory: Option<&RsiTrajectory>,
+    outer_agent: &str,
+    runtime_label: &str,
+    wall_s: f64,
+    frames_hint: usize,
+    fps_hint: f64,
+) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(evidence_root)?;
+    let sid = scenario["id"].as_str().unwrap_or("skill");
+    let title = scenario["title"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(sid);
+    let slug = sanitize_trial_slug(sid);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut trial_dir = evidence_root.join(format!("{stamp}-Nano-dora-{slug}-run"));
+    let mut bump = 1u64;
+    while trial_dir.exists() {
+        trial_dir = evidence_root.join(format!("{}-Nano-dora-{slug}-run", stamp + bump as u128));
+        bump += 1;
+    }
+    fs::create_dir_all(&trial_dir)?;
+
+    for fname in ["gpu_frames.json", "recording.json", "dataflow.yml", "dora.log", "frame.png"] {
+        let src = best_run_dir.join(fname);
+        if src.is_file() {
+            let _ = fs::copy(&src, trial_dir.join(fname));
+        }
+    }
+    let kf_src = best_run_dir.join("keyframes");
+    if kf_src.is_dir() {
+        let _ = copy_dir_files(&kf_src, &trial_dir.join("keyframes"));
+    }
+
+    fs::write(
+        trial_dir.join("gate_report.json"),
+        serde_json::to_vec_pretty(gate_report).map_err(std::io::Error::other)?,
+    )?;
+    fs::write(
+        trial_dir.join("atomic_composition.json"),
+        serde_json::to_vec_pretty(composition).map_err(std::io::Error::other)?,
+    )?;
+    if let Some(tr) = trajectory {
+        // Deliberately named `rsi_trajectory.json` (NOT `trajectory.json`) so main Evidence's
+        // numeric curve loader never mistakes this structured object for a step-array trace.
+        fs::write(
+            trial_dir.join("rsi_trajectory.json"),
+            serde_json::to_vec_pretty(tr).map_err(std::io::Error::other)?,
+        )?;
+    }
+
+    let controller_stub = json!({
+        "robot": "Nano",
+        "kind": "dora-gate",
+        "scenario_id": sid,
+        "title": title,
+        "outer_agent": outer_agent,
+        "runtime": runtime_label,
+        "atomic_services": composition.services_used,
+    });
+    fs::write(
+        trial_dir.join("controller.json"),
+        serde_json::to_vec_pretty(&controller_stub).map_err(std::io::Error::other)?,
+    )?;
+
+    let has_gpu = trial_dir.join("gpu_frames.json").is_file();
+    let has_recording = trial_dir.join("recording.json").is_file();
+    let (gpu_frames_n, gpu_fps) = if has_gpu {
+        fs::read_to_string(trial_dir.join("gpu_frames.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .map(|v| {
+                let n = v["frames"]
+                    .as_array()
+                    .map_or(frames_hint, Vec::len);
+                let fps = v["fps"]
+                    .as_u64()
+                    .unwrap_or_else(|| fps_hint.round().clamp(1.0, 60.0) as u64);
+                (n, fps)
+            })
+            .unwrap_or((frames_hint, fps_hint.round().clamp(1.0, 60.0) as u64))
+    } else {
+        (frames_hint, fps_hint.round().clamp(1.0, 60.0) as u64)
+    };
+
+    let ticks = verdict["tick"].as_u64().unwrap_or(0);
+    let sim_time_s = verdict["sim_time_s"]
+        .as_f64()
+        .unwrap_or_else(|| ticks as f64 * 0.01);
+    let peak_tilt_deg = verdict["eval"]["wheel_guard"]["peak_tilt_deg"]
+        .as_f64()
+        .or_else(|| verdict["eval"]["wheel_guard"]["tilt_deg"].as_f64())
+        .unwrap_or(0.0);
+    let contacts_count = verdict["eval"]["contacts"]
+        .as_object()
+        .map_or(0, |m| m.len());
+
+    let result_doc = json!({
+        "kind": "dora-gate",
+        "robot": "Nano",
+        "scenario_id": sid,
+        "title": title,
+        "outer_agent": outer_agent,
+        "runtime": runtime_label,
+        "task_success": gate_report.gate_passed,
+        "passed": gate_report.gate_passed,
+        "outcome": if gate_report.gate_passed { "Gate Passed" } else { "Gate Failed" },
+        "steps": ticks,
+        "physics_ticks": ticks,
+        "sim_time_s": sim_time_s,
+        "wall_time_s": (wall_s * 100.0).round() / 100.0,
+        "video_trace": has_gpu,
+        "gpu_trace": has_gpu,
+        "gpu_frames": gpu_frames_n,
+        "video_frames": gpu_frames_n,
+        "video_fps": gpu_fps,
+        "recording": has_recording,
+        "peak_tilt_deg": peak_tilt_deg,
+        "contacts_count": contacts_count,
+        "gate": {
+            "trials_requested": gate_report.trials_requested,
+            "trials_executed": gate_report.trials_executed,
+            "passed_count": gate_report.passed_count,
+            "pass_rate": gate_report.pass_rate,
+            "gate_ratio": gate_report.gate_ratio,
+            "min_required_passes": gate_report.min_required_passes,
+            "gate_passed": gate_report.gate_passed,
+            "early_stopped": gate_report.early_stopped,
+            "perturb_xy_m": gate_report.perturb_xy_m,
+            "perturb_yaw_deg": gate_report.perturb_yaw_deg,
+        },
+        "atomic_services": composition.services_used,
+        "atomic_graph_nodes": ATOMIC_GRAPH_NODES,
+        "perception_grounded": composition.perception_grounded,
+        "checks": verdict["checks"],
+        "eval": verdict["eval"],
+    });
+
+    // Write `result.json` LAST via atomic rename so concurrent pollers never see a partial file.
+    let tmp = trial_dir.join("result.json.tmp");
+    fs::write(
+        &tmp,
+        serde_json::to_vec_pretty(&result_doc).map_err(std::io::Error::other)?,
+    )?;
+    fs::rename(&tmp, trial_dir.join("result.json"))?;
+    Ok(trial_dir)
+}
+
+// ============================================================================
 // Unit Tests
 // ============================================================================
 
@@ -2339,5 +2548,143 @@ mod tests {
         assert_eq!(st_good_rearm, 200);
 
         let _ = proxy.stop_and_take_trajectory();
+    }
+
+    #[test]
+    fn publish_gate_evidence_trial_writes_atomic_result_and_never_clobbers_trajectory() {
+        let base = std::env::temp_dir().join(format!(
+            "dora_publish_evidence_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ev_root = base.join("aisle");
+        let run_dir = base.join("best_run");
+        fs::create_dir_all(run_dir.join("keyframes")).unwrap();
+        fs::write(
+            run_dir.join("gpu_frames.json"),
+            r#"{"fps": 10, "frames": [{"tick": 1}, {"tick": 2}]}"#,
+        )
+        .unwrap();
+        fs::write(run_dir.join("recording.json"), r#"{"steps": []}"#).unwrap();
+        fs::write(run_dir.join("dora.log"), "ok\n").unwrap();
+        fs::write(run_dir.join("keyframes/start.png"), b"PNG").unwrap();
+
+        let scenario = json!({
+            "id": "03_pick_red_cube",
+            "title": "Pick Red Cube to Table",
+        });
+        let verdict = json!({
+            "passed": true,
+            "tick": 420,
+            "sim_time_s": 4.2,
+            "checks": [
+                {"name": "red_cube_placed", "passed": true, "detail": "on table"},
+                {"name": "zero_obstacle_contacts", "passed": true, "detail": "0 contacts"}
+            ],
+            "eval": {
+                "contacts": {},
+                "wheel_guard": {"peak_tilt_deg": 0.45}
+            }
+        });
+        let cfg = GateConfig {
+            trials: 5,
+            gate_ratio: 0.80,
+            perturb_xy_m: 0.02,
+            perturb_yaw_deg: 3.0,
+            early_stop_on_impossible: true,
+        };
+        let trials = (1..=5)
+            .map(|i| GateTrialResult {
+                trial: i,
+                seed: i as u64,
+                perturbation: json!({"nominal": i == 1}),
+                passed: i <= 4,
+                ticks: 420,
+                sim_time_s: 4.2,
+                wall_time_s: 1.5,
+                contacts_count: 0,
+                peak_tilt_deg: 0.45,
+                dora_rc: 0,
+                timed_out: false,
+                failed_checks: Vec::new(),
+                checks: verdict["checks"].clone(),
+                log_tail: String::new(),
+            })
+            .collect();
+        let report = GateReport::from_trials("03_pick_red_cube", &cfg, trials, false);
+        let comp = analyze_atomic_composition(
+            "skill.perceive(&[\"red\"]); skill.nav_plan(); skill.move_arm_ik();",
+            5,
+            "agent",
+        );
+        let traj = RsiTrajectory::new("03_pick_red_cube", "codex");
+
+        let published = publish_gate_evidence_trial(
+            &ev_root,
+            &scenario,
+            &run_dir,
+            &verdict,
+            &report,
+            &comp,
+            Some(&traj),
+            "codex",
+            "rustc-native+dora1.1.0-atomic",
+            6.25,
+            2,
+            10.0,
+        )
+        .expect("publish passed trial");
+
+        let dir_name = published.file_name().unwrap().to_str().unwrap();
+        assert!(dir_name.ends_with("-Nano-dora-03-pick-red-cube-run"));
+        assert!(published.join("result.json").is_file());
+        assert!(!published.join("result.json.tmp").exists());
+        assert!(published.join("gpu_frames.json").is_file());
+        assert!(published.join("gate_report.json").is_file());
+        assert!(published.join("rsi_trajectory.json").is_file());
+        assert!(
+            !published.join("trajectory.json").exists(),
+            "must NOT write object-shaped trajectory.json into main Evidence"
+        );
+        assert!(published.join("keyframes/start.png").is_file());
+
+        let result: Value =
+            serde_json::from_slice(&fs::read(published.join("result.json")).unwrap()).unwrap();
+        assert_eq!(result["kind"], "dora-gate");
+        assert_eq!(result["robot"], "Nano");
+        assert_eq!(result["task_success"], true);
+        assert_eq!(result["passed"], true);
+        assert_eq!(result["gpu_frames"], 2);
+        assert_eq!(result["video_fps"], 10);
+        assert_eq!(result["gate"]["passed_count"], 4);
+        assert_eq!(result["gate"]["trials_requested"], 5);
+        assert_eq!(result["peak_tilt_deg"], 0.45);
+
+        // Failed Gate run must ALSO publish cleanly with task_success == false.
+        let failed_report = GateReport::from_trials("03_pick_red_cube", &cfg, Vec::new(), true);
+        let published_fail = publish_gate_evidence_trial(
+            &ev_root,
+            &scenario,
+            &run_dir,
+            &verdict,
+            &failed_report,
+            &comp,
+            None,
+            "codex",
+            "rustc-native+dora1.1.0-atomic",
+            2.1,
+            2,
+            10.0,
+        )
+        .expect("publish failed trial");
+        let fail_res: Value =
+            serde_json::from_slice(&fs::read(published_fail.join("result.json")).unwrap())
+                .unwrap();
+        assert_eq!(fail_res["task_success"], false);
+        assert_eq!(fail_res["outcome"], "Gate Failed");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

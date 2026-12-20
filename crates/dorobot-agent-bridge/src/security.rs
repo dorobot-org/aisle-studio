@@ -111,6 +111,39 @@ pub fn apply_sanitized_env(cmd: &mut Command, creds: Option<&BridgeCredentials>)
     cmd.env("PATH", crate::runtime_path::agent_path());
 }
 
+/// Apply allowlisted environment plus explicit caller extras. Headless CLI tools (such as
+/// `dora_skill_factory`) may opt into `inherit_provider_api_keys = true`; Studio GUI always
+/// passes `false` (ADR 0003 local-OAuth-first security invariant).
+pub fn apply_sanitized_env_with_extras(
+    cmd: &mut Command,
+    creds: Option<&BridgeCredentials>,
+    extra_env: &[(String, String)],
+    inherit_provider_api_keys: bool,
+) {
+    apply_sanitized_env(cmd, creds);
+    if inherit_provider_api_keys {
+        const PROVIDER_KEYS: &[&str] = &[
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_BASE_URL",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "DEEPSEEK_API_KEY",
+        ];
+        for key in PROVIDER_KEYS {
+            if let Ok(val) = std::env::var(key) {
+                if !val.trim().is_empty() {
+                    cmd.env(key, val);
+                }
+            }
+        }
+    }
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+}
+
 /// Converts a canonical dot-separated tool name (e.g. `scene.patch`) to an MCP-compliant
 /// wire name (`scene_patch`) matching `^[A-Za-z0-9_-]+$` required by Antigravity / Gemini / Claude.
 pub fn mcp_wire_tool_name(canonical: &str) -> String {

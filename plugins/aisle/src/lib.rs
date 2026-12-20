@@ -22,6 +22,7 @@ mod dora_factory;
 mod evidence_panel;
 mod experiment;
 mod joint_inspector;
+pub mod metal_replay_view;
 mod qualification;
 pub mod replay_scrubber;
 mod run_gpu;
@@ -33,6 +34,7 @@ pub mod task_binding;
 pub mod trial_evidence;
 mod workspace_panels;
 use capabilities::{registered_worker_aliases, RobotCapabilities};
+use metal_replay_view::{MetalReplayAction, MetalReplayViewWidgetRefExt};
 use replay_scrubber::{ReplayCursor, ReplayScrubberAction, ReplayScrubberWidgetRefExt};
 use trial_evidence::TrialEvidenceWidgetRefExt;
 use dora_factory::DoraFactoryPaneWidgetRefExt;
@@ -80,6 +82,7 @@ impl StudioPlugin for AislePlugin {
     fn register(&self, vm: &mut ScriptVm) {
         controls::script_mod(vm);
         replay_scrubber::script_mod(vm);
+        metal_replay_view::script_mod(vm);
         survey::script_mod(vm);
         scene_editor::gpu::script_mod(vm);
         scene_editor::script_mod(vm);
@@ -128,13 +131,6 @@ impl StudioPlugin for AislePlugin {
             run_video_frames: Vec::new(),
             run_video_shown: None,
             run_video_scan_at: None,
-            ev_gpu_model: Default::default(),
-            ev_gpu_loaded_robot: None,
-            ev_gpu_state: Default::default(),
-            ev_gpu_win: SimViewWindow::Operator,
-            ev_gpu_frames: Vec::new(),
-            ev_gpu_fps: 20,
-            ev_gpu_shown: None,
             live_labels_lang_rev: u64::MAX,
             live_gpu_state: Default::default(),
             arena_bridge: Default::default(),
@@ -365,9 +361,17 @@ script_mod! {
         binding_stale := mod.widgets.ux.Card{visible:false width:Fill height:Fit padding:10 spacing:4 flow:Down draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:8.0}
             Label{width:Fill max_lines:2 text:"Scene binding changed — prepare a matching controller before opening Run." draw_text +:{color:#(if frame::light_mode() > 0.5 { vec4(0.600, 0.388, 0.0, 1.0) } else { vec4(1.0, 0.702, 0.251, 1.0) }) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12}}}
         }
-        skill_panel := View{visible:false width:Fill height:Fit flow:Down spacing:4
-            Bar{skill_sources := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}} skill_use := mod.widgets.ux.ToolButton{text:"Use selected skill"} skill_clear := mod.widgets.ux.ToolButton{text:"Use direct AISLE"} skill_refresh := mod.widgets.ux.ToolButton{text:"Refresh"}}
-            skill_contract := Body{max_lines:2} skill_status := Body{max_lines:2}}
+        skill_panel := View{visible:false width:Fill height:Fit flow:Down spacing:6
+            Bar{spacing:5
+                skill_filter_all := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"All"}
+                skill_filter_dora := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"Dora Frozen"}
+                skill_filter_spec := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"SPEC"}
+                skill_filter_baseline := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"Baselines"}
+                View{width:Fill height:1}
+                skill_evolve_rsi := mod.widgets.ux.PrimaryButton{height:28 min_height:28 text:"Evolve in Auto-RSI →"}
+            }
+            Bar{skill_sources := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}} skill_use := mod.widgets.ux.PrimaryButton{height:32 min_height:32 text:"Pin & Prepare"} skill_clear := mod.widgets.ux.ToolButton{height:32 min_height:32 text:"Use direct AISLE"} skill_refresh := mod.widgets.ux.ToolButton{height:32 min_height:32 text:"Refresh"}}
+            skill_contract := Body{max_lines:4} skill_status := Body{max_lines:3}}
         skill_applied := Body{visible:false max_lines:1}
         project_task := TaskBinding{visible:false}
         row := View{width:Fill height:Fill flow:Right spacing:12.0
@@ -433,6 +437,10 @@ script_mod! {
                             let idle=mix(mix(#xE5E7EC,#x232933,self.light),#xFFFFFF,self.promote)
                             return mix(idle,mix(#x7E8490,#x636366,self.light),self.disabled)
                         }}
+                    }
+                    Bar{spacing:6
+                        open_skill_library := mod.widgets.ux.ToolButton{width:Fill height:30 min_height:30 text:"Choose skill…"}
+                        open_skill_factory := mod.widgets.ux.ToolButton{width:Fill height:30 min_height:30 text:"Auto-RSI Evolve →"}
                     }
                     controller_section := View{width:Fill height:Fit flow:Down spacing:5
                         Bar{spacing:5
@@ -779,17 +787,8 @@ script_mod! {
             }
             ev_media_row := View{width:Fill height:Fill flow:Right spacing:10
                 ev_video_box := View{width:Fill height:Fill flow:Down spacing:4
-                    Bar{
-                        ev_video_label := Section{width:Fill text:"Metal 3D replay"}
-                        ev_cam_0 := mod.widgets.ux.ToolButton{visible:false height:24 min_height:24 text:"3/4"}
-                        ev_cam_1 := mod.widgets.ux.ToolButton{visible:false height:24 min_height:24 text:"Top"}
-                        ev_cam_2 := mod.widgets.ux.ToolButton{visible:false height:24 min_height:24 text:"Side"}
-                        ev_cam_3 := mod.widgets.ux.ToolButton{visible:false height:24 min_height:24 text:"Head"}
-                    }
-                    View{width:Fill height:Fill flow:Overlay
-                        ev_gpu_view := PreviewRobot{visible:false width:Fill height:Fill}
-                        ev_video := VideoPlayer{visible:false width:Fill height:Fill}
-                    }
+                    ev_video_label := Section{width:Fill visible:false text:"Legacy recorded frames"}
+                    ev_replay := MetalReplayView{width:Fill height:Fill show_scrubber:false compact_cam_labels:true}
                 }
                 ev_curve_box := View{width:Fill height:Fill flow:Down spacing:4
                     trace_label := Section{}
@@ -881,13 +880,6 @@ struct Panel {
     run_video_frames: Vec<PathBuf>,
     run_video_shown: Option<(PathBuf, usize)>,
     run_video_scan_at: Option<std::time::Instant>,
-    ev_gpu_model: RobotModelLoader,
-    ev_gpu_loaded_robot: Option<Robot>,
-    ev_gpu_state: run_gpu::LiveGpuState,
-    ev_gpu_win: SimViewWindow,
-    ev_gpu_frames: Vec<dorobot_nexus_native::LiveSceneFrame>,
-    ev_gpu_fps: u32,
-    ev_gpu_shown: Option<(usize, SimViewWindow)>,
     live_labels_lang_rev: u64,
     live_gpu_state: run_gpu::LiveGpuState,
     arena_bridge: run_gpu::ArenaLiveBridge,
@@ -1077,6 +1069,12 @@ impl PluginPanel for Panel {
                     (ids!(task_video_fps_btn), Themed::Both),
                     (ids!(task_open_file_btn), Themed::Both),
                     (ids!(task_save_file_btn), Themed::Both),
+                    (ids!(skill_filter_all), Themed::Both),
+                    (ids!(skill_filter_dora), Themed::Both),
+                    (ids!(skill_filter_spec), Themed::Both),
+                    (ids!(skill_filter_baseline), Themed::Both),
+                    (ids!(open_skill_library), Themed::Both),
+                    (ids!(open_skill_factory), Themed::Both),
                     (ids!(live_mode_choice), Themed::Bg),
                     (ids!(live_window_choice), Themed::Bg),
                     (ids!(sneak_btn), Themed::Both),
@@ -1087,10 +1085,6 @@ impl PluginPanel for Panel {
                     (ids!(ev_view_both), Themed::Both),
                     (ids!(ev_view_video), Themed::Both),
                     (ids!(ev_view_curve), Themed::Both),
-                    (ids!(ev_cam_0), Themed::Both),
-                    (ids!(ev_cam_1), Themed::Both),
-                    (ids!(ev_cam_2), Themed::Both),
-                    (ids!(ev_cam_3), Themed::Both),
                     (ids!(inspector), Themed::Bg),
                     (ids!(model_card), Themed::Bg),
                     (ids!(viewport), Themed::Bg),
@@ -1392,7 +1386,7 @@ impl PluginPanel for Panel {
                 }
             }
         }
-        if self.page=="aisle_task" && b.aisle().is_some_and(|w|self.skill_actions(cx,actions,w)){return true;}
+        if self.page=="aisle_task" && self.skill_actions(cx,actions,b){return true;}
         if self.page=="aisle_evidence" && b.aisle().is_some_and(|w|self.qualification_actions(cx,actions,w)){return true;}
         if self.page == "aisle_evidence" {
             let trials = self.root.button(cx, ids!(ev_mode)).clicked(actions);
@@ -1479,6 +1473,16 @@ impl PluginPanel for Panel {
                 b.dispatch(Intent::Aisle(Action::CycleRecordVideoFps));
                 return true;
             }
+            if self
+                .root
+                .dora_factory_pane(cx, ids!(dora_factory_pane))
+                .job_finished(actions)
+            {
+                b.dispatch(Intent::Aisle(Action::RefreshHistory {
+                    select_newest: true,
+                }));
+                return true;
+            }
         }
         if self.page == "aisle_evidence" {
             if self.root.button(cx, ids!(ev_view_both)).clicked(actions) {
@@ -1493,18 +1497,10 @@ impl PluginPanel for Panel {
                 self.ev_view_mode = EvidenceViewMode::Curve;
                 return true;
             }
-            for (btn, win) in [
-                (ids!(ev_cam_0) as &[LiveId], SimViewWindow::Operator),
-                (ids!(ev_cam_1), SimViewWindow::TopDown),
-                (ids!(ev_cam_2), SimViewWindow::SideProfile),
-                (ids!(ev_cam_3), SimViewWindow::RobotHead),
-            ] {
-                if self.root.button(cx, btn).clicked(actions) {
-                    self.ev_gpu_win = win;
-                    self.ev_gpu_state.reset_pose_cache();
-                    self.ev_gpu_shown = None;
-                    return true;
-                }
+            if let MetalReplayAction::CameraChanged(_) =
+                self.root.metal_replay_view(cx, ids!(ev_replay)).action(actions)
+            {
+                return true;
             }
             match self.root.replay_scrubber(cx, ids!(run_scrubber)).action(actions) {
                 ReplayScrubberAction::Seek(v) => {

@@ -1012,12 +1012,44 @@ impl AgentControllable for TaskStore {
                 json!({ "cleared": true, "state_rev": self.state_rev })
             }
             "task.select_skill" => {
-                self.selected_skill_sha = cmd
+                let skill_id = cmd
+                    .args
+                    .get("skill_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty());
+                let sha = cmd
                     .args
                     .get("package_sha256")
                     .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_owned);
+                    .filter(|s| !s.trim().is_empty());
+                let studio = crate::runtime::root();
+                let aisle_root = crate::runtime::user_data().join("aisle");
+                let state_dir = aisle_root.join("spec-skills");
+                if skill_id.is_none() && sha.is_none() {
+                    let _ = crate::api::skill_registry::clear(
+                        &studio,
+                        &aisle_root,
+                        &state_dir,
+                        &self.active_robot,
+                    );
+                    self.selected_skill_sha = None;
+                } else {
+                    let lookup = skill_id.or(sha).unwrap_or("");
+                    match crate::api::skill_registry::select(
+                        &studio,
+                        &aisle_root,
+                        &state_dir,
+                        &self.active_robot,
+                        lookup,
+                        sha,
+                    ) {
+                        Ok(cat) => {
+                            self.selected_skill_sha =
+                                cat.selected.as_ref().map(|e| e.package_sha256.clone());
+                        }
+                        Err(e) => return Err(AgentError::InvalidArgs(e.to_string())),
+                    }
+                }
                 self.state_rev += 1;
                 json!({ "selected_skill_sha": self.selected_skill_sha, "state_rev": self.state_rev })
             }

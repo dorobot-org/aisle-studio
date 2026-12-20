@@ -216,11 +216,16 @@ fn extract_bound_pickup_targets(path: &Path) -> (bool, Vec<String>, Vec<String>)
 /// it into `spec_skill` (the installed package and the identity of the runtime that runs it), or
 /// `None` when no skill is pinned. A pinned skill that cannot be locked fails the preparation:
 /// a controller is never prepared as if no skill had been chosen.
-fn lock_selected_skill(studio: &Path, state: &Path, robot: &str) -> io::Result<Option<Value>> {
+fn lock_selected_skill(
+    studio: &Path,
+    aisle_root: &Path,
+    state: &Path,
+    robot: &str,
+) -> io::Result<Option<Value>> {
     if !state.join(format!("selected-{robot}.json")).is_file() {
         return Ok(None);
     }
-    let reply = crate::api::spec_catalog::lock(studio, state, robot);
+    let reply = crate::api::skill_registry::lock(studio, aisle_root, state, robot);
     skill_lock(reply).map(Some)
 }
 
@@ -412,6 +417,10 @@ pub enum Action {
         planner: Planner,
         revise: bool,
     },
+    /// Prepare a controller immediately from the currently pinned unified Skill Registry entry.
+    PreparePinnedSkill,
+    /// Rescan `<user_data>/aisle/*-run` for completed trials published externally (e.g. Dora Gate).
+    RefreshHistory { select_newest: bool },
     Inspect,
     Fixture(bool),
     Impact(bool),
@@ -918,6 +927,8 @@ type NativeHandle = std::thread::JoinHandle<io::Result<()>>;
 enum JobRunner {
     Subprocess(Child),
     Native(Option<NativeHandle>),
+    /// A native read-only agent synthesis turn with a `TurnStop` handle so Stop cancels cleanly.
+    NativeAgent(Option<NativeHandle>, dorobot_agent_bridge::TurnStop),
     /// A native simulation, with the switch that ends it early.
     NativeRun(Option<NativeHandle>, Arc<dorobot_nexus_native::SimCancel>),
 }
@@ -950,7 +961,9 @@ impl Job {
                 Ok(Some(code)) => Some(code.success()),
                 Err(_) => Some(false),
             },
-            JobRunner::Native(handle_opt) | JobRunner::NativeRun(handle_opt, _) => {
+            JobRunner::Native(handle_opt)
+            | JobRunner::NativeAgent(handle_opt, _)
+            | JobRunner::NativeRun(handle_opt, _) => {
                 let done = handle_opt.as_ref().is_some_and(|h| h.is_finished());
                 if !done {
                     return None;
@@ -996,7 +1009,9 @@ impl Job {
     fn pid(&self) -> u32 {
         match &self.runner {
             JobRunner::Subprocess(c) => c.id(),
-            JobRunner::Native(_) | JobRunner::NativeRun(..) => std::process::id(),
+            JobRunner::Native(_) | JobRunner::NativeAgent(..) | JobRunner::NativeRun(..) => {
+                std::process::id()
+            }
         }
     }
     fn stop(&mut self) {
@@ -1012,6 +1027,10 @@ impl Job {
                 let _ = child.wait();
             }
             JobRunner::Native(handle_opt) => {
+                let _ = handle_opt.take();
+            }
+            JobRunner::NativeAgent(handle_opt, stop) => {
+                stop.stop();
                 let _ = handle_opt.take();
             }
             JobRunner::NativeRun(handle_opt, cancel) => {
@@ -1105,6 +1124,7 @@ pub struct Workbench {
     job: Option<Job>,
     /// A stopped simulation that may still be inside its last physics step.
     retired_run: Option<NativeHandle>,
+    last_history_scan: Instant,
     root: PathBuf,
 }
 impl Default for Workbench {
@@ -1191,6 +1211,7 @@ impl Workbench {
             watcher: None,
             job: None,
             retired_run: None,
+            last_history_scan: Instant::now(),
             root,
         };
         if let Ok(entries) = fs::read_dir(&w.root) {
@@ -1256,6 +1277,49 @@ impl Workbench {
     }
 }
 impl Workbench {
+    /// Rescan `self.root` for completed `*-run` trial directories written outside `Workbench`
+    /// (such as Dora 1.1.0 Gate verification runs published by `dora_skill_factory`).
+    /// Only directories containing a finalized `result.json`, `stopped.json`, or `error.json`
+    /// are ingested so in-progress directories are never read mid-write.
+    pub fn refresh_history(&mut self, select_newest: bool) -> bool {
+        self.last_history_scan = Instant::now();
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return false;
+        };
+        let active_job_dir = self.job.as_ref().map(|j| j.dir.clone());
+        let existing: std::collections::HashSet<PathBuf> = self.history.iter().cloned().collect();
+        let mut discovered = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if existing.contains(&path) || active_job_dir.as_ref() == Some(&path) {
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.ends_with("-run") || !path.is_dir() {
+                continue;
+            }
+            if path.join("result.json").is_file()
+                || path.join("stopped.json").is_file()
+                || path.join("error.json").is_file()
+            {
+                discovered.push(path);
+            }
+        }
+        if discovered.is_empty() {
+            return false;
+        }
+        discovered.sort();
+        let newest = discovered.last().cloned();
+        self.history.extend(discovered);
+        self.history.sort();
+        if !self.running_local_trial() && (select_newest || self.selected.is_none()) {
+            if let Some(path) = newest {
+                self.select_run(path);
+            }
+        }
+        true
+    }
     pub fn last_page(&self) -> Option<String> {
         read(&self.root, "last-page.json")?.as_str().map(str::to_owned)
     }
@@ -1825,8 +1889,10 @@ impl Workbench {
                 let is_g1_standing = robot.eq_ignore_ascii_case("G1")
                     && dorobot_nexus_native::is_standing_inspection_task_text(&task);
                 let skill_state = self.root.join("spec-skills");
+                let skill_aisle_root = self.root.clone();
                 let skill_studio = studio_root.clone();
                 let skill_robot = robot.clone();
+                let active_bound_sha_for_dora = active_bound_sha.clone();
                 let attach_camera_profile = move |dir: &Path, spec_skill: Option<Value>| {
                     let ctrl_path = dir.join("controller.json");
                     if let Ok(raw) = fs::read_to_string(&ctrl_path) {
@@ -1852,13 +1918,90 @@ impl Workbench {
                         }
                     }
                 };
+                let agent_stop = dorobot_agent_bridge::TurnStop::default();
+                let agent_stop_worker = agent_stop.clone();
                 let handle = std::thread::Builder::new()
                     .name("aisle-native-prepare".into())
                     .spawn(move || {
-                        // A skill pinned in Skill library goes into the controller, as the
-                        // Python worker does it; checked first, so nothing is prepared without it.
-                        let spec_skill =
-                            lock_selected_skill(&skill_studio, &skill_state, &skill_robot)?;
+                        // A skill pinned in the unified Skill Registry goes into the controller;
+                        // verified against disk first so nothing is prepared on tampered content.
+                        let spec_skill = lock_selected_skill(
+                            &skill_studio,
+                            &skill_aisle_root,
+                            &skill_state,
+                            &skill_robot,
+                        )?;
+                        if let Some(ref locked) = spec_skill {
+                            let kind = locked["kind"].as_str().unwrap_or("");
+                            if kind == "dora-frozen" {
+                                let inspection = dorobot_nexus_native::inspect_urdf(
+                                    &robot,
+                                    &urdf_path,
+                                    &run_dir,
+                                )?;
+                                let pkg = &locked["package"];
+                                let skill_title = pkg["title"]
+                                    .as_str()
+                                    .or_else(|| pkg["scenario_id"].as_str())
+                                    .unwrap_or("Dora Skill");
+                                let mut doc = serde_json::json!({
+                                    "kind": "dora-skill",
+                                    "robot": robot,
+                                    "task": if task.trim().is_empty() { skill_title } else { task.as_str() },
+                                    "provider": pkg["outer_agent"].as_str().unwrap_or("dora-1.1.0"),
+                                    "policy_model": format!("Dora 1.1.0 · {skill_title}"),
+                                    "model_hash": inspection.model_hash,
+                                    "spec_skill": locked,
+                                });
+                                if let Some(sha) = &active_bound_sha_for_dora {
+                                    doc["bound_task_sha256"] = Value::String(sha.clone());
+                                }
+                                let bytes = serde_json::to_vec_pretty(&doc)
+                                    .map_err(|e| io::Error::other(e.to_string()))?;
+                                fs::write(run_dir.join("controller.json"), bytes)?;
+                                attach_camera_profile(&run_dir, None);
+                                return Ok(());
+                            }
+                            if kind == "builtin-baseline" && planner == Planner::Reference {
+                                let baseline_kind = locked["package"]["controller_kind"]
+                                    .as_str()
+                                    .unwrap_or("");
+                                match baseline_kind {
+                                    "table-transfer" => {
+                                        dorobot_nexus_native::prepare_pickup_controller(
+                                            &robot,
+                                            &urdf_path,
+                                            &task,
+                                            &provider,
+                                            &run_dir,
+                                            bound_objects,
+                                            bound_surfaces,
+                                            None,
+                                        )?;
+                                    }
+                                    "visual-approach" => {
+                                        dorobot_nexus_native::prepare_visual_approach_controller(
+                                            &robot, &urdf_path, &task, &provider, &run_dir, None,
+                                            None, None,
+                                        )?;
+                                    }
+                                    "standing-inspection" => {
+                                        dorobot_nexus_native::prepare_standing_inspection_controller(
+                                            &robot, &urdf_path, &task, &provider, &run_dir, None,
+                                            None, None, None, None,
+                                        )?;
+                                    }
+                                    _ => {
+                                        dorobot_nexus_native::prepare_controller(
+                                            &robot, &urdf_path, &task, &provider, &run_dir, None,
+                                            None, None, None, None,
+                                        )?;
+                                    }
+                                }
+                                attach_camera_profile(&run_dir, spec_skill);
+                                return Ok(());
+                            }
+                        }
                         if planner == Planner::Reference {
                             if is_nano_pickup {
                                 dorobot_nexus_native::prepare_pickup_controller(
@@ -1890,28 +2033,39 @@ impl Workbench {
                             attach_camera_profile(&run_dir, spec_skill);
                             return Ok(());
                         }
-                        // Unified native coding-agent AISLE prepare/revise loop (NO MCP, NO Python!):
-                        // Uses the connected local coding agent over its native stdio bridge to synthesize
-                        // or revise controller parameters directly from URDF limits + prior trial telemetry.
+                        // Unified coding-agent AISLE prepare/revise loop via `AgentRunSpec::read_only_from_profile`
+                        // + `dorobot_agent_bridge::run_prompt_streaming` (enforces read-only sandbox,
+                        // wall/idle timeouts, and `TurnStop` cancellation cleanly across all 4 runtimes).
                         let inspection =
                             dorobot_nexus_native::inspect_urdf(&robot, &urdf_path, &run_dir)?;
-                        let mut profile = fs::read(&profile_path)
-                            .ok()
-                            .and_then(|b| {
-                                serde_json::from_slice::<dorobot_agent_bridge::LocalAgentProfile>(
-                                    &b,
-                                )
-                                .ok()
-                            })
-                            .unwrap_or_default();
-                        // This one question needs an answer and nothing else, and what the
-                        // agent runs while answering is not shown to the operator: it is always
-                        // asked in the read-only sandbox, whatever policy the panel agent has.
-                        profile.policy = synthesis_policy(profile.policy);
-                        profile.yolo_runtimes.clear();
-                        profile.runtime = match planner {
-                            Planner::OctosDeepSeek => dorobot_agent_bridge::RuntimeKind::Octos,
-                            _ => profile.runtime,
+                        let saved_profile =
+                            dorobot_agent_bridge::load_profile_from_path(&profile_path)
+                                .unwrap_or_default();
+                        let runtime_override = match planner {
+                            Planner::OctosDeepSeek => Some(dorobot_agent_bridge::RuntimeKind::Octos),
+                            _ => None,
+                        };
+                        let run_read_only_prompt = |prompt: &str| -> Result<(String, &'static str), String> {
+                            let spec = dorobot_agent_bridge::AgentRunSpec::read_only_from_profile(
+                                &saved_profile,
+                                runtime_override,
+                                studio_root.clone(),
+                                "aisle-prepare",
+                                prompt,
+                            );
+                            let rt_bin = spec.runtime.default_binary();
+                            let res = dorobot_agent_bridge::run_prompt_streaming(
+                                &spec,
+                                |ev| {
+                                    if let dorobot_agent_bridge::BridgeEvent::Notice(message) = ev {
+                                        log::debug!("[aisle-prepare] {message}");
+                                    }
+                                    Ok(())
+                                },
+                                &agent_stop_worker,
+                            )
+                            .map_err(|e| e.to_string())?;
+                            Ok((res.reply, rt_bin))
                         };
                         let feedback_summary = feedback
                             .as_ref()
@@ -1938,17 +2092,9 @@ impl Workbench {
                                  Respond with ONLY a single JSON object (no markdown): \
                                  {{\"kind\":\"table-transfer\",\"target_objects\":[\"...\"],\"target_surfaces\":[\"...\"],\"rationale\":\"<1 sentence>\"}}"
                             );
-                            let (tx, _rx) = std::sync::mpsc::channel();
-                            let reply = dorobot_agent_bridge::run_native_turn(
-                                &profile,
-                                &prompt,
-                                &studio_root,
-                                "aisle-prepare",
-                                &tx,
-                                || {},
-                            )
-                            .map_err(|e| e.to_string());
-                            let proposal = pickup_agent_proposal(reply)?;
+                            let reply_res = run_read_only_prompt(&prompt);
+                            let rt_bin = reply_res.as_ref().map(|(_, b)| *b).unwrap_or("codex");
+                            let proposal = pickup_agent_proposal(reply_res.map(|(r, _)| r))?;
                             let objs = if proposal.target_objects.is_empty() {
                                 bound_objects
                             } else {
@@ -1963,7 +2109,7 @@ impl Workbench {
                                 &robot,
                                 &urdf_path,
                                 &task,
-                                profile.runtime.default_binary(),
+                                rt_bin,
                                 &run_dir,
                                 objs,
                                 surfs,
@@ -1981,16 +2127,11 @@ impl Workbench {
                                  Respond with ONLY a single JSON object (no markdown): \
                                  {{\"kind\":\"visual-approach\",\"color\":\"red\",\"standoff_m\":0.45,\"rationale\":\"<1 sentence>\"}}"
                             );
-                            let (tx, _rx) = std::sync::mpsc::channel();
-                            let reply = dorobot_agent_bridge::run_native_turn(
-                                &profile,
-                                &prompt,
-                                &studio_root,
-                                "aisle-prepare",
-                                &tx,
-                                || {},
-                            )
-                            .map_err(|e| io::Error::other(format!("No coding agent answered, so no controller was prepared ({e})")))?;
+                            let (reply, rt_bin) = run_read_only_prompt(&prompt).map_err(|e| {
+                                io::Error::other(format!(
+                                    "No coding agent answered, so no controller was prepared ({e})"
+                                ))
+                            })?;
                             let parsed: Option<Value> = reply
                                 .find('{')
                                 .and_then(|s| reply.rfind('}').filter(|e| *e > s).map(|e| &reply[s..=e]))
@@ -2005,7 +2146,7 @@ impl Workbench {
                                 &robot,
                                 &urdf_path,
                                 &task,
-                                profile.runtime.default_binary(),
+                                rt_bin,
                                 &run_dir,
                                 color,
                                 standoff,
@@ -2023,16 +2164,11 @@ impl Workbench {
                                  Respond with ONLY a single JSON object (no markdown): \
                                  {{\"kind\":\"standing-inspection\",\"joint\":\"left_shoulder_pitch_joint\",\"delta_rad\":0.10,\"trunk_pitch_rad\":0.0,\"trunk_yaw_rad\":0.0,\"rationale\":\"<1 sentence>\"}}"
                             );
-                            let (tx, _rx) = std::sync::mpsc::channel();
-                            let reply = dorobot_agent_bridge::run_native_turn(
-                                &profile,
-                                &prompt,
-                                &studio_root,
-                                "aisle-prepare",
-                                &tx,
-                                || {},
-                            )
-                            .map_err(|e| io::Error::other(format!("No coding agent answered, so no controller was prepared ({e})")))?;
+                            let (reply, rt_bin) = run_read_only_prompt(&prompt).map_err(|e| {
+                                io::Error::other(format!(
+                                    "No coding agent answered, so no controller was prepared ({e})"
+                                ))
+                            })?;
                             let parsed: Option<Value> = reply
                                 .find('{')
                                 .and_then(|s| reply.rfind('}').filter(|e| *e > s).map(|e| &reply[s..=e]))
@@ -2049,7 +2185,7 @@ impl Workbench {
                                 &robot,
                                 &urdf_path,
                                 &task,
-                                profile.runtime.default_binary(),
+                                rt_bin,
                                 &run_dir,
                                 joint,
                                 delta,
@@ -2086,25 +2222,17 @@ impl Workbench {
                              Respond with ONLY a single JSON object (no markdown): \
                              {{\"joint\":\"<joint_name>\",\"delta_rad\":0.10,\"kp\":22.0,\"kd\":0.45,\"rationale\":\"<1 sentence>\"}}"
                         );
-                        let (tx, _rx) = std::sync::mpsc::channel();
-                        let reply = dorobot_agent_bridge::run_native_turn(
-                            &profile,
-                            &prompt,
-                            &studio_root,
-                            "aisle-prepare",
-                            &tx,
-                            || {},
-                        )
-                        .map_err(|e| e.to_string());
+                        let reply_res = run_read_only_prompt(&prompt);
+                        let rt_bin = reply_res.as_ref().map(|(_, b)| *b).unwrap_or("codex");
                         // No answer, or one without controller settings, fails the job: the
                         // operator reads why, and no default controller is saved for the agent.
-                        let proposal = agent_proposal(reply)?;
+                        let proposal = agent_proposal(reply_res.map(|(r, _)| r))?;
 
                         dorobot_nexus_native::prepare_controller(
                             &robot,
                             &urdf_path,
                             &task,
-                            profile.runtime.default_binary(),
+                            rt_bin,
                             &run_dir,
                             proposal.joint.as_deref(),
                             proposal.delta_rad,
@@ -2120,7 +2248,7 @@ impl Workbench {
                 };
                 self.status = running_status.to_owned();
                 self.job = Some(Job {
-                    runner: JobRunner::Native(Some(handle)),
+                    runner: JobRunner::NativeAgent(Some(handle), agent_stop),
                     dir: out_dir,
                     op,
                     last: Instant::now(),
@@ -2165,6 +2293,225 @@ impl Workbench {
                 let cancel = Arc::new(dorobot_nexus_native::SimCancel::default());
                 self.live_view.set_gpu_live(true);
                 self.live_view.clear_scene_frame();
+
+                // Unified Skill Registry: execute pinned frozen Dora 1.1.0 skills via the 5-node
+                // Dora orchestrator while streaming live Metal 3D frames into the main Run viewport.
+                if self.plan["kind"].as_str() == Some("dora-skill") {
+                    let studio_root = crate::runtime::root();
+                    let aisle_root = self.root.clone();
+                    let plan_clone = self.plan.clone();
+                    let ctrl_src = controller_path.clone();
+                    let run_out = out_dir.clone();
+                    let live_view = self.live_view.clone();
+                    let cancel_flag = cancel.clone();
+                    let previous = self.retired_run.take();
+                    let handle = std::thread::Builder::new()
+                        .name("aisle-dora-skill-run".into())
+                        .spawn(move || {
+                            if let Some(previous) = previous {
+                                let _ = previous.join();
+                            }
+                            let pkg = &plan_clone["spec_skill"]["package"];
+                            let sid = pkg["scenario_id"]
+                                .as_str()
+                                .ok_or_else(|| io::Error::other("Missing Dora scenario_id in controller"))?
+                                .to_owned();
+                            let skill_dir = PathBuf::from(
+                                pkg["skill_dir"]
+                                    .as_str()
+                                    .ok_or_else(|| io::Error::other("Missing skill_dir in controller"))?,
+                            );
+                            let expected_sha = pkg["package_sha256"].as_str().unwrap_or("");
+                            let actual_sha =
+                                crate::api::skill_registry::dora_skill_digest(&skill_dir)?;
+                            if !expected_sha.is_empty() && actual_sha != expected_sha {
+                                return Err(io::Error::other(
+                                    "Pinned Dora skill changed on disk since preparation. Re-pin in Task -> Skill library.",
+                                ));
+                            }
+                            let arena_url = "http://127.0.0.1:8766";
+                            if crate::api::dora_factory::probe_arena_health(arena_url).is_err() {
+                                let mut arena_cmd =
+                                    crate::api::dora_factory::build_start_arena_command(
+                                        &studio_root,
+                                        arena_url,
+                                    )?;
+                                let _ = arena_cmd
+                                    .stdout(Stdio::null())
+                                    .stderr(Stdio::null())
+                                    .spawn();
+                                let deadline = Instant::now() + Duration::from_secs(12);
+                                while Instant::now() < deadline {
+                                    if cancel_flag.is_cancelled() {
+                                        return Err(io::Error::other("Cancelled"));
+                                    }
+                                    if crate::api::dora_factory::probe_arena_health(arena_url)
+                                        .is_ok()
+                                    {
+                                        break;
+                                    }
+                                    std::thread::sleep(Duration::from_millis(250));
+                                }
+                            }
+                            let mut cmd = crate::api::dora_factory::build_orchestrate_command(
+                                &studio_root,
+                                arena_url,
+                                &[
+                                    "--run-frozen",
+                                    &sid,
+                                    "--gate-trials",
+                                    "1",
+                                    "--no-freeze",
+                                    "--out-dir",
+                                    &run_out.display().to_string(),
+                                ],
+                            );
+                            if let Some(sp) = pkg["scenario_path"].as_str() {
+                                if Path::new(sp).is_file() {
+                                    cmd.arg("--scenario-file").arg(sp);
+                                }
+                            }
+                            let mut child = cmd
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn()
+                                .map_err(|e| {
+                                    io::Error::other(format!(
+                                        "Failed to launch dora_skill_factory: {e}"
+                                    ))
+                                })?;
+
+                            let mut last_frame_tick: Option<u64> = None;
+                            let mut cached_env = None;
+                            let mut status_ok = false;
+                            loop {
+                                if cancel_flag.is_cancelled() {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                    let _ = fs::write(
+                                        run_out.join("stopped.json"),
+                                        r#"{"stopped":true,"kind":"dora-skill"}"#,
+                                    );
+                                    return Ok(());
+                                }
+                                if let Ok(frame) =
+                                    crate::api::dora_factory::fetch_arena_live_frame(
+                                        arena_url,
+                                        &mut cached_env,
+                                    )
+                                {
+                                    if last_frame_tick != Some(frame.tick) {
+                                        last_frame_tick = Some(frame.tick);
+                                        let _ = fs::write(
+                                            run_out.join("progress.json"),
+                                            serde_json::to_vec(&serde_json::json!({
+                                                "kind": "dora-skill",
+                                                "step": frame.tick,
+                                                "sim_time_s": frame.tick as f64 * 0.01,
+                                                "state": "RUNNING",
+                                                "color": sid,
+                                                "backend": "metal",
+                                            }))
+                                            .unwrap_or_default(),
+                                        );
+                                        live_view.publish_scene_frame(frame);
+                                    }
+                                }
+                                match child.try_wait() {
+                                    Ok(Some(st)) => {
+                                        status_ok = st.success();
+                                        break;
+                                    }
+                                    Ok(None) => std::thread::sleep(Duration::from_millis(65)),
+                                    Err(e) => return Err(e),
+                                }
+                            }
+                            let _ = fs::copy(&ctrl_src, run_out.join("controller.json"));
+                            let verdict = fs::read(run_out.join("verdict.json"))
+                                .ok()
+                                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                                .unwrap_or(Value::Null);
+                            let passed = verdict["passed"].as_bool().unwrap_or(status_ok);
+                            let ticks = verdict["tick"].as_u64().unwrap_or(last_frame_tick.unwrap_or(0));
+                            let sim_time_s = verdict["sim_time_s"]
+                                .as_f64()
+                                .unwrap_or(ticks as f64 * 0.01);
+                            let has_gpu = run_out.join("gpu_frames.json").is_file();
+                            let gpu_frames = if has_gpu {
+                                fs::read(run_out.join("gpu_frames.json"))
+                                    .ok()
+                                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                                    .and_then(|v| v["frames"].as_array().map(Vec::len))
+                                    .unwrap_or(0)
+                            } else {
+                                0
+                            };
+                            let ctrl_hash = fs::read(&ctrl_src)
+                                .ok()
+                                .map(|b| {
+                                    use sha2::{Digest, Sha256};
+                                    let d = Sha256::digest(&b);
+                                    let mut s = String::with_capacity(64);
+                                    for byte in d {
+                                        use std::fmt::Write;
+                                        let _ = write!(&mut s, "{byte:02x}");
+                                    }
+                                    s
+                                })
+                                .unwrap_or_default();
+                            let _ = aisle_root;
+                            let result_doc = serde_json::json!({
+                                "kind": "dora-gate",
+                                "engine": "dora-1.1.0-atomic",
+                                "backend": "metal",
+                                "robot": "Nano",
+                                "scenario_id": sid,
+                                "scenario_title": pkg["title"].as_str().unwrap_or(&sid),
+                                "outer_agent": pkg["outer_agent"].as_str().unwrap_or("dora-1.1.0"),
+                                "verification_tier": pkg["verification_tier"].as_str().unwrap_or("scene-verified"),
+                                "task_success": passed,
+                                "passed": passed,
+                                "steps": ticks,
+                                "physics_ticks": ticks,
+                                "sim_time_s": sim_time_s,
+                                "recording": run_out.join("recording.json").is_file(),
+                                "video_trace": has_gpu,
+                                "gpu_trace": has_gpu,
+                                "video_fps": 10,
+                                "video_frames": gpu_frames,
+                                "gpu_frames": gpu_frames,
+                                "controller_hash": ctrl_hash,
+                                "model_hash": plan_clone["model_hash"],
+                                "spec_skill": plan_clone["spec_skill"],
+                                "atomic_services": pkg["atomic_services"],
+                                "checks": verdict["checks"],
+                                "eval": verdict["eval"],
+                                "peak_tilt_deg": verdict["eval"]["wheel_guard"]["peak_tilt_deg"],
+                                "contacts_count": verdict["eval"]["contacts"].as_object().map_or(0, |m| m.len()),
+                            });
+                            let tmp = run_out.join("result.json.tmp");
+                            fs::write(&tmp, serde_json::to_vec_pretty(&result_doc).unwrap_or_default())?;
+                            fs::rename(&tmp, run_out.join("result.json"))?;
+                            Ok(())
+                        });
+                    let Ok(handle) = handle else {
+                        return Some(Err(io::Error::other("Failed to spawn Dora skill run thread")));
+                    };
+                    self.live = Some(out_dir.clone());
+                    self.progress = Value::Null;
+                    self.history.push(out_dir.clone());
+                    self.select_run(out_dir.clone());
+                    self.status = running_status.to_owned();
+                    self.job = Some(Job {
+                        runner: JobRunner::NativeRun(Some(handle), cancel),
+                        dir: out_dir,
+                        op,
+                        last: Instant::now(),
+                    });
+                    return Some(Ok(()));
+                }
+
+                let ctrl_spec_skill = self.plan.get("spec_skill").cloned().filter(|v| !v.is_null());
                 let req = dorobot_nexus_native::NativeSimRequest {
                     robot,
                     urdf_path,
@@ -2183,6 +2530,7 @@ impl Workbench {
                 // run starts at once for the operator and simulates as soon as that one is gone,
                 // so two simulations never overlap.
                 let previous = self.retired_run.take();
+                let res_out_dir = out_dir.clone();
                 let handle = std::thread::Builder::new()
                     .name("aisle-native-nexus-run".into())
                     .spawn(move || {
@@ -2190,6 +2538,19 @@ impl Workbench {
                             let _ = previous.join();
                         }
                         dorobot_nexus_native::run_native_simulation(&req)?;
+                        if let Some(spec) = ctrl_spec_skill {
+                            let res_path = res_out_dir.join("result.json");
+                            if let Ok(raw) = fs::read(&res_path) {
+                                if let Ok(mut doc) = serde_json::from_slice::<Value>(&raw) {
+                                    if doc.get("spec_skill").is_none() || doc["spec_skill"].is_null() {
+                                        doc["spec_skill"] = spec;
+                                        if let Ok(bytes) = serde_json::to_vec_pretty(&doc) {
+                                            let _ = fs::write(&res_path, bytes);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Ok(())
                     });
                 let Ok(handle) = handle else {
@@ -2746,6 +3107,11 @@ impl Workbench {
             }
             return;
         }
+        if matches!(action, Action::RefreshHistory { .. }) {
+            let select_newest = matches!(action, Action::RefreshHistory { select_newest: true });
+            self.refresh_history(select_newest);
+            return;
+        }
         if matches!(action, Action::Restart) {
             if self.prepared.is_none() {
                 return;
@@ -2787,6 +3153,9 @@ impl Workbench {
                 })
             }
             Action::Select(_) => Ok(()),
+            Action::PreparePinnedSkill => {
+                self.launch("prepare", Planner::Reference, None)
+            }
             Action::Prepare {
                 task,
                 planner,
@@ -3099,7 +3468,12 @@ impl Workbench {
                 ));
                 Ok(())
             }
-            Action::Stop | Action::Pause | Action::Resume | Action::TogglePause | Action::Restart => unreachable!(),
+            Action::Stop
+            | Action::Pause
+            | Action::Resume
+            | Action::TogglePause
+            | Action::Restart
+            | Action::RefreshHistory { .. } => unreachable!(),
         };
         // A setting changed mid-job is already in effect; failing to save it for the next launch
         // must not be reported as the running job's error.
@@ -3145,6 +3519,10 @@ impl Workbench {
                     self.watcher = None;
                 }
             }
+        }
+        if self.last_history_scan.elapsed() >= Duration::from_secs(2) {
+            self.last_history_scan = Instant::now();
+            self.refresh_history(false);
         }
         let Some(job) = &mut self.job else { return };
         if job.last.elapsed() < Duration::from_millis(70) {
@@ -3299,7 +3677,10 @@ impl Workbench {
             if job.op == "run" {
                 let run_dir = job.dir.clone();
                 self.select_run(job.dir);
-                if self.evidence["task_success"].as_bool() == Some(true)
+                let is_already_dora = self.plan["kind"].as_str() == Some("dora-skill")
+                    || self.evidence["kind"].as_str() == Some("dora-gate");
+                if !is_already_dora
+                    && self.evidence["task_success"].as_bool() == Some(true)
                     && self.evidence["environment_contacts"]
                         .as_object()
                         .is_none_or(|m| m.is_empty())
@@ -4428,6 +4809,37 @@ mod tests {
             let (robot, _, cases) = load_native_cohort(&path).unwrap();
             assert_eq!((robot.as_str(), cases.len(), cases[0].passed, cases[0].verified, cases[0].seed), ("Nano", 1, true, true, 7));
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refresh_history_ingests_external_dora_gate_trials_and_ignores_incomplete_dirs() {
+        let dir = fixture("refresh-history-dora");
+        let mut w = Workbench::with_root(dir.clone());
+        assert!(w.history.is_empty());
+
+        // Incomplete run dir (no result.json / stopped.json / error.json) must be ignored.
+        let partial = dir.join("1000-Nano-dora-partial-run");
+        fs::create_dir_all(&partial).unwrap();
+        fs::write(partial.join("result.json.tmp"), b"{}").unwrap();
+        assert!(!w.refresh_history(true));
+        assert!(w.history.is_empty());
+
+        // Once atomically renamed to result.json, refresh_history ingests and selects it.
+        fs::write(
+            partial.join("result.json"),
+            r#"{"kind":"dora-gate","robot":"Nano","title":"Pick Red","task_success":true,"passed":true,"gpu_frames":12}"#,
+        )
+        .unwrap();
+        let _ = fs::remove_file(partial.join("result.json.tmp"));
+        assert!(w.refresh_history(true));
+        assert_eq!(w.history.len(), 1);
+        assert_eq!(w.selected.as_deref(), Some(partial.as_path()));
+        assert_eq!(w.evidence["kind"], "dora-gate");
+        assert_eq!(w.evidence["task_success"], true);
+
+        // Second refresh with no new dirs returns false and preserves selection.
+        assert!(!w.refresh_history(true));
         fs::remove_dir_all(dir).unwrap();
     }
 }

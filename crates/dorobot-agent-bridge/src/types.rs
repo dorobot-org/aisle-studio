@@ -36,6 +36,33 @@ impl RuntimeKind {
         }
     }
 
+    /// Canonical CLI/UI alias parser used across Sidebar Chat, Task synthesis, and Dora Factory.
+    pub fn parse_alias(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "codex" => Some(Self::Codex),
+            "agy" | "antigravity" => Some(Self::Antigravity),
+            "claude" | "claude-code" | "claude_code" | "claudecode" => Some(Self::ClaudeCode),
+            "octos" | "octos-deepseek" | "octos_deepseek" => Some(Self::Octos),
+            _ => None,
+        }
+    }
+
+    pub fn binary_env_key(self) -> &'static str {
+        match self {
+            Self::Codex => "CODEX_BIN",
+            Self::Antigravity => "AGY_BIN",
+            Self::ClaudeCode => "CLAUDE_BIN",
+            Self::Octos => "OCTOS_BIN",
+        }
+    }
+
+    pub fn default_ack_timeout(self) -> std::time::Duration {
+        match self {
+            Self::Codex | Self::ClaudeCode => std::time::Duration::from_secs(60),
+            Self::Antigravity | Self::Octos => std::time::Duration::from_secs(45),
+        }
+    }
+
     pub fn transport_summary(self) -> &'static str {
         match self {
             Self::Codex => "codex app-server --listen stdio:// (persistent harness + MCP)",

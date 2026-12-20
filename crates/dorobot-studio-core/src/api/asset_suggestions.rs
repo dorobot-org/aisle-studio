@@ -449,7 +449,7 @@ fn codex_image_reply(
     let work = tempfile::tempdir().ok()?;
     thumb.save(work.path().join("survey.png")).ok()?;
     let mut cmd = std::process::Command::new(executable);
-    crate::runtime::configure(&mut cmd);
+    dorobot_agent_bridge::apply_sanitized_env(&mut cmd, None);
     cmd.current_dir(work.path()).args([
         "exec",
         "--skip-git-repo-check",
@@ -561,19 +561,19 @@ pub fn suggest(
     );
 
     let profile_path = crate::runtime::user_data().join("agent_profile.json");
-    let mut profile = fs::read(&profile_path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<dorobot_agent_bridge::LocalAgentProfile>(&b).ok())
-        .unwrap_or_default();
-    if profile.policy.unrestricted_runtime() {
-        profile.policy = dorobot_agent_bridge::AgentPolicy::default();
-    }
-    profile.yolo_runtimes.clear();
-    profile.runtime = match provider {
-        "octos-deepseek" => dorobot_agent_bridge::RuntimeKind::Octos,
-        "codex" => dorobot_agent_bridge::RuntimeKind::Codex,
-        _ => profile.runtime,
+    let profile = dorobot_agent_bridge::load_profile_from_path(&profile_path).unwrap_or_default();
+    let runtime_override = match provider {
+        "octos-deepseek" => Some(dorobot_agent_bridge::RuntimeKind::Octos),
+        "codex" => Some(dorobot_agent_bridge::RuntimeKind::Codex),
+        _ => None,
     };
+    let spec = dorobot_agent_bridge::AgentRunSpec::read_only_from_profile(
+        &profile,
+        runtime_override,
+        studio_root.to_path_buf(),
+        "asset-suggestions",
+        prompt.clone(),
+    );
 
     let request_bytes = serde_json::to_vec(&json!({
         "provider": provider,
@@ -583,15 +583,18 @@ pub fn suggest(
     .map_err(|e| e.to_string())?;
     let request_sha256 = sha256_bytes(&request_bytes);
 
-    let (tx, _rx) = std::sync::mpsc::channel();
     let image_reply = (provider == "codex")
         .then(|| {
-            codex_image_reply(
-                std::path::Path::new("codex"),
-                &thumb,
-                &profile.model_or_profile,
-                &prompt,
-            )
+            dorobot_agent_bridge::resolve_binary(dorobot_agent_bridge::RuntimeKind::Codex, None)
+                .ok()
+                .and_then(|bin| {
+                    codex_image_reply(
+                        &bin,
+                        &thumb,
+                        spec.model.as_deref().unwrap_or(""),
+                        &prompt,
+                    )
+                })
         })
         .flatten();
     let input_mode = if image_reply.is_some() {
@@ -602,15 +605,10 @@ pub fn suggest(
     let reply = if let Some(reply) = image_reply {
         reply
     } else {
-        dorobot_agent_bridge::run_native_turn(
-            &profile,
-            &prompt,
-            studio_root,
-            "asset-suggestions",
-            &tx,
-            || {},
-        )
-        .map_err(|e| format!("Suggestion failed: {e}"))?
+        let stop = dorobot_agent_bridge::TurnStop::default();
+        dorobot_agent_bridge::run_prompt_streaming(&spec, |_| Ok(()), &stop)
+            .map_err(|e| format!("Suggestion failed: {e}"))?
+            .reply
     };
     let choice = extract_json_object(&reply)?;
     if choice["supported"].as_bool() != Some(true) {

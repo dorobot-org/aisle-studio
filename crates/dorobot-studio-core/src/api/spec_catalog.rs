@@ -77,33 +77,6 @@ fn sources(studio_root: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
             }
         }
     }
-    // Auto-discover frozen Dora 1.1.0 skills (both built-in and user-distilled under user_data).
-    let dora_skill_roots = [
-        studio_root.join("tools/dora_skill_factory/skills"),
-        crate::api::dora_factory::user_factory_dir().join("skills"),
-    ];
-    for root in dora_skill_roots {
-        if let Ok(entries) = fs::read_dir(&root) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() && path.join("manifest.json").is_file() && path.join("main").is_file() {
-                    // Never promote unverified / gate-failed drafts into Task -> Skill library.
-                    if let Ok(bytes) = fs::read(path.join("skill.json")) {
-                        if let Ok(meta) = serde_json::from_slice::<Value>(&bytes) {
-                            let passed = meta["passed"].as_bool().unwrap_or(true);
-                            let tier = meta["verification_tier"].as_str().unwrap_or("");
-                            if !passed || tier == "draft-unverified" || tier == "gate-failed" {
-                                continue;
-                            }
-                        }
-                    }
-                    if let Some(sid) = path.file_name().and_then(|s| s.to_str()) {
-                        map.insert(format!("Dora Factory · {sid}"), path);
-                    }
-                }
-            }
-        }
-    }
     Ok(map)
 }
 
@@ -244,16 +217,26 @@ pub fn selected(state_dir: &Path, robot: &str) -> Option<Value> {
         .and_then(|b| serde_json::from_slice(&b).ok())
 }
 
-pub fn list(studio_root: &Path, state_dir: &Path, robot: &str) -> io::Result<Value> {
-    let mut entries = Vec::new();
+/// Discover installed SPEC/Octos packages together with their on-disk roots for `skill_registry`.
+pub(crate) fn list_spec_packages(
+    studio_root: &Path,
+    robot: &str,
+) -> io::Result<(Vec<(PathBuf, Value)>, Vec<String>)> {
+    let mut packages = Vec::new();
     let mut errors = Vec::new();
     for (source, root) in sources(studio_root)? {
         match describe_package(&root, &source, robot) {
-            Ok(Some(entry)) => entries.push(entry),
+            Ok(Some(entry)) => packages.push((root, entry)),
             Ok(None) => {}
             Err(e) => errors.push(format!("{source} · {e}")),
         }
     }
+    Ok((packages, errors))
+}
+
+pub fn list(studio_root: &Path, state_dir: &Path, robot: &str) -> io::Result<Value> {
+    let (packages, errors) = list_spec_packages(studio_root, robot)?;
+    let entries: Vec<Value> = packages.into_iter().map(|(_, entry)| entry).collect();
     Ok(json!({
         "entries": entries,
         "errors": errors,

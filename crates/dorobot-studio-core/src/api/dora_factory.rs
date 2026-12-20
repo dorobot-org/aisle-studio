@@ -194,7 +194,7 @@ fn find_mp4_for_skill_in(base_dir: &Path, skill_id: &str, skill_dir: &Path) -> O
     candidates.into_iter().find(|p| p.is_file())
 }
 
-fn load_frozen_skill_in(base_dir: &Path, skill_id: &str) -> Option<FrozenDoraSkill> {
+pub(crate) fn load_frozen_skill_in(base_dir: &Path, skill_id: &str) -> Option<FrozenDoraSkill> {
     let dir = base_dir.join("skills").join(skill_id);
     if !dir.is_dir() {
         return None;
@@ -1001,6 +1001,145 @@ pub fn probe_arena_health(arena_url: &str) -> Result<String, String> {
     Ok(format!("Online · {backend} · {robot} · tick {tick}"))
 }
 
+/// Lightweight zero-dependency HTTP GET `/scene/frame` against `nano_sim_server`,
+/// caching the static `NexusEnvironment` across ticks so steady-state polling only transfers poses.
+pub fn fetch_arena_live_frame(
+    arena_url: &str,
+    cached_env: &mut Option<(u64, std::sync::Arc<dorobot_nexus_native::NexusEnvironment>)>,
+) -> Result<dorobot_nexus_native::LiveSceneFrame, String> {
+    let stripped = arena_url
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/');
+    let host_port = stripped.split('/').next().unwrap_or("127.0.0.1:8766");
+    let addr = host_port
+        .to_socket_addrs()
+        .map_err(|e| format!("Invalid arena address '{host_port}': {e}"))?
+        .next()
+        .ok_or_else(|| format!("Cannot resolve '{host_port}'"))?;
+    let path = match cached_env {
+        Some((id, _)) => format!("/scene/frame?have_env_id={id}"),
+        None => "/scene/frame".to_owned(),
+    };
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(160))
+        .map_err(|e| format!("Arena offline at {host_port} ({e})"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(450)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let req = format!("GET {path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("Frame request failed: {e}"))?;
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "Malformed HTTP response".to_owned())?;
+    let v: Value =
+        serde_json::from_slice(&raw[sep + 4..]).map_err(|e| format!("Invalid /scene/frame JSON: {e}"))?;
+    if v["ok"].as_bool() == Some(false) {
+        return Err("Arena returned ok=false".into());
+    }
+    let raw_env_id = v["env_id"].as_u64().unwrap_or(1);
+    let env_arc = if v["env"].is_object() {
+        let parsed: dorobot_nexus_native::NexusEnvironment =
+            serde_json::from_value(v["env"].clone())
+                .map_err(|e| format!("Invalid env JSON: {e}"))?;
+        let arc = std::sync::Arc::new(parsed);
+        *cached_env = Some((raw_env_id, std::sync::Arc::clone(&arc)));
+        arc
+    } else if let Some((cid, arc)) = cached_env.as_ref() {
+        if *cid == raw_env_id {
+            std::sync::Arc::clone(arc)
+        } else {
+            *cached_env = None;
+            return Err("Env changed, retrying".into());
+        }
+    } else {
+        return Err("Missing env payload".into());
+    };
+    let parse_3 = |val: &Value, def: [f32; 3]| -> [f32; 3] {
+        val.as_array()
+            .filter(|a| a.len() >= 3)
+            .map(|a| {
+                [
+                    a[0].as_f64().unwrap_or(def[0] as f64) as f32,
+                    a[1].as_f64().unwrap_or(def[1] as f64) as f32,
+                    a[2].as_f64().unwrap_or(def[2] as f64) as f32,
+                ]
+            })
+            .unwrap_or(def)
+    };
+    let parse_4 = |val: &Value, def: [f32; 4]| -> [f32; 4] {
+        val.as_array()
+            .filter(|a| a.len() >= 4)
+            .map(|a| {
+                [
+                    a[0].as_f64().unwrap_or(def[0] as f64) as f32,
+                    a[1].as_f64().unwrap_or(def[1] as f64) as f32,
+                    a[2].as_f64().unwrap_or(def[2] as f64) as f32,
+                    a[3].as_f64().unwrap_or(def[3] as f64) as f32,
+                ]
+            })
+            .unwrap_or(def)
+    };
+    let parse_poses = |val: &Value| -> Vec<(String, [f32; 3], [f32; 4])> {
+        let Some(arr) = val.as_array() else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let Some(tup) = item.as_array() else { continue };
+            if tup.len() < 3 {
+                continue;
+            }
+            let Some(name) = tup[0].as_str() else { continue };
+            let Some(p) = tup[1].as_array() else { continue };
+            let Some(q) = tup[2].as_array() else { continue };
+            if p.len() < 3 || q.len() < 4 {
+                continue;
+            }
+            out.push((
+                name.to_owned(),
+                [
+                    p[0].as_f64().unwrap_or(0.0) as f32,
+                    p[1].as_f64().unwrap_or(0.0) as f32,
+                    p[2].as_f64().unwrap_or(0.0) as f32,
+                ],
+                [
+                    q[0].as_f64().unwrap_or(0.0) as f32,
+                    q[1].as_f64().unwrap_or(0.0) as f32,
+                    q[2].as_f64().unwrap_or(0.0) as f32,
+                    q[3].as_f64().unwrap_or(1.0) as f32,
+                ],
+            ));
+        }
+        out
+    };
+    let contacted: Vec<String> = v["contacted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_owned))
+        .collect();
+    const ARENA_ENV_ID_MASK: u64 = 1u64 << 62;
+    Ok(dorobot_nexus_native::LiveSceneFrame {
+        tick: v["tick"].as_u64().unwrap_or(0),
+        step: v["step"].as_u64().unwrap_or(0) as usize,
+        robot: v["robot"].as_str().unwrap_or("Adora Nano").to_owned(),
+        floor_z: v["floor_z"].as_f64().unwrap_or(0.0) as f32,
+        base_pos: parse_3(&v["base_pos"], [0.0, 0.0, 0.036]),
+        base_quat: parse_4(&v["base_quat"], [0.0, 0.0, 0.0, 1.0]),
+        link_poses: parse_poses(&v["link_poses"]),
+        dynamic_poses: parse_poses(&v["dynamic_poses"]),
+        env: env_arc,
+        env_id: raw_env_id | ARENA_ENV_ID_MASK,
+        contacted,
+        hud_note: v["hud_note"].as_str().map(str::to_owned),
+    })
+}
+
 pub fn find_factory_bin(studio_root: &Path) -> PathBuf {
     if let Some(p) = std::env::var_os("DOROBOT_DORA_FACTORY_BIN") {
         let pb = PathBuf::from(p);
@@ -1105,19 +1244,7 @@ pub fn find_arena_bin(studio_root: &Path) -> Option<PathBuf> {
 }
 
 fn configure_runner_env(cmd: &mut Command) {
-    let mut paths: Vec<PathBuf> = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        let h = PathBuf::from(home);
-        paths.push(h.join(".local/bin"));
-        paths.push(h.join(".cargo/bin"));
-    }
-    paths.push(PathBuf::from("/opt/homebrew/bin"));
-    if let Some(existing) = std::env::var_os("PATH") {
-        paths.extend(std::env::split_paths(&existing));
-    }
-    if let Ok(joined) = std::env::join_paths(paths) {
-        cmd.env("PATH", joined);
-    }
+    cmd.env("PATH", dorobot_agent_bridge::agent_path());
 }
 
 pub fn build_orchestrate_command(
@@ -1128,6 +1255,8 @@ pub fn build_orchestrate_command(
     let factory_bin = find_factory_bin(studio_root);
     let dora = find_dora_bin();
     let workspace = user_factory_dir();
+    let evidence_dir = crate::runtime::user_data().join("aisle");
+    let profile_path = crate::runtime::user_data().join("agent_profile.json");
     let mut cmd = Command::new(&factory_bin);
     configure_runner_env(&mut cmd);
     cmd.current_dir(studio_root)
@@ -1135,10 +1264,15 @@ pub fn build_orchestrate_command(
         .arg(studio_root)
         .arg("--workspace-dir")
         .arg(&workspace)
+        .arg("--evidence-dir")
+        .arg(&evidence_dir)
         .arg("--arena")
         .arg(arena_url.trim())
         .arg("--dora-bin")
         .arg(&dora);
+    if profile_path.is_file() {
+        cmd.arg("--agent-profile").arg(&profile_path);
+    }
     if let Some(relax) = find_relax_bin() {
         cmd.arg("--relax-bin").arg(relax);
     }
