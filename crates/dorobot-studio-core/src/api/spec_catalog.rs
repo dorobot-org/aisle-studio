@@ -77,6 +77,23 @@ fn sources(studio_root: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
             }
         }
     }
+    // Auto-discover frozen Dora 1.1.0 skills (both built-in and user-distilled under user_data).
+    let dora_skill_roots = [
+        studio_root.join("tools/dora_skill_factory/skills"),
+        crate::api::dora_factory::user_factory_dir().join("skills"),
+    ];
+    for root in dora_skill_roots {
+        if let Ok(entries) = fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() && path.join("manifest.json").is_file() && path.join("main").is_file() {
+                    if let Some(sid) = path.file_name().and_then(|s| s.to_str()) {
+                        map.insert(format!("Dora Factory · {sid}"), path);
+                    }
+                }
+            }
+        }
+    }
     Ok(map)
 }
 

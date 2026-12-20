@@ -3297,7 +3297,34 @@ impl Workbench {
                 self.revisions.push(p);
             }
             if job.op == "run" {
+                let run_dir = job.dir.clone();
                 self.select_run(job.dir);
+                if self.evidence["task_success"].as_bool() == Some(true)
+                    && self.evidence["environment_contacts"]
+                        .as_object()
+                        .is_none_or(|m| m.is_empty())
+                {
+                    let aisle_root = self.root.clone();
+                    let robot_name = self.robot.name().to_owned();
+                    let task_name = crate::survey::Survey::new(aisle_root.join("survey"))
+                        .active_task_name_for(&robot_name);
+                    let _ = std::thread::Builder::new()
+                        .name("dora-auto-distill".into())
+                        .spawn(move || {
+                            if let Ok(rep) = crate::api::dora_factory::distill_trial_to_dora_skill(
+                                &run_dir,
+                                &aisle_root,
+                                task_name.as_deref(),
+                            ) {
+                                log::info!(
+                                    "[dora-auto-distill] skill={} deduplicated={} dir={}",
+                                    rep.skill_id,
+                                    rep.deduplicated,
+                                    rep.skill_dir.display()
+                                );
+                            }
+                        });
+                }
             }
             self.status = if job.op == "evaluate" {
                 let profile = if self.evaluation["profile"] == "g1-standing-reach-v1"

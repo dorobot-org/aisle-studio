@@ -1,4 +1,4 @@
-//! Pure-Rust Native Dora 0.4.1 Atomic Nodes for Adora Nano (`0` Python).
+//! Pure-Rust Native Dora 1.1.0 Atomic Nodes for Adora Nano (`0` Python).
 //!
 //! One fast native binary supporting all 4 Dora dataflow roles via `--role`:
 //!   - `--role arena`:        Pure-Rust HTTP bridge to `nano_sim_server` (onboard routes only).
@@ -6,7 +6,7 @@
 //!   - `--role motion`:       Composable motion & manipulation primitives over Dora `arena_req`/`arena_res`.
 //!   - `--role skill-bridge`: Runs a zero-dep pure-Rust skill (via `makepad/relax` JIT or frozen
 //!                            `rustc --release` binary) and relays its requests strictly onto
-//!                            real Dora 0.4.1 Arrow IPC (`perceive_req`, `motion_req`).
+//!                            real Dora 1.1.0 Arrow IPC (`perceive_req`, `motion_req`).
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
@@ -14,10 +14,10 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
 
-use dora_node_api::arrow::array::{Array, AsArray, StringArray};
-use dora_node_api::arrow::datatypes::UInt8Type;
+use dora_node_api::arrow_v59::array::{Array, AsArray, StringArray};
+use dora_node_api::arrow_v59::datatypes::UInt8Type;
 use dora_node_api::dora_core::config::DataId;
-use dora_node_api::{DoraNode, Event, EventStream, MetadataParameters};
+use dora_node_api::{DoraArray, DoraNode, Event, EventStream, MetadataParameters};
 use dorobot_dora_factory::http::{http_bytes, http_json};
 use serde_json::{json, Map, Value};
 
@@ -89,7 +89,8 @@ fn send_json(node: &mut DoraNode, topic: &str, msg: &Value) -> Result<(), String
     .map_err(|e| format!("send_output({topic}) failed: {e}"))
 }
 
-fn decode_arrow_json(data: &dora_node_api::ArrowData) -> Value {
+fn decode_arrow_json(data: &DoraArray) -> Value {
+    let data = data.as_array();
     if let Some(arr) = data.as_string_opt::<i32>() {
         if arr.len() > 0 {
             return serde_json::from_str(arr.value(0)).unwrap_or_else(|_| json!({}));

@@ -2102,6 +2102,57 @@ impl NanoSimSession {
                         ),
                     }
                 }
+                "object_on_any_surface" => {
+                    let obj_name = pred["object"].as_str().unwrap_or("");
+                    let min_lift = pred["min_lift_m"].as_f64().unwrap_or(0.0);
+                    let surf_names: Vec<String> = pred["surfaces"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|x| x.as_str().map(str::to_owned))
+                        .collect();
+                    let matching_surfs: Vec<&NexusEnvObject> = self
+                        .env
+                        .objects
+                        .iter()
+                        .filter(|o| {
+                            surf_names.iter().any(|sn| {
+                                o.name.eq_ignore_ascii_case(sn) || o.id.eq_ignore_ascii_case(sn)
+                            })
+                        })
+                        .collect();
+                    let init_z = self
+                        .initial_dyn_positions
+                        .get(obj_name)
+                        .map(|p| p[2])
+                        .unwrap_or(0.02);
+                    let peak_z = self.max_dyn_z.get(obj_name).copied().unwrap_or(init_z);
+                    let lift_m = (peak_z - init_z).max(0.0);
+                    match self.object_live_pose(obj_name) {
+                        Some(pos) if !matching_surfs.is_empty() => {
+                            let hit = matching_surfs
+                                .iter()
+                                .find(|s| Self::point_on_rotated_surface(pos, s));
+                            let on = hit.is_some();
+                            let lifted = lift_m >= min_lift;
+                            let ok = on && lifted;
+                            let hit_name = hit.map(|s| s.name.as_str()).unwrap_or("none");
+                            (
+                                ok,
+                                format!(
+                                    "'{obj_name}' on any of {:?} => {hit_name} (xyz=[{:.3},{:.3},{:.3}]), peak_lift={lift_m:.3}m (req>={min_lift:.2})",
+                                    surf_names, pos[0], pos[1], pos[2]
+                                ),
+                                json!({ "xyz_m": pos, "on_surface": on, "surface": hit_name, "peak_z_m": peak_z, "lift_m": lift_m }),
+                            )
+                        }
+                        _ => (
+                            false,
+                            format!("Missing object '{obj_name}' or surfaces {surf_names:?}"),
+                            Value::Null,
+                        ),
+                    }
+                }
                 "zero_contacts" => {
                     let allowed: HashSet<String> = pred["allow"]
                         .as_array()

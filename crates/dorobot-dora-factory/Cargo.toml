@@ -3,9 +3,9 @@ name = "dorobot-dora-factory"
 version = "0.1.0-rc.3"
 edition = "2021"
 license = "MIT"
-description = "100% pure-Rust Dora 0.4.1 atomic nodes + Relax JIT / rustc Skill Factory orchestrator"
+description = "100% pure-Rust Dora 1.1.0 atomic nodes + Relax JIT / rustc Skill Factory orchestrator"
 
 [dependencies]
-dora-node-api = { version = "=0.4.1", default-features = false }
+dora-node-api = { version = "=1.1.0", default-features = false, features = ["arrow-v59"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

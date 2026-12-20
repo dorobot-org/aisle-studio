@@ -2,9 +2,11 @@
 //! (`ShellStore`, `RobotStore`, `SceneStore`, `SurveyStore`, `TaskStore`, `RunStore`, `EvidenceStore`),
 //! implementing `dorobot_agent_bridge::ToolHandler` with zero Makepad UI coupling (ADR 0003 D4 & D5).
 
+pub mod arp_store;
 pub mod scene_store;
 pub mod workflow_stores;
 
+pub use arp_store::{ArpExecStore, RecordedArpMotion};
 pub use scene_store::{SceneStore, SceneUiExport, StagedSceneTx, SurveyStore, ViewportOverlays};
 pub use workflow_stores::{
     BatchJobRecord, BatchTrialRecord, ControllerRevisionRecord, EvidenceStore, JointLimitSpec,
@@ -57,6 +59,7 @@ pub struct StudioControlBus {
     pub task: Mutex<TaskStore>,
     pub run: Mutex<RunStore>,
     pub evidence: Mutex<EvidenceStore>,
+    pub arp: Mutex<ArpExecStore>,
     pending_invalidation: Mutex<Option<UiInvalidation>>,
     ui_wake: Mutex<Option<UiWakeCallback>>,
     origin: Mutex<AgentOrigin>,
@@ -74,6 +77,7 @@ impl StudioControlBus {
             task: Mutex::new(TaskStore::new(aisle_root.clone())),
             run: Mutex::new(RunStore::new(aisle_root.clone())),
             evidence: Mutex::new(EvidenceStore::new(aisle_root.clone())),
+            arp: Mutex::new(ArpExecStore::new(aisle_root.clone())),
             aisle_root,
             pending_invalidation: Mutex::new(None),
             ui_wake: Mutex::new(None),
@@ -137,6 +141,9 @@ impl StudioControlBus {
             reg.register(spec);
         }
         for spec in self.evidence.lock().unwrap_or_else(|e| e.into_inner()).tool_specs() {
+            reg.register(spec);
+        }
+        for spec in self.arp.lock().unwrap_or_else(|e| e.into_inner()).tool_specs() {
             reg.register(spec);
         }
         reg
@@ -247,6 +254,7 @@ impl StudioControlBus {
                 "task": task.state_rev(),
                 "run": run.state_rev(),
                 "evidence": evidence.state_rev(),
+                "arp": self.arp.lock().unwrap_or_else(|e| e.into_inner()).state_rev(),
             },
             "selected_object_id": scene_snap["selected_id"],
             "scene_instance_count": scene_snap["instance_count"],
@@ -264,7 +272,11 @@ impl StudioControlBus {
     pub fn trusted_guidance_prompt(&self) -> String {
         let snap = self.workflow_snapshot();
         format!(
-            "[AISLE Studio Live Context — Host TrustedGuidance]\n{}\n",
+            "[AISLE Studio Live Context — Host TrustedGuidance]\n{}\n\
+             ARP robot-exec/2 live visual control is available via `robot_v2_observe` (returns live camera image blocks), \
+             `robot_v2_open_session`, `robot_v2_claim` (`base < arm < gripper`), `robot_v2_submit_motion`, `robot_v2_stop`, \
+             `robot_v2_rearm`, `robot_v2_sync_scene`, and `robot_v2_distill_skill`. Passing main-workflow trials can also be \
+             distilled into Dora 1.1.0 skills via `evidence.distill_dora_skill`.\n",
             serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into())
         )
     }
@@ -331,6 +343,10 @@ impl ToolHandler for StudioControlBus {
         }
         if cmd.op == "shell.stop_all" {
             self.run.lock().unwrap_or_else(|e| e.into_inner()).stop_all_runs();
+            self.arp
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .trigger_emergency_stop("shell.stop_all");
             let res = self
                 .shell
                 .lock()
@@ -428,6 +444,11 @@ impl ToolHandler for StudioControlBus {
                 }
                 res
             }
+            "arp" => self
+                .arp
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .execute_command(&cmd)?,
             other => return Err(AgentError::UnknownTool(format!("unknown target_page `{other}`"))),
         };
 
@@ -453,6 +474,7 @@ impl ToolHandler for StudioControlBus {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .state_rev(),
+            "arp" => self.arp.lock().unwrap_or_else(|e| e.into_inner()).state_rev(),
             _ => 1,
         }
     }

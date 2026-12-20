@@ -1,7 +1,9 @@
-//! 100% Pure-Rust Dora 0.4.1 Atomic Skill Factory Orchestrator (0 Python).
+//! 100% Pure-Rust Dora 1.1.0 Atomic Skill Factory Orchestrator (0 Python).
 //!
-//! Runs outer-loop Codex <-> Relax JIT / rustc <-> 4-node native Rust Dora 0.4.1 <-> Metal Arena,
-//! freezes passing skills into standalone native ARM64/x86-64 binaries (`skills/<id>/skill_node`),
+//! Runs outer-loop Agent (Codex / Antigravity / Claude / Octos) <-> Relax JIT / rustc
+//! <-> 4-node native Rust Dora 1.1.0 <-> Metal Arena,
+//! freezes passing skills into standalone native ARM64/x86-64 binaries (`skills/<id>/skill_node`)
+//! plus standard `manifest.json` packages discoverable by Task -> Skill library,
 //! replays frozen skills offline (0 LLM calls), and optionally encodes 2x H.264 MP4 videos.
 
 use std::fs;
@@ -15,7 +17,7 @@ use dorobot_dora_factory::audit::audit_rust_skill_source;
 use dorobot_dora_factory::http::{http_bytes, http_json};
 use serde_json::{json, Value};
 
-const RUST_SDK_REFERENCE: &str = r#"### Pure-Rust Dora 0.4.1 Skill SDK (`crate::sdk::NanoSkill`)
+const RUST_SDK_REFERENCE: &str = r#"### Pure-Rust Dora 1.1.0 Skill SDK (`crate::sdk::NanoSkill`)
 Write ONLY `skill_node.rs` (zero external crates, pure `std` + `crate::sdk`) exporting:
 ```rust
 use crate::sdk::{clamp, obj_world_xy, CubeDetection, NanoSkill, Obstacle, Perception, TableEdge};
@@ -25,7 +27,7 @@ pub fn run(skill: &NanoSkill) -> Result<(), String> {
     Ok(())
 }
 ```
-Every method below travels over real 4-node Dora 0.4.1 Arrow IPC (`skill_node` -> `perception_node` / `motion_node` -> `arena_node`):
+Every method below travels over real 4-node Dora 1.1.0 Arrow IPC (`skill_node` -> `perception_node` / `motion_node` -> `arena_node`):
 
 1. **Perception (`perception_node`)**:
    - `skill.sense() -> Result<SenseState, String>` (`odometry { x_m, y_m, yaw_rad, yaw_deg }`, `wheel_guard_ok`, `tilt_deg`, `peak_tilt_deg`)
@@ -55,6 +57,7 @@ STRICT PROHIBITION: NEVER use `std::net`, `TcpStream`, `std::fs`, `std::process`
 #[derive(Clone, Debug)]
 struct Cli {
     studio_root: PathBuf,
+    workspace_dir: Option<PathBuf>,
     arena_url: String,
     dora_bin: PathBuf,
     relax_bin: Option<PathBuf>,
@@ -92,12 +95,19 @@ fn parse_cli() -> Result<Cli, String> {
     let args: Vec<String> = std::env::args().collect();
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let mut studio_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut workspace_dir: Option<PathBuf> = None;
     let mut arena_url = std::env::var("ARENA_URL").unwrap_or_else(|_| "http://127.0.0.1:8766".to_owned());
-    let mut dora_bin = find_exe_candidates(
-        "DOROBOT_DORA_BIN",
-        &[home.join(".cargo/bin/dora"), PathBuf::from("/opt/homebrew/bin/dora")],
-        "dora",
-    );
+    let mut dora_candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        dora_candidates.push(exe.with_file_name("dora"));
+        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+            dora_candidates.push(contents.join("Resources/runtime/bin/dora"));
+        }
+    }
+    dora_candidates.push(home.join(".cargo/bin/dora"));
+    dora_candidates.push(home.join(".local/bin/dora"));
+    dora_candidates.push(PathBuf::from("/opt/homebrew/bin/dora"));
+    let mut dora_bin = find_exe_candidates("DOROBOT_DORA_BIN", &dora_candidates, "dora");
     let default_relax = [
         home.join("home/relax/target/release/relax"),
         home.join("relax/target/release/relax"),
@@ -145,6 +155,7 @@ fn parse_cli() -> Result<Cli, String> {
         };
         match args[i].as_str() {
             "--studio-root" => { studio_root = PathBuf::from(next(i)?); i += 2; }
+            "--workspace-dir" => { workspace_dir = Some(PathBuf::from(next(i)?)); i += 2; }
             "--arena" => { arena_url = next(i)?; i += 2; }
             "--dora-bin" => { dora_bin = PathBuf::from(next(i)?); i += 2; }
             "--relax-bin" => { relax_bin = Some(PathBuf::from(next(i)?)); i += 2; }
@@ -168,6 +179,7 @@ fn parse_cli() -> Result<Cli, String> {
     }
     Ok(Cli {
         studio_root,
+        workspace_dir,
         arena_url: arena_url.trim_end_matches('/').to_owned(),
         dora_bin,
         relax_bin,
@@ -505,7 +517,8 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn prompt_codex_rust(
+fn prompt_outer_agent_rust(
+    outer_agent: &str,
     codex_bin: &Path,
     studio_root: &Path,
     scenario: &Value,
@@ -515,7 +528,7 @@ fn prompt_codex_rust(
     out_rs_path: &Path,
 ) -> Result<String, String> {
     let mut prompt = format!(
-        "You are authoring a pure-Rust inner-loop Dora 0.4.1 skill (`skill_node.rs`) for Adora Nano.\n\n\
+        "You are authoring a pure-Rust inner-loop Dora 1.1.0 skill (`skill_node.rs`) for Adora Nano.\n\n\
          ### Scenario: {} — {}\n\
          ### Task Instruction:\n{}\n\n\
          ### Physical Judge Criteria (for awareness; NEVER access /debug/*):\n{}\n\n\
@@ -537,22 +550,93 @@ fn prompt_codex_rust(
     }
     prompt.push_str("\nOutput ONLY the complete valid Rust source code for `skill_node.rs` inside one ```rust ... ``` fenced block.");
 
-    let out_msg = out_rs_path.with_extension("codex_reply.txt");
-    let status = Command::new(codex_bin)
-        .current_dir(studio_root)
-        .args([
-            "exec",
-            "--skip-git-repo-check",
-            "-o",
-            &out_msg.to_string_lossy(),
-            &prompt,
-        ])
-        .status()
-        .map_err(|e| format!("Failed to invoke codex: {e}"))?;
-    if !status.success() {
-        return Err(format!("codex exec exited with {status}"));
-    }
-    let reply = fs::read_to_string(&out_msg).map_err(|e| e.to_string())?;
+    let out_msg = out_rs_path.with_extension("agent_reply.txt");
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let reply = match outer_agent.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" | "claudecode" => {
+            let claude = find_exe_candidates(
+                "CLAUDE_BIN",
+                &[home.join(".local/bin/claude"), PathBuf::from("/opt/homebrew/bin/claude")],
+                "claude",
+            );
+            let out = Command::new(&claude)
+                .current_dir(studio_root)
+                .args(["-p", &prompt])
+                .output()
+                .map_err(|e| format!("Failed to invoke claude ({}): {e}", claude.display()))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "claude exited with {}: {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let _ = fs::write(&out_msg, &text);
+            text
+        }
+        "agy" | "antigravity" => {
+            let agy = find_exe_candidates(
+                "AGY_BIN",
+                &[home.join(".local/bin/agy"), PathBuf::from("/opt/homebrew/bin/agy")],
+                "agy",
+            );
+            let out = Command::new(&agy)
+                .current_dir(studio_root)
+                .args(["chat", "-p", &prompt])
+                .output()
+                .map_err(|e| format!("Failed to invoke agy ({}): {e}", agy.display()))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "agy exited with {}: {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let _ = fs::write(&out_msg, &text);
+            text
+        }
+        "octos" => {
+            let octos = find_exe_candidates(
+                "OCTOS_BIN",
+                &[home.join(".local/bin/octos"), home.join(".cargo/bin/octos")],
+                "octos",
+            );
+            let out = Command::new(&octos)
+                .current_dir(studio_root)
+                .args(["run", &prompt])
+                .output()
+                .map_err(|e| format!("Failed to invoke octos ({}): {e}", octos.display()))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "octos exited with {}: {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let _ = fs::write(&out_msg, &text);
+            text
+        }
+        _ => {
+            let status = Command::new(codex_bin)
+                .current_dir(studio_root)
+                .args([
+                    "exec",
+                    "--skip-git-repo-check",
+                    "-o",
+                    &out_msg.to_string_lossy(),
+                    &prompt,
+                ])
+                .status()
+                .map_err(|e| format!("Failed to invoke codex: {e}"))?;
+            if !status.success() {
+                return Err(format!("codex exec exited with {status}"));
+            }
+            fs::read_to_string(&out_msg).map_err(|e| e.to_string())?
+        }
+    };
     let extracted = if let Some(s) = reply.find("```rust") {
         let rest = &reply[s + 7..];
         rest.split("```").next().unwrap_or(rest).trim().to_owned()
@@ -730,6 +814,7 @@ fn freeze_skill_package(
         "title": scenario["title"],
         "outer_agent": outer_agent,
         "runtime": runtime_label,
+        "dora_version": "1.1.0",
         "language": "rust",
         "passed": true,
         "solved_on_round": solved_round,
@@ -752,6 +837,49 @@ fn freeze_skill_package(
         serde_json::to_vec_pretty(&skill_meta).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
+
+    // Emit standard AISLE / Octos skill manifest + executable `main` entrypoint so this frozen
+    // Dora 1.1.0 skill is immediately discoverable in Task -> Skill library (`spec_catalog.rs`).
+    let desc = scenario["title"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(sid);
+    let manifest = json!({
+        "name": format!("dora-skill-{sid}"),
+        "version": "1.1.0",
+        "description": format!("Frozen Dora 1.1.0 skill: {desc}"),
+        "timeout_secs": scenario["timeout_s"].as_u64().unwrap_or(300),
+        "requires_network": false,
+        "dora": {
+            "version": "1.1.0",
+            "scenario_id": sid,
+            "runtime": runtime_label,
+            "outer_agent": outer_agent,
+            "verification_tier": "scene-verified",
+        },
+        "aisle": {
+            "verb": format!("vendor.dorobot.dora.skill.{sid}"),
+            "profiles": {
+                "Nano": {
+                    "sensors": ["joint_encoders", "onboard_rgb"],
+                    "action_units": ["rad", "m/s", "rad/s"]
+                }
+            }
+        }
+    });
+    fs::write(
+        pkg_dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let launcher = pkg_dir.join("main");
+    let script = "#!/bin/sh\nset -e\nDIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\nexec dora run \"$DIR/dataflow.yml\" \"$@\"\n";
+    fs::write(&launcher, script).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755));
+    }
     Ok(pkg_dir)
 }
 
@@ -798,13 +926,45 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let factory_dir = cli.studio_root.join("tools/dora_skill_factory");
-    let runner_dir = factory_dir.join("rust_skill_runner");
+    let builtin_factory_dir = cli.studio_root.join("tools/dora_skill_factory");
+    let factory_dir = cli
+        .workspace_dir
+        .clone()
+        .unwrap_or_else(|| builtin_factory_dir.clone());
+    let _ = fs::create_dir_all(factory_dir.join("scenarios"));
+    let _ = fs::create_dir_all(factory_dir.join("skills"));
+    let _ = fs::create_dir_all(factory_dir.join("videos"));
+    let _ = fs::create_dir_all(factory_dir.join("runs"));
+    let runner_dir = if factory_dir != builtin_factory_dir {
+        let dst = factory_dir.join("rust_skill_runner");
+        if !dst.join("Cargo.toml").is_file() && builtin_factory_dir.join("rust_skill_runner").is_dir() {
+            let _ = copy_dir_recursive(&builtin_factory_dir.join("rust_skill_runner"), &dst);
+        }
+        dst
+    } else {
+        builtin_factory_dir.join("rust_skill_runner")
+    };
+    let resolve_scenario_path = |sid: &str| -> PathBuf {
+        let user_p = factory_dir.join("scenarios").join(format!("{sid}.json"));
+        if user_p.is_file() {
+            user_p
+        } else {
+            builtin_factory_dir.join("scenarios").join(format!("{sid}.json"))
+        }
+    };
+    let resolve_skill_dir = |sid: &str| -> PathBuf {
+        let user_p = factory_dir.join("skills").join(sid);
+        if user_p.join("skill_node.rs").is_file() {
+            user_p
+        } else {
+            builtin_factory_dir.join("skills").join(sid)
+        }
+    };
 
     // Mode 1: Replay frozen pure-Rust skill (0 LLM calls, 0 Python!)
     if let Some(sid) = cli.run_frozen.as_deref() {
-        let sc_path = factory_dir.join("scenarios").join(format!("{sid}.json"));
-        let pkg_dir = factory_dir.join("skills").join(sid);
+        let sc_path = resolve_scenario_path(sid);
+        let pkg_dir = resolve_skill_dir(sid);
         let rs_path = pkg_dir.join("skill_node.rs");
         let bin_path = pkg_dir.join("skill_node");
         let scenario: Value = match fs::read_to_string(&sc_path).and_then(|s| {
@@ -853,7 +1013,7 @@ fn main() {
             }
         };
 
-        let rt_label = if want_relax { "relax-jit+dora0.4.1" } else { "rustc-native+dora0.4.1" };
+        let rt_label = if want_relax { "relax-jit+dora1.1.0" } else { "rustc-native+dora1.1.0" };
         let run_dir = factory_dir.join("runs").join(format!("_rust_run_{sid}"));
         match execute_episode(
             &cli,
@@ -918,7 +1078,7 @@ fn main() {
         eprintln!("Usage: dora_skill_factory --run-frozen <id> | --scenario <id> [--skill-file <path.rs>] [--outer-agent codex] [--runtime auto|relax|rustc]");
         std::process::exit(2);
     };
-    let sc_path = factory_dir.join("scenarios").join(format!("{sid}.json"));
+    let sc_path = resolve_scenario_path(sid);
     let scenario: Value = match fs::read_to_string(&sc_path).and_then(|s| {
         serde_json::from_str(&s).map_err(|e| io::Error::other(e.to_string()))
     }) {
@@ -934,7 +1094,7 @@ fn main() {
         "rustc" | "binary" => false,
         _ => cli.relax_bin.is_some(),
     };
-    let rt_label = if use_relax_iter { "relax-jit+dora0.4.1" } else { "rustc+dora0.4.1" };
+    let rt_label = if use_relax_iter { "relax-jit+dora1.1.0" } else { "rustc+dora1.1.0" };
     let rounds: Vec<usize> = match cli.round {
         Some(r) => vec![r],
         None => (1..=cli.max_rounds).collect(),
@@ -956,7 +1116,8 @@ fn main() {
             }
         } else {
             println!("=== [{}] Authoring pure-Rust skill_node.rs for {sid} (round {rnum}, runtime={rt_label}) ===", cli.outer_agent);
-            match prompt_codex_rust(
+            match prompt_outer_agent_rust(
+                &cli.outer_agent,
                 &cli.codex_bin,
                 &cli.studio_root,
                 &scenario,
@@ -1014,7 +1175,7 @@ fn main() {
             }
         };
 
-        println!("=== [{}] Running {sid} round {rnum} via real 4-node pure-Rust Dora 0.4.1 ({rt_label}) ===", cli.outer_agent);
+        println!("=== [{}] Running {sid} round {rnum} via real 4-node pure-Rust Dora 1.1.0 ({rt_label}) ===", cli.outer_agent);
         match execute_episode(
             &cli,
             &dora_node_bin,

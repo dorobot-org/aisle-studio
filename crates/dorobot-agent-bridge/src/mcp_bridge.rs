@@ -833,13 +833,35 @@ where
                     approval_id,
                 });
                 if res.ok {
-                    let text = serde_json::to_string(&res.result.unwrap_or_else(|| json!({})))
-                        .unwrap_or_else(|_| "{}".into());
+                    let mut payload = res.result.unwrap_or_else(|| json!({}));
+                    let mut content = Vec::new();
+                    let mut images = Vec::new();
+                    if let Some(obj) = payload.as_object_mut() {
+                        if let Some(Value::Array(arr)) = obj.remove("_mcp_images") {
+                            images = arr;
+                        }
+                    }
+                    let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+                    content.push(json!({ "type": "text", "text": text }));
+                    for img in images {
+                        if let (Some(data), Some(mime)) = (
+                            img.get("data_base64").and_then(Value::as_str),
+                            img.get("mime_type").and_then(Value::as_str),
+                        ) {
+                            if !data.is_empty() {
+                                content.push(json!({
+                                    "type": "image",
+                                    "data": data,
+                                    "mimeType": mime,
+                                }));
+                            }
+                        }
+                    }
                     json!({
                         "jsonrpc": "2.0",
                         "id": req_id,
                         "result": {
-                            "content": [{ "type": "text", "text": text }],
+                            "content": content,
                             "isError": false
                         }
                     })
@@ -983,6 +1005,9 @@ pub fn resolve_ctl_credentials(
 }
 
 fn infer_state_tool_for_rev(tool: &str) -> Option<&'static str> {
+    if tool.starts_with("robot_v2_") {
+        return None;
+    }
     let prefix = tool
         .split(['.', '_'])
         .next()

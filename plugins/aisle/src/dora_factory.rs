@@ -59,7 +59,7 @@ script_mod! {
                     df_start_arena := Tool{text:"Start"}
                 }
                 df_arena_status := Body{max_lines:2 text:""}
-                Section{text:"Dora 0.4.1 Execution"}
+                Section{text:"Dora 1.1.0 Execution"}
                 Bar{
                     df_replay_btn := mod.widgets.ux.PrimaryButton{width:Fill height:36 min_height:36 text:"Replay frozen skill"}
                     df_stop_btn := mod.widgets.ux.StopButton{height:36 min_height:36 text:"Stop"}
@@ -75,6 +75,7 @@ script_mod! {
                 df_status := Body{max_lines:3 text:""}
                 Bar{
                     df_builder_toggle := Tool{width:Fill text:"+ New custom scenario"}
+                    df_import_scene_btn := Tool{width:Fill text:"Import active scene"}
                 }
                 df_builder_box := View{visible:false width:Fill height:Fit flow:Down spacing:6
                     Section{text:"Scenario ID"}
@@ -207,7 +208,11 @@ impl DoraFactoryPane {
         let prev_id = keep_id
             .map(str::to_owned)
             .or_else(|| self.current().map(|s| s.id.clone()));
-        self.scenarios = dora_factory::list_scenarios(&root).unwrap_or_default();
+        self.scenarios = dora_factory::list_scenarios_with_user(
+            &root,
+            Some(&dora_factory::user_factory_dir()),
+        )
+        .unwrap_or_default();
         if let Some(id) = prev_id {
             if let Some(pos) = self.scenarios.iter().position(|s| s.id == id) {
                 self.selected = pos;
@@ -438,6 +443,7 @@ impl DoraFactoryPane {
                 (ids!(df_open_folder), Themed::Both),
                 (ids!(df_open_mp4), Themed::Both),
                 (ids!(df_builder_toggle), Themed::Both),
+                (ids!(df_import_scene_btn), Themed::Both),
                 (ids!(df_tab_video), Themed::Both),
                 (ids!(df_tab_code), Themed::Both),
                 (ids!(df_tab_log), Themed::Both),
@@ -881,6 +887,29 @@ impl DoraFactoryPane {
         if self.view.button(cx, ids!(df_builder_toggle)).clicked(actions) {
             self.builder_open = !self.builder_open;
         }
+        if self.view.button(cx, ids!(df_import_scene_btn)).clicked(actions) {
+            let aisle_root = runtime::user_data().join("aisle");
+            let survey = dorobot_studio_core::survey::Survey::new(aisle_root.join("survey"));
+            let task_name = survey.active_task_name_for("Nano");
+            let instr = survey
+                .active_bound_task_for("Nano")
+                .ok()
+                .flatten()
+                .map(|b| b.instruction);
+            match dora_factory::import_studio_scene_as_scenario(
+                &aisle_root,
+                task_name.as_deref(),
+                instr.as_deref(),
+            ) {
+                Ok((imported_id, path)) => {
+                    self.status_note = format!("Imported active scene → {}", path.display());
+                    self.reload_catalog(cx, Some(&imported_id));
+                }
+                Err(e) => {
+                    self.status_note = format!("Cannot import active scene: {e}");
+                }
+            }
+        }
         if self.view.button(cx, ids!(df_create_btn)).clicked(actions) {
             let req = NewScenarioRequest {
                 id: self.view.text_input(cx, ids!(df_new_id)).text(),
@@ -893,7 +922,7 @@ impl DoraFactoryPane {
                     .to_owned(),
                 instruction: self.view.text_input(cx, ids!(df_new_instr)).text(),
             };
-            match dora_factory::create_custom_scenario(&self.studio_root(), &req) {
+            match dora_factory::create_custom_scenario_in(&dora_factory::user_factory_dir(), &req) {
                 Ok(path) => {
                     let created_id = dora_factory::sanitize_scenario_id(&req.id);
                     self.status_note = format!("Saved scenario → {}", path.display());

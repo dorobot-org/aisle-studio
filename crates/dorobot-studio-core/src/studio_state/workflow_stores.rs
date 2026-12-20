@@ -1542,6 +1542,7 @@ impl AgentControllable for EvidenceStore {
             spec_mut("evidence.open_in_scene_editor", "evidence", "Load the scene revision recorded with a trial into the live Scene editor.", json!({"type":"object","properties":{"trial_id":{"type":"string"},"expected_state_rev":{"type":"integer"}},"required":["trial_id","expected_state_rev"]})),
             spec_compute("evidence.run_variant", "evidence", "Execute a derived trial variant in Nexus simulation and record comparison metrics.", json!({"type":"object","properties":{"variant_id":{"type":"string"}},"required":["variant_id"]}), "Runs a derived trial variant simulation"),
             spec_compute("evidence.export_episode", "evidence", "Export a recorded trial into a LeRobot episode dataset bundle.", json!({"type":"object","properties":{"trial_id":{"type":"string"}},"required":["trial_id"]}), "Exports trial data to LeRobot episode archive"),
+            spec_compute("evidence.distill_dora_skill", "evidence", "Distill a passing main-workflow simulation trial (by trial_id or latest passing *-run folder) into a Dora 1.1.0 skill package discoverable in Task -> Skill library and Run -> Dora Skill Factory.", json!({"type":"object","properties":{"trial_id":{"type":"string"},"task_name":{"type":"string"}}}), "Distills a verified trial into a Dora 1.1.0 skill package"),
             spec_approval("evidence.qualification_decision", "evidence", "Record an official release qualification sign-off decision (human approval required).", json!({"type":"object","properties":{"suite_id":{"type":"string"},"decision":{"type":"string"},"reviewer":{"type":"string"},"reason":{"type":"string"}},"required":["suite_id","decision"]}), "Signs off a skill qualification release gate"),
         ]
     }
@@ -1756,6 +1757,92 @@ impl AgentControllable for EvidenceStore {
                     "exported": true,
                     "trial_id": t.id,
                     "path": manifest.to_string_lossy(),
+                    "state_rev": self.state_rev,
+                })
+            }
+            "evidence.distill_dora_skill" => {
+                let explicit_id = cmd
+                    .args
+                    .get("trial_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let trial_dir = if let Some(tid) = explicit_id {
+                    let cand = self.aisle_root.join(tid);
+                    if cand.join("result.json").is_file() {
+                        cand
+                    } else {
+                        return Err(AgentError::InvalidArgs(format!(
+                            "Trial directory '{}' with result.json not found under {}",
+                            tid,
+                            self.aisle_root.display()
+                        )));
+                    }
+                } else {
+                    // Pick the most recent passing *-run directory under aisle_root.
+                    let mut runs: Vec<PathBuf> = fs::read_dir(&self.aisle_root)
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| {
+                            p.is_dir()
+                                && p.file_name()
+                                    .and_then(|n| n.to_str())
+                                    .is_some_and(|n| n.ends_with("-run"))
+                                && p.join("result.json").is_file()
+                                && p.join("scene.json").is_file()
+                        })
+                        .collect();
+                    runs.sort();
+                    runs.into_iter()
+                        .rev()
+                        .find(|dir| {
+                            fs::read(dir.join("result.json"))
+                                .ok()
+                                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                                .is_some_and(|v| {
+                                    v["task_success"].as_bool() == Some(true)
+                                        && v["environment_contacts"]
+                                            .as_object()
+                                            .is_none_or(|m| m.is_empty())
+                                })
+                        })
+                        .ok_or_else(|| {
+                            AgentError::InvalidArgs(
+                                "No passing main-workflow trial (`task_success == true` with 0 contacts) found to distill.".into(),
+                            )
+                        })?
+                };
+                let task_name = cmd
+                    .args
+                    .get("task_name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        Survey::new(self.aisle_root.join("survey")).active_task_name_for("Nano")
+                    });
+                let rep = crate::api::dora_factory::distill_trial_to_dora_skill(
+                    &trial_dir,
+                    &self.aisle_root,
+                    task_name.as_deref(),
+                )
+                .map_err(|e| AgentError::InvalidArgs(e.to_string()))?;
+                self.state_rev += 1;
+                inv.pages.push("aisle_run".into());
+                inv.pages.push("aisle_task".into());
+                json!({
+                    "distilled": true,
+                    "skill_id": rep.skill_id,
+                    "title": rep.title,
+                    "scenario_path": rep.scenario_path.to_string_lossy(),
+                    "skill_dir": rep.skill_dir.to_string_lossy(),
+                    "deduplicated": rep.deduplicated,
+                    "verification_tier": rep.verification_tier,
+                    "dora_version": "1.1.0",
                     "state_rev": self.state_rev,
                 })
             }
