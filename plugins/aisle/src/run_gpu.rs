@@ -28,6 +28,11 @@ pub(crate) struct LiveGpuState {
 }
 
 impl LiveGpuState {
+    pub(crate) fn reset_pose_cache(&mut self) {
+        self.last_tick = None;
+        self.last_camera_key = None;
+    }
+
     pub(crate) fn record_tick(&mut self, tick: u64) {
         let now = Instant::now();
         if self.last_fps_tick.is_some_and(|prev| tick < prev) {
@@ -656,6 +661,67 @@ fn ensure_env_meshes_uploaded(
     state.uploaded_env_id = Some(frame.env_id);
 }
 
+pub(crate) fn init_studio_light(cx: &mut Cx, viewer: &mut RobotView) {
+    // Elevated soft overhead indoor studio key light: keeps soft shadows directly
+    // beneath the robot, table legs, chairs, and cubes without harsh horizontal glare.
+    viewer.set_light_on(cx, true);
+    viewer.set_light_angles(cx, 0.55, 1.06);
+}
+
+/// Applies a `LiveSceneFrame` directly to any native Metal GPU `RobotView`
+/// (shared by both the main Run tab and the Dora Skill Factory / Gate RSI pane).
+pub(crate) fn apply_live_scene_frame(
+    cx: &mut Cx,
+    viewer: &mut RobotView,
+    state: &mut LiveGpuState,
+    frame: &LiveSceneFrame,
+    win: SimViewWindow,
+) {
+    ensure_env_meshes_uploaded(cx, viewer, state, frame);
+
+    let tick_changed = state.last_tick != Some(frame.tick);
+    let cam_key = (frame.env_id, win);
+    let cam_preset_changed = state.last_camera_key != Some(cam_key);
+
+    let (preset_eye, preset_target) = preset_eye_and_target(frame, win);
+    if cam_preset_changed || (win == SimViewWindow::RobotHead && tick_changed) {
+        let (yaw, pitch, dist) = look_at_to_orbit(preset_eye, preset_target);
+        viewer.set_camera_target(cx, preset_target);
+        viewer.set_view_angles(cx, yaw, pitch);
+        viewer.set_view_distance(cx, dist);
+        state.last_camera_key = Some(cam_key);
+    } else if tick_changed {
+        // Track the moving robot target while preserving the user's live mouse orbit & zoom.
+        viewer.set_camera_target(cx, preset_target);
+    }
+
+    let target_now = viewer.camera_target();
+    let [yaw_now, pitch_now] = viewer.view_angles();
+    let dist_now = viewer.view_distance();
+    let eye_now = orbit_to_eye_z_up(target_now, yaw_now, pitch_now, dist_now);
+    let eye_key = (
+        [
+            (eye_now[0] * 20.0).round() as i32,
+            (eye_now[1] * 20.0).round() as i32,
+            (eye_now[2] * 20.0).round() as i32,
+        ],
+        win,
+    );
+    let eye_changed = state.last_eye_key != Some(eye_key);
+
+    if tick_changed {
+        viewer.set_link_world_poses(cx, &frame.link_poses);
+        state.last_tick = Some(frame.tick);
+        state.record_tick(frame.tick);
+    }
+
+    if tick_changed || cam_preset_changed || eye_changed {
+        let items = build_external_items(frame, win, eye_now, target_now, &state.mesh_keys);
+        viewer.set_external_items(cx, items);
+        state.last_eye_key = Some(eye_key);
+    }
+}
+
 impl Panel {
     /// Synchronizes the Run tab's native Metal GPU `RobotView` (`live_gpu`) with the
     /// active robot URDF and live in-memory `LiveSceneFrame` from Nexus3D.
@@ -680,10 +746,7 @@ impl Panel {
         if let Some(Ok(robot)) = self.model.take_ready() {
             if let Some(mut viewer) = viewer_ref.borrow_mut() {
                 viewer.set_robot(cx, robot);
-                // Elevated soft overhead indoor studio key light: keeps soft shadows directly
-                // beneath the robot, table legs, chairs, and cubes without harsh horizontal glare.
-                viewer.set_light_on(cx, true);
-                viewer.set_light_angles(cx, 0.55, 1.06);
+                init_studio_light(cx, &mut viewer);
                 self.live_gpu_state.loaded_robot = Some(w.robot);
                 self.live_gpu_state.last_tick = None;
                 self.live_gpu_state.last_camera_key = None;
@@ -706,57 +769,7 @@ impl Panel {
         let Some(mut viewer) = viewer_ref.borrow_mut() else {
             return false;
         };
-
-        ensure_env_meshes_uploaded(cx, &mut viewer, &mut self.live_gpu_state, &frame);
-
-        let tick_changed = self.live_gpu_state.last_tick != Some(frame.tick);
-        let cam_key = (frame.env_id, win);
-        let cam_preset_changed = self.live_gpu_state.last_camera_key != Some(cam_key);
-
-        let (preset_eye, preset_target) = preset_eye_and_target(&frame, win);
-        if cam_preset_changed || (win == SimViewWindow::RobotHead && tick_changed) {
-            let (yaw, pitch, dist) = look_at_to_orbit(preset_eye, preset_target);
-            viewer.set_camera_target(cx, preset_target);
-            viewer.set_view_angles(cx, yaw, pitch);
-            viewer.set_view_distance(cx, dist);
-            self.live_gpu_state.last_camera_key = Some(cam_key);
-        } else if tick_changed {
-            // Track the moving robot target while preserving the user's live mouse orbit & zoom.
-            viewer.set_camera_target(cx, preset_target);
-        }
-
-        let target_now = viewer.camera_target();
-        let [yaw_now, pitch_now] = viewer.view_angles();
-        let dist_now = viewer.view_distance();
-        let eye_now = orbit_to_eye_z_up(target_now, yaw_now, pitch_now, dist_now);
-        let eye_key = (
-            [
-                (eye_now[0] * 20.0).round() as i32,
-                (eye_now[1] * 20.0).round() as i32,
-                (eye_now[2] * 20.0).round() as i32,
-            ],
-            win,
-        );
-        let eye_changed = self.live_gpu_state.last_eye_key != Some(eye_key);
-
-        if tick_changed {
-            viewer.set_link_world_poses(cx, &frame.link_poses);
-            self.live_gpu_state.last_tick = Some(frame.tick);
-            self.live_gpu_state.record_tick(frame.tick);
-        }
-
-        if tick_changed || cam_preset_changed || eye_changed {
-            let items = build_external_items(
-                &frame,
-                win,
-                eye_now,
-                target_now,
-                &self.live_gpu_state.mesh_keys,
-            );
-            viewer.set_external_items(cx, items);
-            self.live_gpu_state.last_eye_key = Some(eye_key);
-        }
-
+        apply_live_scene_frame(cx, &mut viewer, &mut self.live_gpu_state, &frame, win);
         true
     }
 }

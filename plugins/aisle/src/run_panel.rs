@@ -163,7 +163,7 @@ impl Panel {
             },
         );
         if self.dora_factory_open {
-            self.label(cx, ids!(context_label), "AISLE · Dora 0.4.1   /   Skill Factory");
+            self.label(cx, ids!(context_label), "AISLE · Dora 1.1.0   /   Skill Factory & Gate RSI");
             self.root.dora_factory_pane(cx, ids!(dora_factory_pane)).update(cx);
             return;
         }

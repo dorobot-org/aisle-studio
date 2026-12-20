@@ -993,27 +993,31 @@ fn execute_episode_with_reset(
     let t0 = Instant::now();
     http_json(&cli.arena_url, "POST", "/reset", Some(reset_payload)).map_err(|e| e.to_string())?;
 
-    let mut actual_sim_fps = cli.sim_fps as f64;
-    if record_video {
-        let vstart = http_json(
-            &cli.arena_url,
-            "POST",
-            "/video/start",
-            Some(&json!({
-                "out_dir": run_dir.to_string_lossy(),
-                "fps": cli.sim_fps,
-                "robot": "Adora Nano",
-                "view": "operator",
-            })),
-        )
-        .map_err(|e| e.to_string())?;
+    // Always record lightweight native Metal GPU pose frames (`gpu_frames.json` at 10 FPS, zero CPU raster);
+    // only render legacy 640x400 CPU PNGs when `--record-video` / `--export-mp4` is explicitly requested.
+    let gpu_fps = if record_video { cli.sim_fps.max(1) } else { 10 };
+    let mut actual_sim_fps = gpu_fps as f64;
+    if let Ok(vstart) = http_json(
+        &cli.arena_url,
+        "POST",
+        "/video/start",
+        Some(&json!({
+            "out_dir": run_dir.to_string_lossy(),
+            "fps": gpu_fps,
+            "robot": "Adora Nano",
+            "view": "operator",
+            "render_png": record_video,
+        })),
+    ) {
         let stride = vstart["stride_ticks"]
             .as_u64()
-            .unwrap_or((100 / cli.sim_fps.max(1)) as u64)
+            .unwrap_or((100 / gpu_fps) as u64)
             .max(1);
         actual_sim_fps = 100.0 / stride as f64;
-        println!("[rsi:video] {}", run_dir.join("camera").display());
-        let _ = io::stdout().flush();
+        if record_video {
+            println!("[rsi:video] {}", run_dir.join("camera").display());
+            let _ = io::stdout().flush();
+        }
     }
 
     let df_path = run_dir.join("dataflow.yml");
@@ -1039,12 +1043,12 @@ fn execute_episode_with_reset(
         run_dora_with_timeout(&cli.dora_bin, &df_path, run_dir, &cli.arena_url, timeout_s);
     let _ = fs::write(run_dir.join("dora.log"), &log_text);
 
-    let frames = if record_video {
-        let vstop = http_json(&cli.arena_url, "POST", "/video/stop", Some(&json!({})))
-            .map_err(|e| e.to_string())?;
-        vstop["video_frames"].as_u64().unwrap_or(0) as usize
-    } else {
-        0
+    let frames = match http_json(&cli.arena_url, "POST", "/video/stop", Some(&json!({}))) {
+        Ok(vstop) => vstop["video_frames"]
+            .as_u64()
+            .or_else(|| vstop["gpu_frames"].as_u64())
+            .unwrap_or(0) as usize,
+        Err(_) => 0,
     };
     capture_keyframes(&cli.arena_url, run_dir);
 
@@ -1301,8 +1305,8 @@ fn freeze_skill_package(
         .map_err(|e| e.to_string())?;
     }
 
-    // Sync evidence files
-    for fname in ["result.json", "recording.json", "frame.png", "dora.log"] {
+    // Sync evidence files (including native Metal GPU replay trace `gpu_frames.json`!)
+    for fname in ["result.json", "recording.json", "gpu_frames.json", "frame.png", "dora.log"] {
         let src = run_dir.join(fname);
         if src.is_file() {
             let _ = fs::copy(&src, pkg_dir.join(fname));

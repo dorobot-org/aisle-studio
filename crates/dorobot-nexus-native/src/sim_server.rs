@@ -54,6 +54,8 @@ struct JointMotorRef {
     vel_limit: f32,
 }
 
+static NEXT_SIM_ENV_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 #[derive(Clone, Debug)]
 struct VideoRecorder {
     out_dir: PathBuf,
@@ -61,11 +63,13 @@ struct VideoRecorder {
     robot: String,
     view: SimViewWindow,
     fps: u32,
+    render_png: bool,
     stride_ticks: usize,
     last_capture_tick: usize,
     frame_idx: usize,
     video_steps: Vec<usize>,
     samples: Vec<Value>,
+    gpu_frames: Vec<Value>,
 }
 
 /// Interactive floating-base Adora Nano simulation session on Nexus 3D (Metal / CPU).
@@ -78,6 +82,7 @@ pub struct NanoSimSession {
     pub kin: NanoKinematics,
     robot_render_model: Arc<RobotRenderModel>,
     pub env: NexusEnvironment,
+    pub env_id: u64,
     robot_start: [f64; 3],
     dynamic_names: Vec<String>,
     joint_refs: Vec<JointMotorRef>,
@@ -783,6 +788,7 @@ impl NanoSimSession {
             kin,
             robot_render_model,
             env,
+            env_id: NEXT_SIM_ENV_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             robot_start,
             dynamic_names,
             joint_refs,
@@ -942,15 +948,58 @@ impl NanoSimSession {
         }
     }
 
+    /// Returns a lightweight native Metal GPU `LiveSceneFrame` JSON snapshot (~2 KB when
+    /// `include_env` is false, zero CPU rasterization!) for real-time Retina 3D rendering in Studio.
+    pub fn scene_frame_json(&self, include_env: bool) -> Value {
+        let dyn_poses = self.dynamic_poses_map();
+        let frame = crate::LiveSceneFrame::from_nexus(
+            &self.body_poses,
+            &self.link_bindings,
+            Arc::new(NexusEnvironment::default()),
+            &dyn_poses,
+            &self.last_frame_contacts,
+            "Adora Nano",
+            0.0,
+            self.tick,
+            self.tick as u64,
+            self.env_id,
+            Some(self.last_hud_note.clone()),
+        );
+        let mut obj = json!({
+            "ok": true,
+            "tick": frame.tick,
+            "step": frame.step,
+            "sim_time_s": (self.tick as f64) * (DT as f64),
+            "robot": frame.robot,
+            "floor_z": frame.floor_z,
+            "env_id": frame.env_id,
+            "base_pos": frame.base_pos,
+            "base_quat": frame.base_quat,
+            "link_poses": frame.link_poses,
+            "dynamic_poses": frame.dynamic_poses,
+            "contacted": frame.contacted,
+            "hud_note": frame.hud_note,
+        });
+        if include_env {
+            obj["env"] = serde_json::to_value(&self.env).unwrap_or(Value::Null);
+        }
+        obj
+    }
+
     pub fn start_video(
         &mut self,
         out_dir: &Path,
         fps: u32,
         robot: &str,
         view: SimViewWindow,
+        render_png: bool,
     ) -> io::Result<Value> {
         let cam_dir = out_dir.join("camera");
-        std::fs::create_dir_all(&cam_dir)?;
+        if render_png {
+            std::fs::create_dir_all(&cam_dir)?;
+        } else {
+            std::fs::create_dir_all(out_dir)?;
+        }
         let fps_clamped = fps.clamp(1, 30);
         let stride_ticks = (100u32 / fps_clamped).max(1) as usize;
         self.video = Some(VideoRecorder {
@@ -959,11 +1008,13 @@ impl NanoSimSession {
             robot: robot.to_owned(),
             view,
             fps: fps_clamped,
+            render_png,
             stride_ticks,
             last_capture_tick: self.tick,
             frame_idx: 0,
             video_steps: Vec::new(),
             samples: Vec::new(),
+            gpu_frames: Vec::new(),
         });
         self.refresh_poses_and_encoders();
         self.check_contacts();
@@ -972,6 +1023,7 @@ impl NanoSimSession {
             "ok": true,
             "out_dir": out_dir.to_string_lossy(),
             "fps": fps_clamped,
+            "render_png": render_png,
             "stride_ticks": stride_ticks,
             "tick": self.tick,
         }))
@@ -992,32 +1044,57 @@ impl NanoSimSession {
             return Ok(());
         }
         let dyn_poses = self.dynamic_poses_map();
+        let gpu_frame = crate::LiveSceneFrame::from_nexus(
+            &self.body_poses,
+            &self.link_bindings,
+            Arc::new(NexusEnvironment::default()),
+            &dyn_poses,
+            &self.last_frame_contacts,
+            "Adora Nano",
+            0.0,
+            self.tick,
+            self.tick as u64,
+            self.env_id,
+            Some(self.last_hud_note.clone()),
+        );
         let Some(rec) = self.video.as_mut() else {
             return Ok(());
         };
-        let cam_png = rec.cam_dir.join(format!("{:06}.png", rec.frame_idx));
-        let latest = rec.out_dir.join("frame.png");
-        renderer::render_sim_frame(
-            &self.body_poses,
-            &self.body_edges,
-            &self.link_bindings,
-            &self.robot_render_model,
-            &self.env,
-            &dyn_poses,
-            &self.last_frame_contacts,
-            0.0,
-            0.0,
-            &rec.robot,
-            self.backend_name,
-            self.tick,
-            rec.frame_idx,
-            0,
-            rec.view,
-            Some(&self.last_hud_note),
-            Some(&cam_png),
-            Some(&latest),
-            None,
-        )?;
+        rec.gpu_frames.push(json!({
+            "tick": gpu_frame.tick,
+            "step": gpu_frame.step,
+            "base_pos": gpu_frame.base_pos,
+            "base_quat": gpu_frame.base_quat,
+            "link_poses": gpu_frame.link_poses,
+            "dynamic_poses": gpu_frame.dynamic_poses,
+            "contacted": gpu_frame.contacted,
+            "hud_note": gpu_frame.hud_note,
+        }));
+        if rec.render_png {
+            let cam_png = rec.cam_dir.join(format!("{:06}.png", rec.frame_idx));
+            let latest = rec.out_dir.join("frame.png");
+            renderer::render_sim_frame(
+                &self.body_poses,
+                &self.body_edges,
+                &self.link_bindings,
+                &self.robot_render_model,
+                &self.env,
+                &dyn_poses,
+                &self.last_frame_contacts,
+                0.0,
+                0.0,
+                &rec.robot,
+                self.backend_name,
+                self.tick,
+                rec.frame_idx,
+                0,
+                rec.view,
+                Some(&self.last_hud_note),
+                Some(&cam_png),
+                Some(&latest),
+                None,
+            )?;
+        }
         rec.video_steps.push(self.tick);
         rec.samples.push(json!({
             "step": self.tick,
@@ -1031,21 +1108,34 @@ impl NanoSimSession {
 
     pub fn stop_video(&mut self) -> io::Result<Value> {
         if self.video.is_none() {
-            return Ok(json!({ "ok": true, "recording": false, "video_frames": 0 }));
+            return Ok(json!({ "ok": true, "recording": false, "video_frames": 0, "gpu_frames": 0 }));
         }
         self.refresh_poses_and_encoders();
         self.check_contacts();
         self.maybe_record_video_frame(true)?;
         let rec = self.video.take().unwrap();
+        let gpu_frames_len = rec.gpu_frames.len();
+        let gpu_replay_json = json!({
+            "schema": "dorobot.gpu_replay/1",
+            "robot": rec.robot,
+            "fps": rec.fps,
+            "floor_z": 0.0,
+            "env_id": self.env_id,
+            "env": self.env,
+            "frames": rec.gpu_frames,
+        });
+        crate::atomic_write_json(&rec.out_dir.join("gpu_frames.json"), &gpu_replay_json)?;
         let recording_json = json!({
             "robot": rec.robot,
             "robot_type": "adora_nano",
             "fps": rec.fps,
             "dt_s": DT,
             "robot_trace": false,
-            "video_trace": true,
+            "video_trace": rec.render_png,
+            "gpu_trace": true,
             "video_steps": rec.video_steps,
-            "video_frames": rec.frame_idx,
+            "video_frames": if rec.render_png { rec.frame_idx } else { 0 },
+            "gpu_frames": gpu_frames_len,
             "joints": self.kin.names,
             "samples": rec.samples,
         });
@@ -1054,7 +1144,8 @@ impl NanoSimSession {
             "ok": true,
             "recording": false,
             "out_dir": rec.out_dir.to_string_lossy(),
-            "video_frames": rec.frame_idx,
+            "video_frames": if rec.render_png { rec.frame_idx } else { gpu_frames_len },
+            "gpu_frames": gpu_frames_len,
             "fps": rec.fps,
             "last_tick": self.tick,
         }))
@@ -2429,6 +2520,17 @@ fn query_u32(query: &str, key: &str) -> Option<u32> {
     None
 }
 
+fn query_u64(query: &str, key: &str) -> Option<u64> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return v.parse().ok();
+            }
+        }
+    }
+    None
+}
+
 fn dispatch_request(
     method: &str,
     path: &str,
@@ -2471,6 +2573,10 @@ fn dispatch_request(
             "sim_time_s": (sim.tick as f64) * (DT as f64),
         })),
         ("GET", "/sense") => ok_json(sim.sense_json()),
+        ("GET", "/scene/frame") => {
+            let have_env = query_u64(query, "have_env_id");
+            ok_json(sim.scene_frame_json(have_env != Some(sim.env_id)))
+        }
         ("GET", "/debug/eval") => ok_json(sim.debug_eval_json()),
         ("GET", p) if p.starts_with("/camera/") && p.ends_with(".png") => {
             let name = &p["/camera/".len()..p.len() - 4];
@@ -2663,12 +2769,13 @@ fn dispatch_request(
             };
             let fps = v["fps"].as_u64().map_or(10, |n| n as u32);
             let robot = v["robot"].as_str().unwrap_or("Adora Nano");
+            let render_png = v["render_png"].as_bool().unwrap_or(true);
             let view = match v["view"].as_str().unwrap_or("operator") {
                 "topdown" => SimViewWindow::TopDown,
                 "side" => SimViewWindow::SideProfile,
                 _ => SimViewWindow::Operator,
             };
-            match sim.start_video(Path::new(out_dir), fps, robot, view) {
+            match sim.start_video(Path::new(out_dir), fps, robot, view, render_png) {
                 Ok(res) => ok_json(res),
                 Err(e) => err_json("500 Internal Server Error", e.to_string()),
             }
