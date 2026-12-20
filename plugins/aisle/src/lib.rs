@@ -1238,6 +1238,13 @@ impl PluginPanel for Panel {
                             Ok(saved)
                         }) {
                         Ok(saved) => {
+                            if let Ok(Some(active_bound)) =
+                                store.active_bound_task_for(&saved.robot)
+                            {
+                                if active_bound.instruction.trim() == saved.instruction.trim() {
+                                    let _ = store.activate_task_from(&active_bound, &saved.id);
+                                }
+                            }
                             self.task_file_note(
                                 cx,
                                 &format!("Saved task '{}' to {}", saved.name, path.display()),

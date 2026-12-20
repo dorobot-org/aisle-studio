@@ -528,6 +528,7 @@ pub struct TaskStore {
     pub active_robot: String,
     pub bound_task: Option<BoundTask>,
     pub bound_task_sha: Option<String>,
+    pub last_saved_task_id: Option<String>,
     pub selected_skill_sha: Option<String>,
     pub revisions: Vec<ControllerRevisionRecord>,
     pub selected_revision: Option<usize>,
@@ -543,6 +544,7 @@ impl TaskStore {
             active_robot: "Nano".into(),
             bound_task: None,
             bound_task_sha: None,
+            last_saved_task_id: None,
             selected_skill_sha: None,
             revisions: Vec::new(),
             selected_revision: None,
@@ -645,9 +647,11 @@ impl AgentControllable for TaskStore {
             "valid_pickups": valid_pickups,
             "valid_surfaces": valid_surfaces,
             "bound_task_sha": self.bound_task_sha,
+            "bound_task_name": self.survey.active_task_name_for(&self.active_robot),
             "bound_task": self.bound_task.as_ref().map(|t| json!({
                 "schema": t.schema,
                 "robot": t.robot,
+                "name": self.survey.active_task_name_for(&t.robot),
                 "instruction": t.instruction,
                 "scene_id": t.scene.id,
                 "scene_revision": t.scene.revision,
@@ -668,7 +672,7 @@ impl AgentControllable for TaskStore {
         vec![
             spec_ro("task.get_state", "task", "Return saved scenes, saved tasks, scene objects & placement surfaces, active BoundTask, skill pin, and prepared controller revisions.", json!({"type":"object","properties":{}})),
             spec_ro("task.diff_revisions", "task", "Compare two prepared controller revisions by index.", json!({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]})),
-            spec_mut("task.bind_scene", "task", "Bind a saved scene revision with a general natural-language task goal (or explicit pickup/standing goal) and activate the BoundTask on disk.", json!({"type":"object","properties":{"scene_ref":{"type":"object"},"goal":{"type":"object"},"instruction":{"type":"string"},"target_objects":{"type":"array","items":{"type":"string"}},"target_surfaces":{"type":"array","items":{"type":"string"}},"criteria":{"type":"array","items":{"type":"string"}},"expected_state_rev":{"type":"integer"}},"required":["scene_ref","instruction","expected_state_rev"]})),
+            spec_mut("task.bind_scene", "task", "Bind a saved scene revision with a general natural-language task goal (or explicit pickup/standing goal) and activate the BoundTask on disk.", json!({"type":"object","properties":{"scene_ref":{"type":"object"},"task_id":{"type":"string"},"goal":{"type":"object"},"instruction":{"type":"string"},"target_objects":{"type":"array","items":{"type":"string"}},"target_surfaces":{"type":"array","items":{"type":"string"}},"criteria":{"type":"array","items":{"type":"string"}},"expected_state_rev":{"type":"integer"}},"required":["scene_ref","instruction","expected_state_rev"]})),
             spec_mut("task.save", "task", "Create or save a new revision of a SavedTask in the Task Library with unique name enforcement.", json!({"type":"object","properties":{"id":{"type":"string"},"revision":{"type":"integer"},"name":{"type":"string"},"instruction":{"type":"string"},"scene_ref":{"type":"object"},"target_objects":{"type":"array","items":{"type":"string"}},"target_surfaces":{"type":"array","items":{"type":"string"}},"criteria":{"type":"array","items":{"type":"string"}},"save_as":{"type":"boolean"},"expected_state_rev":{"type":"integer"}},"required":["name","instruction","expected_state_rev"]})),
             spec_mut("task.delete", "task", "Delete a SavedTask from the Task Library by id or name.", json!({"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"expected_state_rev":{"type":"integer"}},"required":["expected_state_rev"]})),
             spec_mut("task.clear_binding", "task", "Clear the active scene task binding.", json!({"type":"object","properties":{"expected_state_rev":{"type":"integer"}},"required":["expected_state_rev"]})),
@@ -795,15 +799,56 @@ impl AgentControllable for TaskStore {
                         )
                         .map_err(|e| AgentError::InvalidArgs(e.to_string()))?
                 };
-                let sha = self
-                    .survey
-                    .activate_task(&task)
-                    .map_err(|e| AgentError::InvalidArgs(e.to_string()))?;
+                let source_task_id = cmd
+                    .args
+                    .get("task_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        let last = self.last_saved_task_id.as_deref()?;
+                        let saved = self.survey.latest_saved_task(last).ok().flatten()?;
+                        (saved.robot.eq_ignore_ascii_case(&task.robot)
+                            && saved.instruction.trim() == task.instruction.trim())
+                        .then_some(saved.id)
+                    })
+                    .or_else(|| {
+                        self.survey
+                            .saved_tasks()
+                            .ok()?
+                            .into_iter()
+                            .filter(|t| {
+                                (t.robot.eq_ignore_ascii_case(&task.robot)
+                                    || t.robot.eq_ignore_ascii_case("Any"))
+                                    && t.instruction.trim() == task.instruction.trim()
+                            })
+                            .max_by_key(|t| {
+                                let scene_score: u8 = match &t.scene {
+                                    Some(p) if p.id == pin.id && p.revision == pin.revision => 3,
+                                    Some(p) if p.id == pin.id => 2,
+                                    None => 1,
+                                    Some(_) => 0,
+                                };
+                                let robot_score =
+                                    u8::from(t.robot.eq_ignore_ascii_case(&task.robot));
+                                (scene_score, robot_score, t.revision)
+                            })
+                            .map(|t| t.id)
+                    });
+                let sha = if let Some(task_id) = source_task_id.as_deref() {
+                    self.survey.activate_task_from(&task, task_id)
+                } else {
+                    self.survey.activate_task(&task)
+                }
+                .map_err(|e| AgentError::InvalidArgs(e.to_string()))?;
+                let task_name = self.survey.active_task_name_for(&self.active_robot);
                 self.bound_task = Some(task);
                 self.bound_task_sha = Some(sha.clone());
                 self.state_rev += 1;
                 json!({
                     "bound_task_sha": sha,
+                    "task_name": task_name,
                     "robot": self.active_robot,
                     "scene_id": id,
                     "scene_revision": revision,
@@ -874,6 +919,24 @@ impl AgentControllable for TaskStore {
                     .survey
                     .save_task_doc(&draft, save_as)
                     .map_err(|e| AgentError::InvalidArgs(e.to_string()))?;
+                // If the newly saved library task matches the currently active bound task,
+                // link active-task.source to it so the studio header reflects the saved name
+                // immediately without altering the bound task hash or invalidating the controller.
+                if let Ok(Some(active_bound)) =
+                    self.survey.active_bound_task_for(&self.active_robot)
+                {
+                    let scene_matches = saved.scene.as_ref().is_none_or(|p| {
+                        p.id == active_bound.scene.id && p.revision == active_bound.scene.revision
+                    });
+                    if (saved.robot.eq_ignore_ascii_case(&active_bound.robot)
+                        || saved.robot.eq_ignore_ascii_case("Any"))
+                        && saved.instruction.trim() == active_bound.instruction.trim()
+                        && scene_matches
+                    {
+                        let _ = self.survey.activate_task_from(&active_bound, &saved.id);
+                    }
+                }
+                self.last_saved_task_id = Some(saved.id.clone());
                 self.state_rev += 1;
                 json!({
                     "id": saved.id,
@@ -902,6 +965,21 @@ impl AgentControllable for TaskStore {
                 self.survey
                     .delete_task_doc(&target.id)
                     .map_err(|e| AgentError::InvalidArgs(e.to_string()))?;
+                if self.last_saved_task_id.as_deref() == Some(target.id.as_str()) {
+                    self.last_saved_task_id = None;
+                }
+                if self
+                    .survey
+                    .active_task_source_for(&self.active_robot)
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some(target.id.as_str())
+                {
+                    let _ = self.survey.clear_active_task_for(&self.active_robot);
+                    self.bound_task = None;
+                    self.bound_task_sha = None;
+                }
                 self.state_rev += 1;
                 json!({
                     "deleted": target.id,

@@ -616,6 +616,8 @@ struct App {
     #[rust]
     bound_status: Option<(String, String)>,
     #[rust]
+    bound_task_name: Option<String>,
+    #[rust]
     bound_digest: Option<String>,
     #[rust(1280.0)]
     window_width: f64,
@@ -720,6 +722,8 @@ struct App {
     external_mcp_active: bool,
     #[rust]
     last_synced_scene_rev: u64,
+    #[rust]
+    last_synced_task_rev: u64,
     #[rust]
     last_stop_counter: u64,
     #[rust]
@@ -840,6 +844,7 @@ impl App {
             "aisle_run.run_record_video",
             "aisle_run.run_record_fps",
             "aisle_run.sneak_btn",
+            "aisle_task.task_heading",
             "aisle_task.binding_status",
             "aisle_task.detail",
             "aisle_task.task_record_toggle",
@@ -1086,6 +1091,7 @@ impl App {
         let robot = self.backend.aisle().map_or(Robot::Nano, |w| w.robot);
         self.bound_robot = Some(robot);
         let active = p.active_task_for(robot.name());
+        self.bound_task_name = p.active_task_name_for(robot.name());
         self.bound_digest = active.as_ref().ok().and_then(|value| value.as_ref()).map(|(digest, _)| digest.clone());
         self.bound_status = match active {
             Ok(Some((_, f))) => std::fs::read(f)
@@ -1314,6 +1320,11 @@ impl App {
 
         self.last_synced_scene_rev = bus
             .scene
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .state_rev();
+        self.last_synced_task_rev = bus
+            .task
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .state_rev();
@@ -1649,6 +1660,23 @@ impl App {
             }
             self.persist_nexus_environment();
             self.update_bound_status();
+            changed = true;
+        }
+
+        let (current_task_rev, last_saved_task_id) = {
+            let task_store = bus.task.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                task_store.state_rev(),
+                task_store.last_saved_task_id.clone(),
+            )
+        };
+        if current_task_rev != self.last_synced_task_rev {
+            self.last_synced_task_rev = current_task_rev;
+            self.update_bound_status();
+            let robot = self.backend.aisle().map_or(Robot::Nano, |w| w.robot);
+            self.ui
+                .task_binding(cx, ids!(aisle_task.project_task))
+                .sync_external_tasks(cx, robot, last_saved_task_id.as_deref());
             changed = true;
         }
 
@@ -5917,11 +5945,29 @@ impl App {
             ] {
                 frame::sync_nav_button(cx, &self.ui.widget(cx, id), self.task_view == view, frame::light_mode());
             }
-            self.ui.label(cx, ids!(aisle_task.task_heading)).set_text(cx, match self.task_view {
-                TaskView::Controller => "Robot task",
-                TaskView::Scene => "Bind scene task",
-                TaskView::Skills => "Task skills",
-            });
+            let base_heading = i18n::text(
+                self.language,
+                match self.task_view {
+                    TaskView::Controller => "Robot task",
+                    TaskView::Scene => "Bind scene task",
+                    TaskView::Skills => "Task skills",
+                },
+            );
+            let current_task_name = match self.task_view {
+                TaskView::Scene => self
+                    .ui
+                    .task_binding(cx, ids!(aisle_task.project_task))
+                    .current_task_name(cx)
+                    .or_else(|| self.bound_task_name.clone()),
+                TaskView::Controller | TaskView::Skills => self.bound_task_name.clone(),
+            };
+            let task_heading = match current_task_name.as_deref() {
+                Some(name) => format!("{base_heading} · {name}"),
+                None => base_heading,
+            };
+            self.ui
+                .label(cx, ids!(aisle_task.task_heading))
+                .set_text(cx, &task_heading);
             let active = self.bound_status.as_ref();
             self.ui
                 .widget(cx, ids!(aisle_task.binding_banner))
@@ -5930,10 +5976,17 @@ impl App {
                 .button(cx, ids!(aisle_task.select_scene))
                 .set_enabled(cx, self.backend.aisle().is_some());
             if let Some((label, _)) = active {
-                self.ui.label(cx, ids!(aisle_task.binding_status)).set_text(
-                    cx,
-                    &format!("✓ {} · {label}", i18n::text(self.language, "Bound scene")),
-                );
+                let status_text = if let Some(name) = self.bound_task_name.as_deref() {
+                    format!(
+                        "✓ {name} · {} · {label}",
+                        i18n::text(self.language, "Bound scene")
+                    )
+                } else {
+                    format!("✓ {} · {label}", i18n::text(self.language, "Bound scene"))
+                };
+                self.ui
+                    .label(cx, ids!(aisle_task.binding_status))
+                    .set_text(cx, &status_text);
             } else {
                 self.ui.label(cx, ids!(aisle_task.binding_status)).set_text(
                     cx,
@@ -6019,18 +6072,20 @@ impl App {
                 };
                 let controller_matches = w.prepared.is_some()
                     && w.plan["bound_task_sha256"].as_str() == self.bound_digest.as_deref();
+                let task_prefix = match self.bound_task_name.as_deref() {
+                    Some(name) => format!("{} · {name}", i18n::text(self.language, "Task")),
+                    None => i18n::text(self.language, "Task"),
+                };
                 let task_line = if controller_matches {
                     let joint = w.plan["joint"].as_str().unwrap_or("left_j2_pitch");
                     let delta = w.plan["delta_rad"].as_f64().unwrap_or(0.0);
                     format!(
-                        "✓  {} · {} ({joint} {delta:+.3} rad)",
-                        i18n::text(self.language, "Task"),
+                        "✓  {task_prefix} · {} ({joint} {delta:+.3} rad)",
                         i18n::text(self.language, "Ready to run"),
                     )
                 } else if w.prepared.is_some() {
                     format!(
-                        "⚠  {} · {}",
-                        i18n::text(self.language, "Task"),
+                        "⚠  {task_prefix} · {}",
                         i18n::text(
                             self.language,
                             "Scene binding changed — prepare a matching controller before opening Run."
@@ -6038,8 +6093,7 @@ impl App {
                     )
                 } else {
                     format!(
-                        "→  {} · {}",
-                        i18n::text(self.language, "Task"),
+                        "→  {task_prefix} · {}",
                         i18n::text(
                             self.language,
                             "No controller prepared yet — open Task to define and prepare a controller."
@@ -7370,6 +7424,12 @@ impl MatchEvent for App {
                 self.backend.dispatch(Intent::Navigate(Screen::Library));
             }
             self.pages.handle_actions(cx, actions, &mut self.backend);
+            if actions.iter().any(|a| {
+                a.downcast_ref::<dorobot_studio_plugin::makepad_platform::file_dialogs::FileDialogAction>()
+                    .is_some()
+            }) {
+                self.update_bound_status();
+            }
             self.replay = open
                 && self.backend.screen() == Screen::Play
                 && self.backend.dataset_id().is_some();

@@ -498,11 +498,15 @@ impl TaskBinding {
             .transpose()?;
 
         if !self.loaded {
-            if let Some(first_task) = self.saved_tasks.first().cloned() {
-                self.load_task_into_form(cx, first_task);
+            let robot_name = self.robot.unwrap_or(Robot::Nano).name();
+            if let Some(initial_task) = p
+                .active_saved_task_for(robot_name)
+                .or_else(|| self.saved_tasks.first().cloned())
+            {
+                self.load_task_into_form(cx, initial_task);
             } else {
                 let mut draft = SavedTask::default();
-                draft.robot = self.robot.unwrap_or(Robot::Nano).name().to_owned();
+                draft.robot = robot_name.to_owned();
                 if let Some(a) = &active {
                     draft.instruction = a.instruction.clone();
                     draft.success_criteria = a.success_criteria.clone();
@@ -880,6 +884,63 @@ impl TaskBindingRef {
                 w.sync_activate(cx);
             }
         }
+    }
+
+    pub fn current_task_name(&self, cx: &mut Cx) -> Option<String> {
+        let w = self.borrow()?;
+        if !w.loaded {
+            return None;
+        }
+        let typed = w.view.text_input(cx, ids!(task_name)).text();
+        let typed = typed.trim();
+        if !typed.is_empty() {
+            return Some(typed.to_owned());
+        }
+        let stored = w.current_task.name.trim();
+        (!stored.is_empty()).then(|| stored.to_owned())
+    }
+
+    pub fn sync_external_tasks(&self, cx: &mut Cx, robot: Robot, select_task_id: Option<&str>) {
+        let Some(mut w) = self.borrow_mut() else {
+            return;
+        };
+        if !w.loaded || w.robot != Some(robot) {
+            return;
+        }
+        let p = project();
+        let Ok(saved_tasks) = p.saved_tasks() else {
+            return;
+        };
+        w.saved_tasks = saved_tasks;
+        let preferred = select_task_id
+            .and_then(|id| w.saved_tasks.iter().find(|t| t.id == id).cloned())
+            .or_else(|| p.active_saved_task_for(robot.name()))
+            .or_else(|| {
+                w.saved_tasks
+                    .iter()
+                    .find(|t| t.id == w.current_task.id)
+                    .cloned()
+            })
+            .or_else(|| w.saved_tasks.first().cloned());
+        if let Some(target) = preferred {
+            let changed = target.id != w.current_task.id
+                || target.revision != w.current_task.revision
+                || target.name != w.current_task.name;
+            if changed {
+                let scene_pin = target.scene.clone();
+                w.load_task_into_form(cx, target);
+                if let Some(pin) = scene_pin {
+                    let scene_changed = w
+                        .scene
+                        .as_ref()
+                        .is_none_or(|s| s.id != pin.id || s.revision != pin.revision);
+                    if scene_changed {
+                        let _ = w.open(cx, &pin);
+                    }
+                }
+            }
+        }
+        w.sync_task_library_dropdown(cx);
     }
 
     pub fn take_video_sync(&self) -> Option<(bool, u32)> {

@@ -400,6 +400,88 @@ impl Survey {
         Ok(out)
     }
 
+    pub fn latest_saved_task(&self, id: &str) -> Result<Option<SavedTask>> {
+        let id = id.trim();
+        if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+            return Ok(None);
+        }
+        let dir = self.root.join("saved_tasks").join(id);
+        if !dir.is_dir() {
+            return Ok(None);
+        }
+        let latest = fs::read_dir(&dir)?
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                e.file_name()
+                    .to_str()?
+                    .strip_suffix(".json")?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .max();
+        match latest {
+            Some(revision) => self
+                .saved_task_revision(&Revision {
+                    id: id.to_owned(),
+                    revision,
+                })
+                .map(Some),
+            None => Ok(None),
+        }
+    }
+
+    pub fn active_bound_task_for(&self, robot: &str) -> Result<Option<BoundTask>> {
+        let Some((_, path)) = self.active_task_for(robot)? else {
+            return Ok(None);
+        };
+        let raw = fs::read(path)?;
+        Ok(Some(serde_json::from_slice::<BoundTask>(&raw)?))
+    }
+
+    /// Resolves the library `SavedTask` corresponding to the active binding for `robot`.
+    /// Prefers the recorded `active-task.source` id, falling back to matching the active
+    /// `BoundTask` against saved library tasks by robot, instruction, and scene reference.
+    pub fn active_saved_task_for(&self, robot: &str) -> Option<SavedTask> {
+        if let Ok(Some(task_id)) = self.active_task_source_for(robot) {
+            if let Ok(Some(saved)) = self.latest_saved_task(&task_id) {
+                return Some(saved);
+            }
+        }
+        let bound = self.active_bound_task_for(robot).ok().flatten()?;
+        let want_instr = bound.instruction.trim();
+        if want_instr.is_empty() {
+            return None;
+        }
+        let saved = self.saved_tasks().ok()?;
+        saved
+            .into_iter()
+            .filter(|t| {
+                (t.robot.eq_ignore_ascii_case(robot) || t.robot.eq_ignore_ascii_case("Any"))
+                    && t.instruction.trim() == want_instr
+            })
+            .max_by_key(|t| {
+                let scene_score: u8 = match &t.scene {
+                    Some(pin)
+                        if pin.id == bound.scene.id && pin.revision == bound.scene.revision =>
+                    {
+                        3
+                    }
+                    Some(pin) if pin.id == bound.scene.id => 2,
+                    None => 1,
+                    Some(_) => 0,
+                };
+                let robot_score = u8::from(t.robot.eq_ignore_ascii_case(robot));
+                (scene_score, robot_score, t.revision)
+            })
+    }
+
+    /// Display name of the currently active task for `robot`, when resolvable from the Task Library.
+    pub fn active_task_name_for(&self, robot: &str) -> Option<String> {
+        self.active_saved_task_for(robot)
+            .map(|t| t.name.trim().to_owned())
+            .filter(|n| !n.is_empty())
+    }
+
     pub fn unique_task_name(&self, desired: &str) -> String {
         let tasks = self.saved_tasks().unwrap_or_default();
         super::disambiguate_unique_name(
@@ -894,6 +976,74 @@ mod tests {
         let reopened = src.import_task_file(&task_path)?;
         assert_eq!(reopened.id, saved.id);
         assert_eq!(reopened.revision, saved.revision);
+        Ok(())
+    }
+
+    #[test]
+    fn active_task_name_resolves_from_source_and_instruction_fallback() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let survey = Survey::new(tmp.path().into());
+        let scenes = survey.ensure_default_scenes()?;
+        let pin0 = scenes[0].reference().unwrap();
+        let pin1 = scenes[1].reference().unwrap();
+
+        let task_a = survey.save_task_doc(
+            &SavedTask {
+                name: "Collect cubes onto chairs".into(),
+                robot: "Nano".into(),
+                scene: Some(pin0.clone()),
+                instruction: "Place all six cubes onto chairs.".into(),
+                ..Default::default()
+            },
+            false,
+        )?;
+        let task_b = survey.save_task_doc(
+            &SavedTask {
+                name: "Collect cubes onto bench".into(),
+                robot: "Nano".into(),
+                scene: Some(pin1.clone()),
+                instruction: "Place all six cubes onto chairs.".into(),
+                ..Default::default()
+            },
+            false,
+        )?;
+
+        let bound0 = survey.bind_general_task(
+            &pin0,
+            "Nano",
+            "Place all six cubes onto chairs.",
+            vec![],
+            vec![],
+            vec![],
+        )?;
+        // Without source marker, fallback matches exact scene + instruction -> task_a
+        survey.activate_task(&bound0)?;
+        assert_eq!(
+            survey.active_task_name_for("Nano").as_deref(),
+            Some("Collect cubes onto chairs")
+        );
+
+        // With explicit source marker, source wins even when instruction matches multiple tasks
+        survey.activate_task_from(&bound0, &task_b.id)?;
+        assert_eq!(
+            survey.active_task_name_for("Nano").as_deref(),
+            Some("Collect cubes onto bench")
+        );
+
+        // Renaming the source task in a new revision updates active_task_name_for automatically
+        let mut renamed = task_b.clone();
+        renamed.name = "Chairs renamed v2".into();
+        let renamed = survey.save_task_doc(&renamed, false)?;
+        assert_eq!(renamed.id, task_b.id);
+        assert_eq!(
+            survey.active_task_name_for("Nano").as_deref(),
+            Some("Chairs renamed v2")
+        );
+
+        // Clearing active task clears the active name
+        survey.clear_active_task_for("Nano")?;
+        assert_eq!(survey.active_task_name_for("Nano"), None);
+        assert_eq!(survey.latest_saved_task(&task_a.id)?.unwrap().name, "Collect cubes onto chairs");
         Ok(())
     }
 }
