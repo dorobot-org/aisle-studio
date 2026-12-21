@@ -1711,7 +1711,7 @@
   "Final": "终帧",
   "Robot Head": "头部相机",
   "Release & Sign-off (Adv)": "上机签核（高级）",
-  "Batch archives": "批量实验档案",
+  "Batch archives": "批量档案",
   "← Back to Run history": "← 返回运行记录",
   "Browse multi-trial archives, 3D replays, and parameter variants from Run → Experiments.": "浏览「4 运行 → 批量实验」产生的多轮实验档案、3D 回放与参数变体。",
   "Release sign-off": "发布签核",
@@ -1729,5 +1729,12 @@
   "▶ New simulation": "▶ 发起新仿真",
   "Project tree": "场景 · 任务树",
   "▶ Live Run": "▶ 实时运行台",
-  "Controller prompt": "策略生成提示"
+  "Controller prompt": "策略生成提示",
+  "Inspect": "检验模型",
+  "AI Policy": "AI 生成",
+  "Quick baseline": "基线",
+  "Auto-RSI": "自动学习",
+  "Tree": "项目树",
+  "Folder": "打开目录",
+  "Export": "导出数据集"
 }

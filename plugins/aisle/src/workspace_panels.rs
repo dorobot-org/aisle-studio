@@ -38,6 +38,42 @@ impl Panel {
             light,
         );
         let zh = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
+        let lang_rev = dorobot_studio_core::i18n::language_revision();
+        if self.ribbon_menu_lang_rev != lang_rev {
+            self.ribbon_menu_lang_rev = lang_rev;
+            let items = if zh {
+                vec![
+                    "任务".into(),
+                    "打开任务文件…".into(),
+                    "另存任务文件…".into(),
+                    "AI 生成当前任务策略".into(),
+                    "离线生成基线策略".into(),
+                    "前往「自动学习与验收」".into(),
+                ]
+            } else {
+                vec![
+                    "Task".into(),
+                    "Open task file…".into(),
+                    "Save task file as…".into(),
+                    "Synthesize with Agent".into(),
+                    "Generate baseline".into(),
+                    "Open Learn & Verify".into(),
+                ]
+            };
+            let dd = self.root.drop_down(cx, ids!(task_menu));
+            dd.set_labels(cx, items);
+            dd.set_selected_item(cx, 0);
+        }
+        controls::sync_ribbon_menu(cx, &self.root.widget(cx, ids!(task_menu)), light);
+        for id in [
+            ids!(task_ribbon_ai) as &[LiveId],
+            ids!(task_ribbon_base),
+            ids!(task_ribbon_rsi),
+        ] {
+            controls::sync_ribbon_btn(cx, &self.root.widget(cx, id), false, light);
+            self.root.button(cx, id).set_enabled(cx, !w.busy());
+        }
+        controls::sync_ribbon_primary(cx, &self.root.widget(cx, ids!(next_run)), light);
         for id in [
             ids!(expand_instruction_btn) as &[LiveId],
             ids!(task_open_file_btn),
@@ -364,14 +400,43 @@ impl Panel {
             self.joint_robot = None;
             self.robot_mode = RobotMode::Model;
         }
+        let zh_r = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
+        let lang_rev = dorobot_studio_core::i18n::language_revision();
+        if self.ribbon_menu_lang_rev != lang_rev {
+            self.ribbon_menu_lang_rev = lang_rev;
+            let items = if zh_r {
+                vec![
+                    "机器人".into(),
+                    "切换 Adora Nano · 双臂 (17 DOF)".into(),
+                    "切换 Unitree G1 · 人形 (29 DOF)".into(),
+                    "检验 URDF 模型".into(),
+                    "清除相机标定覆盖".into(),
+                ]
+            } else {
+                vec![
+                    "Robot".into(),
+                    "Adora Nano · Dual-Arm (17 DOF)".into(),
+                    "Unitree G1 · Humanoid (29 DOF)".into(),
+                    "Inspect URDF model".into(),
+                    "Clear camera override".into(),
+                ]
+            };
+            let dd = self.root.drop_down(cx, ids!(robot_menu));
+            dd.set_labels(cx, items);
+            dd.set_selected_item(cx, 0);
+        }
+        controls::sync_ribbon_menu(cx, &self.root.widget(cx, ids!(robot_menu)), light);
         for (id, mode) in [
             (ids!(robot_mode) as &[LiveId], RobotMode::Model),
             (ids!(joint_mode), RobotMode::Joints),
             (ids!(cameras_mode), RobotMode::Cameras),
             (ids!(hardware_mode), RobotMode::Hardware),
         ] {
-            frame::sync_nav_button(cx, &self.root.widget(cx, id), self.robot_mode == mode, light);
+            controls::sync_ribbon_btn(cx, &self.root.widget(cx, id), self.robot_mode == mode, light);
         }
+        controls::sync_ribbon_btn(cx, &self.root.widget(cx, ids!(robot_ribbon_inspect)), false, light);
+        self.root.button(cx, ids!(robot_ribbon_inspect)).set_enabled(cx, !w.busy());
+        controls::sync_ribbon_primary(cx, &self.root.widget(cx, ids!(next_scene)), light);
         let robot_choice = self.root.drop_down(cx, ids!(robot_choice));
         let robot_idx = match w.robot {
             Robot::Nano => 0,
@@ -525,8 +590,10 @@ impl Panel {
             (ids!(composer_mode), self.composer_open),
             (ids!(conditions_mode), conditions),
         ] {
-            frame::sync_nav_button(cx, &self.root.widget(cx, id), selected, light);
+            controls::sync_ribbon_btn(cx, &self.root.widget(cx, id), selected, light);
         }
+        controls::sync_ribbon_btn(cx, &self.root.widget(cx, ids!(next_task)), false, light);
+        controls::sync_ribbon_primary(cx, &self.root.widget(cx, ids!(create_bound_task)), light);
         self.root
             .widget(cx, ids!(project_survey))
             .set_visible(cx, self.survey_open);
@@ -595,7 +662,7 @@ impl Panel {
                     .set_visible(cx, true);
                 self.root.button(cx, ids!(create_bound_task)).set_text(
                     cx,
-                    if zh { "+ 新建任务" } else { "+ New task" },
+                    if zh { "新建任务" } else { "New task" },
                 );
             } else {
                 // Avoid a blind "Open Task" jump when this scene has no bound task yet — offer

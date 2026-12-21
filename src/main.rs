@@ -937,6 +937,11 @@ impl App {
             "aisle_scene.composer.room_detail",
             "aisle_scene.composer.feedback",
             "aisle_scene.project_survey.file_label",
+            "aisle_robot.robot_menu",
+            "aisle_task.task_menu",
+            "aisle_run.run_menu",
+            "aisle_run.run_ribbon_tree",
+            "aisle_evidence.ev_menu",
             "aisle_scene.next_task",
             "aisle_scene.create_bound_task",
             "aisle_run.run_context_label",
@@ -5877,16 +5882,29 @@ impl App {
             let controller = self.task_view == TaskView::Controller;
             let binding = self.task_view == TaskView::Scene;
             self.ui.widget(cx, ids!(aisle_task.next_run)).set_visible(cx, controller);
+            self.ui.widget(cx, ids!(aisle_task.task_ribbon_sep)).set_visible(cx, controller);
+            self.ui.widget(cx, ids!(aisle_task.task_ribbon_actions)).set_visible(cx, controller);
             frame::set_button_enabled(cx, &self.ui.widget(cx, ids!(aisle_task.next_run)), has_prepared && controller_matches);
             self.ui.widget(cx, ids!(aisle_task.binding_stale)).set_visible(cx, controller && has_prepared && !controller_matches);
             self.ui.widget(cx, ids!(aisle_task.project_task)).set_visible(cx, binding);
             self.ui.widget(cx, ids!(aisle_task.row)).set_visible(cx, controller);
+            let light_task = frame::light_mode();
             for (id, view) in [
                 (ids!(aisle_task.task_controller) as &[LiveId], TaskView::Controller),
                 (ids!(aisle_task.select_scene), TaskView::Scene),
                 (ids!(aisle_task.skill_mode), TaskView::Skills),
             ] {
-                frame::sync_nav_button(cx, &self.ui.widget(cx, id), self.task_view == view, frame::light_mode());
+                let selected = self.task_view == view;
+                let mut w = self.ui.widget(cx, id);
+                frame::sync_nav_button(cx, &w, selected, light_task);
+                let icon_col = if selected {
+                    if light_task > 0.5 { vec4(0.0, 0.400, 0.800, 1.0) } else { vec4(0.392, 0.710, 1.0, 1.0) }
+                } else if light_task > 0.5 {
+                    vec4(0.294, 0.322, 0.369, 1.0)
+                } else {
+                    vec4(0.784, 0.812, 0.855, 1.0)
+                };
+                script_apply_eval!(cx, w, { draw_icon +: { color: #(icon_col) } });
             }
             let base_heading = i18n::text(
                 self.language,
@@ -6127,7 +6145,12 @@ impl App {
                         "aisle_robot.device_endpoint",
                         "aisle_robot.inspector",
                         "aisle_scene.conditions_mode",
-                        "aisle_scene.next_task",
+                        "aisle_robot.robot_menu",
+            "aisle_task.task_menu",
+            "aisle_run.run_menu",
+            "aisle_run.run_ribbon_tree",
+            "aisle_evidence.ev_menu",
+            "aisle_scene.next_task",
                         "aisle_run.check_robot",
                         "aisle_run.check_scene",
                         "tabs.plugin_tab_aisle_task",
@@ -6231,7 +6254,12 @@ impl App {
                         "aisle_run.experiment_pane.exp_feature_save",
                         "aisle_run.experiment_pane.exp_feature_delete",
                         "aisle_run.experiment_pane.exp_feedback",
-                        "aisle_scene.next_task",
+                        "aisle_robot.robot_menu",
+            "aisle_task.task_menu",
+            "aisle_run.run_menu",
+            "aisle_run.run_ribbon_tree",
+            "aisle_evidence.ev_menu",
+            "aisle_scene.next_task",
             "aisle_scene.create_bound_task",
             "aisle_run.run_context_label",
             "aisle_run.run_report_title",
@@ -7287,7 +7315,10 @@ impl MatchEvent for App {
             self.navigate("aisle_robot");
         } else if self.ui.button(cx, ids!(aisle_task.skill_evolve_rsi)).clicked(actions)
             || self.ui.button(cx, ids!(aisle_task.open_skill_factory)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_task.task_ribbon_rsi)).clicked(actions)
+            || self.ui.drop_down(cx, ids!(aisle_task.task_menu)).selected(actions) == Some(5)
         {
+            self.ui.drop_down(cx, ids!(aisle_task.task_menu)).set_selected_item(cx, 0);
             dorobot_studio_core::studio_state::request_run_sub_mode("dora_factory");
             self.navigate("aisle_run");
         } else if self.ui.button(cx, ids!(aisle_task.open_skill_library)).clicked(actions) {
@@ -7738,7 +7769,9 @@ impl App {
                     "aisle_run" => {
                         candidates.extend([
                             // Live Simulation transport & Project Tree
-                            (ids!(aisle_run.project_tree.tree_collapse_btn) as &[LiveId], "折叠左侧「场景 · 任务树」以全宽显示 3D 视口", "Collapse Scene · Task Tree for full-width 3D view", TooltipPosition::Right),
+                            (ids!(aisle_run.run_menu) as &[LiveId], "仿真运行菜单：切换运行台、启动/停止、刷新历史、导出数据集", "Run menu: switch Live Run, start/stop, refresh history, export", TooltipPosition::Bottom),
+                            (ids!(aisle_run.run_ribbon_tree), "展开或折叠左侧「场景 · 任务树」项目栏", "Toggle left Scene · Task Tree sidebar", TooltipPosition::Bottom),
+                            (ids!(aisle_run.project_tree.tree_collapse_btn), "折叠左侧「场景 · 任务树」以全宽显示 3D 视口", "Collapse Scene · Task Tree for full-width 3D view", TooltipPosition::Right),
                             (ids!(aisle_run.project_tree.tree_expand_btn), "展开「场景 · 任务树」切换查看全部历史仿真", "Expand Scene · Task Tree to browse all runs", TooltipPosition::Right),
                             (ids!(aisle_run.project_tree.tree_live_btn), "切换到实时仿真运行台，准备并执行新的本地仿真", "Switch to Live Run stage to launch a new simulation", TooltipPosition::Bottom),
                             (ids!(aisle_run.project_tree.tree_filter_pass), "仅显示已通过的仿真运行记录", "Show passed runs only", TooltipPosition::Bottom),

@@ -153,6 +153,46 @@ impl Panel {
         self.root.widget(cx, ids!(experiment_pane)).set_visible(cx, self.experiment_open);
         self.root.widget(cx, ids!(dora_factory_pane)).set_visible(cx, self.dora_factory_open);
         let zh_nav = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
+        let light_nav = frame::light_mode();
+        let lang_rev_nav = dorobot_studio_core::i18n::language_revision();
+        if self.ribbon_menu_lang_rev != lang_rev_nav {
+            self.ribbon_menu_lang_rev = lang_rev_nav;
+            let items = if zh_nav {
+                vec![
+                    "运行".into(),
+                    "切换到实时运行台".into(),
+                    "开始新的本地仿真".into(),
+                    "停止当前仿真".into(),
+                    "刷新历史运行列表".into(),
+                    "打开当前运行目录".into(),
+                    "导出 LeRobot 数据集".into(),
+                ]
+            } else {
+                vec![
+                    "Run".into(),
+                    "Switch to Live Run".into(),
+                    "Start local simulation".into(),
+                    "Stop simulation".into(),
+                    "Refresh run history".into(),
+                    "Open selected run folder".into(),
+                    "Export LeRobot episode".into(),
+                ]
+            };
+            let dd = self.root.drop_down(cx, ids!(run_menu));
+            dd.set_labels(cx, items);
+            dd.set_selected_item(cx, 0);
+        }
+        controls::sync_ribbon_menu(cx, &self.root.widget(cx, ids!(run_menu)), light_nav);
+        let show_tree_toggle = normal && !w.workers_open;
+        self.root.widget(cx, ids!(run_ribbon_tree)).set_visible(cx, show_tree_toggle);
+        self.root.widget(cx, ids!(run_ribbon_tree_sep)).set_visible(cx, show_tree_toggle);
+        let tree_open = !self.root.project_tree_view(cx, ids!(project_tree)).is_collapsed();
+        self.root.button(cx, ids!(run_ribbon_tree)).set_text(
+            cx,
+            if zh_nav { "项目树" } else { "Tree" },
+        );
+        controls::sync_ribbon_btn(cx, &self.root.widget(cx, ids!(run_ribbon_tree)), tree_open, light_nav);
+
         self.root
             .button(cx, ids!(local_run))
             .set_text(cx, if zh_nav { "实时仿真" } else { "Simulation" });
@@ -167,7 +207,7 @@ impl Panel {
             (ids!(experiment_mode), self.experiment_open),
             (ids!(dora_mode), self.dora_factory_open),
         ] {
-            frame::sync_nav_button(cx, &self.root.widget(cx, id), selected, frame::light_mode());
+            controls::sync_ribbon_btn(cx, &self.root.widget(cx, id), selected, light_nav);
         }
         self.root.widget(cx, ids!(workers)).set_visible(cx, normal);
         self.root
@@ -177,6 +217,7 @@ impl Panel {
             cx,
             if zh_nav { "导出与签核 →" } else { "Export & Sign-off →" },
         );
+        controls::sync_ribbon_btn(cx, &self.root.widget(cx, ids!(dora_open_evidence)), false, light_nav);
         self.root.button(cx, ids!(workers)).set_text(
             cx,
             if w.workers_open {
@@ -187,6 +228,7 @@ impl Panel {
                 "Remote worker"
             },
         );
+        controls::sync_ribbon_btn(cx, &self.root.widget(cx, ids!(workers)), w.workers_open, light_nav);
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(workers)), !w.busy());
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(local_run)), true);
         self.label(
@@ -936,6 +978,7 @@ impl Panel {
             cx,
             if zh { "导出与签核 →" } else { "Export & Sign-off →" },
         );
+        controls::sync_ribbon_btn(cx, &self.root.widget(cx, ids!(open_evidence)), false, light);
         frame::set_button_enabled(
             cx,
             &self.root.widget(cx, ids!(open_evidence)),
@@ -957,12 +1000,14 @@ impl Panel {
 
         self.root.button(cx, ids!(switch_to_live_btn)).set_text(
             cx,
-            if zh { "▶ 发起新仿真" } else { "▶ New simulation" },
+            if zh { "发起新仿真" } else { "New simulation" },
         );
+        controls::sync_ribbon_primary(cx, &self.root.widget(cx, ids!(switch_to_live_btn)), light);
         self.root.button(cx, ids!(open_evidence)).set_text(
             cx,
             if zh { "导出与签核 →" } else { "Export & Sign-off →" },
         );
+        controls::sync_ribbon_btn(cx, &self.root.widget(cx, ids!(open_evidence)), false, light);
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(open_evidence)), !w.busy());
 
         let selected_dir = w.selected.as_deref();

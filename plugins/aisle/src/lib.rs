@@ -148,6 +148,7 @@ impl StudioPlugin for AislePlugin {
             run_stage_video_frames: Vec::new(),
             run_stage_video_shown: None,
             scene_task_count_cache: None,
+            ribbon_menu_lang_rev: u64::MAX,
             skills:Default::default(),
             qualification:Default::default(),
         }))
@@ -180,7 +181,7 @@ script_mod! {
     let Card=mod.widgets.ux.Card{padding:16.0 spacing:10.0 flow:Down draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:6.0}}
     let Bar=View{width:Fill height:Fit flow:Right spacing:8.0 align:Align{y:0.5}}
     let Page=View{width:Fill height:Fill flow:Down padding:0 spacing:0}
-    let PageBody=View{width:Fill height:Fill flow:Down padding:Inset{left:16 right:16 top:12 bottom:12} spacing:10.0}
+    let PageBody=View{width:Fill height:Fill flow:Down padding:Inset{left:14 right:14 top:8 bottom:10} spacing:8.0}
     let FormTitle=Label{width:Fill draw_text +:{text_style:mod.widgets.ux.TEXT_TITLE{}}}
     let InlineHeading=Label{
         width:Fill max_lines:1 text_overflow:Ellipsis
@@ -239,7 +240,7 @@ script_mod! {
     let FormButton=mod.widgets.ux.ToolButton{
         height:44 draw_text +:{text_style:mod.widgets.ux.TEXT_NAV{}}
     }
-    let ModeBar=View{width:Fit height:44 flow:Right spacing:4 align:Align{y:0.5}}
+    let ModeBar=View{width:Fit height:36 flow:Right spacing:2 align:Align{y:0.5}}
     let Mode=FormButton{width:Fit height:44 padding:Inset{left:12 right:12}
         draw_text +:{get_color:fn(){
             let idle=mix(#xAEB5C2,#x4B525E,self.light)
@@ -361,10 +362,22 @@ script_mod! {
         }
     }
     mod.widgets.AisleTask=Page{
-        sub_bar := SubHeaderBar{draw_bg +:{light:mod.widgets.ux.LIGHT}
-            ModeBar{select_scene := Mode{text:"Scene binding"} task_controller := Mode{text:"Controller"} skill_mode := Mode{text:"Skill library"}}
+        sub_bar := RibbonBar{
+            task_menu := RibbonMenu{labels:["Task" "Open task file…" "Save task file as…" "Synthesize with Agent" "Generate baseline" "Open Learn & Verify"]}
+            RibbonSep{}
+            ModeBar{
+                select_scene := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/room.svg") text:"Scene binding"}
+                task_controller := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/active-tool.svg") text:"Controller"}
+                skill_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/assets.svg") text:"Skill library"}
+            }
+            task_ribbon_sep := RibbonSep{}
+            task_ribbon_actions := View{width:Fit height:Fit flow:Right spacing:3 align:Align{y:0.5}
+                task_ribbon_ai := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/edit-mode.svg") text:"AI Policy"}
+                task_ribbon_base := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/gear.svg") text:"Quick baseline"}
+                task_ribbon_rsi := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/loop.svg") text:"Auto-RSI"}
+            }
             task_heading := InlineHeading{text:"Robot task"}
-            next_run := SubPrimary{visible:true text:"Open Run"}
+            next_run := RibbonPrimary{visible:true draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"Open Run"}
         }
         context_label := Section{visible:false}
         PageBody{
@@ -479,10 +492,19 @@ script_mod! {
         }
     }
     mod.widgets.AisleRobot=Page{
-        sub_bar := SubHeaderBar{draw_bg +:{light:mod.widgets.ux.LIGHT}
-            ModeBar{robot_mode := Mode{text:"Model"} joint_mode := Mode{text:"Joint limits"} cameras_mode := Mode{text:"Cameras"} hardware_mode := Mode{text:"Hardware"}}
+        sub_bar := RibbonBar{
+            robot_menu := RibbonMenu{labels:["Robot" "Adora Nano · Dual-Arm (17 DOF)" "Unitree G1 · Humanoid (29 DOF)" "Inspect URDF model" "Clear camera override"]}
+            RibbonSep{}
+            ModeBar{
+                robot_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/object.svg") text:"Model"}
+                joint_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/rotate.svg") text:"Joint limits"}
+                cameras_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/eye.svg") text:"Cameras"}
+                hardware_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/pulse.svg") text:"Hardware"}
+            }
+            RibbonSep{}
+            robot_ribbon_inspect := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/search.svg") text:"Inspect"}
             robot_heading := InlineHeading{text:"Robot setup"}
-            next_scene := SubPrimary{text:"Open Scene"}
+            next_scene := RibbonPrimary{draw_icon.svg:crate_resource("self:resources/modeling/room.svg") text:"Open Scene"}
         }
         context_label := Section{visible:false}
         PageBody{
@@ -570,11 +592,15 @@ script_mod! {
         }
     }
     mod.widgets.AisleScene=Page{
-        scene_modes := SubHeaderBar{draw_bg +:{light:mod.widgets.ux.LIGHT}
-            ModeBar{composer_mode := Mode{text:"Layout"} asset_mode := Mode{text:"Photos & assets"} conditions_mode := Mode{text:"Physics"}}
+        scene_modes := RibbonBar{
+            ModeBar{
+                composer_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/room.svg") text:"Layout"}
+                asset_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/assets.svg") text:"Photos & assets"}
+                conditions_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/gear.svg") text:"Physics"}
+            }
             scene_heading := InlineHeading{text:"Scene editor"}
-            next_task := SubTool{text:"Open Task"}
-            create_bound_task := SubPrimary{visible:false text:"Create task"}
+            next_task := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/edit-mode.svg") text:"Open Task"}
+            create_bound_task := RibbonPrimary{visible:false draw_icon.svg:crate_resource("self:resources/modeling/plus.svg") text:"Create task"}
         }
         context_label := Section{visible:false}
         project_survey := SurveyPane{visible:false padding:Inset{left:16 right:16 top:10 bottom:10}}
@@ -601,11 +627,19 @@ script_mod! {
         status := Body{visible:false}
     }
     mod.widgets.AisleRun=Page{
-        sub_bar := SubHeaderBar{draw_bg +:{light:mod.widgets.ux.LIGHT}
-            ModeBar{local_run := Mode{text:"Simulation"} experiment_mode := Mode{text:"Experiments"} dora_mode := Mode{text:"Dora Skill Factory"}}
+        sub_bar := RibbonBar{
+            run_menu := RibbonMenu{labels:["Run" "Switch to Live Run" "Start local simulation" "Stop simulation" "Refresh run history" "Open selected run folder" "Export LeRobot episode"]}
+            RibbonSep{}
+            run_ribbon_tree := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/collection.svg") text:"Tree"}
+            run_ribbon_tree_sep := RibbonSep{}
+            ModeBar{
+                local_run := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"Simulation"}
+                experiment_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/filter.svg") text:"Experiments"}
+                dora_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/loop.svg") text:"Dora Skill Factory"}
+            }
             run_heading := InlineHeading{text:"Live simulation"}
-            workers := SubTool{text:"Remote worker"}
-            dora_open_evidence := SubTool{visible:false text:"Open Evidence →"}
+            workers := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/globe.svg") text:"Remote worker"}
+            dora_open_evidence := RibbonBtn{visible:false draw_icon.svg:crate_resource("self:resources/modeling/export.svg") text:"Export & Sign-off →"}
         }
         context_label := Section{visible:false}
         PageBody{
@@ -668,9 +702,9 @@ script_mod! {
             restart_run := mod.widgets.ux.IconButton{width:34 height:34 min_height:34 a11y_name:"Restart simulation from beginning" draw_icon.svg:crate_resource("self:resources/modeling/refresh.svg")}
             stop_run := mod.widgets.ux.StopIconButton{width:34 height:34 min_height:34 a11y_name:"Stop simulation" draw_icon.svg:crate_resource("self:resources/modeling/stop.svg")}
             }
-            switch_to_live_btn := mod.widgets.ux.PrimaryButton{visible:false height:32 min_height:32 text:"▶ New simulation"}
-            readiness := Bar{width:Fit check_robot := FormButton{height:32 min_height:32 text:"Review robot"} check_scene := FormButton{height:32 min_height:32 text:"Review scene"}}
-            open_evidence := mod.widgets.ux.ToolButton{visible:false height:32 min_height:32 text:"Export & Sign-off →"}
+            switch_to_live_btn := RibbonPrimary{visible:false draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"▶ New simulation"}
+            readiness := Bar{width:Fit check_robot := FormButton{height:30 min_height:30 text:"Review robot"} check_scene := FormButton{height:30 min_height:30 text:"Review scene"}}
+            open_evidence := RibbonBtn{visible:false draw_icon.svg:crate_resource("self:resources/modeling/export.svg") text:"Export & Sign-off →"}
         }
         run_replay_wrap := View{visible:false width:Fill height:Fill flow:Down spacing:8
             run_replay_card := Card{width:Fill height:Fill spacing:6 padding:12
@@ -752,19 +786,27 @@ script_mod! {
         }
     }
     mod.widgets.AisleEvidence=Page{
-        sub_bar := SubHeaderBar{draw_bg +:{light:mod.widgets.ux.LIGHT}
+        sub_bar := RibbonBar{
+            ev_menu := RibbonMenu{labels:["Evidence" "Export LeRobot episode" "Open run folder" "Batch archives" "Release sign-off (Adv)" "Batch evaluation (Adv)" "Robot preflight (Adv)"]}
+            RibbonSep{}
             ModeBar{
-                trial_mode := Mode{text:"Export & Metrics"}
-                qa_mode := Mode{text:"Release & Sign-off (Adv)"}
+                trial_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/export.svg") text:"Export & Metrics"}
+                qa_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/pulse.svg") text:"Release & Sign-off (Adv)"}
+            }
+            ev_ribbon_sep := RibbonSep{}
+            ev_ribbon_actions := View{width:Fit height:Fit flow:Right spacing:3 align:Align{y:0.5}
+                ev_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/collection.svg") text:"Batch archives"}
+                ev_ribbon_folder := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/folder.svg") text:"Folder"}
+                ev_ribbon_export := RibbonPrimary{draw_icon.svg:crate_resource("self:resources/modeling/export.svg") text:"Export"}
             }
             ev_heading := InlineHeading{text:"Export & Metrics"}
         }
         PageBody{
-        ev_release_header := Card{visible:false width:Fill height:Fit padding:Inset{left:14 right:14 top:9 bottom:9} spacing:6 flow:Down
+        ev_release_header := Card{visible:false width:Fill height:Fit padding:Inset{left:14 right:14 top:8 bottom:8} spacing:6 flow:Down
             ev_release_bar := Bar{spacing:6
-                qa_signoff_mode := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Release sign-off"}
-                evaluation_mode := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Batch evaluation"}
-                device_mode := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Robot preflight"}
+                qa_signoff_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/pulse.svg") text:"Release sign-off"}
+                evaluation_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/filter.svg") text:"Batch evaluation"}
+                device_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/gear.svg") text:"Robot preflight"}
             }
             ev_release_hint := Section{width:Fill max_lines:2 text:"For formal robot release sign-off, multi-layout batch evaluation, and hardware preflight only. Use Run history for everyday results and 3D replay."}
         }
@@ -830,7 +872,6 @@ script_mod! {
             Bar{
                 summary_title := Section{width:Fit text:"Task outcome"}
                 verdict := Title{width:Fill}
-                ev_mode := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"Batch archives"}
             }
             detail_scroll := ScrollYView{width:Fill height:142 flow:Down
                 scroll_bars +:{scroll_bar_y +:{bar_size:8.0 bar_side_margin:2.0}}
@@ -953,6 +994,7 @@ struct Panel {
     run_stage_video_frames: Vec<PathBuf>,
     run_stage_video_shown: Option<(PathBuf, usize)>,
     scene_task_count_cache: Option<(String, u64, usize, std::time::Instant)>,
+    ribbon_menu_lang_rev: u64,
     skills:skills::Skills,
     qualification:qualification::Qualification,
 }
@@ -1197,6 +1239,37 @@ impl PluginPanel for Panel {
             self.theme_rev = theme_rev;
         }
         if self.page == "aisle_evidence" {
+            let zh_ev = dorobot_studio_core::i18n::language()
+                == dorobot_studio_core::i18n::Language::Chinese;
+            let lang_rev = dorobot_studio_core::i18n::language_revision();
+            if self.ribbon_menu_lang_rev != lang_rev {
+                self.ribbon_menu_lang_rev = lang_rev;
+                let items = if zh_ev {
+                    vec![
+                        "证据".into(),
+                        "导出 LeRobot 数据集".into(),
+                        "打开运行目录".into(),
+                        "浏览批量实验档案".into(),
+                        "发布签核（高级）".into(),
+                        "多布局批量评估（高级）".into(),
+                        "真机硬件预检（高级）".into(),
+                    ]
+                } else {
+                    vec![
+                        "Evidence".into(),
+                        "Export LeRobot episode".into(),
+                        "Open run folder".into(),
+                        "Batch archives".into(),
+                        "Release sign-off (Adv)".into(),
+                        "Batch evaluation (Adv)".into(),
+                        "Robot preflight (Adv)".into(),
+                    ]
+                };
+                let dd = self.root.drop_down(cx, ids!(ev_menu));
+                dd.set_labels(cx, items);
+                dd.set_selected_item(cx, 0);
+            }
+            controls::sync_ribbon_menu(cx, &self.root.widget(cx, ids!(ev_menu)), light);
             let in_release = self.qualification.open || w.show_evaluation || w.show_device;
             let in_signoff = self.qualification.open;
             let in_evaluation = !self.qualification.open && w.show_evaluation;
@@ -1210,8 +1283,16 @@ impl PluginPanel for Panel {
                 (ids!(device_mode), in_device),
                 (ids!(ev_mode), in_catalog),
             ] {
-                frame::sync_nav_button(cx, &self.root.widget(cx, id), selected, light);
+                controls::sync_ribbon_btn(cx, &self.root.widget(cx, id), selected, light);
             }
+            controls::sync_ribbon_btn(cx, &self.root.widget(cx, ids!(ev_ribbon_folder)), false, light);
+            controls::sync_ribbon_primary(cx, &self.root.widget(cx, ids!(ev_ribbon_export)), light);
+            self.root.widget(cx, ids!(ev_ribbon_sep)).set_visible(cx, !in_release);
+            self.root.widget(cx, ids!(ev_ribbon_actions)).set_visible(cx, !in_release);
+            let can_export = w.dataset.is_some() || w.evidence["recording"] == true;
+            self.root.widget(cx, ids!(ev_ribbon_export)).set_visible(cx, !in_release && can_export);
+            self.root.button(cx, ids!(ev_ribbon_export)).set_enabled(cx, !w.busy() && can_export);
+            self.root.button(cx, ids!(ev_ribbon_folder)).set_enabled(cx, !w.busy() && w.selected.is_some());
             for id in [ids!(trial_mode) as &[LiveId], ids!(evaluation_mode), ids!(device_mode)] {
                 self.root.button(cx, id).set_enabled(cx, !w.busy());
             }
@@ -1411,6 +1492,50 @@ impl PluginPanel for Panel {
             }
         }
         if self.page == "aisle_task" {
+            if let Some(idx) = self.root.drop_down(cx, ids!(task_menu)).selected(actions) {
+                self.root.drop_down(cx, ids!(task_menu)).set_selected_item(cx, 0);
+                match idx {
+                    1 => {
+                        self.task_file_note(cx, "");
+                        cx.open_select_file_dialog(
+                            FileDialog::new()
+                                .set_id(DIALOG_TASK_OPEN)
+                                .set_title("Open task file".into())
+                                .add_filter("AISLE Task".into(), vec!["json".into()]),
+                        );
+                        return true;
+                    }
+                    2 => {
+                        self.task_file_note(cx, "");
+                        cx.open_save_file_dialog(
+                            FileDialog::new()
+                                .set_id(DIALOG_TASK_SAVE_AS)
+                                .set_title("Save task as".into())
+                                .set_filename("robot-task.task.json".into())
+                                .add_filter("AISLE Task".into(), vec!["json".into()]),
+                        );
+                        return true;
+                    }
+                    3 | 4 => {
+                        let input = self.root.text_input(cx, ids!(instruction));
+                        let existing = input.text().trim().to_owned();
+                        let task = if !existing.is_empty() {
+                            existing
+                        } else {
+                            let fallback = active_scene_instruction(b).unwrap_or_else(|| REFERENCE.to_string());
+                            input.set_text(cx, &fallback);
+                            fallback
+                        };
+                        b.dispatch(Intent::Aisle(Action::Prepare {
+                            task,
+                            planner: if idx == 4 { Planner::Reference } else { Planner::Codex },
+                            revise: false,
+                        }));
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
             if self
                 .root
                 .button(cx, ids!(task_open_file_btn))
@@ -1501,6 +1626,60 @@ impl PluginPanel for Panel {
         }
         if self.page=="aisle_task" && self.skill_actions(cx,actions,b){return true;}
         if self.page == "aisle_evidence" {
+            if let Some(idx) = self.root.drop_down(cx, ids!(ev_menu)).selected(actions) {
+                self.root.drop_down(cx, ids!(ev_menu)).set_selected_item(cx, 0);
+                match idx {
+                    1 => {
+                        if let Some(path) = b.aisle().and_then(|w| w.dataset.clone()) {
+                            b.dispatch(Intent::OpenFolder(path));
+                        } else {
+                            b.dispatch(Intent::Aisle(Action::Export));
+                        }
+                        return true;
+                    }
+                    2 => {
+                        b.dispatch(Intent::Aisle(Action::Open));
+                        return true;
+                    }
+                    3 => {
+                        self.qualification.open = false;
+                        self.trial_catalog_open = true;
+                        b.dispatch(Intent::Aisle(Action::ShowEvaluation(false)));
+                        return true;
+                    }
+                    4 => {
+                        self.qualification.open_signoff();
+                        self.trial_catalog_open = false;
+                        b.dispatch(Intent::Aisle(Action::ShowEvaluation(false)));
+                        return true;
+                    }
+                    5 => {
+                        self.qualification.open = false;
+                        self.trial_catalog_open = false;
+                        b.dispatch(Intent::Aisle(Action::ShowEvaluation(true)));
+                        return true;
+                    }
+                    6 => {
+                        self.qualification.open = false;
+                        self.trial_catalog_open = false;
+                        b.dispatch(Intent::Aisle(Action::ShowDevice));
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            if self.root.button(cx, ids!(ev_ribbon_folder)).clicked(actions) {
+                b.dispatch(Intent::Aisle(Action::Open));
+                return true;
+            }
+            if self.root.button(cx, ids!(ev_ribbon_export)).clicked(actions) {
+                if let Some(path) = b.aisle().and_then(|w| w.dataset.clone()) {
+                    b.dispatch(Intent::OpenFolder(path));
+                } else {
+                    b.dispatch(Intent::Aisle(Action::Export));
+                }
+                return true;
+            }
             if self.root.button(cx, ids!(ev_mode)).clicked(actions) {
                 self.qualification.open = false;
                 self.trial_catalog_open = true;
@@ -1535,6 +1714,52 @@ impl PluginPanel for Panel {
         }
         if self.page=="aisle_evidence" && b.aisle().is_some_and(|w|self.qualification_actions(cx,actions,w)){return true;}
         if self.page == "aisle_run" {
+            if let Some(idx) = self.root.drop_down(cx, ids!(run_menu)).selected(actions) {
+                self.root.drop_down(cx, ids!(run_menu)).set_selected_item(cx, 0);
+                match idx {
+                    1 => {
+                        self.experiment_open = false;
+                        self.dora_factory_open = false;
+                        self.run_live_mode = true;
+                        self.root.redraw(cx);
+                        return true;
+                    }
+                    2 => {
+                        self.experiment_open = false;
+                        self.dora_factory_open = false;
+                        self.run_live_mode = true;
+                        self.live_session_result_dir = None;
+                        b.dispatch(Intent::Aisle(Action::Run));
+                        return true;
+                    }
+                    3 => {
+                        b.dispatch(Intent::Aisle(Action::Stop));
+                        return true;
+                    }
+                    4 => {
+                        b.dispatch(Intent::Aisle(Action::RefreshHistory {
+                            select_newest: false,
+                        }));
+                        return true;
+                    }
+                    5 => {
+                        b.dispatch(Intent::Aisle(Action::Open));
+                        return true;
+                    }
+                    6 => {
+                        b.dispatch(Intent::Aisle(Action::Export));
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            if self.root.button(cx, ids!(run_ribbon_tree)).clicked(actions) {
+                self.root
+                    .project_tree_view(cx, ids!(project_tree))
+                    .toggle_collapsed(cx);
+                self.root.redraw(cx);
+                return true;
+            }
             match self
                 .root
                 .project_tree_view(cx, ids!(project_tree))
@@ -1752,6 +1977,32 @@ impl PluginPanel for Panel {
             }
         }
         if self.page == "aisle_robot" {
+            if let Some(idx) = self.root.drop_down(cx, ids!(robot_menu)).selected(actions) {
+                self.root.drop_down(cx, ids!(robot_menu)).set_selected_item(cx, 0);
+                match idx {
+                    1 => {
+                        b.dispatch(Intent::Aisle(Action::Select(Robot::Nano)));
+                        return true;
+                    }
+                    2 => {
+                        b.dispatch(Intent::Aisle(Action::Select(Robot::G1)));
+                        return true;
+                    }
+                    3 => {
+                        b.dispatch(Intent::Aisle(Action::Inspect));
+                        return true;
+                    }
+                    4 => {
+                        b.dispatch(Intent::Aisle(Action::ClearCalibration));
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            if self.root.button(cx, ids!(robot_ribbon_inspect)).clicked(actions) {
+                b.dispatch(Intent::Aisle(Action::Inspect));
+                return true;
+            }
             if let Some(idx) = self.root.drop_down(cx, ids!(robot_choice)).selected(actions) {
                 let robot = if idx == 1 { Robot::G1 } else { Robot::Nano };
                 b.dispatch(Intent::Aisle(Action::Select(robot)));
@@ -1891,9 +2142,14 @@ impl PluginPanel for Panel {
             b.dispatch(Intent::Aisle(Action::SetRoomEnvironment { ambient, friction }));
             return true;
         }
-        let reference = self.root.button(cx, ids!(reference)).clicked(actions);
+        let reference = self.root.button(cx, ids!(reference)).clicked(actions)
+            || self.root.button(cx, ids!(task_ribbon_base)).clicked(actions);
         let revise = self.root.button(cx, ids!(revise_codex)).clicked(actions);
-        if reference || revise || self.root.button(cx, ids!(codex)).clicked(actions) {
+        if reference
+            || revise
+            || self.root.button(cx, ids!(codex)).clicked(actions)
+            || self.root.button(cx, ids!(task_ribbon_ai)).clicked(actions)
+        {
             let input = self.root.text_input(cx, ids!(instruction));
             let existing = input.text().trim().to_owned();
             let task = if !existing.is_empty() {

@@ -583,6 +583,16 @@ impl ProjectTreeViewRef {
         self.borrow().is_some_and(|i| i.collapsed)
     }
 
+    pub fn toggle_collapsed(&self, cx: &mut Cx) -> bool {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.collapsed = !inner.collapsed;
+            inner.view.redraw(cx);
+            inner.collapsed
+        } else {
+            false
+        }
+    }
+
     pub fn expand_scene_and_task(&self, scene_id: &str, task_key: &str) {
         if let Some(mut inner) = self.borrow_mut() {
             inner.collapsed_scenes.remove(scene_id);

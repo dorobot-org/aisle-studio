@@ -1,9 +1,60 @@
-//! Shared controls for the Studio project pages.
+//! Shared controls and unified AISLE Menu + Compact Ribbon primitives across all 5 Studio stages.
 use dorobot_studio_plugin::*;
+
+/// Sync a `RibbonBtn`'s selected pill state, dark/light theme, and matching SVG icon tint.
+pub fn sync_ribbon_btn(cx: &mut Cx, button: &WidgetRef, selected: bool, light: f64) {
+    if button.is_empty() {
+        return;
+    }
+    let on = if selected { 1.0 } else { 0.0 };
+    let icon_col = if selected {
+        if light > 0.5 {
+            vec4(0.0, 0.400, 0.800, 1.0) // #0066CC
+        } else {
+            vec4(0.392, 0.710, 1.0, 1.0) // #64B5FF
+        }
+    } else if light > 0.5 {
+        vec4(0.294, 0.322, 0.369, 1.0) // #4B525E
+    } else {
+        vec4(0.784, 0.812, 0.855, 1.0) // #C8CFD9
+    };
+    let mut b = button.clone();
+    script_apply_eval!(cx, b, {
+        draw_bg +: { on: #(on) light: #(light) }
+        draw_text +: { on: #(on) light: #(light) }
+        draw_icon +: { color: #(icon_col) }
+    });
+}
+
+/// Sync a `RibbonMenu` dropdown's dark/light theme colors.
+pub fn sync_ribbon_menu(cx: &mut Cx, menu: &WidgetRef, light: f64) {
+    if menu.is_empty() {
+        return;
+    }
+    let mut m = menu.clone();
+    script_apply_eval!(cx, m, {
+        draw_bg +: { light: #(light) }
+        draw_text +: { light: #(light) }
+    });
+}
+
+/// Sync a `RibbonPrimary` accent CTA button's dark/light theme colors (white icon when enabled).
+pub fn sync_ribbon_primary(cx: &mut Cx, button: &WidgetRef, light: f64) {
+    if button.is_empty() {
+        return;
+    }
+    let mut b = button.clone();
+    script_apply_eval!(cx, b, {
+        draw_bg +: { light: #(light) }
+        draw_text +: { light: #(light) }
+        draw_icon +: { color: #(vec4(1.0, 1.0, 1.0, 1.0)) }
+    });
+}
 
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
+
     let AisleChoiceBase = DropDownFlat{
         height: 34
         padding: Inset{left: 11 right: 26 top: 4 bottom: 4}
@@ -48,5 +99,149 @@ script_mod! {
     }
     mod.widgets.AisleChoice = AisleChoiceBase{
         draw_bg +: { light: mod.widgets.ux.LIGHT }
+    }
+
+    // ------------------------------------------------------------------------
+    // Unified AISLE Menu + Compact Ribbon Design System (36px desktop strip)
+    // ------------------------------------------------------------------------
+
+    mod.widgets.RibbonBar = View{
+        width: Fill height: 36 flow: Right spacing: 4.0 align: Align{y: 0.5}
+        padding: Inset{left: 10 right: 12 top: 0 bottom: 0}
+        show_bg: true
+        draw_bg +: {
+            light: mod.widgets.ux.LIGHT
+            pixel: fn() {
+                let base = mix(#x202227, #xF6F7F9, self.light)
+                let edge = mix(#x2E313A, #xDCE0E8, self.light)
+                let t = step(self.rect_size.y - 1.0, self.pos.y * self.rect_size.y)
+                return mix(base, edge, t)
+            }
+        }
+    }
+
+    mod.widgets.RibbonSep = View{
+        width: 1 height: 18
+        margin: Inset{left: 4 right: 4 top: 0 bottom: 0}
+        show_bg: true
+        draw_bg +: {
+            light: mod.widgets.ux.LIGHT
+            pixel: fn() {
+                return mix(#x363942, #xD1D1D6, self.light)
+            }
+        }
+    }
+
+    mod.widgets.RibbonMenu = DropDownFlat{
+        width: Fit height: 28 min_height: 28
+        padding: Inset{left: 9 right: 20 top: 0 bottom: 0}
+        margin: 0.0
+        popup_menu_position: #(dorobot_studio_plugin::drop_down::PopupMenuPosition::BelowInput)
+        popup_menu: PopupMenu{
+            width: Fit{max: FitBound.Rel{base: Base.Full factor: 0.94}}
+            padding: 4 draw_bg.border_radius: 5.0
+            menu_item: PopupMenuItem{
+                padding: Inset{left: 14 right: 14 top: 5 bottom: 5}
+                draw_bg.border_radius: 3.0
+            }
+        }
+        draw_bg +: {
+            light: mod.widgets.ux.LIGHT
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 4.0)
+                let base = mix(#x202227, #xF6F7F9, self.light)
+                let hov = mix(#x2F333D, #xE7ECF4, self.light)
+                let act = mix(#x19334D, #xDCEBFF, self.light)
+                let face = mix(mix(base, hov, self.hover), act, self.active)
+                sdf.fill_keep(face)
+                let edge0 = mix(#x2F333D, #xDCE0E8, self.light)
+                let acc = mix(#x0A84FF, #x007AFF, self.light)
+                sdf.stroke(mix(edge0, acc, max(self.focus, self.active)), 1.0)
+                let x = self.rect_size.x - 10.5
+                let y = self.rect_size.y * 0.5
+                sdf.move_to(x - 3.0, y - 1.3)
+                sdf.line_to(x, y + 1.6)
+                sdf.line_to(x + 3.0, y - 1.3)
+                sdf.stroke(mix(#xC8CFD9, #x4B525E, self.light), 1.25)
+                return sdf.result
+            }
+        }
+        draw_text +: {
+            light: mod.widgets.ux.LIGHT
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.5}
+            get_color: fn() {
+                return mix(#xEEF1F6, #x1C222B, self.light)
+            }
+        }
+    }
+
+    mod.widgets.RibbonBtn = mod.widgets.nx.NxBtn{
+        width: Fit height: 28 min_height: 28
+        margin: 0.0
+        spacing: 5.0
+        align: Align{x: 0.5 y: 0.5}
+        padding: Inset{left: 8 right: 9 top: 0 bottom: 0}
+        icon_walk: Walk{width: 14 height: 14}
+        draw_icon +: { color: #xC8CFD9 }
+        draw_text +: {
+            light: mod.widgets.ux.LIGHT
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.5}
+            get_color: fn() {
+                let idle = mix(#xD4DAE4, #x374151, self.light)
+                let active = mix(#x64B5FF, #x0066CC, self.light)
+                let hov = mix(#xFFFFFF, #x111827, self.light)
+                let c = mix(mix(idle, hov, self.hover * 0.8), active, self.on)
+                return mix(c, mix(#x6E7480, #x9CA3AF, self.light), self.disabled)
+            }
+        }
+        draw_bg +: {
+            light: mod.widgets.ux.LIGHT
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 4.0)
+                let clear = vec4(0.0, 0.0, 0.0, 0.0)
+                let hov = mix(#x2E323C, #xE7ECF4, self.light)
+                let act = mix(#x19334D, #xDCEBFF, self.light)
+                let dn = mix(#x234263, #xCFE2FA, self.light)
+                let idle = mix(mix(clear, hov, self.hover * (1.0 - self.disabled)), act, self.on)
+                sdf.fill_keep(mix(idle, dn, self.down * (1.0 - self.disabled)))
+                let acc = mix(#x0A84FF, #x007AFF, self.light)
+                let edge = mix(clear, acc, max(self.on * 0.65, self.focus))
+                sdf.stroke(edge, 1.0)
+                return sdf.result
+            }
+        }
+    }
+
+    mod.widgets.RibbonPrimary = mod.widgets.nx.NxBtn{
+        width: Fit height: 28 min_height: 28
+        margin: 0.0
+        spacing: 5.0
+        align: Align{x: 0.5 y: 0.5}
+        padding: Inset{left: 10 right: 11 top: 0 bottom: 0}
+        icon_walk: Walk{width: 14 height: 14}
+        draw_icon +: { color: #xFFFFFF }
+        draw_text +: {
+            light: mod.widgets.ux.LIGHT
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.5}
+            get_color: fn() {
+                return mix(#xFFFFFF, mix(#x7E8490, #x8E8E93, self.light), self.disabled)
+            }
+        }
+        draw_bg +: {
+            light: mod.widgets.ux.LIGHT
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 4.0)
+                let base = mix(#x0A84FF, #x007AFF, self.light)
+                let press = mix(#x0066CC, #x0055B8, self.light)
+                let fill = mix(mix(base, press, self.hover * 0.35), press, self.down)
+                let dis = mix(#x2A2D34, #xD1D1D6, self.light)
+                sdf.fill_keep(mix(fill, dis, self.disabled))
+                sdf.stroke(mix(vec4(0.0, 0.0, 0.0, 0.0), #x64B5FF, self.focus), 1.2)
+                return sdf.result
+            }
+        }
     }
 }
