@@ -235,6 +235,8 @@ pub struct DoraFactoryPane {
     #[rust]
     last_catalog_sync: Option<Instant>,
     #[rust]
+    last_synced_scene_id: Option<String>,
+    #[rust]
     arena_status: String,
     #[rust]
     status_note: String,
@@ -283,6 +285,44 @@ impl DoraFactoryPane {
         self.scenarios.get(self.selected)
     }
 
+    fn find_scenario_for_active_scene(
+        scenarios: &[DoraScenarioSummary],
+        scene: &dorobot_studio_core::studio_state::ActiveSceneRef,
+    ) -> Option<usize> {
+        let s_name = scene.name.trim().to_ascii_lowercase();
+        let s_id = scene.id.trim().to_ascii_lowercase();
+        // Priority 1: Active Studio task bound to this exact scene name.
+        if !s_name.is_empty() {
+            if let Some(pos) = scenarios.iter().position(|sc| {
+                sc.source == ScenarioSource::ActiveStudioTask
+                    && sc
+                        .scene_name
+                        .as_deref()
+                        .is_some_and(|n| n.trim().eq_ignore_ascii_case(&s_name))
+            }) {
+                return Some(pos);
+            }
+            // Priority 2: Saved Studio task bound to this exact scene name.
+            if let Some(pos) = scenarios.iter().position(|sc| {
+                sc.scene_name
+                    .as_deref()
+                    .is_some_and(|n| n.trim().eq_ignore_ascii_case(&s_name))
+            }) {
+                return Some(pos);
+            }
+        }
+        // Priority 3: Known built-in TidyBot scene -> verified TidyBot living room sort scenario.
+        if s_id == "scene-tidy01" || s_name.contains("tidybot") {
+            if let Some(pos) = scenarios
+                .iter()
+                .position(|sc| sc.id == "07_tidybot_living_room_sort")
+            {
+                return Some(pos);
+            }
+        }
+        None
+    }
+
     fn reload_catalog(&mut self, cx: &mut Cx, keep_id: Option<&str>) {
         let root = self.studio_root();
         let aisle_root = runtime::user_data().join("aisle");
@@ -292,7 +332,32 @@ impl DoraFactoryPane {
         self.scenarios =
             dora_factory::list_unified_tasks_and_demos(&root, &aisle_root).unwrap_or_default();
         self.last_catalog_sync = Some(Instant::now());
-        if let Some(id) = prev_id {
+        if let Some(id) = keep_id {
+            if let Some(pos) = self.scenarios.iter().position(|s| s.id == id) {
+                self.selected = pos;
+            } else {
+                self.selected = 0;
+            }
+        } else if let Some(active_scene) =
+            dorobot_studio_core::studio_state::active_editor_scene()
+        {
+            let scene_changed = self.last_synced_scene_id.as_deref() != Some(active_scene.id.as_str());
+            if scene_changed {
+                self.last_synced_scene_id = Some(active_scene.id.clone());
+                if let Some(pos) = Self::find_scenario_for_active_scene(&self.scenarios, &active_scene)
+                {
+                    self.selected = pos;
+                } else if let Some(id) = prev_id {
+                    self.selected = self.scenarios.iter().position(|s| s.id == id).unwrap_or(0);
+                } else {
+                    self.selected = 0;
+                }
+            } else if let Some(id) = prev_id {
+                self.selected = self.scenarios.iter().position(|s| s.id == id).unwrap_or(0);
+            } else {
+                self.selected = 0;
+            }
+        } else if let Some(id) = prev_id {
             if let Some(pos) = self.scenarios.iter().position(|s| s.id == id) {
                 self.selected = pos;
             } else {
@@ -727,13 +792,17 @@ impl DoraFactoryPane {
             dorobot_studio_core::studio_state::take_pending_dora_factory_scenario()
         {
             self.reload_catalog(cx, Some(&pending));
-        } else if !self.running
-            && self
-                .last_catalog_sync
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(4))
-        {
-            // Automatically stay in sync whenever the user edits or activates a Scene/Task in main workflow.
-            self.reload_catalog(cx, None);
+        } else if !self.running {
+            let scene_changed = dorobot_studio_core::studio_state::active_editor_scene()
+                .is_some_and(|sc| self.last_synced_scene_id.as_deref() != Some(sc.id.as_str()));
+            if scene_changed
+                || self
+                    .last_catalog_sync
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(4))
+            {
+                // Automatically stay in sync whenever the user switches Scene in 2 Scene or edits a Task.
+                self.reload_catalog(cx, None);
+            }
         }
         self.drain_messages(cx);
         self.sync_theme_and_lang(cx);

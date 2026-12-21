@@ -3095,6 +3095,17 @@ impl SceneEditorPaneRef {
         w.editor.scene.reference()
     }
 
+    /// Returns the currently loaded saved scene `(Revision, name)` even while editing, so
+    /// cross-page navigation (`Scene tasks (N)`, `+ New task`, `Learn & Verify`) stays synced.
+    pub fn active_scene_info(&self) -> Option<(Revision, String)> {
+        let w = self.borrow()?;
+        if w.model.is_some() || w.editor.scene.revision == 0 || w.review_active() {
+            return None;
+        }
+        let rev = w.editor.scene.reference()?;
+        Some((rev, w.editor.scene.name.clone()))
+    }
+
     /// Apply a canonical snapshot emitted by `dorobot_studio_core::studio_state::SceneStore`
     /// directly into the live 3D Makepad viewport, Outliner, and Object Properties (ADR 0003 D4).
     /// Returns `true` if the snapshot was applied to the live editor widget.

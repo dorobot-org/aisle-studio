@@ -530,18 +530,98 @@ impl Panel {
         self.root
             .widget(cx, ids!(project_survey))
             .set_visible(cx, self.survey_open);
-        let can_bind = self.composer_open
-            && self
-                .root
+        let active_scene = if self.composer_open {
+            self.root
                 .scene_editor_pane(cx, ids!(composer))
-                .task_scene()
-                .is_some();
-        self.root
-            .widget(cx, ids!(create_bound_task))
-            .set_visible(cx, can_bind);
-        self.root
-            .widget(cx, ids!(next_task))
-            .set_visible(cx, true);
+                .active_scene_info()
+        } else {
+            None
+        };
+        if let Some((ref rev, ref name)) = active_scene {
+            dorobot_studio_core::studio_state::set_active_editor_scene(Some(
+                dorobot_studio_core::studio_state::ActiveSceneRef {
+                    id: rev.id.clone(),
+                    revision: rev.revision,
+                    name: name.clone(),
+                },
+            ));
+        }
+        let zh = dorobot_studio_core::i18n::language()
+            == dorobot_studio_core::i18n::Language::Chinese;
+        let scene_task_count = if let Some((ref rev, _)) = active_scene {
+            let now = std::time::Instant::now();
+            let cached = self.scene_task_count_cache.as_ref().and_then(|(id, r, n, t)| {
+                if id == &rev.id && *r == rev.revision && now.duration_since(*t).as_secs() < 3 {
+                    Some(*n)
+                } else {
+                    None
+                }
+            });
+            if let Some(n) = cached {
+                n
+            } else {
+                let survey = dorobot_studio_core::survey::Survey::new(
+                    dorobot_studio_core::runtime::user_data().join("aisle/survey"),
+                );
+                let n = survey
+                    .saved_tasks()
+                    .map(|tasks| {
+                        tasks
+                            .iter()
+                            .filter(|t| t.scene.as_ref().is_some_and(|s| s.id == rev.id))
+                            .count()
+                    })
+                    .unwrap_or(0);
+                self.scene_task_count_cache = Some((rev.id.clone(), rev.revision, n, now));
+                n
+            }
+        } else {
+            0
+        };
+        let can_bind = self.composer_open && active_scene.is_some();
+        if can_bind {
+            if scene_task_count > 0 {
+                self.root.widget(cx, ids!(next_task)).set_visible(cx, true);
+                self.root.button(cx, ids!(next_task)).set_text(
+                    cx,
+                    &if zh {
+                        format!("打开此场景任务 ({scene_task_count})")
+                    } else {
+                        format!("Scene tasks ({scene_task_count})")
+                    },
+                );
+                self.root
+                    .widget(cx, ids!(create_bound_task))
+                    .set_visible(cx, true);
+                self.root.button(cx, ids!(create_bound_task)).set_text(
+                    cx,
+                    if zh { "+ 新建任务" } else { "+ New task" },
+                );
+            } else {
+                // Avoid a blind "Open Task" jump when this scene has no bound task yet — offer
+                // a single unambiguous primary CTA to create one for this exact scene.
+                self.root.widget(cx, ids!(next_task)).set_visible(cx, false);
+                self.root
+                    .widget(cx, ids!(create_bound_task))
+                    .set_visible(cx, true);
+                self.root.button(cx, ids!(create_bound_task)).set_text(
+                    cx,
+                    if zh {
+                        "为此场景创建任务"
+                    } else {
+                        "Create task for scene"
+                    },
+                );
+            }
+        } else {
+            self.root
+                .widget(cx, ids!(create_bound_task))
+                .set_visible(cx, false);
+            self.root.widget(cx, ids!(next_task)).set_visible(cx, true);
+            self.root
+                .button(cx, ids!(next_task))
+                .set_text(cx, if zh { "打开任务" } else { "Open Task" });
+        }
         self.root
             .widget(cx, ids!(composer))
             .set_visible(cx, self.composer_open);

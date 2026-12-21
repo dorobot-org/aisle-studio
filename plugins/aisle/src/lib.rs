@@ -147,6 +147,7 @@ impl StudioPlugin for AislePlugin {
             run_stage_video_dir: None,
             run_stage_video_frames: Vec::new(),
             run_stage_video_shown: None,
+            scene_task_count_cache: None,
             skills:Default::default(),
             qualification:Default::default(),
         }))
@@ -392,16 +393,16 @@ script_mod! {
                 form_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:12 spacing:5
                     scroll_bars +:{scroll_bar_y +:{bar_size:8.0 bar_side_margin:2.0}}
                     Bar{spacing:5
-                        FormTitle{width:Fill text:"Task instruction" margin:Inset{top:0}}
-                        task_open_file_btn := mod.widgets.ux.IconButton{width:28 height:24 min_height:24 a11y_name:"Open task file" draw_icon.svg:crate_resource("self:resources/modeling/folder.svg")}
-                        task_save_file_btn := mod.widgets.ux.IconButton{width:28 height:24 min_height:24 a11y_name:"Save task as" draw_icon.svg:crate_resource("self:resources/modeling/save-as.svg")}
+                        FormTitle{width:Fill text:"Controller prompt" margin:Inset{top:0}}
+                        task_open_file_btn := mod.widgets.ux.IconButton{visible:false width:28 height:24 min_height:24 a11y_name:"Open task file" draw_icon.svg:crate_resource("self:resources/modeling/folder.svg")}
+                        task_save_file_btn := mod.widgets.ux.IconButton{visible:false width:28 height:24 min_height:24 a11y_name:"Save task as" draw_icon.svg:crate_resource("self:resources/modeling/save-as.svg")}
                         expand_instruction_btn := mod.widgets.ux.IconButton{width:28 height:24 min_height:24 a11y_name:"Expand full task text" draw_icon.svg:crate_resource("self:resources/modeling/expand.svg")}
                     }
                     instruction := InstructionInputBase{
                         draw_bg +:{light:mod.widgets.ux.LIGHT}
                         empty_text:"Describe the robot task"}
                     onboard := SwitchRow{height:32 text:"Onboard RGB off"}
-                    task_video_bar := Bar{
+                    task_video_bar := Bar{visible:false
                         task_record_toggle := SwitchRow{width:Fill height:32 text:"Video trace · On"}
                         task_video_fps_btn := FormButton{width:Fit height:32 text:"20 fps"}
                     }
@@ -951,6 +952,7 @@ struct Panel {
     run_stage_video_dir: Option<PathBuf>,
     run_stage_video_frames: Vec<PathBuf>,
     run_stage_video_shown: Option<(PathBuf, usize)>,
+    scene_task_count_cache: Option<(String, u64, usize, std::time::Instant)>,
     skills:skills::Skills,
     qualification:qualification::Qualification,
 }

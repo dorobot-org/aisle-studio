@@ -525,6 +525,33 @@ static PENDING_RUN_SUB_MODE: std::sync::OnceLock<Mutex<Option<String>>> =
 static PENDING_DORA_FACTORY_SCENARIO: std::sync::OnceLock<Mutex<Option<String>>> =
     std::sync::OnceLock::new();
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveSceneRef {
+    pub id: String,
+    pub revision: u64,
+    pub name: String,
+}
+
+static ACTIVE_EDITOR_SCENE: std::sync::OnceLock<Mutex<Option<ActiveSceneRef>>> =
+    std::sync::OnceLock::new();
+
+/// Publishes the currently open saved scene in `2 Scene` so `3 Task` and `4 Run -> Learn & Verify`
+/// stay contextually synced to the scene the operator is actually editing.
+pub fn set_active_editor_scene(scene: Option<ActiveSceneRef>) {
+    let slot = ACTIVE_EDITOR_SCENE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = slot.lock() {
+        if *g != scene {
+            *g = scene;
+        }
+    }
+}
+
+/// Reads the most recently active saved scene from `2 Scene`.
+pub fn active_editor_scene() -> Option<ActiveSceneRef> {
+    let slot = ACTIVE_EDITOR_SCENE.get_or_init(|| Mutex::new(None));
+    slot.lock().ok().and_then(|g| g.clone())
+}
+
 /// Requests a sub-mode switch on the Run tab (`live`, `batch`, or `dora_factory`).
 pub fn request_run_sub_mode(sub_mode: &str) {
     let slot = PENDING_RUN_SUB_MODE.get_or_init(|| Mutex::new(None));

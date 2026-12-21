@@ -175,7 +175,7 @@ impl Panel {
             .set_visible(cx, self.dora_factory_open);
         self.root.button(cx, ids!(dora_open_evidence)).set_text(
             cx,
-            if zh_nav { "查看证据 →" } else { "Open Evidence →" },
+            if zh_nav { "导出与签核 →" } else { "Export & Sign-off →" },
         );
         self.root.button(cx, ids!(workers)).set_text(
             cx,

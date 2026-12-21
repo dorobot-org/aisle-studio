@@ -456,7 +456,7 @@
   "Edit Mode": "编辑模式",
   "Edit asset": "编辑资产",
   "Edit assets": "编辑资产",
-  "Edit binding…": "修改绑定…",
+  "Edit binding…": "修改场景与任务…",
   "Edit mesh": "编辑网格",
   "Edit mesh    Tab": "编辑网格    Tab",
   "Edit mode": "编辑模式",
@@ -1728,5 +1728,6 @@
   "Export & Sign-off →": "导出与签核 →",
   "▶ New simulation": "▶ 发起新仿真",
   "Project tree": "场景 · 任务树",
-  "▶ Live Run": "▶ 实时运行台"
+  "▶ Live Run": "▶ 实时运行台",
+  "Controller prompt": "策略生成提示"
 }

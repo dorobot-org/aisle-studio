@@ -719,6 +719,110 @@ impl TaskBindingRef {
         }
     }
 
+    /// Open `3 Task -> Scene & Task` locked to `pin`, automatically selecting the saved task
+    /// bound to this scene (or preparing a fresh draft bound to `pin` if none exists yet).
+    pub fn open_for_scene(&self, cx: &mut Cx, pin: Revision, robot: Robot) {
+        if let Some(mut w) = self.borrow_mut() {
+            w.robot = Some(robot);
+            if let Err(e) = w.refresh(cx, Some(pin.clone())) {
+                w.note(cx, &e);
+                return;
+            }
+            let p = project();
+            let zh = dorobot_studio_core::i18n::language()
+                == dorobot_studio_core::i18n::Language::Chinese;
+            let scene_name = w
+                .scene
+                .as_ref()
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| pin.id.clone());
+            let matching: Vec<SavedTask> = w
+                .saved_tasks
+                .iter()
+                .filter(|t| t.scene.as_ref().is_some_and(|s| s.id == pin.id))
+                .cloned()
+                .collect();
+            let active_for_scene = p
+                .active_saved_task_for(robot.name())
+                .filter(|t| t.scene.as_ref().is_some_and(|s| s.id == pin.id));
+            if let Some(chosen) = active_for_scene.or_else(|| matching.first().cloned()) {
+                let count = matching.len();
+                let name = chosen.name.clone();
+                w.task_file_path = None;
+                w.pending_video_sync = Some((chosen.record_video, chosen.video_fps));
+                w.load_task_into_form(cx, chosen);
+                w.sync_task_library_dropdown(cx);
+                w.sync(cx);
+                let msg = if zh {
+                    format!("已加载场景「{scene_name}」的任务「{name}」（该场景共 {count} 个任务）")
+                } else {
+                    format!("Loaded task '{name}' for scene '{scene_name}' ({count} task(s) in this scene)")
+                };
+                w.note(cx, &msg);
+            } else {
+                let mut draft = SavedTask::default();
+                let base_name = if zh {
+                    format!("{scene_name} 任务")
+                } else {
+                    format!("{scene_name} task")
+                };
+                draft.name = p.unique_task_name(&base_name);
+                draft.robot = robot.name().to_owned();
+                draft.scene = Some(pin);
+                w.task_file_path = None;
+                w.pending_video_sync = Some((draft.record_video, draft.video_fps));
+                w.load_task_into_form(cx, draft);
+                w.sync_task_library_dropdown(cx);
+                w.sync(cx);
+                let msg = if zh {
+                    format!("场景「{scene_name}」暂无已保存任务，已为你准备好新任务草稿。")
+                } else {
+                    format!("No saved task for '{scene_name}' yet — prepared a new draft bound to this scene.")
+                };
+                w.note(cx, &msg);
+            }
+        }
+    }
+
+    /// Open `3 Task -> Scene & Task` locked to `pin` with a fresh blank task draft bound to `pin`.
+    pub fn new_task_for_scene(&self, cx: &mut Cx, pin: Revision, robot: Robot) {
+        if let Some(mut w) = self.borrow_mut() {
+            w.robot = Some(robot);
+            if let Err(e) = w.refresh(cx, Some(pin.clone())) {
+                w.note(cx, &e);
+                return;
+            }
+            let p = project();
+            let zh = dorobot_studio_core::i18n::language()
+                == dorobot_studio_core::i18n::Language::Chinese;
+            let scene_name = w
+                .scene
+                .as_ref()
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| pin.id.clone());
+            let mut draft = SavedTask::default();
+            let base_name = if zh {
+                format!("{scene_name} 任务")
+            } else {
+                format!("{scene_name} task")
+            };
+            draft.name = p.unique_task_name(&base_name);
+            draft.robot = robot.name().to_owned();
+            draft.scene = Some(pin);
+            w.task_file_path = None;
+            w.pending_video_sync = Some((draft.record_video, draft.video_fps));
+            w.load_task_into_form(cx, draft);
+            w.sync_task_library_dropdown(cx);
+            w.sync(cx);
+            let msg = if zh {
+                format!("已基于场景「{scene_name}」新建空白任务草稿，填写指令后点击「使用此任务」。")
+            } else {
+                format!("New draft ready for scene '{scene_name}' — enter instructions and click Use this task.")
+            };
+            w.note(cx, &msg);
+        }
+    }
+
     pub fn set_instruction(&self, cx: &mut Cx, text: &str) {
         if let Some(w) = self.borrow_mut() {
             let had = w.has_instruction(cx);

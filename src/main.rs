@@ -675,6 +675,8 @@ struct App {
     bound_task_name: Option<String>,
     #[rust]
     bound_digest: Option<String>,
+    #[rust]
+    last_synced_editor_scene: Option<(String, u64)>,
     #[rust(1280.0)]
     window_width: f64,
     /// How the header is laid out now: 0 tabs centred, 1 tabs moved left, 2 short brand, 3 no brand.
@@ -935,6 +937,8 @@ impl App {
             "aisle_scene.composer.room_detail",
             "aisle_scene.composer.feedback",
             "aisle_scene.project_survey.file_label",
+            "aisle_scene.next_task",
+            "aisle_scene.create_bound_task",
             "aisle_run.run_context_label",
             "aisle_run.run_report_title",
             "aisle_run.run_report_detail",
@@ -6227,7 +6231,9 @@ impl App {
                         "aisle_run.experiment_pane.exp_feature_save",
                         "aisle_run.experiment_pane.exp_feature_delete",
                         "aisle_run.experiment_pane.exp_feedback",
-                        "aisle_run.run_context_label",
+                        "aisle_scene.next_task",
+            "aisle_scene.create_bound_task",
+            "aisle_run.run_context_label",
             "aisle_run.run_report_title",
             "aisle_run.run_report_detail",
             "aisle_run.experiment_pane.exp_context",
@@ -7293,10 +7299,31 @@ impl MatchEvent for App {
             self.ui
                 .task_binding(cx, ids!(aisle_task.project_task))
                 .browse(cx, None, self.bound_robot.unwrap_or(Robot::Nano));
-        } else if self.ui.button(cx, ids!(aisle_run.prepare_run)).clicked(actions)
-            || self.ui.button(cx, ids!(aisle_scene.next_task)).clicked(actions) {
+        } else if self.ui.button(cx, ids!(aisle_run.prepare_run)).clicked(actions) {
             self.select_task_view(cx, TaskView::Controller);
             self.navigate("aisle_task");
+        } else if self.ui.button(cx, ids!(aisle_scene.next_task)).clicked(actions) {
+            let robot = self.bound_robot.unwrap_or(Robot::Nano);
+            if let Some((pin, _)) = self
+                .ui
+                .scene_editor_pane(cx, ids!(aisle_scene.composer))
+                .active_scene_info()
+            {
+                self.last_synced_editor_scene = Some((pin.id.clone(), pin.revision));
+                self.navigate("aisle_task");
+                self.select_task_view(cx, TaskView::Scene);
+                self.sync(cx);
+                self.ui
+                    .task_binding(cx, ids!(aisle_task.project_task))
+                    .open_for_scene(cx, pin, robot);
+            } else {
+                self.navigate("aisle_task");
+                self.select_task_view(cx, TaskView::Scene);
+                self.sync(cx);
+                self.ui
+                    .task_binding(cx, ids!(aisle_task.project_task))
+                    .browse(cx, None, robot);
+            }
         } else if self.ui.button(cx, ids!(aisle_task.project_task.continue_controller)).clicked(actions) {
             self.select_task_view(cx, TaskView::Controller);
         } else if self.ui.button(cx, ids!(aisle_evidence.prepare_evidence)).clicked(actions) {
@@ -7310,14 +7337,21 @@ impl MatchEvent for App {
             if let Some(pin) = self
                 .ui
                 .scene_editor_pane(cx, ids!(aisle_scene.composer))
-                .task_scene()
+                .active_scene_info()
+                .map(|(r, _)| r)
+                .or_else(|| {
+                    self.ui
+                        .scene_editor_pane(cx, ids!(aisle_scene.composer))
+                        .task_scene()
+                })
             {
+                self.last_synced_editor_scene = Some((pin.id.clone(), pin.revision));
                 self.navigate("aisle_task");
                 self.select_task_view(cx, TaskView::Scene);
                 self.sync(cx);
                 self.ui
                     .task_binding(cx, ids!(aisle_task.project_task))
-                    .browse(cx, Some(pin), self.bound_robot.unwrap_or(Robot::Nano));
+                    .new_task_for_scene(cx, pin, self.bound_robot.unwrap_or(Robot::Nano));
             }
         } else if self
             .ui
@@ -7326,8 +7360,31 @@ impl MatchEvent for App {
         {
             if self.task_view != TaskView::Scene {
                 self.select_task_view(cx, TaskView::Scene);
-                self.ui.task_binding(cx, ids!(aisle_task.project_task))
-                    .browse(cx, None, self.bound_robot.unwrap_or(Robot::Nano));
+                let robot = self.bound_robot.unwrap_or(Robot::Nano);
+                if let Some(active) = dorobot_studio_core::studio_state::active_editor_scene() {
+                    let key = (active.id.clone(), active.revision);
+                    if self.last_synced_editor_scene.as_ref() != Some(&key) {
+                        self.last_synced_editor_scene = Some(key);
+                        self.ui
+                            .task_binding(cx, ids!(aisle_task.project_task))
+                            .open_for_scene(
+                                cx,
+                                dorobot_studio_core::survey::scene::Revision {
+                                    id: active.id,
+                                    revision: active.revision,
+                                },
+                                robot,
+                            );
+                    } else {
+                        self.ui
+                            .task_binding(cx, ids!(aisle_task.project_task))
+                            .browse(cx, None, robot);
+                    }
+                } else {
+                    self.ui
+                        .task_binding(cx, ids!(aisle_task.project_task))
+                        .browse(cx, None, robot);
+                }
             }
         } else if self.ui.button(cx, ids!(aisle_task.task_controller)).clicked(actions) {
             self.select_task_view(cx, TaskView::Controller);
@@ -7342,10 +7399,34 @@ impl MatchEvent for App {
             self.persist_nexus_environment();
         } else if let Some(page) = self.pages.tab_selection(actions) {
             self.navigate(page.id);
-            if page.id == "aisle_task" && self.task_view == TaskView::Scene {
-                self.ui
-                    .task_binding(cx, ids!(aisle_task.project_task))
-                    .browse(cx, None, self.bound_robot.unwrap_or(Robot::Nano));
+            if page.id == "aisle_task" {
+                let robot = self.bound_robot.unwrap_or(Robot::Nano);
+                if let Some(active) = dorobot_studio_core::studio_state::active_editor_scene() {
+                    let key = (active.id.clone(), active.revision);
+                    if self.last_synced_editor_scene.as_ref() != Some(&key) {
+                        self.last_synced_editor_scene = Some(key);
+                        self.select_task_view(cx, TaskView::Scene);
+                        self.sync(cx);
+                        self.ui
+                            .task_binding(cx, ids!(aisle_task.project_task))
+                            .open_for_scene(
+                                cx,
+                                dorobot_studio_core::survey::scene::Revision {
+                                    id: active.id,
+                                    revision: active.revision,
+                                },
+                                robot,
+                            );
+                    } else if self.task_view == TaskView::Scene {
+                        self.ui
+                            .task_binding(cx, ids!(aisle_task.project_task))
+                            .browse(cx, None, robot);
+                    }
+                } else if self.task_view == TaskView::Scene {
+                    self.ui
+                        .task_binding(cx, ids!(aisle_task.project_task))
+                        .browse(cx, None, robot);
+                }
             }
         } else if self.ui.button(cx, ids!(back)).clicked(actions) {
             self.replay = false;
@@ -7608,6 +7689,8 @@ impl App {
                             (ids!(aisle_scene.composer.focus_object), "将 3D 相机聚焦到当前选中物体", "Frame selected object in viewport", TooltipPosition::Left),
                             (ids!(aisle_scene.composer.hide_object), "隐藏或重新显示当前选中物体", "Hide or show selected object", TooltipPosition::Left),
                             (ids!(aisle_scene.composer.duplicate), "复制当前选中物体", "Duplicate selected object", TooltipPosition::Left),
+                            (ids!(aisle_scene.next_task), "前往「3 任务」并自动打开当前场景已绑定的任务", "Open Task and load the saved task bound to this scene", TooltipPosition::Bottom),
+                            (ids!(aisle_scene.create_bound_task), "基于当前场景新建一条空白任务草稿", "Create a new blank task draft bound to this scene", TooltipPosition::Bottom),
                             (ids!(aisle_scene.composer.remove), "删除当前选中物体", "Delete selected object", TooltipPosition::Left),
                         ]);
                     }
