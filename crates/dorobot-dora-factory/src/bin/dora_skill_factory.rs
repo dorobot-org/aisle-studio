@@ -53,7 +53,7 @@ Every method below travels over the real 5-node Dora 1.1.0 Arrow IPC atomic serv
 1. **Atomic Perception Service (`perception_node`)**:
    - `skill.sense() -> Result<SenseState, String>` (`odometry { x_m, y_m, yaw_rad, yaw_deg }`, `wheel_guard_ok`, `tilt_deg`, `peak_tilt_deg`)
    - `skill.perceive(colors: &[&str], cube_height_m: f64, object_heights: &[(&str, f64)], detect_table: bool, scan_obstacles: bool) -> Result<Perception, String>`
-     - `det.odometry`, `det.wheel_guard_ok`, `det.cube("red") -> Option<&CubeDetection>` (`base_xy: [f64; 2]`, `distance_m`, `bearing_rad`, `estimated_width_m`, `held_in_left_wrist`)
+     - `det.odometry` (`Odometry { x_m, y_m, yaw_rad, yaw_deg }`), `det.wheel_guard_ok`, `det.tilt_deg`, `det.peak_tilt_deg`, `det.held_in_left_wrist("red") -> bool`, `det.cube("red") -> Option<&CubeDetection>` (`base_xy: [f64; 2]`, `distance_m`, `bearing_rad`, `estimated_width_m`, `held_in_left_wrist`)
      - `det.table_edge: Option<TableEdge>` (`distance_m`, `height_m`, `normal: [nx, ny]`, `midpoint_xy: [mx, my]`)
 
 2. **Atomic Navigation Service (`nav_node`)**:
@@ -61,7 +61,7 @@ Every method below travels over the real 5-node Dora 1.1.0 Arrow IPC atomic serv
    - `skill.drive_to_xy(target_xy: [f64; 2], speed_m_s: f64, tol_m: f64) -> Result<(), String>`
    - `skill.follow_waypoints(waypoints: &[[f64; 2]], speed_m_s: f64, tol_m: f64) -> Result<(), String>`
    - `skill.drive_distance(distance_m: f64, speed_m_s: f64) -> Result<(), String>`
-   - `skill.strafe_distance(distance_m: f64, speed_m_s: f64) -> Result<(), String>`
+   - `skill.strafe_distance(distance_m: f64, speed_m_s: f64) -> Result<(), String>` (holonomic lateral motion — ideal for damped 2–3 step visual servoing into grasp zone `cx in [0.292, 0.328], cy in [0.152, 0.188]` without adding constant overshoot bias!)
    - `skill.turn_to_yaw(target_yaw_deg: f64, turn_rate: f64) -> Result<(), String>`
    - `skill.turn_by(angle_deg: f64, turn_rate: f64) -> Result<(), String>`
    - `skill.stop() -> Result<(), String>`
@@ -711,7 +711,7 @@ fn invoke_outer_agent(
             .as_ref()
             .filter(|p| p.runtime == runtime && !p.reasoning_effort.trim().is_empty())
             .map(|p| p.reasoning_effort.clone())
-    });
+    }).or_else(|| (!allow_shell_tools).then(|| "medium".to_owned()));
     let binary_override = if runtime == RuntimeKind::Codex && cli.codex_bin.is_file() {
         Some(cli.codex_bin.clone())
     } else {
@@ -720,14 +720,25 @@ fn invoke_outer_agent(
     let wall_s = if allow_shell_tools {
         cli.agent_timeout_s
     } else {
-        cli.agent_timeout_s.min(360)
+        cli.agent_timeout_s.min(600)
+    };
+    let agent_cwd = if allow_shell_tools {
+        out_msg
+            .parent()
+            .filter(|p| p.is_dir())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| cli.studio_root.clone())
+    } else {
+        let empty = std::env::temp_dir().join("dora_distill_sandbox");
+        let _ = fs::create_dir_all(&empty);
+        empty
     };
     let spec = AgentRunSpec {
         runtime,
         binary_override,
         model,
         reasoning_effort: effort,
-        cwd: cli.studio_root.clone(),
+        cwd: agent_cwd,
         sandbox: if allow_shell_tools {
             SandboxMode::DangerFullAccess
         } else {
@@ -745,7 +756,11 @@ fn invoke_outer_agent(
         },
         prompt: prompt.to_owned(),
         ack_timeout: runtime.default_ack_timeout(),
-        idle_timeout: Duration::from_secs(if allow_shell_tools { 300 } else { 180 }),
+        idle_timeout: Duration::from_secs(if allow_shell_tools {
+            300
+        } else {
+            wall_s.min(480)
+        }),
         wall_timeout: Some(Duration::from_secs(wall_s)),
     };
     println!(
@@ -883,12 +898,13 @@ fn run_phase1_explore_trajectory(
              2. `POST {proxy_url}/arp/v2/claim` (`{{\"session_id\":\"...\",\"resources\":[\"base\",\"arm\",\"gripper\"]}}` — strict canonical order `base < arm < gripper`)\n\
              3. `POST {proxy_url}/arp/v2/observe` -> onboard RGB detection (e.g. `{{\"colors\":[\"yellow\"],\"cube_height_m\":0.04,\"object_heights_m\":{{\"yellow\":0.18}},\"detect_table\":false,\"scan_obstacles\":false}}`); saves live PNGs to `{}`\n\
              4. `POST {proxy_url}/nav/plan` -> A* planner (`{{\"start\":[x,y],\"goal\":[gx,gy],\"obstacles\":[...],\"clearance_m\":0.28}}`)\n\
-             5. `POST {proxy_url}/arp/v2/submit_motion` (`{{\"session_id\":\"...\",\"resource\":\"base|arm|gripper\",\"motion\":{{...}}}}`):\n\
-                - `base`: `move_to`, `follow_waypoints`, `drive_distance`, `strafe_distance`, `turn_to_yaw`, `turn_by`\n\
-                - `arm`: `arm_named` (`nav|observe|carry|home`), `arm_pose`, `arm_relative`, `arm_joints`, `head_look`, `grasp_floor_object`, `cradle_place_on_surface`, `push_sweep`\n\
-                - `gripper`: `gripper` (`{{\"kind\":\"gripper\",\"opening\":1.0}}` or `width_m`)\n\
-             6. `POST {proxy_url}/arp/v2/stop` -> fail-closed stop when done (`POST /arp/v2/rearm` with `expected_epoch` if resuming)\n\n\
-             Execute the task now via `curl` against `{proxy_url}`. When finished, call `POST {proxy_url}/arp/v2/stop` and briefly summarize your trajectory.",
+             5. `POST {proxy_url}/kinematics/fk` & `/kinematics/ik` -> direct forward/inverse kinematics for custom arm trajectories\n\
+             6. `POST {proxy_url}/arp/v2/submit_motion` (`{{\"session_id\":\"...\",\"resource\":\"base|arm|gripper\",\"motion\":{{...}}}}`):\n\
+                - `base`: `{{\"kind\":\"move_to\",\"x_m\":..,\"y_m\":..,\"speed_m_s\":0.15}}`, `{{\"kind\":\"follow_waypoints\",\"waypoints\":[[x,y],...]}}`, `{{\"kind\":\"drive_distance\",\"distance_m\":..,\"speed_m_s\":0.11}}`, `{{\"kind\":\"strafe_distance\",\"distance_m\":..,\"speed_m_s\":0.08}}`, `{{\"kind\":\"turn_to_yaw\",\"target_yaw_deg\":..,\"turn_rate\":0.40}}`, `{{\"kind\":\"turn_by\",\"angle_deg\":..,\"turn_rate\":0.40}}`\n\
+                - `arm`: `{{\"kind\":\"arm_named\",\"pose\":\"nav|observe|carry|home\"}}`, `{{\"kind\":\"head_look\",\"pan_rad\":0.0,\"tilt_rad\":0.14}}` (use tilt `0.60` for floor cubes, `0.14` for `detect_table=true`), `{{\"kind\":\"arm_pose\",\"xyz_m\":[x,y,z],\"mode\":\"down|supported|push|free\"}}`, `{{\"kind\":\"arm_relative\",\"delta_xyz\":[dx,dy,dz]}}`, `{{\"kind\":\"arm_joints\",\"values\":{{...}}}}`, `{{\"kind\":\"grasp_floor_object\",\"target_xy\":[cx,cy],\"object_width_m\":0.04,\"object_height_m\":0.04}}` (sweet grasp zone `cx in [0.292,0.328], cy in [0.152,0.188]`), `{{\"kind\":\"cradle_place_on_surface\",\"surface_z_m\":0.44,\"reach_x_m\":0.455,\"reach_y_m\":0.16,\"cube_width_m\":0.04}}` (dock at `table_edge.distance_m ~ 0.365 m`), `{{\"kind\":\"push_sweep\",\"approach_xyz\":[0.42,0.18,0.05],\"push_distance_m\":0.52,\"push_speed_m_s\":0.09,\"retreat_m\":0.14}}` (align crate at `base_xy ~ [0.50, 0.18]` directly ahead of left arm)\n\
+                - `gripper`: `{{\"kind\":\"gripper\",\"opening\":1.0}}` (open) or `{{\"kind\":\"gripper\",\"opening\":0.0}}` / `width_m`\n\
+             7. `POST {proxy_url}/arp/v2/stop` -> fail-closed stop when done (`POST /arp/v2/rearm` with `expected_epoch` if resuming)\n\n\
+             EFFICIENCY & DIRECT MANIPULATION TIP: Write and run a concise, reusable Python closed-loop controller script against ONLY `{proxy_url}` (instead of 50 tiny shell turns!) so you complete all sub-tasks well within the timeout. Feel free to use direct manipulation (`arm_pose`, `arm_relative`, `arm_joints`, `gripper` + `/kinematics/{{fk,ik}}`) as well as atomic primitives (`grasp_floor_object`, `cradle_place_on_surface`, `push_sweep`). When two items go on the same table, offset their lateral placement so they don't collide! Call `POST {proxy_url}/arp/v2/stop` when done and summarize your trajectory.",
             scenario["title"].as_str().unwrap_or(sid),
             scenario["instruction"].as_str().unwrap_or(""),
             serde_json::to_string_pretty(&scenario["judge_predicates"]).unwrap_or_default(),
@@ -908,8 +924,13 @@ fn run_phase1_explore_trajectory(
             true,
         );
         let mut traj = proxy.stop_and_take_trajectory();
+        let traj_path = explore_dir.join("trajectory.json");
 
         if let Err(e) = agent_res {
+            let _ = fs::write(
+                &traj_path,
+                serde_json::to_vec_pretty(&traj).unwrap_or_default(),
+            );
             eprintln!("[rsi] Phase 1 explore attempt {attempt} agent error: {e}");
             prev_explore_fb = Some(format!("Agent error: {e}"));
             continue;
@@ -927,7 +948,6 @@ fn run_phase1_explore_trajectory(
         .map_err(|e| format!("Judge failed after explore: {e}"))?;
         let passed = verdict["passed"].as_bool().unwrap_or(false);
         traj.explore_verdict = Some(verdict.clone());
-        let traj_path = explore_dir.join("trajectory.json");
         let _ = fs::write(
             &traj_path,
             serde_json::to_vec_pretty(&traj).unwrap_or_default(),
@@ -975,16 +995,41 @@ fn prompt_outer_agent_rust(
     prev_feedback: Option<&str>,
     out_rs_path: &Path,
 ) -> Result<String, String> {
+    let mut obstacle_lines = String::new();
+    if let Some(objs) = scenario["scene"]["objects"].as_array() {
+        for obj in objs {
+            if !obj["movable"].as_bool().unwrap_or(false) {
+                let name = obj["name"].as_str().unwrap_or("obstacle");
+                let p = &obj["position_m"];
+                let d = &obj["dimensions_m"];
+                let cx = p[0].as_f64().unwrap_or(0.0);
+                let cy = p[1].as_f64().unwrap_or(0.0);
+                let hx = d[0].as_f64().unwrap_or(0.2) * 0.5;
+                let hy = d[1].as_f64().unwrap_or(0.2) * 0.5;
+                let hz = d[2].as_f64().unwrap_or(0.4);
+                let yaw = obj["yaw_deg"].as_f64().unwrap_or(0.0);
+                obstacle_lines.push_str(&format!(
+                    "    Obstacle {{ name: \"{name}\", center: [{cx:.3}, {cy:.3}], half: [{hx:.3}, {hy:.3}], yaw_deg: {yaw:.1} }}, // height={hz:.2}m\n"
+                ));
+            }
+        }
+    }
     let mut prompt = format!(
         "You are authoring/distilling a pure-Rust inner-loop Dora 1.1.0 atomic skill (`skill_node.rs`) for Adora Nano.\n\
+         **PURE-TEXT SYNTHESIS MODE — DO NOT RUN ANY SHELL COMMANDS**: Every required `NanoSkill` SDK method, struct field,\n\
+         static obstacle coordinate, judge predicate, and verified Phase 1 trajectory is ALREADY provided in full below.\n\
+         Do NOT call shell tools (`ls`, `rg`, `sed`, `cat`, `rustc`) — the Dora Skill Factory compiles, anti-cheat audits,\n\
+         and executes the {trials}-trial perturbed Dora 1.1.0 Gate automatically right after your response!\n\n\
          Your skill runs inside a 5-node Dora 1.1.0 Arrow IPC service graph (`arena_node`, `perception_node`, `nav_node`, `manip_node`, `skill_node`)\n\
          and MUST pass a multi-trial Gate of {trials} trials (pass rate >= {pct:.0}%, with ±{pxy:.3} m / ±{pyaw:.1} deg perturbations on trials 2..={trials}).\n\n\
          ### Scenario: {} — {}\n\
+         ### Static Furniture Obstacles (exact `Obstacle` literals for `skill.nav_plan`):\n```rust\nconst OBSTACLES: &[Obstacle<'static>] = &[\n{}];\n```\n\
          ### Task Instruction:\n{}\n\n\
          ### Physical Judge Criteria (for awareness; NEVER access /debug/*):\n{}\n\n\
          {}\n",
         scenario["id"].as_str().unwrap_or(""),
         scenario["title"].as_str().unwrap_or(""),
+        obstacle_lines,
         scenario["instruction"].as_str().unwrap_or(""),
         serde_json::to_string_pretty(&scenario["judge_predicates"]).unwrap_or_default(),
         RUST_SDK_REFERENCE,
@@ -997,8 +1042,11 @@ fn prompt_outer_agent_rust(
         prompt.push_str(&format!(
             "\n### Verified Agent Trajectory from Phase 1 Exploration (Distill & Generalize!):\n\
              Convert this passing trajectory into a CLOSED-LOOP, perception-grounded composition of atomic Dora services\n\
-             (`perception_node` + `nav_node` + `manip_node`). Do NOT blindly replay hardcoded movable-object coordinates—use\n\
-             `skill.perceive(...)` and `skill.nav_plan(...)` so it passes perturbed Gate trials reliably!\n\
+             (`perception_node` + `nav_node` + `manip_node`). Preserve any direct-manipulation skills discovered in Phase 1\n\
+             (`skill.move_arm_ik`, `skill.arm_relative`, `skill.set_joints`, `skill.open_gripper`, `skill.close_gripper`,\n\
+             `skill.grasp_floor_object`, `skill.cradle_place_on_surface`, `skill.push_sweep`). Do NOT blindly replay hardcoded\n\
+             movable-object coordinates—always visually localize targets with `skill.perceive(...)` and route around static\n\
+             furniture with `skill.nav_plan(...)` so all perturbed Gate trials pass reliably!\n\
              ```\n{}\n```\n",
             traj.format_compact_ir()
         ));
@@ -1012,7 +1060,7 @@ fn prompt_outer_agent_rust(
             code
         ));
     }
-    prompt.push_str("\nOutput ONLY the complete valid Rust source code for `skill_node.rs` inside one ```rust ... ``` fenced block.");
+    prompt.push_str("\nIMPORTANT: Do NOT run any shell commands. Immediately output ONLY the complete valid Rust source code for `skill_node.rs` inside one ```rust ... ``` fenced block.");
 
     let out_msg = out_rs_path.with_extension("agent_reply.txt");
     let reply = invoke_outer_agent(cli, &cli.outer_agent, &prompt, &out_msg, false)?;
@@ -1209,15 +1257,34 @@ fn run_gate_verification(
             .as_f64()
             .or_else(|| verdict["eval"]["wheel_guard"]["tilt_deg"].as_f64())
             .unwrap_or(0.0);
-        let log_tail: String = log_text
+        let err_lines: Vec<&str> = log_text
+            .lines()
+            .filter(|l| {
+                l.contains("[skill]")
+                    || l.contains("ERROR")
+                    || l.contains("error:")
+                    || l.contains("panicked")
+                    || l.contains("timed out")
+            })
+            .collect();
+        let tail_lines: Vec<&str> = log_text
             .lines()
             .rev()
-            .take(25)
+            .take(15)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
-            .collect::<Vec<_>>()
-            .join("\n");
+            .collect();
+        let mut combined_log = Vec::new();
+        for l in err_lines.iter().rev().take(12).rev() {
+            combined_log.push(*l);
+        }
+        for l in tail_lines {
+            if !combined_log.contains(&l) {
+                combined_log.push(l);
+            }
+        }
+        let log_tail = combined_log.join("\n");
 
         if passed && !have_passing_run {
             best_run_dir = trial_dir.clone();
@@ -1868,9 +1935,16 @@ fn main() {
             }),
         );
 
-        let (code, distill_label) = if let Some(sf) = &cli.skill_file {
+        let (code, distill_label) = if let Some(sf) = cli
+            .skill_file
+            .as_ref()
+            .filter(|_| !cli.rsi_mode || rnum == 1)
+        {
             match fs::read_to_string(sf) {
-                Ok(c) => (c, "skill-file"),
+                Ok(c) => {
+                    let _ = fs::write(round_dir.join("skill_node.rs"), &c);
+                    (c, "codex-distilled-seed")
+                }
                 Err(e) => {
                     eprintln!("[round {rnum}] Failed to read {}: {e}", sf.display());
                     std::process::exit(1);
@@ -1962,7 +2036,7 @@ fn main() {
                 Err(e) => {
                     prev_code = Some(code);
                     prev_fb = Some(e);
-                    if cli.skill_file.is_some() || deterministic_only {
+                    if (cli.skill_file.is_some() && !cli.rsi_mode) || deterministic_only {
                         std::process::exit(1);
                     }
                     continue;
@@ -2077,7 +2151,7 @@ fn main() {
                 eprintln!("[rsi] Round {rnum} below Gate threshold — refusing to freeze:\n{fb}");
                 prev_code = Some(code);
                 prev_fb = Some(fb);
-                if cli.skill_file.is_some() || deterministic_only {
+                if (cli.skill_file.is_some() && !cli.rsi_mode) || deterministic_only {
                     write_rsi_status(
                         &factory_dir,
                         sid,
@@ -2105,7 +2179,7 @@ fn main() {
                 eprintln!("[round {rnum}] Execution error: {e}");
                 prev_code = Some(code);
                 prev_fb = Some(e);
-                if cli.skill_file.is_some() || deterministic_only {
+                if (cli.skill_file.is_some() && !cli.rsi_mode) || deterministic_only {
                     std::process::exit(1);
                 }
             }

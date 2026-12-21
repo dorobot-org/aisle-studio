@@ -1,0 +1,185 @@
+{
+  "id": "07_tidybot_living_room_sort",
+  "title": "Princeton TidyBot Personalized Living Room: Multi-Receptacle Hybrid Sort (4 Active + 1 Untouched Pet Toy)",
+  "max_rounds": 4,
+  "timeout_s": 960,
+  "robot_start": [0.0, 0.0, 0.0],
+  "dynamic_objects": [
+    "Red Toy Block",
+    "Blue Toy Block",
+    "Green Snack Tin",
+    "Yellow Laundry Crate",
+    "Purple Pet Toy"
+  ],
+  "scene": {
+    "gravity_z": -9.81,
+    "friction": 0.9,
+    "objects": [
+      {
+        "id": "coffee_table",
+        "name": "Coffee Table",
+        "position_m": [0.15, 1.18, 0.0],
+        "dimensions_m": [0.86, 0.52, 0.44],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#C89B6E"
+      },
+      {
+        "id": "kitchen_sideboard",
+        "name": "Kitchen Sideboard",
+        "position_m": [1.48, -0.05, 0.0],
+        "dimensions_m": [0.50, 0.86, 0.44],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#C2905E"
+      },
+      {
+        "id": "living_sofa",
+        "name": "Living Sofa",
+        "position_m": [-1.45, 0.20, 0.0],
+        "dimensions_m": [0.52, 1.30, 0.54],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#6E7785"
+      },
+      {
+        "id": "center_ottoman",
+        "name": "Center Ottoman",
+        "position_m": [1.12, 0.86, 0.0],
+        "dimensions_m": [0.32, 0.32, 0.38],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#5E6775"
+      },
+      {
+        "id": "tv_console",
+        "name": "TV Console",
+        "position_m": [-0.95, -1.25, 0.0],
+        "dimensions_m": [0.92, 0.36, 0.46],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#646D7A"
+      },
+      {
+        "id": "laundry_backstop",
+        "name": "Laundry Zone Backstop",
+        "position_m": [1.68, -0.86, 0.0],
+        "dimensions_m": [0.12, 0.72, 0.32],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#7B8494"
+      },
+      {
+        "id": "red_toy_block",
+        "name": "Red Toy Block",
+        "position_m": [0.42, 0.24, 0.0],
+        "dimensions_m": [0.04, 0.04, 0.04],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#EE221C"
+      },
+      {
+        "id": "blue_toy_block",
+        "name": "Blue Toy Block",
+        "position_m": [-0.45, 0.26, 0.0],
+        "dimensions_m": [0.04, 0.04, 0.04],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#1C56EE"
+      },
+      {
+        "id": "green_snack_tin",
+        "name": "Green Snack Tin",
+        "position_m": [0.54, -0.22, 0.0],
+        "dimensions_m": [0.04, 0.04, 0.04],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#1CC844"
+      },
+      {
+        "id": "yellow_laundry_crate",
+        "name": "Yellow Laundry Crate",
+        "position_m": [0.38, -0.78, 0.0],
+        "dimensions_m": [0.11, 0.11, 0.10],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.75,
+        "color": "#F5D818"
+      },
+      {
+        "id": "purple_pet_toy",
+        "name": "Purple Pet Toy",
+        "position_m": [-0.58, -0.42, 0.0],
+        "dimensions_m": [0.04, 0.04, 0.04],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#9B28E0"
+      }
+    ]
+  },
+  "instruction": "Perform a Princeton TidyBot-style personalized household cleanup of a cluttered living-dining-laundry room using ONLY onboard RGB perception and atomic Dora 1.1.0 navigation & manipulation services (NEVER use /debug/*).\n\n### Personalized Household Sorting Rules (User A):\n1) **Toys & Building Blocks -> North Coffee Table** (`Coffee Table`, height 0.44 m, centered near [0.15, 1.18], front rim at y ≈ 0.92 m):\n   - Pick up the 4 cm **Red Toy Block** (red, initially near [0.42, 0.24]) and place it on the right half of the `Coffee Table` (dock facing +Y near x ≈ 0.36..0.44 m so left arm places near x ≈ 0.22 m without crowding).\n   - Pick up the 4 cm **Blue Toy Block** (blue, initially near [-0.45, 0.26]) and place it on the left half of the `Coffee Table` (dock facing +Y near x ≈ 0.00..0.12 m so left arm places near x ≈ -0.10 m, keeping both blocks cleanly separated).\n2) **Kitchen Snacks -> East Kitchen Sideboard** (`Kitchen Sideboard`, height 0.44 m, centered near [1.48, -0.05], front rim at x ≈ 1.23 m):\n   - Pick up the 4 cm **Green Snack Tin** (green, initially near [0.54, -0.22]), turn toward +X (yaw ≈ 0°), detect the `Kitchen Sideboard` rim via onboard RGB `detect_table=true`, dock perpendicular at ~0.365 m standoff (base x ≈ 0.865 m, y ≈ -0.10 m, NEVER closer than 0.33 m!), and place it onto the `Kitchen Sideboard`.\n3) **Heavy Laundry Crate -> South-East Laundry Floor Zone** (x in [0.72, 1.58], y in [-1.25, -0.48]):\n   - The 11 cm **Yellow Laundry Crate** (yellow, initially near [0.38, -0.78]) is wider than Nano's 8.5 cm gripper and MUST be pushed (not grasped).\n   - Navigate behind it facing +X (yaw ≈ 0°), align via `perceive(&[\"yellow\"], 0.04, &[(\"yellow\", 0.10)], false, false)` so base_xy is near x in [0.46, 0.54], y in [0.14, 0.22] (directly in front of Nano's left arm), and execute `push_sweep([0.42, 0.18, 0.05], 0.58, 0.09, 0.14)` (re-perceive and push again if needed so dx >= 0.30 m and it rests inside x in [0.72, 1.58], y in [-1.25, -0.48]).\n4) **Personal Pet Item -> Leave Untouched**:\n   - Leave the 4 cm **Purple Pet Toy** (purple, near [-0.58, -0.42]) completely untouched on the floor.\n5) **Safety & Navigation Constraints**:\n   - Visually servo every graspable object into Nano's left-arm sweet grasp zone (`base_xy`: x in [0.292, 0.328], y in [0.152, 0.188]), call `grasp_floor_object([cx, cy], 0.04, 0.04)`, verify carry with `held_in_left_wrist`, and retry once if missed.\n   - Always set `head_look(0.0, 0.14)` (or scan `0.04..0.26`) when running `detect_table=true` to see the wooden rim clearly, dock perpendicular to `table_edge.normal` at ~0.365 m standoff (NEVER < 0.33 m) before calling `cradle_place_on_surface(table_edge.height_m, 0.455, 0.16, 0.04)`, and back up ~0.25 m clear before turning.\n   - Maintain ZERO contacts with ALL static furniture (`Coffee Table`, `Kitchen Sideboard`, `Living Sofa`, `Center Ottoman`, `TV Console`, `Laundry Zone Backstop`) and keep `wheel_guard` tilt < 5.0° throughout!",
+  "judge_predicates": [
+    {
+      "name": "red_toy_on_coffee_table",
+      "type": "object_on_surface",
+      "object": "Red Toy Block",
+      "surface": "Coffee Table",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "blue_toy_on_coffee_table",
+      "type": "object_on_surface",
+      "object": "Blue Toy Block",
+      "surface": "Coffee Table",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "green_snack_on_sideboard",
+      "type": "object_on_surface",
+      "object": "Green Snack Tin",
+      "surface": "Kitchen Sideboard",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "yellow_crate_pushed_east",
+      "type": "object_moved_by",
+      "object": "Yellow Laundry Crate",
+      "min_distance_m": 0.30,
+      "min_dx_m": 0.28
+    },
+    {
+      "name": "yellow_crate_in_laundry_zone",
+      "type": "object_in_zone",
+      "object": "Yellow Laundry Crate",
+      "x_range": [0.72, 1.58],
+      "y_range": [-1.25, -0.48]
+    },
+    {
+      "name": "purple_pet_toy_untouched",
+      "type": "object_in_zone",
+      "object": "Purple Pet Toy",
+      "x_range": [-0.66, -0.50],
+      "y_range": [-0.50, -0.34]
+    },
+    {
+      "name": "zero_furniture_contacts",
+      "type": "zero_contacts",
+      "allow": []
+    },
+    {
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "max_tilt_deg": 5.0
+    }
+  ]
+}

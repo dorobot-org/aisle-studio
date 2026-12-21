@@ -1,0 +1,39 @@
+{
+  "name": "dora-skill-07_tidybot_living_room_sort",
+  "version": "1.1.0",
+  "description": "Frozen Dora 1.1.0 atomic skill (gate-verified 4/5=80%): Princeton TidyBot Personalized Living Room: Multi-Receptacle Hybrid Sort (4 Active + 1 Untouched Pet Toy)",
+  "timeout_secs": 960,
+  "requires_network": false,
+  "dora": {
+    "version": "1.1.0",
+    "scenario_id": "07_tidybot_living_room_sort",
+    "runtime": "rustc-native+dora1.1.0-atomic",
+    "outer_agent": "codex",
+    "verification_tier": "gate-verified",
+    "atomic_services": [
+      "manip_node",
+      "nav_node",
+      "perception_node"
+    ],
+    "gate_passed_count": 4,
+    "gate_trials": 5,
+    "gate_ratio": 0.8,
+    "gate_pass_rate": 0.8
+  },
+  "aisle": {
+    "verb": "vendor.dorobot.dora.skill.07_tidybot_living_room_sort",
+    "profiles": {
+      "Nano": {
+        "sensors": [
+          "joint_encoders",
+          "onboard_rgb"
+        ],
+        "action_units": [
+          "rad",
+          "m/s",
+          "rad/s"
+        ]
+      }
+    }
+  }
+}

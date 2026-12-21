@@ -1,0 +1,59 @@
+nodes:
+  - id: arena_node
+    path: /Applications/AISLE Studio.app/Contents/MacOS/nano_dora_node
+    args: --role arena
+    env:
+      ARENA_URL: "http://127.0.0.1:8766"
+      DORA_ATOMIC_GRAPH: "1"
+    inputs:
+      nav_arena_req: nav_node/nav_arena_req
+      manip_arena_req: manip_node/manip_arena_req
+    outputs:
+      - nav_arena_res
+      - manip_arena_res
+
+  - id: perception_node
+    path: /Applications/AISLE Studio.app/Contents/MacOS/nano_dora_node
+    args: --role perception
+    env:
+      ARENA_URL: "http://127.0.0.1:8766"
+    inputs:
+      perceive_req: skill_node/perceive_req
+    outputs:
+      - perceive_res
+
+  - id: nav_node
+    path: /Applications/AISLE Studio.app/Contents/MacOS/nano_dora_node
+    args: --role nav
+    inputs:
+      nav_req: skill_node/nav_req
+      nav_arena_res: arena_node/nav_arena_res
+    outputs:
+      - nav_arena_req
+      - nav_res
+
+  - id: manip_node
+    path: /Applications/AISLE Studio.app/Contents/MacOS/nano_dora_node
+    args: --role manip
+    inputs:
+      manip_req: skill_node/manip_req
+      manip_arena_res: arena_node/manip_arena_res
+    outputs:
+      - manip_arena_req
+      - manip_res
+
+  - id: skill_node
+    path: /Applications/AISLE Studio.app/Contents/MacOS/nano_dora_node
+    args: --role skill-bridge
+    env:
+      DORA_ATOMIC_GRAPH: "1"
+      SKILL_RUNTIME: "binary"
+      SKILL_BIN: "./skill_node"
+    inputs:
+      perceive_res: perception_node/perceive_res
+      nav_res: nav_node/nav_res
+      manip_res: manip_node/manip_res
+    outputs:
+      - perceive_req
+      - nav_req
+      - manip_req

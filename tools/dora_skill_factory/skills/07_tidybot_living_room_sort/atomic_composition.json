@@ -1,0 +1,38 @@
+{
+  "schema": "dorobot.dora.atomic_composition/1",
+  "dora_version": "1.1.0",
+  "graph_nodes": [
+    "arena_node",
+    "perception_node",
+    "nav_node",
+    "manip_node",
+    "skill_node"
+  ],
+  "services_used": [
+    "manip_node",
+    "nav_node",
+    "perception_node"
+  ],
+  "operations_used": [
+    "cradle_place_on_surface",
+    "drive_distance",
+    "follow_waypoints",
+    "grasp_floor_object",
+    "head_look",
+    "home_posture",
+    "nav_plan",
+    "nav_posture",
+    "observe_posture",
+    "open_gripper",
+    "perceive",
+    "push_sweep",
+    "sense",
+    "step",
+    "stop",
+    "strafe_distance",
+    "turn_to_yaw"
+  ],
+  "perception_grounded": true,
+  "source_trajectory_steps": 183,
+  "distill_mode": "codex-distilled-seed"
+}

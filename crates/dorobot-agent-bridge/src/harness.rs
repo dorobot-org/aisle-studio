@@ -214,6 +214,7 @@ pub fn load_profile_from_path(path: &Path) -> Option<LocalAgentProfile> {
 fn next_event_with_deadlines(
     stop: &TurnStop,
     idle: Duration,
+    wall_timeout: Option<Duration>,
     wall_deadline: Option<Instant>,
     mut poll: impl FnMut(Duration) -> Result<Option<BridgeEvent>, AgentError>,
 ) -> Result<Option<BridgeEvent>, AgentError> {
@@ -228,7 +229,7 @@ fn next_event_with_deadlines(
         if let Some(deadline) = wall_deadline {
             if Instant::now() >= deadline {
                 return Err(AgentError::Timeout(
-                    idle.as_millis().max(1) as u64,
+                    wall_timeout.unwrap_or(idle).as_millis().max(1) as u64,
                 ));
             }
         }
@@ -314,12 +315,17 @@ where
                 spec.reasoning_effort.as_deref(),
             )?;
             let ended = (|| {
-                while let Some(ev) =
-                    next_event_with_deadlines(stop, spec.idle_timeout, wall_deadline, |slice| {
+                while let Some(ev) = next_event_with_deadlines(
+                    stop,
+                    spec.idle_timeout,
+                    spec.wall_timeout,
+                    wall_deadline,
+                    |slice| {
                         session.next_event(slice, |_method, _params| {
                             sandbox.accepts_runtime_approvals() && !stop.is_stopped()
                         })
-                    })?
+                    },
+                )?
                 {
                     if observe(ev)? {
                         break;
@@ -410,10 +416,13 @@ where
             let mut runner = claude::ClaudeTurnRunner::start(&cfg, &spec.prompt, None)?;
             let idle = spec.idle_timeout.max(runner.idle_allowance());
             let ended = (|| {
-                while let Some(ev) =
-                    next_event_with_deadlines(stop, idle, wall_deadline, |slice| {
-                        runner.next_event_within(slice)
-                    })?
+                while let Some(ev) = next_event_with_deadlines(
+                    stop,
+                    idle,
+                    spec.wall_timeout,
+                    wall_deadline,
+                    |slice| runner.next_event_within(slice),
+                )?
                 {
                     if observe(ev)? {
                         break;
@@ -453,10 +462,13 @@ where
                     session_id: Some(sid.clone()),
                 })?;
                 session.send_turn(&sid, &spec.prompt)?;
-                while let Some(ev) =
-                    next_event_with_deadlines(stop, spec.idle_timeout, wall_deadline, |slice| {
-                        session.next_event(slice)
-                    })?
+                while let Some(ev) = next_event_with_deadlines(
+                    stop,
+                    spec.idle_timeout,
+                    spec.wall_timeout,
+                    wall_deadline,
+                    |slice| session.next_event(slice),
+                )?
                 {
                     if observe(ev)? {
                         break;

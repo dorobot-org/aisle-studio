@@ -1,0 +1,159 @@
+{
+  "id": "07_tidybot_living_room_sort",
+  "title": "Princeton TidyBot Personalized Living Room: Multi-Receptacle Hybrid Sort (4 Active + 1 Untouched Pet Toy)",
+  "outer_agent": "codex",
+  "runtime": "rustc-native+dora1.1.0-atomic",
+  "dora_version": "1.1.0",
+  "language": "rust",
+  "verification_tier": "gate-verified",
+  "passed": true,
+  "solved_on_round": 1,
+  "ticks": 31454,
+  "sim_time_s": 314.53999296948314,
+  "wall_time_s": 1075.97,
+  "video_frames": 3142,
+  "gate": {
+    "trials_requested": 5,
+    "trials_executed": 5,
+    "passed_count": 4,
+    "pass_rate": 0.8,
+    "gate_ratio": 0.8,
+    "min_required_passes": 4,
+    "gate_passed": true,
+    "perturb_xy_m": 0.02,
+    "perturb_yaw_deg": 3.0
+  },
+  "atomic_services": [
+    "manip_node",
+    "nav_node",
+    "perception_node"
+  ],
+  "atomic_graph_nodes": [
+    "arena_node",
+    "perception_node",
+    "nav_node",
+    "manip_node",
+    "skill_node"
+  ],
+  "perception_grounded": true,
+  "checks": [
+    {
+      "name": "red_toy_on_coffee_table",
+      "type": "object_on_surface",
+      "passed": true,
+      "detail": "'Red Toy Block' on 'Coffee Table'=true (xyz=[0.214,0.977,0.459], top_z=0.440), peak_lift=0.669m (req>=0.15)",
+      "measured": {
+        "xyz_m": [
+          0.21443650126457217,
+          0.9772979617118835,
+          0.45949509739875793
+        ],
+        "on_surface": true,
+        "peak_z_m": 0.6882376074790955,
+        "lift_m": 0.6686728727072477
+      }
+    },
+    {
+      "name": "blue_toy_on_coffee_table",
+      "type": "object_on_surface",
+      "passed": true,
+      "detail": "'Blue Toy Block' on 'Coffee Table'=true (xyz=[-0.191,1.004,0.459], top_z=0.440), peak_lift=0.671m (req>=0.15)",
+      "measured": {
+        "xyz_m": [
+          -0.1914406567811966,
+          1.0037695169448853,
+          0.45949143171310425
+        ],
+        "on_surface": true,
+        "peak_z_m": 0.690304696559906,
+        "lift_m": 0.6707415096461773
+      }
+    },
+    {
+      "name": "green_snack_on_sideboard",
+      "type": "object_on_surface",
+      "passed": true,
+      "detail": "'Green Snack Tin' on 'Kitchen Sideboard'=true (xyz=[1.335,0.122,0.459], top_z=0.440), peak_lift=0.669m (req>=0.15)",
+      "measured": {
+        "xyz_m": [
+          1.3347811698913574,
+          0.12186136096715929,
+          0.4594910442829132
+        ],
+        "on_surface": true,
+        "peak_z_m": 0.6883888244628906,
+        "lift_m": 0.6688195411115885
+      }
+    },
+    {
+      "name": "yellow_crate_pushed_east",
+      "type": "object_moved_by",
+      "passed": true,
+      "detail": "'Yellow Laundry Crate' moved dist=0.580m (dx=+0.580, dy=-0.004; req dist>=0.30)",
+      "measured": {
+        "initial_xyz": [
+          0.3800039887428284,
+          -0.7800017595291138,
+          0.04962741956114769
+        ],
+        "final_xyz": [
+          0.9599676132202148,
+          -0.7840679883956909,
+          0.04949180409312248
+        ],
+        "dx_m": 0.5799636244773865,
+        "dy_m": -0.0040662288665771484,
+        "distance_m": 0.5799778788317209
+      }
+    },
+    {
+      "name": "yellow_crate_in_laundry_zone",
+      "type": "object_in_zone",
+      "passed": true,
+      "detail": "'Yellow Laundry Crate' xyz=[0.960,-0.784,0.049] in x=[0.72,1.58], y=[-1.25,-0.48]",
+      "measured": {
+        "xyz_m": [
+          0.9599676132202148,
+          -0.7840679883956909,
+          0.04949180409312248
+        ]
+      }
+    },
+    {
+      "name": "purple_pet_toy_untouched",
+      "type": "object_in_zone",
+      "passed": true,
+      "detail": "'Purple Pet Toy' xyz=[-0.579,-0.420,0.019] in x=[-0.66,-0.50], y=[-0.50,-0.34]",
+      "measured": {
+        "xyz_m": [
+          -0.5794416069984436,
+          -0.4197274446487427,
+          0.019494930282235146
+        ]
+      }
+    },
+    {
+      "name": "zero_furniture_contacts",
+      "type": "zero_contacts",
+      "passed": true,
+      "detail": "0 forbidden static obstacle contacts",
+      "measured": {
+        "forbidden_contacts": {},
+        "all_contacts": {}
+      }
+    },
+    {
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "passed": true,
+      "detail": "wheel_guard ok=true, tilt_deg=0.11, peak_tilt_deg=0.15 @tick 13375 (req < 5.0)",
+      "measured": {
+        "ok": true,
+        "tilt_deg": 0.10637445290589988,
+        "peak_tilt_deg": 0.15329187255176618,
+        "peak_tilt_tick": 13375,
+        "supported_ticks": 7548
+      }
+    }
+  ]
+}

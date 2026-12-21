@@ -25,7 +25,8 @@ use serde_json::{json, Map, Value};
 
 const BASE_Z_M: f64 = 0.036;
 const GRIP_OPEN_RAD: f64 = -0.295;
-const GRIP_CLOSED_RAD: f64 = 0.42;
+const GRIP_CLOSED_RAD: f64 = 0.44;
+const GRIP_CARRY_RAD: f64 = 0.42;
 const GRIP_PUSH_RAD: f64 = 0.65;
 
 fn wrap_angle(a: f64) -> f64 {
@@ -549,7 +550,7 @@ impl MotionExecutor {
         let gz = gp[2].as_f64().unwrap_or(0.0);
 
         self.move_arm_ik(
-            [gx, gy, (gz + 0.040).max(0.032)],
+            [gx, gy, (gz + 0.045).max(0.035)],
             "nearby",
             cube_width_m,
             40,
@@ -561,31 +562,107 @@ impl MotionExecutor {
         let enc = &sense["encoders_by_name"];
         let j2 = enc["left_j2_pitch"].as_f64().unwrap_or(-0.5);
         let j3 = enc["left_j3_pitch"].as_f64().unwrap_or(0.9);
-        let j4_curl = clamp(-0.84 - j2 - j3, -2.0, 2.0);
-        self.act_joint(
-            json!({
-                "left_j4_pitch": j4_curl,
-                "left_j5_roll": 1.35,
-                "left_j6_gripper": GRIP_CLOSED_RAD,
-            }),
-            220,
-            10,
-        );
+        // On the elbow-down floor grasp branch (`j2 < -0.5`):
+        // 1) Swing shoulder outward to `j1 = -0.11` before curling so wrist/cube clears wheel & chassis.
+        // 2) Smooth 4-stage wrist curl+roll into `j4_curl` clamped to `[-0.62, 0.20]` prevents
+        //    single-step 120° PD torque spikes that tilt the floating base.
+        // 3) Relax grip slightly (`GRIP_CARRY_RAD = 0.42`) once cradled on the lower finger for
+        //    zero-tilt outward-arc recovery (`wp1 -> wp2 -> carry`).
+        if j2 < -0.5 {
+            let _ = self.act_joint(
+                json!({
+                    "left_j1_yaw": -0.11,
+                    "left_j6_gripper": GRIP_CLOSED_RAD,
+                }),
+                40,
+                6,
+            );
+            // Smooth 4-stage wrist curl+roll: relax grip from `0.44` to `0.42` once the wrist
+            // rolls onto the lower-finger tray (`j5 >= 1.15`), eliminating contact-constraint
+            // tilt impulses while retaining `-0.57` cradle pitch through `wp1 -> wp2 -> wp2_mid -> carry`.
+            for (j4v, j5v, gv) in [
+                (0.80, 0.40, GRIP_CLOSED_RAD),
+                (0.30, 0.80, GRIP_CLOSED_RAD),
+                (-0.10, 1.15, GRIP_CARRY_RAD),
+                (-0.57, 1.35, GRIP_CARRY_RAD),
+            ] {
+                let _ = self.act_joint(
+                    json!({
+                        "left_j1_yaw": -0.11,
+                        "left_j4_pitch": j4v,
+                        "left_j5_roll": j5v,
+                        "left_j6_gripper": gv,
+                    }),
+                    55,
+                    4,
+                );
+            }
+            let _ = self.act_joint(
+                json!({
+                    "left_j1_yaw": -0.11,
+                    "left_j2_pitch": -1.89,
+                    "left_j3_pitch": 1.94,
+                    "left_j4_pitch": -0.57,
+                    "left_j5_roll": 1.35,
+                    "left_j6_gripper": GRIP_CARRY_RAD,
+                }),
+                50,
+                8,
+            );
+            let _ = self.act_joint(
+                json!({
+                    "left_j1_yaw": -0.11,
+                    "left_j2_pitch": 2.34,
+                    "left_j3_pitch": -1.08,
+                    "left_j4_pitch": -1.58,
+                    "left_j5_roll": 1.35,
+                    "left_j6_gripper": GRIP_CARRY_RAD,
+                }),
+                220,
+                12,
+            );
+            // Midpoint between `wp2` (`j2=+2.34`) and `carry` (`j2=+0.05`) prevents a 131°
+            // single-step upper-arm swing from wedging the held cube against the torso/head.
+            let _ = self.act_joint(
+                json!({
+                    "left_j1_yaw": -0.05,
+                    "left_j2_pitch": 1.15,
+                    "left_j3_pitch": -1.00,
+                    "left_j4_pitch": -1.12,
+                    "left_j5_roll": 1.35,
+                    "left_j6_gripper": GRIP_CARRY_RAD,
+                }),
+                110,
+                8,
+            );
+        } else {
+            let j4_curl = clamp(-0.84 - j2 - j3, -2.0, 2.0);
+            self.act_joint(
+                json!({
+                    "left_j4_pitch": j4_curl,
+                    "left_j5_roll": 1.35,
+                    "left_j6_gripper": GRIP_CLOSED_RAD,
+                }),
+                220,
+                10,
+            );
+        }
 
         let ack = self.act_joint(
             json!({
+                "left_j1_yaw": 0.0,
                 "left_j2_pitch": 0.05,
                 "left_j3_pitch": -0.95,
                 "left_j4_pitch": -0.67,
                 "left_j5_roll": 1.35,
-                "left_j6_gripper": GRIP_CLOSED_RAD,
+                "left_j6_gripper": GRIP_CARRY_RAD,
                 "right_j1_yaw": 0.0,
                 "right_j2_pitch": 0.15,
                 "right_j3_pitch": -1.40,
                 "right_j4_pitch": -0.65,
             }),
-            180,
-            18,
+            110,
+            16,
         );
         json!({
             "ok": ack["ok"].as_bool().unwrap_or(false),
@@ -596,7 +673,23 @@ impl MotionExecutor {
     }
 
     fn grasp_floor_object(&mut self, tx: f64, ty: f64, obj_w: f64, obj_h: f64) -> Value {
-        let z_grasp = -BASE_Z_M + obj_h * 0.5 + 0.004;
+        // Tuck right arm back as counterweight before extending left arm forward
+        // (prevents floating-base forward tip during low floor curl) and open left gripper.
+        self.act_joint(
+            json!({
+                "right_j1_yaw": 0.0,
+                "right_j2_pitch": 0.15,
+                "right_j3_pitch": -1.40,
+                "right_j4_pitch": -0.65,
+                "right_j5_roll": 0.0,
+                "right_j6_gripper": 0.40,
+                "left_j6_gripper": GRIP_OPEN_RAD,
+            }),
+            45,
+            8,
+        );
+
+        let z_grasp = -BASE_Z_M + obj_h * 0.5;
         let grasp_ik = self.arena_call(
             "ik",
             json!({ "target_xyz": [tx, ty, z_grasp], "mode": "down", "cube_width_m": obj_w }),
@@ -604,6 +697,9 @@ impl MotionExecutor {
         let Some(grasp_vals) = grasp_ik["values"].as_object().cloned() else {
             return json!({ "ok": false, "stage": "grasp_ik", "detail": grasp_ik });
         };
+
+        // Collision-free elbow-up pre-hover before descending onto elbow-down grasp branch.
+        let _ = self.move_arm_ik([tx, ty, 0.10], "down", obj_w, 55, 6, Some(GRIP_OPEN_RAD));
 
         let sense = self.arena_call("sense", json!({}));
         let names: Vec<String> = sense["joint_names"]
@@ -648,7 +744,6 @@ impl MotionExecutor {
         }
         descent_wps.reverse();
 
-        self.act_joint(json!({ "left_j6_gripper": GRIP_OPEN_RAD }), 25, 4);
         let n = descent_wps.len();
         for (i, mut wp) in descent_wps.into_iter().enumerate() {
             wp.insert("left_j6_gripper".to_owned(), json!(GRIP_OPEN_RAD));
@@ -666,7 +761,8 @@ impl MotionExecutor {
             }
         }
 
-        self.act_joint(json!({ "left_j6_gripper": GRIP_CLOSED_RAD }), 5, 80);
+        let pinch = if obj_w <= 0.036 { 0.72 } else { GRIP_CLOSED_RAD };
+        self.act_joint(json!({ "left_j6_gripper": pinch }), 5, 80);
         let mut lift_res = self.cradle_carry_lift(obj_w);
         if let Some(m) = lift_res.as_object_mut() {
             m.insert("grasp_ik_error_m".to_owned(), grasp_ik["error_m"].clone());
@@ -685,15 +781,15 @@ impl MotionExecutor {
         let hover_z = place_z + 0.030;
         let raise_z = clamp(hover_z, 0.46, 0.62);
 
-        let r1 = self.move_arm_ik([0.22, 0.21, raise_z], "supported", cube_width_m, 55, 10, Some(GRIP_CLOSED_RAD));
+        let r1 = self.move_arm_ik([0.22, 0.21, raise_z], "supported", cube_width_m, 55, 10, Some(GRIP_CARRY_RAD));
         if !r1["ok"].as_bool().unwrap_or(false) {
             return json!({ "ok": false, "stage": "raise", "detail": r1 });
         }
-        let r2 = self.move_arm_ik([reach_x_m, reach_y_m, hover_z], "supported", cube_width_m, 55, 10, Some(GRIP_CLOSED_RAD));
+        let r2 = self.move_arm_ik([reach_x_m, reach_y_m, hover_z], "supported", cube_width_m, 55, 10, Some(GRIP_CARRY_RAD));
         if !r2["ok"].as_bool().unwrap_or(false) {
             return json!({ "ok": false, "stage": "hover", "detail": r2 });
         }
-        let r3 = self.move_arm_ik([reach_x_m, reach_y_m, place_z], "supported", cube_width_m, 40, 10, Some(GRIP_CLOSED_RAD));
+        let r3 = self.move_arm_ik([reach_x_m, reach_y_m, place_z], "supported", cube_width_m, 40, 10, Some(GRIP_CARRY_RAD));
         if !r3["ok"].as_bool().unwrap_or(false) {
             return json!({ "ok": false, "stage": "place", "detail": r3 });
         }
@@ -740,7 +836,12 @@ impl MotionExecutor {
             40,
             8,
         );
-        let r_arm = self.move_arm_ik(approach_xyz, "push", 0.04, 60, 12, Some(GRIP_PUSH_RAD));
+        let hover = [0.35, clamp(approach_xyz[1], 0.14, 0.22), 0.10];
+        let _ = self.move_arm_ik(hover, "down", 0.04, 45, 6, Some(GRIP_PUSH_RAD));
+        let mut r_arm = self.move_arm_ik(approach_xyz, "push", 0.04, 60, 12, Some(GRIP_PUSH_RAD));
+        if !r_arm["ok"].as_bool().unwrap_or(false) {
+            r_arm = self.move_arm_ik(approach_xyz, "down", 0.04, 60, 12, Some(GRIP_PUSH_RAD));
+        }
         if !r_arm["ok"].as_bool().unwrap_or(false) {
             return json!({ "ok": false, "stage": "push_ik", "detail": r_arm });
         }
@@ -748,6 +849,7 @@ impl MotionExecutor {
         if retreat_m > 0.01 {
             self.drive_distance(-retreat_m.abs(), 0.08);
         }
+        let _ = self.move_arm_ik(hover, "down", 0.04, 55, 6, Some(GRIP_OPEN_RAD));
         self.act_joint(observe_posture(), 55, 12);
         json!({
             "ok": true,

@@ -30,7 +30,8 @@ use crate::http::{http_bytes, http_json};
 
 const BASE_Z_M: f64 = 0.036;
 const GRIP_OPEN_RAD: f64 = -0.295;
-const GRIP_CLOSED_RAD: f64 = 0.42;
+const GRIP_CLOSED_RAD: f64 = 0.44;
+const GRIP_CARRY_RAD: f64 = 0.42;
 const GRIP_PUSH_RAD: f64 = 0.65;
 
 pub const ATOMIC_GRAPH_NODES: [&str; 5] = [
@@ -1508,76 +1509,344 @@ fn execute_atomic_proxy_op(arena_url: &str, op: &str, args: &Value) -> Value {
         )
         .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
         "grasp_floor_object" => {
+            // Exact physics parity with `nano_dora_node::grasp_floor_object`:
+            // counterweight right arm -> elbow-up pre-hover -> seeded smooth descent -> snap grip -> outward-arc cradle carry lift.
             let tx = args["target_xy"][0].as_f64().unwrap_or(0.31);
             let ty = args["target_xy"][1].as_f64().unwrap_or(0.17);
             let w = args["object_width_m"].as_f64().unwrap_or(0.04);
             let h = args["object_height_m"].as_f64().unwrap_or(0.04);
-            let grasp_z = (h * 0.5 - BASE_Z_M).clamp(-0.025, 0.020);
-            let _ = execute_atomic_proxy_op(arena_url, "open_gripper", &json!({}));
-            for (z, steps) in [
-                (grasp_z + 0.14, 55usize),
-                (grasp_z + 0.07, 40),
-                (grasp_z + 0.025, 35),
-                (grasp_z, 35),
-            ] {
-                let r = proxy_move_arm_ik(
+            let _ = http_json(
+                arena_url,
+                "POST",
+                "/act/joint",
+                Some(&json!({
+                    "values": {
+                        "right_j1_yaw": 0.0,
+                        "right_j2_pitch": 0.15,
+                        "right_j3_pitch": -1.40,
+                        "right_j4_pitch": -0.65,
+                        "right_j5_roll": 0.0,
+                        "right_j6_gripper": 0.40,
+                        "left_j6_gripper": GRIP_OPEN_RAD,
+                    },
+                    "steps": 45,
+                    "settle_steps": 8
+                })),
+            );
+            let z_grasp = -BASE_Z_M + h * 0.5;
+            let grasp_ik = match http_json(
+                arena_url,
+                "POST",
+                "/kinematics/ik",
+                Some(&json!({ "target_xyz": [tx, ty, z_grasp], "mode": "down", "cube_width_m": w })),
+            ) {
+                Ok(v) => v,
+                Err(e) => return json!({ "ok": false, "stage": "grasp_ik", "error": e.to_string() }),
+            };
+            let Some(grasp_vals) = grasp_ik["values"].as_object().cloned() else {
+                return json!({ "ok": false, "stage": "grasp_ik", "detail": grasp_ik });
+            };
+            let _ = proxy_move_arm_ik(arena_url, [tx, ty, 0.10], "down", w, 55, Some(GRIP_OPEN_RAD));
+            let sense = http_json(arena_url, "GET", "/sense", None).unwrap_or_else(|_| json!({}));
+            let names: Vec<String> = sense["joint_names"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default();
+            let base_enc: Vec<f64> = sense["encoders"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_f64()).collect())
+                .unwrap_or_default();
+            let make_seed = |vals: &serde_json::Map<String, Value>| -> Vec<f64> {
+                let mut s = base_enc.clone();
+                for (idx, jn) in names.iter().enumerate() {
+                    if let Some(v) = vals.get(jn).and_then(|x| x.as_f64()) {
+                        if idx < s.len() {
+                            s[idx] = v;
+                        }
+                    }
+                }
+                s
+            };
+            let mut descent_wps: Vec<serde_json::Map<String, Value>> = vec![grasp_vals.clone()];
+            if !names.is_empty() && base_enc.len() == names.len() {
+                let mut prev = grasp_vals;
+                for dz in [0.022, 0.044, 0.066, 0.090] {
+                    if let Ok(wp_ik) = http_json(
+                        arena_url,
+                        "POST",
+                        "/kinematics/ik",
+                        Some(&json!({
+                            "target_xyz": [tx, ty, z_grasp + dz],
+                            "mode": "nearby",
+                            "cube_width_m": w,
+                            "encoders": make_seed(&prev),
+                        })),
+                    ) {
+                        if let Some(vals) = wp_ik["values"].as_object().cloned() {
+                            prev = vals.clone();
+                            descent_wps.push(vals);
+                        }
+                    }
+                }
+            }
+            descent_wps.reverse();
+            let n = descent_wps.len();
+            for (i, mut wp) in descent_wps.into_iter().enumerate() {
+                wp.insert("left_j6_gripper".to_owned(), json!(GRIP_OPEN_RAD));
+                let steps = if i == 0 { 55 } else { 16 };
+                let settle = if i == 0 { 6 } else if i + 1 == n { 12 } else { 2 };
+                let ack = http_json(
                     arena_url,
-                    [tx, ty, z],
-                    "down",
-                    w,
-                    steps,
-                    Some(GRIP_OPEN_RAD),
-                );
-                if !r["ok"].as_bool().unwrap_or(false) {
-                    return r;
+                    "POST",
+                    "/act/joint",
+                    Some(&json!({ "values": Value::Object(wp), "steps": steps, "settle_steps": settle })),
+                )
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+                if !ack["ok"].as_bool().unwrap_or(false) {
+                    return json!({ "ok": false, "stage": "descend", "detail": ack });
                 }
             }
             let pinch = if w <= 0.036 { 0.72 } else { GRIP_CLOSED_RAD };
-            let _ = execute_atomic_proxy_op(arena_url, "close_gripper", &json!({ "val": pinch }));
-            let _ = proxy_move_arm_ik(
+            let _ = http_json(
                 arena_url,
-                [tx, ty, grasp_z + 0.14],
-                "down",
-                w,
-                55,
-                Some(pinch),
+                "POST",
+                "/act/joint",
+                Some(&json!({ "values": { "left_j6_gripper": pinch }, "steps": 5, "settle_steps": 80 })),
             );
-            execute_atomic_proxy_op(arena_url, "carry_posture", &json!({ "steps": 90 }))
+            let mut lift_res =
+                execute_atomic_proxy_op(arena_url, "cradle_carry_lift", &json!({ "cube_width_m": w }));
+            if let Some(m) = lift_res.as_object_mut() {
+                m.insert("grasp_ik_error_m".to_owned(), grasp_ik["error_m"].clone());
+            }
+            lift_res
         }
         "cradle_carry_lift" => {
-            execute_atomic_proxy_op(arena_url, "carry_posture", &json!({ "steps": 90 }))
+            // Exact physics parity with `nano_dora_node::cradle_carry_lift`.
+            let cw = args["cube_width_m"].as_f64().unwrap_or(0.04);
+            let fk = http_json(arena_url, "POST", "/kinematics/fk", Some(&json!({})))
+                .unwrap_or_else(|_| json!({}));
+            let gp = &fk["left_grip_xyz_base"];
+            let gx = gp[0].as_f64().unwrap_or(0.31);
+            let gy = gp[1].as_f64().unwrap_or(0.17);
+            let gz = gp[2].as_f64().unwrap_or(0.0);
+            let _ = proxy_move_arm_ik(
+                arena_url,
+                [gx, gy, (gz + 0.045).max(0.035)],
+                "nearby",
+                cw,
+                40,
+                Some(GRIP_CLOSED_RAD),
+            );
+            let sense = http_json(arena_url, "GET", "/sense", None).unwrap_or_else(|_| json!({}));
+            let enc = &sense["encoders_by_name"];
+            let j2 = enc["left_j2_pitch"].as_f64().unwrap_or(-0.5);
+            let j3 = enc["left_j3_pitch"].as_f64().unwrap_or(0.9);
+            if j2 < -0.5 {
+                let _ = http_json(
+                    arena_url,
+                    "POST",
+                    "/act/joint",
+                    Some(&json!({
+                        "values": {
+                            "left_j1_yaw": -0.11,
+                            "left_j6_gripper": GRIP_CLOSED_RAD,
+                        },
+                        "steps": 40,
+                        "settle_steps": 6
+                    })),
+                );
+                for (j4v, j5v, gv) in [
+                    (0.80, 0.40, GRIP_CLOSED_RAD),
+                    (0.30, 0.80, GRIP_CLOSED_RAD),
+                    (-0.10, 1.15, GRIP_CARRY_RAD),
+                    (-0.57, 1.35, GRIP_CARRY_RAD),
+                ] {
+                    let _ = http_json(
+                        arena_url,
+                        "POST",
+                        "/act/joint",
+                        Some(&json!({
+                            "values": {
+                                "left_j1_yaw": -0.11,
+                                "left_j4_pitch": j4v,
+                                "left_j5_roll": j5v,
+                                "left_j6_gripper": gv,
+                            },
+                            "steps": 55,
+                            "settle_steps": 4
+                        })),
+                    );
+                }
+                let _ = http_json(
+                    arena_url,
+                    "POST",
+                    "/act/joint",
+                    Some(&json!({
+                        "values": {
+                            "left_j1_yaw": -0.11,
+                            "left_j2_pitch": -1.89,
+                            "left_j3_pitch": 1.94,
+                            "left_j4_pitch": -0.57,
+                            "left_j5_roll": 1.35,
+                            "left_j6_gripper": GRIP_CARRY_RAD,
+                        },
+                        "steps": 50,
+                        "settle_steps": 8
+                    })),
+                );
+                let _ = http_json(
+                    arena_url,
+                    "POST",
+                    "/act/joint",
+                    Some(&json!({
+                        "values": {
+                            "left_j1_yaw": -0.11,
+                            "left_j2_pitch": 2.34,
+                            "left_j3_pitch": -1.08,
+                            "left_j4_pitch": -1.58,
+                            "left_j5_roll": 1.35,
+                            "left_j6_gripper": GRIP_CARRY_RAD,
+                        },
+                        "steps": 220,
+                        "settle_steps": 12
+                    })),
+                );
+                let _ = http_json(
+                    arena_url,
+                    "POST",
+                    "/act/joint",
+                    Some(&json!({
+                        "values": {
+                            "left_j1_yaw": -0.05,
+                            "left_j2_pitch": 1.15,
+                            "left_j3_pitch": -1.00,
+                            "left_j4_pitch": -1.12,
+                            "left_j5_roll": 1.35,
+                            "left_j6_gripper": GRIP_CARRY_RAD,
+                        },
+                        "steps": 110,
+                        "settle_steps": 8
+                    })),
+                );
+            } else {
+                let j4_curl = (-0.84 - j2 - j3).clamp(-2.0, 2.0);
+                let _ = http_json(
+                    arena_url,
+                    "POST",
+                    "/act/joint",
+                    Some(&json!({
+                        "values": {
+                            "left_j4_pitch": j4_curl,
+                            "left_j5_roll": 1.35,
+                            "left_j6_gripper": GRIP_CLOSED_RAD,
+                        },
+                        "steps": 220,
+                        "settle_steps": 10
+                    })),
+                );
+            }
+            http_json(
+                arena_url,
+                "POST",
+                "/act/joint",
+                Some(&json!({
+                    "values": {
+                        "left_j1_yaw": 0.0,
+                        "left_j2_pitch": 0.05,
+                        "left_j3_pitch": -0.95,
+                        "left_j4_pitch": -0.67,
+                        "left_j5_roll": 1.35,
+                        "left_j6_gripper": GRIP_CARRY_RAD,
+                        "right_j1_yaw": 0.0,
+                        "right_j2_pitch": 0.15,
+                        "right_j3_pitch": -1.40,
+                        "right_j4_pitch": -0.65,
+                    },
+                    "steps": 110,
+                    "settle_steps": 16
+                })),
+            )
+            .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
         }
         "cradle_place_on_surface" => {
+            // Exact physics parity with `nano_dora_node::cradle_place_on_surface`.
             let surface_z = args["surface_z_m"].as_f64().unwrap_or(0.44);
             let rx = args["reach_x_m"].as_f64().unwrap_or(0.445);
             let ry = args["reach_y_m"].as_f64().unwrap_or(0.16);
             let cw = args["cube_width_m"].as_f64().unwrap_or(0.04);
-            let place_z = surface_z - BASE_Z_M + cw * 0.5 + 0.04;
-            let hover_z = (place_z + 0.08).min(0.62);
-            let r1 = proxy_move_arm_ik(arena_url, [0.24, ry, hover_z], "supported", cw, 55, Some(GRIP_CLOSED_RAD));
+            let place_z = (surface_z + cw * 0.5 + 0.106) - BASE_Z_M;
+            let hover_z = place_z + 0.030;
+            let raise_z = hover_z.clamp(0.46, 0.62);
+            let r1 = proxy_move_arm_ik(arena_url, [0.22, 0.21, raise_z], "supported", cw, 55, Some(GRIP_CARRY_RAD));
             if !r1["ok"].as_bool().unwrap_or(false) {
-                return r1;
+                return json!({ "ok": false, "stage": "raise", "detail": r1 });
             }
-            let r2 = proxy_move_arm_ik(arena_url, [rx, ry, hover_z], "supported", cw, 55, Some(GRIP_CLOSED_RAD));
+            let r2 = proxy_move_arm_ik(arena_url, [rx, ry, hover_z], "supported", cw, 55, Some(GRIP_CARRY_RAD));
             if !r2["ok"].as_bool().unwrap_or(false) {
-                return r2;
+                return json!({ "ok": false, "stage": "hover", "detail": r2 });
             }
-            let r3 = proxy_move_arm_ik(arena_url, [rx, ry, place_z], "supported", cw, 40, Some(GRIP_CLOSED_RAD));
+            let r3 = proxy_move_arm_ik(arena_url, [rx, ry, place_z], "supported", cw, 40, Some(GRIP_CARRY_RAD));
             if !r3["ok"].as_bool().unwrap_or(false) {
-                return r3;
+                return json!({ "ok": false, "stage": "place", "detail": r3 });
             }
-            let _ = execute_atomic_proxy_op(arena_url, "open_gripper", &json!({}));
-            let _ = proxy_move_arm_ik(arena_url, [(rx - 0.14).max(0.20), ry, (place_z + 0.06).min(0.60)], "free", cw, 45, Some(GRIP_OPEN_RAD));
+            let _ = http_json(
+                arena_url,
+                "POST",
+                "/act/joint",
+                Some(&json!({ "values": { "left_j6_gripper": GRIP_OPEN_RAD }, "steps": 35, "settle_steps": 8 })),
+            );
+            let _ = http_json(
+                arena_url,
+                "POST",
+                "/act/joint",
+                Some(&json!({
+                    "values": { "left_j5_roll": -1.00, "left_j6_gripper": GRIP_OPEN_RAD },
+                    "steps": 60,
+                    "settle_steps": 20
+                })),
+            );
+            let _ = proxy_move_arm_ik(
+                arena_url,
+                [(rx - 0.14).max(0.20), ry, (place_z + 0.06).min(0.60)],
+                "free",
+                cw,
+                45,
+                Some(GRIP_OPEN_RAD),
+            );
             execute_atomic_proxy_op(arena_url, "nav_posture", &json!({ "steps": 60 }))
         }
         "push_sweep" => {
+            // Exact physics parity with `nano_dora_node::push_sweep` (tuck right arm + elbow-up pre-hover + push/down fallback + clean recovery).
             let a = &args["approach_xyz"];
             let xyz = [
-                a[0].as_f64().unwrap_or(0.33),
-                a[1].as_f64().unwrap_or(0.03),
-                a[2].as_f64().unwrap_or(0.055),
+                a[0].as_f64().unwrap_or(0.42),
+                a[1].as_f64().unwrap_or(0.18),
+                a[2].as_f64().unwrap_or(0.05),
             ];
-            let r = proxy_move_arm_ik(arena_url, xyz, "push", 0.04, 60, Some(GRIP_PUSH_RAD));
+            let _ = http_json(
+                arena_url,
+                "POST",
+                "/act/joint",
+                Some(&json!({
+                    "values": {
+                        "right_j1_yaw": 0.0,
+                        "right_j2_pitch": 0.15,
+                        "right_j3_pitch": -1.40,
+                        "right_j4_pitch": -0.65,
+                        "right_j5_roll": 0.0,
+                        "right_j6_gripper": 0.40,
+                        "left_j6_gripper": GRIP_PUSH_RAD,
+                    },
+                    "steps": 40,
+                    "settle_steps": 8
+                })),
+            );
+            let hover = [0.35, xyz[1].clamp(0.14, 0.22), 0.10];
+            let _ = proxy_move_arm_ik(arena_url, hover, "down", 0.04, 45, Some(GRIP_PUSH_RAD));
+            let mut r = proxy_move_arm_ik(arena_url, xyz, "push", 0.04, 60, Some(GRIP_PUSH_RAD));
+            if !r["ok"].as_bool().unwrap_or(false) {
+                r = proxy_move_arm_ik(arena_url, xyz, "down", 0.04, 60, Some(GRIP_PUSH_RAD));
+            }
             if !r["ok"].as_bool().unwrap_or(false) {
                 return r;
             }
@@ -1590,6 +1859,7 @@ fn execute_atomic_proxy_op(arena_url: &str, op: &str, args: &Value) -> Value {
             if ret > 0.01 {
                 let _ = proxy_drive_distance(arena_url, -ret.abs(), 0.08);
             }
+            let _ = proxy_move_arm_ik(arena_url, hover, "down", 0.04, 55, Some(GRIP_OPEN_RAD));
             let _ = execute_atomic_proxy_op(arena_url, "observe_posture", &json!({ "steps": 55 }));
             res
         }
