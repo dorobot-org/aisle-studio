@@ -1722,5 +1722,11 @@
   "Release · Batch eval": "上机签核 · 多布局批量评估",
   "Release · Hardware preflight": "上机签核 · 真机硬件预检",
   "No preflight recorded": "暂无真机预检记录",
-  "Open Robot → Hardware preflight to check an adapter for the selected robot.": "请先前往「1 机器人 → 硬件」检查当前机器人的真机适配器与 DDS 遥测连接。"
+  "Open Robot → Hardware preflight to check an adapter for the selected robot.": "请先前往「1 机器人 → 硬件」检查当前机器人的真机适配器与 DDS 遥测连接。",
+  "Export & Metrics": "导出与指标",
+  "Export & Metrics · Batch archives": "导出与指标 · 批量实验档案",
+  "Export & Sign-off →": "导出与签核 →",
+  "▶ New simulation": "▶ 发起新仿真",
+  "Project tree": "场景 · 任务树",
+  "▶ Live Run": "▶ 实时运行台"
 }

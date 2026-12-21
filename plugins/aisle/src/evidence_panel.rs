@@ -1,7 +1,7 @@
 //! Evidence tab (Run evidence, Batch evaluation, Decision RGB, and ReplayScrubber) synchronization.
 use super::*;
 
-fn collect_run_video_frames(run_dir: &std::path::Path, video_disabled: bool) -> Vec<PathBuf> {
+pub(crate) fn collect_run_video_frames(run_dir: &std::path::Path, video_disabled: bool) -> Vec<PathBuf> {
     if video_disabled {
         return Vec::new();
     }
@@ -41,7 +41,7 @@ fn map_timeline_index(index: usize, timeline_len: usize, target_len: usize) -> u
 /// and spans `physics_steps` ticks of 10 ms, so its pace must not depend on the rate the trace
 /// was recorded at: a 10 fps trace of 1.2 s of motion still takes 1.2 s. Without a finished
 /// run to measure against, fall back to one step per recorded frame.
-fn replay_step_ms(timeline_len: usize, physics_steps: Option<f64>, video_fps: u32) -> u64 {
+pub(crate) fn replay_step_ms(timeline_len: usize, physics_steps: Option<f64>, video_fps: u32) -> u64 {
     match physics_steps {
         Some(steps) if steps > 1.0 && timeline_len > 1 => {
             (((steps - 1.0) * 10.0) / (timeline_len - 1) as f64).round().max(1.0) as u64

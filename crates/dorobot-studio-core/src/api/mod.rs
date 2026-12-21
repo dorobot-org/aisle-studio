@@ -25,6 +25,7 @@ pub mod live;
 pub mod mock;
 pub mod nexus;
 mod observation;
+pub mod project_tree;
 pub mod qualification;
 pub mod scene;
 pub mod scene_composition;

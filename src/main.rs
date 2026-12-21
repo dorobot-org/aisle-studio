@@ -935,6 +935,9 @@ impl App {
             "aisle_scene.composer.room_detail",
             "aisle_scene.composer.feedback",
             "aisle_scene.project_survey.file_label",
+            "aisle_run.run_context_label",
+            "aisle_run.run_report_title",
+            "aisle_run.run_report_detail",
             "aisle_run.experiment_pane.exp_context",
             "aisle_run.experiment_pane.exp_detail",
             "aisle_run.experiment_pane.exp_worker_info",
@@ -6224,7 +6227,10 @@ impl App {
                         "aisle_run.experiment_pane.exp_feature_save",
                         "aisle_run.experiment_pane.exp_feature_delete",
                         "aisle_run.experiment_pane.exp_feedback",
-                        "aisle_run.experiment_pane.exp_context",
+                        "aisle_run.run_context_label",
+            "aisle_run.run_report_title",
+            "aisle_run.run_report_detail",
+            "aisle_run.experiment_pane.exp_context",
                         "aisle_run.experiment_pane.exp_area",
                         "aisle_run.experiment_pane.exp_area_toggle",
                         "aisle_run.experiment_pane.exp_rule",
@@ -7183,7 +7189,9 @@ impl MatchEvent for App {
             self.apply_agent_focus(cx);
             return;
         }
-        if self.ui.button(cx, ids!(aisle_evidence.diagnose_ev)).clicked(actions) {
+        if self.ui.button(cx, ids!(aisle_evidence.diagnose_ev)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_run.run_diagnose_btn)).clicked(actions)
+        {
             let has_trial = self
                 .backend
                 .aisle()
@@ -7646,12 +7654,20 @@ impl App {
                     }
                     "aisle_run" => {
                         candidates.extend([
-                            // Live Simulation transport
-                            (ids!(aisle_run.start_run) as &[LiveId], "开始 / 重新运行本地物理仿真", "Start or re-run local physics simulation", TooltipPosition::Bottom),
+                            // Live Simulation transport & Project Tree
+                            (ids!(aisle_run.project_tree.tree_collapse_btn) as &[LiveId], "折叠左侧「场景 · 任务树」以全宽显示 3D 视口", "Collapse Scene · Task Tree for full-width 3D view", TooltipPosition::Right),
+                            (ids!(aisle_run.project_tree.tree_expand_btn), "展开「场景 · 任务树」切换查看全部历史仿真", "Expand Scene · Task Tree to browse all runs", TooltipPosition::Right),
+                            (ids!(aisle_run.project_tree.tree_live_btn), "切换到实时仿真运行台，准备并执行新的本地仿真", "Switch to Live Run stage to launch a new simulation", TooltipPosition::Bottom),
+                            (ids!(aisle_run.project_tree.tree_filter_pass), "仅显示已通过的仿真运行记录", "Show passed runs only", TooltipPosition::Bottom),
+                            (ids!(aisle_run.switch_to_live_btn), "切换到实时仿真运行台，为当前任务发起新的本地仿真", "Switch to Live Run stage to start a new simulation", TooltipPosition::Bottom),
+                            (ids!(aisle_run.run_diagnose_btn), "让智能体分析本次仿真结果并自动修复控制器或场景", "Let Agent diagnose this run and propose a fix", TooltipPosition::Top),
+                            (ids!(aisle_run.run_open_folder_btn), "在 Finder 中打开本次运行目录", "Open run folder in Finder", TooltipPosition::Top),
+                            (ids!(aisle_run.run_export_btn), "导出为 LeRobot 数据集片段用于策略训练", "Export as LeRobot dataset episode", TooltipPosition::Top),
+                            (ids!(aisle_run.start_run), "开始 / 重新运行本地物理仿真", "Start or re-run local physics simulation", TooltipPosition::Bottom),
                             (ids!(aisle_run.pause_run), "暂停 / 继续当前物理仿真", "Pause or resume simulation", TooltipPosition::Bottom),
                             (ids!(aisle_run.restart_run), "重置场景并从头重新仿真", "Restart simulation from tick 0", TooltipPosition::Bottom),
                             (ids!(aisle_run.stop_run), "立即停止当前仿真进程", "Stop active simulation", TooltipPosition::Bottom),
-                            (ids!(aisle_run.open_evidence), "前往「证据」页查看本次运行的 3D 回放与判据详情", "Open Evidence to inspect replay & verdict", TooltipPosition::Bottom),
+                            (ids!(aisle_run.open_evidence), "前往「5 证据」进行曲线对比、导出数据集、批量档案或上机签核", "Open Evidence for curve metrics, dataset export, batch archives, and sign-off", TooltipPosition::Bottom),
                             (ids!(aisle_run.workers), "切换到远程计算节点（SSH Worker）执行仿真", "Switch between local and remote SSH worker", TooltipPosition::Bottom),
                             (ids!(aisle_run.dora_open_evidence), "前往「证据」页查看历史回放、曲线与验收结论", "Open Evidence to review replays & verdicts", TooltipPosition::Bottom),
                             (ids!(aisle_run.live_cadence_basis), "切换实时画面刷新策略：按帧率 (FPS) 或按物理步长", "Switch live render cadence: by FPS or by physics steps", TooltipPosition::Top),
@@ -7682,7 +7698,7 @@ impl App {
                     }
                     "aisle_evidence" => {
                         candidates.extend([
-                            (ids!(aisle_evidence.trial_mode) as &[LiveId], "查看每次仿真运行结果、自动验收成绩单、3D 回放与曲线", "View simulation results, verification reports, 3D replay, and curves", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.trial_mode) as &[LiveId], "查看本次运行曲线指标、导出数据集或浏览批量实验档案", "Inspect curves, export datasets, or browse batch archives", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.qa_mode), "高级功能：真机发布签核、多布局批量评估与真机硬件预检", "Advanced: formal release sign-off, batch evaluation, and hardware preflight", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.ev_mode), "浏览「4 运行 → 批量实验」产生的多轮实验档案与参数变体", "Browse multi-trial archives and parameter variants from Run → Experiments", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.qa_signoff_mode), "注册正式验收测试集并由审批人签署真机发布许可", "Register formal held-out test suites and sign off release handoff", TooltipPosition::Bottom),

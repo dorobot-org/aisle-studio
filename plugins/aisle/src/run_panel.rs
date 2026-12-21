@@ -237,6 +237,75 @@ impl Panel {
             drop.set_disabled(cx, self.worker_aliases.len() <= 1);
         }
 
+        // Keep live session completion tracking accurate so Live mode never borrows an unrelated
+        // historical run's Passed/Failed badge or stale telemetry.
+        if w.running_local_trial() {
+            self.was_running_local = true;
+            self.run_live_mode = true;
+        } else if self.was_running_local {
+            self.was_running_local = false;
+            self.live_session_result_dir = w.selected.clone();
+        }
+
+        let lang = dorobot_studio_core::i18n::language();
+        let zh = lang == dorobot_studio_core::i18n::Language::Chinese;
+        let lang_rev = dorobot_studio_core::i18n::language_revision();
+        let light = frame::light_mode();
+
+        // One-shot cached ProjectTree load (scenes -> tasks -> runs). Reloads only when history
+        // count, selected run, or UI language changes.
+        let tree_key = (w.history.len(), w.selected.clone(), lang_rev);
+        if self.project_tree_key != tree_key {
+            let aisle_root = dorobot_studio_core::runtime::user_data().join("aisle");
+            self.project_tree =
+                dorobot_studio_core::api::project_tree::ProjectTree::load(&aisle_root, &w.history, zh);
+            self.project_tree_key = tree_key;
+            if let Some(sel) = w.selected.as_deref() {
+                if let Some((sc, tk, _)) = self.project_tree.find_run(sel) {
+                    self.root
+                        .project_tree_view(cx, ids!(project_tree))
+                        .expand_scene_and_task(&sc.scene_id, &tk.key);
+                }
+            }
+        }
+
+        let (active_live_task_key, live_breadcrumb) =
+            self.project_tree
+                .live_context_breadcrumb(w.robot.name(), &w.plan, zh);
+        let in_replay_mode =
+            !self.run_live_mode && !w.running_local_trial() && !w.workers_open && w.selected.is_some();
+
+        self.root
+            .widget(cx, ids!(project_tree))
+            .set_visible(cx, !w.workers_open);
+        if !w.workers_open {
+            self.root.project_tree_view(cx, ids!(project_tree)).sync(
+                cx,
+                &self.project_tree,
+                w.selected.as_deref(),
+                !in_replay_mode,
+                active_live_task_key.as_deref(),
+                light,
+            );
+        }
+
+        if in_replay_mode {
+            self.arena_bridge.set_enabled(false);
+            self.sync_run_replay_stage(cx, w, light, zh);
+            return;
+        }
+
+        self.root
+            .widget(cx, ids!(run_replay_wrap))
+            .set_visible(cx, false);
+        self.root
+            .widget(cx, ids!(switch_to_live_btn))
+            .set_visible(cx, false);
+        self.root
+            .widget(cx, ids!(live_transport))
+            .set_visible(cx, true);
+        self.label(cx, ids!(run_context_label), &live_breadcrumb);
+
         // Keep the live Metal 3D arena bridge enabled when viewing local Run so ARP chat control
         // and Dora Skill Factory runs animate directly in the main Run 3D viewport!
         self.arena_bridge.set_enabled(
@@ -288,9 +357,6 @@ impl Panel {
         let transfer = w.progress["kind"] == "table-transfer";
         let mobile = transfer || w.progress["kind"] == "visual-approach";
 
-        let lang = dorobot_studio_core::i18n::language();
-        let zh = lang == dorobot_studio_core::i18n::Language::Chinese;
-        let lang_rev = dorobot_studio_core::i18n::language_revision();
         if self.live_labels_lang_rev != lang_rev {
             self.live_labels_lang_rev = lang_rev;
             let mode_labels = if zh {
@@ -530,9 +596,9 @@ impl Panel {
                     String::new()
                 };
                 let title = if zh {
-                    format!("● 实时联动 · Metal 3D 考场（ARP / Dora 同步）{fps_part} · 可拖拽旋转/缩放")
+                    format!("● 实时 3D 视口 · Metal 物理引擎{fps_part} · 可拖拽旋转/缩放")
                 } else {
-                    format!("● Live Metal 3D Arena (ARP / Dora synced){fps_part} · drag to orbit")
+                    format!("● Live Metal 3D Viewport{fps_part} · drag to orbit")
                 };
                 self.label(cx, ids!(camera_label), &title);
             } else if streaming {
@@ -548,26 +614,60 @@ impl Panel {
                 self.label(cx, ids!(camera_label), &format!("{camera_title_text} · {hint}"));
             }
         }
+        // Only show local `w.progress` telemetry when a local run is actively running OR just
+        // finished in this live session — never mix an old offline run's telemetry under a live
+        // 3D viewport!
+        let live_session_matched = self
+            .live_session_result_dir
+            .as_ref()
+            .is_some_and(|d| w.selected.as_ref() == Some(d));
+        let active_local_progress = w.running_local_trial() || live_session_matched;
+
         self.label(
             cx,
             ids!(measure_label),
-            if using_arena_live && !w.running_local_trial() && (transfer || mobile) {
+            if using_arena_live && !active_local_progress {
                 if zh {
-                    "上次离线仿真遥测（上方视口已同步实时 ARP / Dora 考场）"
+                    "实时 3D 视口状态"
                 } else {
-                    "Last local run telemetry (viewport synced to live ARP / Dora arena)"
+                    "Live 3D viewport status"
                 }
-            } else if transfer || mobile || using_arena_live {
-                if zh { "任务遥测" } else { "Task telemetry" }
-            } else if standing {
+            } else if active_local_progress && (transfer || mobile) {
+                if zh { "当前仿真遥测" } else { "Live task telemetry" }
+            } else if active_local_progress && standing {
                 if zh { "平衡与关节遥测" } else { "Balance & joint telemetry" }
             } else if zh {
-                "关节响应遥测"
+                "运行台就绪状态"
             } else {
-                "Measured joint response"
+                "Live run readiness"
             },
         );
-        let text = if transfer {
+        let text = if using_arena_live && !active_local_progress {
+            if let Some(af) = arena_live_frame.as_ref() {
+                let q = af.base_quat;
+                let yaw_deg = (2.0 * (q[3] * q[2] + q[0] * q[1]))
+                    .atan2(1.0 - 2.0 * (q[1] * q[1] + q[2] * q[2]))
+                    .to_degrees();
+                let sim_s = af.step as f64 * 0.01;
+                if zh {
+                    format!(
+                        "实时 3D 画面已连接 · 仿真时刻 {sim_s:.1} s · 场景物体 {} 个 · 底盘 ({:+.2}, {:+.2}) m · 航向 {yaw_deg:+.1}°\n点击上方 ▶ 启动新的本地仿真，或在左侧「场景 · 任务树」任选一次历史仿真查看回放与报告。",
+                        af.env.objects.len(),
+                        af.base_pos[0],
+                        af.base_pos[1],
+                    )
+                } else {
+                    format!(
+                        "Live 3D viewport connected · t={sim_s:.1} s · {} objects · base ({:+.2}, {:+.2}) m · yaw {yaw_deg:+.1}°\nClick ▶ above to start a new local simulation, or pick any historical run in the left tree.",
+                        af.env.objects.len(),
+                        af.base_pos[0],
+                        af.base_pos[1],
+                    )
+                }
+            } else {
+                String::new()
+            }
+        } else if active_local_progress && transfer {
             let lang = dorobot_studio_core::i18n::language();
             let zh = lang == dorobot_studio_core::i18n::Language::Chinese;
             let step = w.progress["step"].as_u64().unwrap_or(1);
@@ -618,7 +718,7 @@ impl Panel {
             } else {
                 format!("{target} · {state} · {sim_s:.1} s simulated")
             }
-        } else if mobile {
+        } else if active_local_progress && mobile {
             let distance = w.progress["distance_m"]
                 .as_f64()
                 .map(|v| format!("{v:.3} m"))
@@ -630,7 +730,7 @@ impl Panel {
                 distance,
                 w.progress["standoff_m"].as_f64().unwrap_or_default()
             )
-        } else if standing {
+        } else if active_local_progress && standing {
             format!(
                 "Shoulder {:+.4} rad · pelvis tilt {:.1}°\n{} · {:.1} s simulated",
                 w.progress["measured_rad"].as_f64().unwrap_or_default(),
@@ -642,7 +742,8 @@ impl Panel {
                 },
                 w.progress["step"].as_f64().unwrap_or_default() * 0.005
             )
-        } else if let Some(angle) = w.progress["measured_rad"].as_f64() {
+        } else if active_local_progress && w.progress["measured_rad"].as_f64().is_some() {
+            let angle = w.progress["measured_rad"].as_f64().unwrap_or_default();
             let lang = dorobot_studio_core::i18n::language();
             let step = w.progress["step"].as_u64().unwrap_or(0);
             let total_steps = w.evidence["steps"].as_u64().unwrap_or(121);
@@ -764,29 +865,29 @@ impl Panel {
             }
         };
         self.label(cx, ids!(detail), &text);
-        let has_result = !w.busy() && w.evidence["task_success"].is_boolean();
+        let has_live_result =
+            !w.busy() && live_session_matched && w.evidence["task_success"].is_boolean();
         let can_start = !w.busy() && w.prepared.is_some();
         let can_pause = w.can_pause_run();
-        let can_restart = w.prepared.is_some() && (w.running_local_trial() || has_result);
+        let can_restart = w.prepared.is_some() && (w.running_local_trial() || has_live_result);
         let can_stop = w.busy();
-        let light = frame::light_mode();
 
         let (chip_tone, chip_text): (f64, &str) = if is_paused {
             (3.0, if zh { "已暂停" } else { "Paused" })
         } else if w.running_local_trial() {
             (2.0, if zh { "● 运行中" } else { "● Running" })
-        } else if using_arena_live && w.prepared.is_none() {
-            (1.0, if zh { "● ARP / Dora 实时联动" } else { "● Live ARP / Dora" })
         } else if w.busy() {
             (2.0, if zh { "执行中" } else { "Busy" })
-        } else if has_result && w.evidence["task_success"] == true {
-            (1.0, if zh { "✓ 已通过" } else { "✓ Passed" })
-        } else if has_result {
-            (3.0, if zh { "✕ 未通过" } else { "✕ Failed" })
+        } else if has_live_result && w.evidence["task_success"] == true {
+            (1.0, if zh { "✓ 本次已通过" } else { "✓ Run passed" })
+        } else if has_live_result {
+            (3.0, if zh { "✕ 本次未通过" } else { "✕ Run failed" })
+        } else if w.prepared.is_some() {
+            (2.0, if zh { "就绪" } else { "Ready" })
         } else {
-            (1.0, if zh { "就绪" } else { "Ready" })
+            (0.0, if zh { "待准备任务" } else { "Idle" })
         };
-        let show_local_btns = w.prepared.is_some() || w.busy() || has_result;
+        let show_local_btns = w.prepared.is_some() || w.busy() || has_live_result;
         for id in [
             ids!(start_run) as &[LiveId],
             ids!(pause_run),
@@ -803,7 +904,7 @@ impl Panel {
             .label(cx, ids!(sim_state_chip.chip_text))
             .set_text(cx, chip_text);
 
-        let promote_start: f64 = if can_start && !has_result { 1.0 } else { 0.0 };
+        let promote_start: f64 = if can_start && !has_live_result { 1.0 } else { 0.0 };
         let start_icon_col = if promote_start > 0.5 {
             vec4(1.0, 1.0, 1.0, 1.0)
         } else if light > 0.5 {
@@ -827,9 +928,202 @@ impl Panel {
 
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(stop_run)), can_stop);
 
+        let has_any_selected = w.selected.is_some();
         self.root
             .widget(cx, ids!(open_evidence))
-            .set_visible(cx, has_result);
-        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(open_evidence)), has_result);
+            .set_visible(cx, has_any_selected);
+        self.root.button(cx, ids!(open_evidence)).set_text(
+            cx,
+            if zh { "导出与签核 →" } else { "Export & Sign-off →" },
+        );
+        frame::set_button_enabled(
+            cx,
+            &self.root.widget(cx, ids!(open_evidence)),
+            has_any_selected && !w.busy(),
+        );
+    }
+
+    fn sync_run_replay_stage(&mut self, cx: &mut Cx, w: &Workbench, light: f64, zh: bool) {
+        self.root.widget(cx, ids!(empty_run)).set_visible(cx, false);
+        self.root.widget(cx, ids!(row)).set_visible(cx, false);
+        self.root.widget(cx, ids!(inspector)).set_visible(cx, false);
+        self.root.widget(cx, ids!(fleet_controls)).set_visible(cx, false);
+        self.root.widget(cx, ids!(sim_control_bar)).set_visible(cx, true);
+        self.root.widget(cx, ids!(live_transport)).set_visible(cx, false);
+        self.root.widget(cx, ids!(readiness)).set_visible(cx, false);
+        self.root.widget(cx, ids!(switch_to_live_btn)).set_visible(cx, true);
+        self.root.widget(cx, ids!(open_evidence)).set_visible(cx, true);
+        self.root.widget(cx, ids!(run_replay_wrap)).set_visible(cx, true);
+
+        self.root.button(cx, ids!(switch_to_live_btn)).set_text(
+            cx,
+            if zh { "▶ 发起新仿真" } else { "▶ New simulation" },
+        );
+        self.root.button(cx, ids!(open_evidence)).set_text(
+            cx,
+            if zh { "导出与签核 →" } else { "Export & Sign-off →" },
+        );
+        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(open_evidence)), !w.busy());
+
+        let selected_dir = w.selected.as_deref();
+        let (chip_tone, chip_text, breadcrumb, report_title, report_body) =
+            if let Some((sc, tk, run)) = selected_dir.and_then(|d| self.project_tree.find_run(d)) {
+                let run_tag = if zh {
+                    format!("第 {} 次运行", run.run_number)
+                } else {
+                    format!("Run #{}", run.run_number)
+                };
+                (
+                    run.outcome.tone(),
+                    format!("{} {}", run.outcome.symbol(), run.verdict_badge),
+                    format!("{} ▸ {} ▸ {run_tag}", sc.title, tk.title),
+                    run.report_title.clone(),
+                    run.report_body.clone(),
+                )
+            } else {
+                (
+                    0.0,
+                    if zh { "已选中记录" } else { "Selected run" }.into(),
+                    if zh { "历史仿真记录" } else { "Historical simulation" }.into(),
+                    if zh { "运行报告" } else { "Run report" }.into(),
+                    if zh {
+                        "在左侧「场景 · 任务树」选择任意一次仿真即可查看 3D 回放与结果。"
+                    } else {
+                        "Select any simulation run in the left tree to inspect its 3D replay and report."
+                    }
+                    .into(),
+                )
+            };
+
+        let mut chip = self.root.widget(cx, ids!(sim_state_chip));
+        script_apply_eval!(cx, chip, { draw_bg +: { light: #(light), tone: #(chip_tone) } });
+        let mut chip_lbl = self.root.widget(cx, ids!(sim_state_chip.chip_text));
+        script_apply_eval!(cx, chip_lbl, { draw_text +: { light: #(light), tone: #(chip_tone) } });
+        self.root
+            .label(cx, ids!(sim_state_chip.chip_text))
+            .set_text(cx, &chip_text);
+        self.label(cx, ids!(run_context_label), &breadcrumb);
+        self.label(cx, ids!(run_report_title), &report_title);
+        self.label(cx, ids!(run_report_detail), &report_body);
+
+        self.root.button(cx, ids!(run_diagnose_btn)).set_text(
+            cx,
+            if zh { "✦ 智能体诊断修复" } else { "✦ Diagnose & Fix" },
+        );
+        self.root.button(cx, ids!(run_export_btn)).set_text(
+            cx,
+            if w.dataset.is_some() {
+                if zh { "打开数据集回放" } else { "Open in Replay" }
+            } else if zh {
+                "导出数据集片段"
+            } else {
+                "Export episode"
+            },
+        );
+        let can_export = w.dataset.is_some() || w.evidence["recording"] == true;
+        self.root
+            .widget(cx, ids!(run_export_btn))
+            .set_visible(cx, can_export);
+        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(run_export_btn)), !w.busy());
+        frame::sync_icon_button(cx, &self.root.widget(cx, ids!(run_open_folder_btn)), light);
+
+        // Load Metal 3D frames (gpu_frames.json) or legacy PNG frames for this selected run.
+        let replay_view = self.root.metal_replay_view(cx, ids!(run_replay_view));
+        let video_disabled = w.evidence["video_trace"].as_bool() == Some(false);
+        if self.run_stage_video_dir != w.selected {
+            self.run_stage_video_dir = w.selected.clone();
+            replay_view.clear_gpu_frames();
+            self.run_stage_video_frames.clear();
+            self.run_stage_video_shown = None;
+            if let Some(dir) = selected_dir {
+                let gpu_path = dir.join("gpu_frames.json");
+                let loaded = if !video_disabled && gpu_path.is_file() {
+                    replay_view.reload_gpu_frames(&gpu_path)
+                } else {
+                    0
+                };
+                if loaded == 0 {
+                    self.run_stage_video_frames =
+                        evidence_panel::collect_run_video_frames(dir, video_disabled);
+                }
+            }
+            if self.run_stage_video_frames.is_empty() {
+                replay_view.clear_legacy_rgb(cx);
+            }
+        }
+        let has_gpu = replay_view.has_gpu_frames();
+        let frame_count = if has_gpu {
+            replay_view.frame_count()
+        } else {
+            self.run_stage_video_frames.len()
+        };
+        let video_fps = if has_gpu && replay_view.fps() > 0 {
+            replay_view.fps()
+        } else {
+            w.evidence["video_fps"]
+                .as_u64()
+                .map(|v| (v as u32).clamp(1, 60))
+                .unwrap_or(20)
+        };
+        let replay_key = (w.selected.clone(), frame_count);
+        if self.run_stage_replay_key.as_ref() != Some(&replay_key) {
+            self.run_stage_replay_cursor.reset(frame_count);
+            if frame_count > 0 {
+                self.run_stage_replay_cursor.seek_index(frame_count - 1);
+            }
+            self.run_stage_replay_key = Some(replay_key);
+        } else {
+            self.run_stage_replay_cursor.set_len(frame_count);
+            let physics_steps = w.evidence["steps"].as_f64();
+            let step_ms = evidence_panel::replay_step_ms(frame_count, physics_steps, video_fps);
+            self.run_stage_replay_cursor
+                .advance(std::time::Instant::now(), step_ms);
+        }
+
+        let caption = if frame_count > 0 {
+            if zh {
+                format!(
+                    "帧 {} / {} · {} fps",
+                    self.run_stage_replay_cursor.index + 1,
+                    frame_count,
+                    video_fps
+                )
+            } else {
+                format!(
+                    "frame {} / {} · {} fps",
+                    self.run_stage_replay_cursor.index + 1,
+                    frame_count,
+                    video_fps
+                )
+            }
+        } else if zh {
+            "本次运行未录制 3D 帧".into()
+        } else {
+            "No 3D frames recorded for this run".into()
+        };
+
+        if has_gpu {
+            replay_view.sync_playback(cx, &self.run_stage_replay_cursor, &caption, light);
+        } else if frame_count > 0 {
+            let idx = self
+                .run_stage_replay_cursor
+                .index
+                .min(self.run_stage_video_frames.len() - 1);
+            let frame_path = &self.run_stage_video_frames[idx];
+            if self
+                .run_stage_video_shown
+                .as_ref()
+                .map(|(p, i)| (p, *i))
+                != Some((frame_path, idx))
+            {
+                if let Ok((fw, fh, rgb)) = dorobot_nexus_native::load_rgb_frame(frame_path) {
+                    replay_view.set_legacy_rgb(cx, fw, fh, &rgb);
+                    self.run_stage_video_shown = Some((frame_path.clone(), idx));
+                }
+            }
+            replay_view.sync_legacy_mode(cx, &self.run_stage_replay_cursor, &caption, true);
+        } else {
+            replay_view.clear(cx);
+        }
     }
 }

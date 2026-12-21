@@ -23,6 +23,7 @@ mod evidence_panel;
 mod experiment;
 mod joint_inspector;
 pub mod metal_replay_view;
+pub mod project_tree_view;
 mod qualification;
 pub mod replay_scrubber;
 mod run_gpu;
@@ -35,6 +36,7 @@ pub mod trial_evidence;
 mod workspace_panels;
 use capabilities::{registered_worker_aliases, RobotCapabilities};
 use metal_replay_view::{MetalReplayAction, MetalReplayViewWidgetRefExt};
+use project_tree_view::{ProjectTreeAction, ProjectTreeViewWidgetRefExt};
 use replay_scrubber::{ReplayCursor, ReplayScrubberAction, ReplayScrubberWidgetRefExt};
 use trial_evidence::TrialEvidenceWidgetRefExt;
 use dora_factory::DoraFactoryPaneWidgetRefExt;
@@ -83,6 +85,7 @@ impl StudioPlugin for AislePlugin {
         controls::script_mod(vm);
         replay_scrubber::script_mod(vm);
         metal_replay_view::script_mod(vm);
+        project_tree_view::script_mod(vm);
         survey::script_mod(vm);
         scene_editor::gpu::script_mod(vm);
         scene_editor::script_mod(vm);
@@ -134,6 +137,16 @@ impl StudioPlugin for AislePlugin {
             live_labels_lang_rev: u64::MAX,
             live_gpu_state: Default::default(),
             arena_bridge: Default::default(),
+            project_tree: Default::default(),
+            project_tree_key: (usize::MAX, None, u64::MAX),
+            run_live_mode: false,
+            live_session_result_dir: None,
+            was_running_local: false,
+            run_stage_replay_cursor: ReplayCursor::default(),
+            run_stage_replay_key: None,
+            run_stage_video_dir: None,
+            run_stage_video_frames: Vec::new(),
+            run_stage_video_shown: None,
             skills:Default::default(),
             qualification:Default::default(),
         }))
@@ -597,7 +610,9 @@ script_mod! {
         PageBody{
         experiment_pane := ExperimentPane{visible:false}
         dora_factory_pane := DoraFactoryPane{visible:false}
-        normal_run := View{width:Fill height:Fill flow:Down spacing:10
+        normal_run := View{width:Fill height:Fill flow:Right spacing:10
+        project_tree := ProjectTreeView{}
+        run_stage := View{width:Fill height:Fill flow:Down spacing:8
         empty_run := Card{visible:false width:Fill height:Fit spacing:10 padding:18
             FormTitle{text:"Pre-Flight Readiness Checklist"}
             ready_row_robot := ReadyRow{
@@ -619,6 +634,16 @@ script_mod! {
                 draw_bg +:{tone:0.0}
                 chip_text +:{text:"Ready" draw_text +:{tone:0.0}}
             }
+            run_context_label := Label{
+                width:Fill height:Fit max_lines:1 text_overflow:Ellipsis
+                draw_text +:{
+                    light:mod.widgets.ux.LIGHT
+                    text_style:mod.widgets.ux.FONT_MEDIUM{font_size:12.5}
+                    get_color:fn(){return mix(#xEEF1F6,#x1E2530,self.light)}
+                }
+                text:""
+            }
+            live_transport := Bar{width:Fit spacing:6
             start_run := mod.widgets.ux.IconButton{width:34 height:34 min_height:34 a11y_name:"Start or re-run simulation"
                 draw_icon.svg:crate_resource("self:resources/modeling/play.svg")
                 draw_bg +:{promote:instance(1.0) pixel:fn(){
@@ -641,9 +666,27 @@ script_mod! {
             pause_run := mod.widgets.ux.IconButton{width:34 height:34 min_height:34 a11y_name:"Pause or resume simulation" draw_icon.svg:crate_resource("self:resources/modeling/pause.svg")}
             restart_run := mod.widgets.ux.IconButton{width:34 height:34 min_height:34 a11y_name:"Restart simulation from beginning" draw_icon.svg:crate_resource("self:resources/modeling/refresh.svg")}
             stop_run := mod.widgets.ux.StopIconButton{width:34 height:34 min_height:34 a11y_name:"Stop simulation" draw_icon.svg:crate_resource("self:resources/modeling/stop.svg")}
-            View{width:Fill height:1}
-            readiness := Bar{width:Fit check_robot := FormButton{height:34 min_height:34 text:"Review robot"} check_scene := FormButton{height:34 min_height:34 text:"Review scene"}}
-            open_evidence := mod.widgets.ux.PrimaryButton{visible:false height:34 min_height:34 text:"Open Evidence →"}
+            }
+            switch_to_live_btn := mod.widgets.ux.PrimaryButton{visible:false height:32 min_height:32 text:"▶ New simulation"}
+            readiness := Bar{width:Fit check_robot := FormButton{height:32 min_height:32 text:"Review robot"} check_scene := FormButton{height:32 min_height:32 text:"Review scene"}}
+            open_evidence := mod.widgets.ux.ToolButton{visible:false height:32 min_height:32 text:"Export & Sign-off →"}
+        }
+        run_replay_wrap := View{visible:false width:Fill height:Fill flow:Down spacing:8
+            run_replay_card := Card{width:Fill height:Fill spacing:6 padding:12
+                run_replay_view := MetalReplayView{width:Fill height:Fill show_scrubber:true compact_cam_labels:true}
+            }
+            run_report_card := Card{width:Fill height:Fit padding:Inset{left:14 right:14 top:10 bottom:10} spacing:6
+                Bar{
+                    run_report_title := FormTitle{width:Fill max_lines:1 text_overflow:Ellipsis text:""}
+                    run_diagnose_btn := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"✦ Diagnose & Fix"}
+                    run_open_folder_btn := mod.widgets.ux.IconButton{width:30 height:28 min_height:28 a11y_name:"Open run folder" draw_icon.svg:crate_resource("self:resources/modeling/folder.svg")}
+                    run_export_btn := mod.widgets.ux.PrimaryButton{height:28 min_height:28 text:"Export episode"}
+                }
+                run_report_scroll := ScrollYView{width:Fill height:112 flow:Down
+                    scroll_bars +:{scroll_bar_y +:{bar_size:8.0 bar_side_margin:2.0}}
+                    run_report_detail := Body{max_lines:0 text:""}
+                }
+            }
         }
         row := View{width:Fill height:Fill flow:Right spacing:12.0
             viewport := Card{width:Fill height:Fill spacing:8
@@ -703,16 +746,17 @@ script_mod! {
             }
         }
         status := Body{visible:false}
+        }
     }
         }
     }
     mod.widgets.AisleEvidence=Page{
         sub_bar := SubHeaderBar{draw_bg +:{light:mod.widgets.ux.LIGHT}
             ModeBar{
-                trial_mode := Mode{text:"Run history"}
+                trial_mode := Mode{text:"Export & Metrics"}
                 qa_mode := Mode{text:"Release & Sign-off (Adv)"}
             }
-            ev_heading := InlineHeading{text:"Run history"}
+            ev_heading := InlineHeading{text:"Export & Metrics"}
         }
         PageBody{
         ev_release_header := Card{visible:false width:Fill height:Fit padding:Inset{left:14 right:14 top:9 bottom:9} spacing:6 flow:Down
@@ -897,6 +941,16 @@ struct Panel {
     live_labels_lang_rev: u64,
     live_gpu_state: run_gpu::LiveGpuState,
     arena_bridge: run_gpu::ArenaLiveBridge,
+    project_tree: dorobot_studio_core::api::project_tree::ProjectTree,
+    project_tree_key: (usize, Option<PathBuf>, u64),
+    run_live_mode: bool,
+    live_session_result_dir: Option<PathBuf>,
+    was_running_local: bool,
+    run_stage_replay_cursor: ReplayCursor,
+    run_stage_replay_key: Option<(Option<PathBuf>, usize)>,
+    run_stage_video_dir: Option<PathBuf>,
+    run_stage_video_frames: Vec<PathBuf>,
+    run_stage_video_shown: Option<(PathBuf, usize)>,
     skills:skills::Skills,
     qualification:qualification::Qualification,
 }
@@ -1054,6 +1108,13 @@ impl PluginPanel for Panel {
                     (ids!(diagnose_ev), Themed::Both),
                     (ids!(open_evidence), Themed::Both),
                     (ids!(sim_control_bar), Themed::Bg),
+                    (ids!(run_context_label), Themed::Text),
+                    (ids!(run_replay_card), Themed::Bg),
+                    (ids!(run_report_card), Themed::Bg),
+                    (ids!(run_diagnose_btn), Themed::Both),
+                    (ids!(run_open_folder_btn), Themed::Both),
+                    (ids!(run_export_btn), Themed::Both),
+                    (ids!(switch_to_live_btn), Themed::Both),
                     (ids!(sim_state_chip), Themed::Bg),
                     (ids!(sim_state_chip.chip_text), Themed::Text),
                     (ids!(pause_run), Themed::Both),
@@ -1175,9 +1236,9 @@ impl PluginPanel for Panel {
                 } else if in_device {
                     "Release · Hardware preflight"
                 } else if in_catalog {
-                    "Run history · Batch archives"
+                    "Export & Metrics · Batch archives"
                 } else {
-                    "Run history"
+                    "Export & Metrics"
                 },
             );
             if in_signoff {
@@ -1472,6 +1533,80 @@ impl PluginPanel for Panel {
         }
         if self.page=="aisle_evidence" && b.aisle().is_some_and(|w|self.qualification_actions(cx,actions,w)){return true;}
         if self.page == "aisle_run" {
+            match self
+                .root
+                .project_tree_view(cx, ids!(project_tree))
+                .action(actions)
+            {
+                ProjectTreeAction::SelectRun(idx) => {
+                    self.run_live_mode = false;
+                    b.dispatch(Intent::Aisle(Action::SelectTrial(idx)));
+                    self.root.redraw(cx);
+                    return true;
+                }
+                ProjectTreeAction::SelectLive => {
+                    self.run_live_mode = true;
+                    self.root.redraw(cx);
+                    return true;
+                }
+                ProjectTreeAction::ToggledCollapse(_) => {
+                    self.root.redraw(cx);
+                    return true;
+                }
+                ProjectTreeAction::None => {}
+            }
+            if self.root.button(cx, ids!(switch_to_live_btn)).clicked(actions) {
+                self.run_live_mode = true;
+                self.root.redraw(cx);
+                return true;
+            }
+            if self.root.button(cx, ids!(run_open_folder_btn)).clicked(actions) {
+                b.dispatch(Intent::Aisle(Action::Open));
+                return true;
+            }
+            if self.root.button(cx, ids!(run_export_btn)).clicked(actions) {
+                if let Some(path) = b.aisle().and_then(|w| w.dataset.clone()) {
+                    b.dispatch(Intent::OpenFolder(path));
+                } else {
+                    b.dispatch(Intent::Aisle(Action::Export));
+                }
+                return true;
+            }
+            match self
+                .root
+                .metal_replay_view(cx, ids!(run_replay_view))
+                .action(actions)
+            {
+                MetalReplayAction::CameraChanged(_) => {
+                    return true;
+                }
+                MetalReplayAction::Scrubber(ReplayScrubberAction::Seek(v)) => {
+                    self.run_stage_replay_cursor.pause();
+                    self.run_stage_replay_cursor.seek_norm(v);
+                    return true;
+                }
+                MetalReplayAction::Scrubber(ReplayScrubberAction::TogglePlay) => {
+                    self.run_stage_replay_cursor
+                        .toggle_play(std::time::Instant::now());
+                    return true;
+                }
+                MetalReplayAction::Scrubber(ReplayScrubberAction::StepBack) => {
+                    self.run_stage_replay_cursor.step_back();
+                    return true;
+                }
+                MetalReplayAction::Scrubber(ReplayScrubberAction::StepForward) => {
+                    self.run_stage_replay_cursor.step_forward();
+                    return true;
+                }
+                MetalReplayAction::Scrubber(ReplayScrubberAction::None)
+                | MetalReplayAction::None => {}
+            }
+            if self.root.button(cx, ids!(start_run)).clicked(actions)
+                || self.root.button(cx, ids!(restart_run)).clicked(actions)
+            {
+                self.run_live_mode = true;
+                self.live_session_result_dir = None;
+            }
             if self.root.button(cx, ids!(dora_mode)).clicked(actions) {
                 self.dora_factory_open = true;
                 self.experiment_open = false;
@@ -1548,6 +1683,7 @@ impl PluginPanel for Panel {
                 .dora_factory_pane(cx, ids!(dora_factory_pane))
                 .job_finished(actions)
             {
+                self.run_live_mode = false;
                 b.dispatch(Intent::Aisle(Action::RefreshHistory {
                     select_newest: true,
                 }));
