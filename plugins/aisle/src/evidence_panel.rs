@@ -172,23 +172,23 @@ impl Panel {
                 (Some(p), Some(n)) if n > 0 => {
                     if zh_ev {
                         if passed {
-                            format!("门禁通过 · {p}/{n}")
+                            format!("验收通过 · {p}/{n}")
                         } else {
-                            format!("门禁未通过 · {p}/{n}")
+                            format!("未通过 · {p}/{n}")
                         }
                     } else if passed {
-                        format!("Gate Passed · {p}/{n}")
+                        format!("Verified · {p}/{n}")
                     } else {
-                        format!("Gate Failed · {p}/{n}")
+                        format!("Failed · {p}/{n}")
                     }
                 }
                 _ => {
                     if zh_ev {
-                        if passed { "门禁通过".into() } else { "门禁未通过".into() }
+                        if passed { "验收通过".into() } else { "未通过".into() }
                     } else if passed {
-                        "Gate Passed".into()
+                        "Verified".into()
                     } else {
-                        "Gate Failed".into()
+                        "Failed".into()
                     }
                 }
             })
@@ -210,14 +210,18 @@ impl Panel {
         let title = if let Some(_) = room {
             Some(format!("Room comparison · layout {}", w.evidence["seed"]))
         } else if dora_gate {
-            let t = w.evidence["title"]
+            let sid = w.evidence["scenario_id"].as_str().unwrap_or("");
+            let raw_t = w.evidence["title"]
                 .as_str()
                 .or_else(|| w.evidence["scenario_id"].as_str())
-                .unwrap_or("Dora Skill");
+                .unwrap_or("Local Policy");
+            let friendly = dorobot_studio_core::api::skill_registry::friendly_scenario_title(
+                sid, raw_t, zh_ev,
+            );
             Some(if zh_ev {
-                format!("Dora 门禁验收 · {t}")
+                format!("验收报告 · {friendly}")
             } else {
-                format!("Dora Gate · {t}")
+                format!("Verification Report · {friendly}")
             })
         } else {
             None
@@ -241,7 +245,10 @@ impl Panel {
             } else {
                 vec4(0.973, 0.443, 0.443, 1.0)
             }
-        } else if verdict_text.contains("Passed") || verdict_text.contains("通过") {
+        } else if verdict_text.contains("Passed")
+            || verdict_text.contains("Verified")
+            || verdict_text.contains("通过")
+        {
             if light > 0.5 {
                 vec4(0.082, 0.502, 0.239, 1.0)
             } else {
@@ -263,50 +270,25 @@ impl Panel {
             let ratio = g["gate_ratio"].as_f64().unwrap_or(0.8) * 100.0;
             let perturb_cm = g["perturb_xy_m"].as_f64().unwrap_or(0.0) * 100.0;
             let agent = w.evidence["outer_agent"].as_str().unwrap_or("dora");
-            let rt = w.evidence["runtime"].as_str().unwrap_or("dora-1.1.0");
-            lines.push(if zh_ev {
-                format!(
-                    "门禁通过率：{gp}/{gt}（{rate:.0}% · 阈值 ≥ {ratio:.0}%）· 扰动 ±{perturb_cm:.1} cm · {agent} · {rt}"
-                )
-            } else {
-                format!(
-                    "Gate pass rate: {gp}/{gt} ({rate:.0}% · threshold ≥ {ratio:.0}%) · perturb ±{perturb_cm:.1} cm · {agent} · {rt}"
-                )
-            });
-            let services: Vec<&str> = w.evidence["atomic_services"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str())
-                .collect();
-            let grounded = w.evidence["perception_grounded"].as_bool().unwrap_or(false);
-            if !services.is_empty() {
-                lines.push(if zh_ev {
-                    format!(
-                        "5 节点原子服务：{}{}",
-                        services.join(" · "),
-                        if grounded { " · 感知闭环" } else { "" }
-                    )
-                } else {
-                    format!(
-                        "Atomic Dora services: {}{}",
-                        services.join(" · "),
-                        if grounded { " · perception-grounded" } else { "" }
-                    )
-                });
-            }
             let sim_s = w.evidence["sim_time_s"].as_f64().unwrap_or(0.0);
-            let ticks = w.evidence["steps"].as_u64().unwrap_or(0);
-            let wall_s = w.evidence["wall_time_s"].as_f64().unwrap_or(0.0);
             let tilt = w.evidence["peak_tilt_deg"].as_f64().unwrap_or(0.0);
             let contacts = w.evidence["contacts_count"].as_u64().unwrap_or(0);
             lines.push(if zh_ev {
                 format!(
-                    "物理指标：仿真 {sim_s:.2} s（{ticks} 步）· 耗时 {wall_s:.2} s · 峰值倾角 {tilt:.2}° · 障碍碰撞 {contacts} 次"
+                    "多轮扰动测试：{gp}/{gt} 通过（{rate:.0}% · 门槛 ≥ {ratio:.0}% · 随机偏差 ±{perturb_cm:.1} cm）· 离线本地运行（{agent} 提炼）"
                 )
             } else {
                 format!(
-                    "Physics: {sim_s:.2} s sim ({ticks} ticks) · {wall_s:.2} s wall · peak tilt {tilt:.2}° · {contacts} obstacle contact(s)"
+                    "Perturbation test: {gp}/{gt} passed ({rate:.0}% · req ≥ {ratio:.0}% · ±{perturb_cm:.1} cm) · offline local policy ({agent})"
+                )
+            });
+            lines.push(if zh_ev {
+                format!(
+                    "安全与表现：障碍碰撞 {contacts} 次 · 机身最大晃动 {tilt:.2}° · 仿真时长 {sim_s:.1} 秒"
+                )
+            } else {
+                format!(
+                    "Safety & performance: {contacts} contacts · peak tilt {tilt:.2}° · {sim_s:.1}s sim"
                 )
             });
             let mut failed_checks = Vec::new();
@@ -315,11 +297,9 @@ impl Panel {
                 let ok = chk["passed"].as_bool().unwrap_or(false);
                 let name = chk["name"].as_str().unwrap_or("check");
                 let detail = chk["detail"].as_str().unwrap_or("");
-                let row = if detail.is_empty() {
-                    format!("{} {name}", if ok { "✓" } else { "✗" })
-                } else {
-                    format!("{} {name} · {detail}", if ok { "✓" } else { "✗" })
-                };
+                let row = dorobot_studio_core::api::skill_registry::humanize_judge_check(
+                    name, detail, ok, zh_ev,
+                );
                 if ok {
                     passed_checks.push(row);
                 } else {

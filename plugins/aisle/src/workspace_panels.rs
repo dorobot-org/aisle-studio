@@ -152,28 +152,35 @@ impl Panel {
             }
         } else if w.plan["kind"].as_str() == Some("dora-skill") {
             let pkg = &w.plan["spec_skill"]["package"];
-            let title = pkg["title"]
+            let sid = pkg["scenario_id"]
                 .as_str()
                 .or_else(|| pkg["name"].as_str())
-                .unwrap_or("Dora Skill");
-            let tier = pkg["verification_tier"].as_str().unwrap_or("scene-verified");
+                .unwrap_or("");
+            let raw_title = pkg["title"]
+                .as_str()
+                .or_else(|| pkg["name"].as_str())
+                .unwrap_or("Local Policy");
+            let title =
+                dorobot_studio_core::api::skill_registry::friendly_scenario_title(sid, raw_title, zh_now);
             let rev_i = w.revision_index().unwrap_or(0) + 1;
             let rev_n = w.revisions.len();
-            let services: Vec<&str> = pkg["atomic_services"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str())
-                .collect();
-            let svc_line = if services.is_empty() {
-                String::new()
-            } else {
-                format!("\n{}", services.join(" + "))
+            let gate_part = match (
+                pkg["gate"]["passed_count"].as_u64(),
+                pkg["gate"]["trials"].as_u64(),
+            ) {
+                (Some(p), Some(n)) if n > 0 => {
+                    if zh_now {
+                        format!("扰动验收 {p}/{n} 通过 · ")
+                    } else {
+                        format!("Verified {p}/{n} · ")
+                    }
+                }
+                _ => String::new(),
             };
             if zh_now {
-                format!("Dora 1.1.0 冻结技能 · {title}\n验收层级：{tier} · 版本 {rev_i}/{rev_n}{svc_line}")
+                format!("✓ 已验证本地策略 · {title}\n{gate_part}可离线运行 · 版本 {rev_i}/{rev_n}")
             } else {
-                format!("Frozen Dora 1.1.0 skill · {title}\nTier: {tier} · revision {rev_i}/{rev_n}{svc_line}")
+                format!("✓ Verified local policy · {title}\n{gate_part}Offline ready · revision {rev_i}/{rev_n}")
             }
         } else if transfer {
             let targets = w.plan["color_order"]

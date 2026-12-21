@@ -159,6 +159,148 @@ pub struct SkillEntry {
     pub legacy_spec_package: Option<Value>,
 }
 
+/// Map built-in scenario / baseline IDs to concise, user-friendly display titles
+/// (keeping user-authored custom task titles intact).
+pub fn friendly_scenario_title(id: &str, raw_title: &str, zh: bool) -> String {
+    match (id, zh) {
+        ("01_slalom_inspect", true) => "多障碍绕行与信标巡检".into(),
+        ("01_slalom_inspect", false) => "Multi-Obstacle Slalom & Inspection".into(),
+        ("02_push_clear_crate", true) => "推重箱子（12 cm 不可抓取黄箱）".into(),
+        ("02_push_clear_crate", false) => "Push Heavy 12 cm Crate".into(),
+        ("03_sort_two_zones", true) => "混合整理（抓红块上桌 + 推黄箱到东区）".into(),
+        ("03_sort_two_zones", false) => "Hybrid Sort: Pick Red + Push Crate".into(),
+        ("04_blind_rotated_table", true) => "纯视觉放置（旋转 12° 木桌）".into(),
+        ("04_blind_rotated_table", false) => "Pure-RGB Pick-and-Place (12° Table)".into(),
+        ("05_narrow_gate_cyan_beacon", true) => "S 型窄门绕障与信标识别".into(),
+        ("05_narrow_gate_cyan_beacon", false) => "Narrow-Gate Slalom & Beacon Check".into(),
+        ("06_dual_color_select_to_table", true) => "多色分拣（避开干扰物只抓绿块）".into(),
+        ("06_dual_color_select_to_table", false) => "Selective Color Pick (Green Cube)".into(),
+        ("07_tidybot_living_room_sort", true) => {
+            "客厅多物体整理（TidyBot · 4 项整理 + 避让玩具）".into()
+        }
+        ("07_tidybot_living_room_sort", false) => {
+            "TidyBot Living Room Sort (4 Active + Pet Toy)".into()
+        }
+        ("08_tidybot_personalized_flip", true) => {
+            "客厅个性化整理（TidyBot · 用户 B 偏好）".into()
+        }
+        ("08_tidybot_personalized_flip", false) => {
+            "TidyBot Personalized Flip (User B)".into()
+        }
+        ("collect_cubes_onto_table", true) => "收拾地面方块上桌".into(),
+        ("collect_cubes_onto_table", false) => "Collect Cubes onto Table".into(),
+        ("table-transfer", true) => "基础桌面抓放模板".into(),
+        ("table-transfer", false) => "Table Transfer Baseline".into(),
+        ("visual-approach", true) => "纯视觉靠近目标".into(),
+        ("visual-approach", false) => "Visual Approach Baseline".into(),
+        ("joint-inspection", true) => "单关节自检（PD）".into(),
+        ("joint-inspection", false) => "Joint Inspection (PD)".into(),
+        ("standing-inspection", true) => "双足站立平衡自检".into(),
+        ("standing-inspection", false) => "Standing Balance Inspection".into(),
+        _ => raw_title.to_owned(),
+    }
+}
+
+/// Plain-language 1-sentence description of what a built-in example or baseline does.
+pub fn friendly_scenario_summary(id: &str, zh: bool) -> Option<&'static str> {
+    match (id, zh) {
+        ("01_slalom_inspect", true) => Some("自主规划无碰撞路径绕过多道墙体障碍，抵达并视觉确认黄色信标。"),
+        ("01_slalom_inspect", false) => Some("Plans a collision-free slalom path around barriers to inspect the yellow beacon."),
+        ("02_push_clear_crate", true) => Some("识别超出夹爪张口的 12 cm 重黄箱，改用机械臂低位平推到目标区域。"),
+        ("02_push_clear_crate", false) => Some("Pushes an oversized 12 cm yellow crate that exceeds gripper width into the target zone."),
+        ("03_sort_two_zones", true) => Some("先抓起红色方块放到木桌上，再切换推箱动作把大黄箱推入东侧区域。"),
+        ("03_sort_two_zones", false) => Some("Picks the red cube onto the table, then switches to pushing the heavy crate east."),
+        ("04_blind_rotated_table", true) => Some("仅凭机载摄像头检测旋转 12° 的桌沿，自适应对准角度并将方块放稳。"),
+        ("04_blind_rotated_table", false) => Some("Uses onboard RGB only to align perpendicular to a 12° rotated table and place the cube."),
+        ("05_narrow_gate_cyan_beacon", true) => Some("穿过连续 S 型窄门走廊，在青色与紫色信标中精准辨识并巡检目标。"),
+        ("05_narrow_gate_cyan_beacon", false) => Some("Navigates a narrow S-chicane corridor and distinguishes cyan vs purple beacons."),
+        ("06_dual_color_select_to_table", true) => Some("在红、蓝干扰方块中只挑选绿色方块抓取并放上桌面，不误碰其他方块。"),
+        ("06_dual_color_select_to_table", false) => Some("Selectively picks only the green cube onto the table while leaving red/blue distractors."),
+        ("07_tidybot_living_room_sort", true) => Some("红、蓝积木分放茶几左右两侧，绿罐放厨房边柜，黄洗衣箱推进洗衣区，全程避开 6 件家具和紫色宠物玩具。"),
+        ("07_tidybot_living_room_sort", false) => Some("Sorts red/blue toys to Coffee Table, green tin to Sideboard, pushes yellow crate to Laundry Zone, leaving pet toy untouched."),
+        ("08_tidybot_personalized_flip", true) => Some("同一间客厅切换用户 B 的个性化收纳规则（物体归属互换），检验策略泛化能力。"),
+        ("08_tidybot_personalized_flip", false) => Some("Same living room with User B flipped sorting preferences to test personalized generalization."),
+        ("collect_cubes_onto_table", true) => Some("从单次主流程成功轨迹自动提炼的离线草稿策略，尚未经过多轮随机扰动大考。"),
+        ("collect_cubes_onto_table", false) => Some("Auto-distilled draft from a single successful run; pending multi-trial perturbation verification."),
+        ("table-transfer", true) => Some("系统内置的确定性桌面抓放保底模板（用于基础演示或对照）。"),
+        ("table-transfer", false) => Some("Built-in deterministic table pick-and-place reference controller."),
+        ("visual-approach", true) => Some("系统内置的纯机载摄像头视觉靠近模板（用于验证摄像头标定与底盘移动）。"),
+        ("visual-approach", false) => Some("Built-in pure onboard-RGB visual approach reference controller."),
+        ("joint-inspection", true) => Some("系统内置的单关节 PD 阶跃响应自检（用于排查 URDF 关节限位与驱动）。"),
+        ("joint-inspection", false) => Some("Built-in single-joint PD step response test for URDF and actuator checks."),
+        ("standing-inspection", true) => Some("系统内置的浮基站立平衡与上肢自检（仅用于 Unitree G1）。"),
+        ("standing-inspection", false) => Some("Built-in floating-base standing balance & arm check for Unitree G1."),
+        _ => None,
+    }
+}
+
+/// Convert a raw judge predicate (`red_toy_on_coffee_table`, `zero_furniture_contacts`, etc.)
+/// into a clean human-readable checklist line without dumping raw snake_case or JSON clutter.
+pub fn humanize_judge_check(name: &str, detail: &str, passed: bool, zh: bool) -> String {
+    let icon = if passed { "✓" } else { "✗" };
+    let lc = name.to_ascii_lowercase();
+    let label = if zh {
+        match lc.as_str() {
+            "red_toy_on_coffee_table" => "红积木已放稳在茶几上",
+            "blue_toy_on_coffee_table" => "蓝积木已放稳在茶几上",
+            "green_snack_on_sideboard" => "绿零食罐已放稳在厨房边柜上",
+            "yellow_crate_pushed_east" => "黄洗衣箱已向东平稳推行到位",
+            "yellow_crate_in_laundry_zone" => "黄洗衣箱已进入东侧洗衣区",
+            "purple_pet_toy_untouched" => "紫色宠物玩具保持原位未触碰",
+            "zero_furniture_contacts" | "zero_obstacle_contacts" => "全程 0 次家具/障碍碰撞",
+            "upright_supported" => "底盘全程平稳不倾倒",
+            _ if lc.contains("contact") || lc.contains("collision") => "障碍碰撞检查",
+            _ if lc.contains("upright") || lc.contains("wheel") => "底盘倾角稳定检查",
+            _ => name,
+        }
+    } else {
+        match lc.as_str() {
+            "red_toy_on_coffee_table" => "Red Toy Block placed on Coffee Table",
+            "blue_toy_on_coffee_table" => "Blue Toy Block placed on Coffee Table",
+            "green_snack_on_sideboard" => "Green Snack Tin placed on Kitchen Sideboard",
+            "yellow_crate_pushed_east" => "Yellow Laundry Crate pushed east",
+            "yellow_crate_in_laundry_zone" => "Yellow Laundry Crate inside Laundry Zone",
+            "purple_pet_toy_untouched" => "Purple Pet Toy untouched",
+            "zero_furniture_contacts" | "zero_obstacle_contacts" => "Zero furniture / obstacle contacts",
+            "upright_supported" => "Base upright & stable (< 5.0°)",
+            _ => name,
+        }
+    };
+    if passed {
+        // Keep passed checks super crisp and scannable; append key metric only when insightful.
+        if lc == "upright_supported" {
+            if let Some(pos) = detail.find("peak_tilt_deg=") {
+                let tail = &detail[pos + "peak_tilt_deg=".len()..];
+                let num = tail.split_whitespace().next().unwrap_or("");
+                if !num.is_empty() {
+                    return if zh {
+                        format!("{icon} {label}（最大倾角 {num}°）")
+                    } else {
+                        format!("{icon} {label} (peak {num}°)")
+                    };
+                }
+            }
+        } else if lc == "yellow_crate_pushed_east" {
+            if let Some(pos) = detail.find("dist=") {
+                let tail = &detail[pos + "dist=".len()..];
+                let num = tail.split(|c: char| c.is_whitespace() || c == '(').next().unwrap_or("");
+                if !num.is_empty() {
+                    return if zh {
+                        format!("{icon} {label}（推距 {num}）")
+                    } else {
+                        format!("{icon} {label} ({num})")
+                    };
+                }
+            }
+        }
+        format!("{icon} {label}")
+    } else if detail.is_empty() {
+        format!("{icon} {label}")
+    } else {
+        format!("{icon} {label} · {detail}")
+    }
+}
+
 impl SkillEntry {
     pub fn short_sha(&self) -> String {
         self.package_sha256.chars().take(12).collect()
@@ -168,6 +310,94 @@ impl SkillEntry {
         match &self.execution {
             SkillExecution::Dora { scenario_id, .. } => Some(scenario_id.as_str()),
             _ => None,
+        }
+    }
+
+    pub fn lookup_key(&self) -> &str {
+        self.dora_scenario_id().unwrap_or(self.name.as_str())
+    }
+
+    pub fn friendly_title(&self, zh: bool) -> String {
+        friendly_scenario_title(self.lookup_key(), &self.title, zh)
+    }
+
+    pub fn friendly_summary(&self, zh: bool) -> String {
+        friendly_scenario_summary(self.lookup_key(), zh)
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.description.clone())
+    }
+
+    /// True when this entry is a verified multi-trial or single-scene example project.
+    pub fn is_verified_example(&self) -> bool {
+        self.kind == SkillKind::DoraFrozen
+            && matches!(
+                self.verification_tier,
+                VerificationTier::GateVerified | VerificationTier::SceneVerified
+            )
+    }
+
+    /// True when this entry is an engineer-facing asset (SPEC package or low-level baseline).
+    pub fn is_developer_asset(&self) -> bool {
+        matches!(self.kind, SkillKind::SpecPackage | SkillKind::BuiltinBaseline)
+    }
+
+    /// Clean user-facing dropdown label without raw hashes or internal runtime jargon
+    /// unless `developer_mode` is explicitly enabled.
+    pub fn human_dropdown_label(&self, zh: bool, developer_mode: bool) -> String {
+        if developer_mode {
+            return self.dropdown_label(zh);
+        }
+        let title = self.friendly_title(zh);
+        match self.kind {
+            SkillKind::DoraFrozen => match (&self.verification_tier, &self.gate) {
+                (VerificationTier::GateVerified, Some(g))
+                    if g.passed_count.is_some() && g.trials.is_some() =>
+                {
+                    let p = g.passed_count.unwrap_or(0);
+                    let n = g.trials.unwrap_or(0);
+                    if zh {
+                        format!("✓ 已验证 ({p}/{n}) · {title}")
+                    } else {
+                        format!("✓ Verified ({p}/{n}) · {title}")
+                    }
+                }
+                (VerificationTier::GateVerified, _) => {
+                    if zh {
+                        format!("✓ 已验证 · {title}")
+                    } else {
+                        format!("✓ Verified · {title}")
+                    }
+                }
+                (VerificationTier::SceneVerified, _) => {
+                    if zh {
+                        format!("✓ 单次通过 · {title}")
+                    } else {
+                        format!("✓ Single-run pass · {title}")
+                    }
+                }
+                (VerificationTier::TrialDistilled, _) => {
+                    if zh {
+                        format!("○ 草稿（待多轮验收） · {title}")
+                    } else {
+                        format!("○ Draft (unverified) · {title}")
+                    }
+                }
+                _ => format!("○ {title}"),
+            },
+            SkillKind::BuiltinBaseline => {
+                if zh {
+                    format!("基础自检 · {title}")
+                } else {
+                    format!("Diagnostic · {title}")
+                }
+            }
+            SkillKind::SpecPackage => {
+                if zh {
+                    format!("扩展技能包 · {} v{}", self.name, self.version)
+                } else {
+                    format!("Skill package · {} v{}", self.name, self.version)
+                }
+            }
         }
     }
 
@@ -1020,5 +1250,61 @@ mod tests {
         assert_eq!(locked["spec_skill"]["package"], legacy_pkg);
         assert_eq!(locked["spec_skill"]["runtime"]["engine"], "dorobot-nexus-native");
         let _ = fs::remove_dir_all(&aisle);
+    }
+
+    #[test]
+    fn human_labels_hide_jargon_and_hashes_for_regular_users() {
+        let entry = SkillEntry {
+            id: "dora:07_tidybot_living_room_sort".into(),
+            kind: SkillKind::DoraFrozen,
+            source: "Dora Factory".into(),
+            name: "07_tidybot_living_room_sort".into(),
+            title: "Princeton TidyBot Personalized Living Room".into(),
+            version: "1.1.0".into(),
+            description: String::new(),
+            robot: "Nano".into(),
+            sensors: vec!["joint_encoders".into(), "onboard_rgb".into()],
+            action_units: vec!["rad".into(), "m/s".into()],
+            package_sha256: "155f8cda39c7deadbeef".into(),
+            verification_tier: VerificationTier::GateVerified,
+            outer_agent: Some("codex".into()),
+            gate: Some(GateSummary {
+                passed_count: Some(4),
+                trials: Some(5),
+                pass_rate: Some(0.8),
+                gate_ratio: Some(0.8),
+                ticks: 31454,
+                sim_time_s: 314.54,
+                contacts_count: 0,
+                tilt_deg: Some(0.15),
+            }),
+            execution: SkillExecution::Dora {
+                scenario_id: "07_tidybot_living_room_sort".into(),
+                skill_dir: PathBuf::from("/tmp/tidy"),
+                scenario_path: None,
+                skill_code_path: PathBuf::from("/tmp/tidy/skill_node.rs"),
+                dataflow_path: PathBuf::from("/tmp/tidy/dataflow.yml"),
+                binary_path: None,
+                atomic_services: vec!["manip_node".into()],
+            },
+            legacy_spec_package: None,
+        };
+        let user_zh = entry.human_dropdown_label(true, false);
+        assert!(user_zh.contains("✓ 已验证 (4/5)"));
+        assert!(user_zh.contains("客厅多物体整理"));
+        assert!(!user_zh.contains("155f8cda39c7"));
+        assert!(!user_zh.contains("Dora"));
+
+        let dev_zh = entry.human_dropdown_label(true, true);
+        assert!(dev_zh.contains("155f8cda39c7"));
+        assert!(dev_zh.contains("Dora"));
+
+        let chk = humanize_judge_check(
+            "upright_supported",
+            "wheel_guard ok=true, tilt_deg=0.11, peak_tilt_deg=0.15 @tick 13375",
+            true,
+            true,
+        );
+        assert_eq!(chk, "✓ 底盘全程平稳不倾倒（最大倾角 0.15°）");
     }
 }

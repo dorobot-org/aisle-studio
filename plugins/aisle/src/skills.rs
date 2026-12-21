@@ -15,19 +15,21 @@ use std::sync::mpsc;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum SkillFilter {
     #[default]
-    All,
-    Dora,
-    Spec,
-    Baseline,
+    VerifiedExamples,
+    AllExamples,
+    DeveloperAssets,
 }
 
 impl SkillFilter {
+    fn is_developer(self) -> bool {
+        self == Self::DeveloperAssets
+    }
+
     fn matches(self, entry: &SkillEntry) -> bool {
         match self {
-            Self::All => true,
-            Self::Dora => entry.kind == SkillKind::DoraFrozen,
-            Self::Spec => entry.kind == SkillKind::SpecPackage,
-            Self::Baseline => entry.kind == SkillKind::BuiltinBaseline,
+            Self::VerifiedExamples => entry.is_verified_example(),
+            Self::AllExamples => entry.kind == SkillKind::DoraFrozen,
+            Self::DeveloperAssets => true,
         }
     }
 }
@@ -51,47 +53,41 @@ pub(super) struct Skills {
 
 fn brief_locked(pkg: &Value, zh: bool) -> String {
     let kind = pkg["kind"].as_str().unwrap_or("");
-    let sha: String = pkg["package_sha256"]
+    let id = pkg["scenario_id"]
         .as_str()
-        .unwrap_or("")
-        .chars()
-        .take(12)
-        .collect();
+        .or_else(|| pkg["name"].as_str())
+        .unwrap_or("");
+    let raw_title = pkg["title"]
+        .as_str()
+        .or_else(|| pkg["name"].as_str())
+        .unwrap_or("Local Policy");
+    let title = skill_registry::friendly_scenario_title(id, raw_title, zh);
     if kind == "dora-frozen" {
-        let title = pkg["title"]
-            .as_str()
-            .or_else(|| pkg["name"].as_str())
-            .unwrap_or("Dora Skill");
         let gate_str = match (
             pkg["gate"]["passed_count"].as_u64(),
             pkg["gate"]["trials"].as_u64(),
         ) {
             (Some(p), Some(n)) if n > 0 => {
                 if zh {
-                    format!("✓ 门禁 {p}/{n} · ")
+                    format!("✓ 已验证 ({p}/{n}) · ")
                 } else {
-                    format!("✓ Gate {p}/{n} · ")
+                    format!("✓ Verified ({p}/{n}) · ")
                 }
             }
             _ => String::new(),
         };
-        format!("Dora · {gate_str}{title} · {sha}")
+        format!("{gate_str}{title}")
     } else if kind == "builtin-baseline" {
-        let title = pkg["title"]
-            .as_str()
-            .or_else(|| pkg["name"].as_str())
-            .unwrap_or("Baseline");
         if zh {
-            format!("内置基线 · {title}")
+            format!("基础模板 · {title}")
         } else {
             format!("Baseline · {title}")
         }
     } else {
         format!(
-            "SPEC · {} {} · {} · {sha}",
-            pkg["name"].as_str().unwrap_or(""),
-            pkg["version"].as_str().unwrap_or(""),
-            pkg["source"].as_str().unwrap_or(""),
+            "{} v{}",
+            pkg["name"].as_str().unwrap_or(&title),
+            pkg["version"].as_str().unwrap_or("1.0"),
         )
     }
 }
@@ -118,15 +114,17 @@ impl Panel {
 
     fn sync_skill_dropdown(&mut self, cx: &mut Cx, zh: bool) {
         let filtered = self.filtered_skills();
-        let placeholder = if zh {
-            "选择统一技能库中的技能（Dora 冻结技能 / SPEC 包 / 内置基线）"
-        } else {
-            "Choose a skill (Frozen Dora / SPEC package / Built-in baseline)"
+        let dev_mode = self.skills.filter.is_developer();
+        let placeholder = match (zh, dev_mode) {
+            (true, false) => "选择一个示例项目查看效果或直接体验",
+            (false, false) => "Choose an example project to preview or run",
+            (true, true) => "开发者资产列表（Dora 冻结包 / SPEC / 基础自检）",
+            (false, true) => "Developer assets (Dora / SPEC / Diagnostic baselines)",
         };
         let mut labels = Vec::with_capacity(filtered.len() + 1);
         labels.push(placeholder.to_owned());
         for entry in &filtered {
-            labels.push(entry.dropdown_label(zh));
+            labels.push(entry.human_dropdown_label(zh, dev_mode));
         }
         let sel_idx = self
             .skills
@@ -198,21 +196,21 @@ impl Panel {
             .widget(cx, ids!(skill_applied))
             .set_visible(cx, active.is_object());
         if active.is_object() {
-            let prefix = if zh { "已应用技能 · " } else { "Prepared skill · " };
+            let prefix = if zh { "当前锁定策略 · " } else { "Active policy · " };
             self.label(
                 cx,
                 ids!(skill_applied),
                 &format!("{prefix}{}", brief_locked(active, zh)),
             );
         }
-        // Keep Controller page quick skill shortcuts localized too.
+        // Keep Task Policy page quick shortcuts human-friendly and jargon-free.
         self.root.button(cx, ids!(open_skill_library)).set_text(
             cx,
-            if zh { "选择已有技能…" } else { "Choose skill…" },
+            if zh { "浏览示例项目…" } else { "Browse examples…" },
         );
         self.root.button(cx, ids!(open_skill_factory)).set_text(
             cx,
-            if zh { "Auto-RSI 进化 →" } else { "Auto-RSI Evolve →" },
+            if zh { "一键学习并验收 →" } else { "Learn & Verify →" },
         );
         self.root
             .button(cx, ids!(open_skill_factory))
@@ -225,6 +223,12 @@ impl Panel {
             self.skills.robot = Some(w.robot);
             self.skills.selected_id = None;
             self.skills.catalog = RegistryCatalog::default();
+            // On G1 (no Nano Dora demos), default to DeveloperAssets so baselines remain visible.
+            self.skills.filter = if w.robot == Robot::Nano {
+                SkillFilter::VerifiedExamples
+            } else {
+                SkillFilter::DeveloperAssets
+            };
             self.skills.dirty_dropdown = true;
             self.catalog_operation(w.robot, "list", None);
         }
@@ -234,82 +238,83 @@ impl Panel {
             self.skills.dirty_dropdown = true;
         }
 
-        // Count by category for filter badges.
-        let total_n = self.skills.catalog.entries.len();
-        let dora_n = self
+        // Count by user-facing bucket (hide empty SPEC technical pill completely!).
+        let verified_n = self
+            .skills
+            .catalog
+            .entries
+            .iter()
+            .filter(|e| e.is_verified_example())
+            .count();
+        let all_examples_n = self
             .skills
             .catalog
             .entries
             .iter()
             .filter(|e| e.kind == SkillKind::DoraFrozen)
             .count();
-        let spec_n = self
-            .skills
-            .catalog
-            .entries
-            .iter()
-            .filter(|e| e.kind == SkillKind::SpecPackage)
-            .count();
-        let base_n = self
-            .skills
-            .catalog
-            .entries
-            .iter()
-            .filter(|e| e.kind == SkillKind::BuiltinBaseline)
-            .count();
+        let dev_n = self.skills.catalog.entries.len();
 
         self.root.button(cx, ids!(skill_filter_all)).set_text(
             cx,
             &if zh {
-                format!("全部 ({total_n})")
+                format!("已验证示例 ({verified_n})")
             } else {
-                format!("All ({total_n})")
+                format!("Verified ({verified_n})")
             },
         );
         self.root.button(cx, ids!(skill_filter_dora)).set_text(
             cx,
             &if zh {
-                format!("Dora 冻结技能 ({dora_n})")
+                format!("全部示例与草稿 ({all_examples_n})")
             } else {
-                format!("Dora Frozen ({dora_n})")
+                format!("All examples ({all_examples_n})")
             },
         );
-        self.root.button(cx, ids!(skill_filter_spec)).set_text(
-            cx,
-            &if zh {
-                format!("SPEC 包 ({spec_n})")
-            } else {
-                format!("SPEC ({spec_n})")
-            },
-        );
+        self.root
+            .widget(cx, ids!(skill_filter_spec))
+            .set_visible(cx, false);
         self.root.button(cx, ids!(skill_filter_baseline)).set_text(
             cx,
             &if zh {
-                format!("内置基线 ({base_n})")
+                format!("开发者资产 ({dev_n})")
             } else {
-                format!("Baselines ({base_n})")
+                format!("Developer assets ({dev_n})")
             },
         );
         for (id, active_filter) in [
-            (ids!(skill_filter_all) as &[LiveId], self.skills.filter == SkillFilter::All),
-            (ids!(skill_filter_dora), self.skills.filter == SkillFilter::Dora),
-            (ids!(skill_filter_spec), self.skills.filter == SkillFilter::Spec),
-            (ids!(skill_filter_baseline), self.skills.filter == SkillFilter::Baseline),
+            (
+                ids!(skill_filter_all) as &[LiveId],
+                self.skills.filter == SkillFilter::VerifiedExamples,
+            ),
+            (
+                ids!(skill_filter_dora),
+                self.skills.filter == SkillFilter::AllExamples,
+            ),
+            (
+                ids!(skill_filter_baseline),
+                self.skills.filter == SkillFilter::DeveloperAssets,
+            ),
         ] {
             frame::sync_nav_button(cx, &self.root.widget(cx, id), active_filter, light);
         }
 
+        let dev_mode = self.skills.filter.is_developer();
         self.root.button(cx, ids!(skill_use)).set_text(
             cx,
-            if zh { "应用并准备技能" } else { "Pin & Prepare" },
+            if zh { "锁定并套用（高级）" } else { "Pin to task (Dev)" },
         );
         self.root.button(cx, ids!(skill_clear)).set_text(
             cx,
-            if zh { "使用直连 AISLE" } else { "Use direct AISLE" },
+            if zh { "恢复默认策略" } else { "Restore default" },
         );
         self.root.button(cx, ids!(skill_evolve_rsi)).set_text(
             cx,
-            if zh { "前往 Auto-RSI 进化 →" } else { "Evolve in Auto-RSI →" },
+            if zh {
+                "打开并体验此示例 →"
+            } else {
+                "Open & Run Example →"
+            },
         );
         self.root.button(cx, ids!(skill_refresh)).set_text(
             cx,
@@ -330,28 +335,35 @@ impl Panel {
             self.skills.pending = None;
             match reply {
                 Ok(rep) => {
-                    if let Some(sel) = &rep.catalog.selected {
+                    self.skills.catalog = rep.catalog;
+                    if let Some(sel) = &self.skills.catalog.selected {
                         self.skills.selected_id = Some(sel.id.clone());
                     } else if self
                         .skills
                         .selected_id
                         .as_deref()
-                        .is_none_or(|id| !rep.catalog.entries.iter().any(|e| e.id == id))
+                        .is_none_or(|id| !self.filtered_skills().iter().any(|e| e.id == id))
                     {
-                        self.skills.selected_id = rep.catalog.entries.first().map(|e| e.id.clone());
+                        self.skills.selected_id =
+                            self.filtered_skills().first().map(|e| e.id.clone());
                     }
-                    self.skills.catalog = rep.catalog;
                     self.skills.dirty_dropdown = true;
                     trigger_prepare_pinned = rep.prepare_after;
                 }
                 Err(e) => self.skills.error = e,
             }
         }
-        if trigger_prepare_pinned {
-            // Notify parent via studio_state? No — prepare happens directly when skill_use finishes
-            // in skill_actions or via a one-shot flag consumed on next handle_event.
-            // Store pending prepare in a dedicated flag checked by Panel::handle_event? Even simpler:
-            // we set `pending_prepare_skill` below and dispatch it in Panel::actions or right here.
+        // If current filter excludes `selected_id`, default to first item in active filter.
+        if self
+            .skills
+            .selected_id
+            .as_deref()
+            .is_none_or(|id| !self.filtered_skills().iter().any(|e| e.id == id))
+        {
+            if let Some(first_id) = self.filtered_skills().first().map(|e| e.id.clone()) {
+                self.skills.selected_id = Some(first_id);
+                self.skills.dirty_dropdown = true;
+            }
         }
         if self.skills.dirty_dropdown {
             self.sync_skill_dropdown(cx, zh);
@@ -361,74 +373,143 @@ impl Panel {
         let entry = self.current_skill_entry().cloned();
         let selected = self.skills.catalog.selected.clone();
 
-        // Keep Auto-RSI handoff scenario aligned with the highlighted Dora skill (or active task).
+        // Keep Learn & Verify handoff aligned with the highlighted example.
         studio_state::request_dora_factory_scenario(
             entry.as_ref().and_then(|e| e.dora_scenario_id()),
         );
+
+        // Only show manual Pin/Clear buttons in Developer Mode (or if a pin is already active)
+        // so regular users never accidentally apply another room's script to their current room!
+        self.root
+            .widget(cx, ids!(skill_use))
+            .set_visible(cx, dev_mode);
+        self.root
+            .widget(cx, ids!(skill_clear))
+            .set_visible(cx, dev_mode || selected.is_some());
 
         let info = entry
             .as_ref()
             .map(|e| {
                 let mut lines = Vec::new();
-                let tier_lbl = e.verification_tier.label(zh);
-                lines.push(format!(
-                    "{} · {} · {} · {}",
-                    e.title, tier_lbl, e.robot, e.source
-                ));
-                if let Some(g) = &e.gate {
-                    let gate_part = match (g.passed_count, g.trials) {
-                        (Some(p), Some(n)) if n > 0 => {
-                            let pct = g.pass_rate.unwrap_or(p as f64 / n as f64) * 100.0;
+                let title = e.friendly_title(zh);
+                let summary = e.friendly_summary(zh);
+                if dev_mode {
+                    let tier_lbl = e.verification_tier.label(zh);
+                    lines.push(format!("{title} · {tier_lbl} · {} · {}", e.robot, e.source));
+                    if !summary.is_empty() {
+                        lines.push(summary);
+                    }
+                    if let Some(g) = &e.gate {
+                        let gate_part = match (g.passed_count, g.trials) {
+                            (Some(p), Some(n)) if n > 0 => {
+                                let pct = g.pass_rate.unwrap_or(p as f64 / n as f64) * 100.0;
+                                if zh {
+                                    format!("扰动验收 {p}/{n} ({pct:.0}%) · ")
+                                } else {
+                                    format!("Gate {p}/{n} ({pct:.0}%) · ")
+                                }
+                            }
+                            _ => String::new(),
+                        };
+                        let tilt = g
+                            .tilt_deg
+                            .map(|t| format!("{t:.2}°"))
+                            .unwrap_or_else(|| "-".into());
+                        if zh {
+                            lines.push(format!(
+                                "{gate_part}仿真 {:.1}s ({} 步) · 碰撞 {} 次 · 最大倾角 {tilt}",
+                                g.sim_time_s, g.ticks, g.contacts_count
+                            ));
+                        } else {
+                            lines.push(format!(
+                                "{gate_part}sim {:.1}s ({} ticks) · {} contacts · tilt {tilt}",
+                                g.sim_time_s, g.ticks, g.contacts_count
+                            ));
+                        }
+                    }
+                    if let SkillExecution::Dora {
+                        atomic_services, ..
+                    } = &e.execution
+                    {
+                        if !atomic_services.is_empty() {
                             if zh {
-                                format!("门禁 {p}/{n} ({pct:.0}%) · ")
+                                lines.push(format!(
+                                    "开发者参数：Dora 5 节点 ({}) · SHA-256 {}",
+                                    atomic_services.join(" + "),
+                                    e.short_sha()
+                                ));
                             } else {
-                                format!("Gate {p}/{n} ({pct:.0}%) · ")
+                                lines.push(format!(
+                                    "Dev: Dora 5-node ({}) · SHA-256 {}",
+                                    atomic_services.join(" + "),
+                                    e.short_sha()
+                                ));
                             }
                         }
-                        _ => String::new(),
-                    };
-                    let tilt = g
-                        .tilt_deg
-                        .map(|t| format!("{t:.2}°"))
-                        .unwrap_or_else(|| "-".into());
-                    if zh {
+                    } else if zh {
                         lines.push(format!(
-                            "{gate_part}仿真 {:.2}s ({} 步) · 碰撞 {} · 倾角 {tilt}",
-                            g.sim_time_s, g.ticks, g.contacts_count
+                            "开发者参数：传感器 {} · 校验码 {}",
+                            e.sensors.join(", "),
+                            e.short_sha()
                         ));
                     } else {
                         lines.push(format!(
-                            "{gate_part}sim {:.2}s ({} ticks) · contacts {} · tilt {tilt}",
-                            g.sim_time_s, g.ticks, g.contacts_count
+                            "Dev: sensors {} · SHA-256 {}",
+                            e.sensors.join(", "),
+                            e.short_sha()
                         ));
                     }
-                }
-                if let SkillExecution::Dora {
-                    atomic_services, ..
-                } = &e.execution
-                {
-                    if !atomic_services.is_empty() {
+                } else {
+                    // Clean user-facing card: what it does + real test reliability, zero jargon!
+                    let status_badge = match (&e.verification_tier, &e.gate) {
+                        (skill_registry::VerificationTier::GateVerified, Some(g))
+                            if g.passed_count.is_some() && g.trials.is_some() =>
+                        {
+                            let p = g.passed_count.unwrap_or(0);
+                            let n = g.trials.unwrap_or(0);
+                            if zh {
+                                format!("已通过 {p}/{n} 扰动验收 · 可直接体验")
+                            } else {
+                                format!("Verified {p}/{n} with perturbations · Ready")
+                            }
+                        }
+                        (skill_registry::VerificationTier::SceneVerified, _) => {
+                            if zh {
+                                "单次场景验收通过 · 可查看演示与复测".into()
+                            } else {
+                                "Single-run verified · Ready to preview".into()
+                            }
+                        }
+                        (skill_registry::VerificationTier::TrialDistilled, _) => {
+                            if zh {
+                                "待验收草稿 · 建议前往「自动学习与验收」补跑多轮测试".into()
+                            } else {
+                                "Draft · Run multi-trial verification in Learn & Verify".into()
+                            }
+                        }
+                        _ => e.verification_tier.label(zh).to_owned(),
+                    };
+                    lines.push(format!("{title} · {status_badge}"));
+                    if !summary.is_empty() {
+                        lines.push(summary);
+                    }
+                    if let Some(g) = &e.gate {
+                        let tilt = g
+                            .tilt_deg
+                            .map(|t| format!("{t:.2}°"))
+                            .unwrap_or_else(|| "-".into());
                         if zh {
-                            lines.push(format!("5 节点 Dora 服务：{}", atomic_services.join(" + ")));
+                            lines.push(format!(
+                                "实测表现：0 外部依赖离线运行 · 障碍碰撞 {} 次 · 机身最大晃动 {tilt} · 仿真 {:.1} 秒",
+                                g.contacts_count, g.sim_time_s
+                            ));
                         } else {
-                            lines.push(format!("5-node Dora services: {}", atomic_services.join(" + ")));
+                            lines.push(format!(
+                                "Measured: offline 0-LLM · {} contacts · peak tilt {tilt} · {:.1}s sim",
+                                g.contacts_count, g.sim_time_s
+                            ));
                         }
                     }
-                }
-                if zh {
-                    lines.push(format!(
-                        "传感器：{} · 动作单位：{} · SHA-256 {}",
-                        e.sensors.join(", "),
-                        e.action_units.join(", "),
-                        e.short_sha()
-                    ));
-                } else {
-                    lines.push(format!(
-                        "Sensors: {} · Action units: {} · SHA-256 {}",
-                        e.sensors.join(", "),
-                        e.action_units.join(", "),
-                        e.short_sha()
-                    ));
                 }
                 lines.join("\n")
             })
@@ -438,32 +519,38 @@ impl Panel {
         let errors = self.skills.catalog.errors.join("\n");
         let mut status = if pending {
             if zh {
-                "正在扫描统一技能库（Dora 冻结技能 / SPEC 包 / 内置基线）…".into()
+                "正在加载示例项目与已验证策略…".into()
             } else {
-                "Scanning unified Skill Registry (Dora / SPEC / Built-in)…".into()
+                "Loading example projects & verified policies…".into()
             }
         } else if !self.skills.error.is_empty() {
             if zh {
-                format!("技能库提示：{}", self.skills.error)
+                format!("提示：{}", self.skills.error)
             } else {
-                format!("Skill Registry notice: {}", self.skills.error)
+                format!("Notice: {}", self.skills.error)
             }
         } else if let Some(sel) = &selected {
             if zh {
                 format!(
-                    "当前已锁定技能：{}（点「应用并准备技能」或在「控制器」页点「生成基线控制器」即可生效）",
-                    sel.dropdown_label(true)
+                    "当前任务已手动锁定策略：{}（如需恢复由当前房间自动生成，请点「恢复默认策略」）",
+                    sel.human_dropdown_label(true, false)
                 )
             } else {
                 format!(
-                    "Pinned skill: {} (active for next Prepare & Run)",
-                    sel.dropdown_label(false)
+                    "Manually pinned policy: {} (click Restore default to synthesize for current room)",
+                    sel.human_dropdown_label(false, false)
                 )
             }
+        } else if dev_mode {
+            if zh {
+                "开发者资产视图：可查看底层 Dora 节点、SPEC 包、基础自检模板与 SHA-256 校验码，或手动锁定到当前任务。".into()
+            } else {
+                "Developer view: inspect Dora services, SPEC packages, diagnostic baselines, and SHA-256 digests.".into()
+            }
         } else if zh {
-            "当前模式：直连 AISLE 控制器合成（可在上方挑选 Dora 冻结技能、SPEC 包或内置基线，或点击「前往 Auto-RSI 进化 →」自动生产新技能）".into()
+            "提示：每个示例都自带专属房间与验收标准，点右上角「打开并体验此示例 →」即可直接看 3D 回放或复测；为自己的房间学习新任务，请回到「任务策略」页。".into()
         } else {
-            "Active mode: Direct AISLE synthesis (pick a frozen Dora skill, SPEC package, or baseline above, or launch Auto-RSI to evolve a new skill).".into()
+            "Tip: Each example includes its own room & grading rules. Click Open & Run Example to watch 3D replay or re-test; author custom rooms on Task Policy.".into()
         };
         if !errors.is_empty() {
             status.push('\n');
@@ -476,7 +563,10 @@ impl Panel {
                 entry.as_ref().is_some_and(|e| e.verification_tier.is_pinnable()),
             ),
             (ids!(skill_clear), selected.is_some()),
-            (ids!(skill_evolve_rsi), w.robot == Robot::Nano),
+            (
+                ids!(skill_evolve_rsi),
+                w.robot == Robot::Nano && entry.as_ref().and_then(|e| e.dora_scenario_id()).is_some(),
+            ),
             (ids!(skill_refresh), true),
         ] {
             self.root
@@ -500,10 +590,12 @@ impl Panel {
             return false;
         }
         for (id, filter) in [
-            (ids!(skill_filter_all) as &[LiveId], SkillFilter::All),
-            (ids!(skill_filter_dora), SkillFilter::Dora),
-            (ids!(skill_filter_spec), SkillFilter::Spec),
-            (ids!(skill_filter_baseline), SkillFilter::Baseline),
+            (
+                ids!(skill_filter_all) as &[LiveId],
+                SkillFilter::VerifiedExamples,
+            ),
+            (ids!(skill_filter_dora), SkillFilter::AllExamples),
+            (ids!(skill_filter_baseline), SkillFilter::DeveloperAssets),
         ] {
             if self.root.button(cx, id).clicked(actions) {
                 self.skills.filter = filter;

@@ -161,7 +161,7 @@ impl Panel {
             .set_text(cx, if zh_nav { "批量实验" } else { "Experiments" });
         self.root
             .button(cx, ids!(dora_mode))
-            .set_text(cx, if zh_nav { "技能工厂 (Auto-RSI)" } else { "Skill Factory (Auto-RSI)" });
+            .set_text(cx, if zh_nav { "自动学习与验收" } else { "Learn & Verify" });
         for (id, selected) in [
             (ids!(local_run) as &[LiveId], normal),
             (ids!(experiment_mode), self.experiment_open),
@@ -193,7 +193,7 @@ impl Panel {
             cx,
             ids!(run_heading),
             if self.dora_factory_open {
-                if zh_nav { "Dora 技能工厂" } else { "Dora Skill Factory" }
+                if zh_nav { "自动学习与验收" } else { "Learn & Verify" }
             } else if self.experiment_open {
                 if zh_nav { "批量实验" } else { "Repeat experiment" }
             } else if w.workers_open {
@@ -205,7 +205,15 @@ impl Panel {
             },
         );
         if self.dora_factory_open {
-            self.label(cx, ids!(context_label), "AISLE · Dora 1.1.0   /   Skill Factory & Gate RSI");
+            self.label(
+                cx,
+                ids!(context_label),
+                if zh_nav {
+                    "自动学习 · 多轮扰动验收"
+                } else {
+                    "Learn & Verify · Multi-trial validation"
+                },
+            );
             self.root.dora_factory_pane(cx, ids!(dora_factory_pane)).update(cx);
             return;
         }

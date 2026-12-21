@@ -323,22 +323,49 @@ impl DoraFactoryPane {
             self.scenarios
                 .iter()
                 .map(|s| {
+                    let friendly = dorobot_studio_core::api::skill_registry::friendly_scenario_title(
+                        &s.id, &s.title, zh,
+                    );
                     let badge = match &s.frozen {
-                        Some(f) if f.passed && f.verification_tier == "gate-verified" => "✓",
-                        Some(f) if f.passed => "◉",
-                        Some(f) if f.verification_tier == "draft-unverified" => "○",
-                        Some(_) => "!",
-                        None => "○",
+                        Some(f) if f.passed && f.verification_tier == "gate-verified" => {
+                            if let (Some(p), Some(n)) = (f.gate_passed_count, f.gate_trials) {
+                                if zh {
+                                    format!("✓ 已验证 ({p}/{n})")
+                                } else {
+                                    format!("✓ Verified ({p}/{n})")
+                                }
+                            } else if zh {
+                                "✓ 已验证".to_owned()
+                            } else {
+                                "✓ Verified".to_owned()
+                            }
+                        }
+                        Some(f) if f.passed => {
+                            if zh {
+                                "✓ 单次通过".to_owned()
+                            } else {
+                                "✓ Passed".to_owned()
+                            }
+                        }
+                        Some(f) if f.verification_tier == "draft-unverified" => {
+                            if zh {
+                                "○ 草稿".to_owned()
+                            } else {
+                                "○ Draft".to_owned()
+                            }
+                        }
+                        Some(_) => "!".to_owned(),
+                        None => "○".to_owned(),
                     };
                     let origin = match (s.source, zh) {
                         (ScenarioSource::ActiveStudioTask, true) => "★ 当前任务 · ",
                         (ScenarioSource::ActiveStudioTask, false) => "★ Active · ",
-                        (ScenarioSource::SavedStudioTask, true) => "任务 · ",
-                        (ScenarioSource::SavedStudioTask, false) => "Task · ",
+                        (ScenarioSource::SavedStudioTask, true) => "我的任务 · ",
+                        (ScenarioSource::SavedStudioTask, false) => "My Task · ",
                         (ScenarioSource::BuiltinDemo, true) => "示例 · ",
-                        (ScenarioSource::BuiltinDemo, false) => "Demo · ",
+                        (ScenarioSource::BuiltinDemo, false) => "Example · ",
                     };
-                    format!("{badge} {origin}{}", s.title)
+                    format!("{badge} · {origin}{friendly}")
                 })
                 .collect()
         };
@@ -720,83 +747,83 @@ impl DoraFactoryPane {
             .count();
         let summary_text = if zh {
             format!(
-                "同步主流程「场景 + 任务」· 已验收冻结技能 {frozen_count} / {} 项",
+                "同步主流程任务与内置示例 · 已验证可用 {frozen_count} / {} 项",
                 self.scenarios.len()
             )
         } else {
             format!(
-                "Synced with Scene + Task · {frozen_count} / {} skills verified & frozen",
+                "Synced with tasks & examples · {frozen_count} / {} verified ready",
                 self.scenarios.len()
             )
         };
         self.view.label(cx, ids!(df_title)).set_text(
             cx,
-            if zh { "Dora 技能工厂" } else { "Dora Skill Factory" },
+            if zh { "自动学习与验收" } else { "Learn & Verify" },
         );
         self.view.label(cx, ids!(df_summary)).set_text(cx, &summary_text);
         self.view.label(cx, ids!(df_task_sec)).set_text(
             cx,
             if zh {
-                "1. 选择任务（自动同步主流程「场景 + 任务」）"
+                "1. 选择任务或示例项目"
             } else {
-                "1. Task & Scene (synced with main workflow)"
+                "1. Choose Task or Example"
             },
         );
         self.view.label(cx, ids!(df_arena_sec)).set_text(
             cx,
             if zh {
-                "2. Metal 实时仿真考场"
+                "2. 3D 物理仿真引擎"
             } else {
-                "2. Metal Physics Arena"
+                "2. 3D Physics Engine"
             },
         );
         self.view.label(cx, ids!(df_gate_sec)).set_text(
             cx,
             if zh {
-                "3. 自动进化 (Auto-RSI) 与门禁验收"
+                "3. 自动学习与多轮扰动验收"
             } else {
-                "3. Auto-RSI & Gate Verification"
+                "3. Auto-Learn & Perturbation Test"
             },
         );
-        self.view.label(cx, ids!(df_agent_lbl)).set_text(cx, if zh { "智能体" } else { "Agent" });
-        self.view.label(cx, ids!(df_trials_lbl)).set_text(cx, if zh { "轮次" } else { "Trials" });
-        self.view.label(cx, ids!(df_ratio_lbl)).set_text(cx, if zh { "通过%" } else { "Pass %" });
+        self.view.label(cx, ids!(df_agent_lbl)).set_text(cx, if zh { "AI 智能体" } else { "AI Agent" });
+        self.view.label(cx, ids!(df_trials_lbl)).set_text(cx, if zh { "测试局数" } else { "Trials" });
+        self.view.label(cx, ids!(df_ratio_lbl)).set_text(cx, if zh { "通过率%" } else { "Pass %" });
         self.view.label(cx, ids!(df_perturb_lbl)).set_text(cx, if zh { "扰动cm" } else { "±cm" });
         self.view.label(cx, ids!(df_judge_sec)).set_text(
             cx,
-            if zh { "物理验收裁判与进度" } else { "Physical Judge & Verification" },
+            if zh { "验收结果与安全指标" } else { "Verification & Safety" },
         );
         self.view.label(cx, ids!(df_instr_sec)).set_text(
             cx,
-            if zh { "任务说明" } else { "Task Instruction" },
+            if zh { "任务内容" } else { "Task Summary" },
         );
         self.view.button(cx, ids!(df_edit_task_btn)).set_text(
             cx,
-            if zh { "去「任务」页新建/编辑" } else { "Edit / New in Task" },
+            if zh { "编辑或新建任务…" } else { "Edit / New Task…" },
         );
         self.view.button(cx, ids!(df_rsi_btn)).set_text(
             cx,
-            if zh { "一键 Auto-RSI" } else { "Run Auto-RSI" },
+            if zh { "一键学习并验收" } else { "Learn & Verify" },
         );
         self.view.button(cx, ids!(df_replay_btn)).set_text(
             cx,
-            if zh { "多轮门禁复验" } else { "Verify Gate (N trials)" },
+            if zh { "多轮扰动复测" } else { "Re-test (N trials)" },
         );
         self.view.button(cx, ids!(df_codex_btn)).set_text(
             cx,
-            if zh { "直连智能体迭代" } else { "Direct Agent Loop" },
+            if zh { "智能体直接优化" } else { "Agent Optimize" },
         );
         self.view.button(cx, ids!(df_tab_video)).set_text(
             cx,
-            if zh { "Metal 3D 视口" } else { "Metal 3D Viewport" },
+            if zh { "3D 画面" } else { "3D View" },
         );
         self.view.button(cx, ids!(df_tab_code)).set_text(
             cx,
-            if zh { "Dora 技能代码" } else { "Dora Skill Code" },
+            if zh { "生成代码" } else { "Generated Code" },
         );
         self.view.button(cx, ids!(df_tab_log)).set_text(
             cx,
-            if zh { "实时日志" } else { "Live Run Log" },
+            if zh { "运行日志" } else { "Run Log" },
         );
 
         let arena_online = self.arena_status.starts_with("Online");
@@ -861,84 +888,75 @@ impl DoraFactoryPane {
 
         // Left metrics + instruction text
         if let Some(sc) = &cur {
+            let summary_instr = dorobot_studio_core::api::skill_registry::friendly_scenario_summary(
+                &sc.id, zh,
+            )
+            .map(str::to_owned)
+            .unwrap_or_else(|| sc.instruction.clone());
             self.view
                 .label(cx, ids!(df_instruction))
-                .set_text(cx, &sc.instruction);
+                .set_text(cx, &summary_instr);
             let metrics = if let Some(f) = &sc.frozen {
                 let mut lines = Vec::new();
                 let verdict = if f.passed {
                     if f.verification_tier == "gate-verified" {
-                        if zh { "✓ GATE 已验收并冻结" } else { "✓ GATE VERIFIED & FROZEN" }
+                        if zh { "✓ 已学会并通过多轮验收（可离线运行）" } else { "✓ Learned & Verified (Offline Ready)" }
                     } else if zh {
-                        "✓ 已通过并冻结"
+                        "✓ 单次验收通过（可离线复测）"
                     } else {
-                        "✓ PASSED & FROZEN"
+                        "✓ Single-run Verified"
                     }
                 } else if f.verification_tier == "draft-unverified" {
-                    if zh { "○ 草稿（待 Gate 验收）" } else { "○ DRAFT (PENDING GATE)" }
+                    if zh { "○ 草稿（待多轮扰动验收）" } else { "○ Draft (Pending Verification)" }
                 } else if zh {
-                    "✗ 未通过 Gate"
+                    "✗ 验收未通过"
                 } else {
-                    "✗ GATE FAILED"
+                    "✗ Verification Failed"
                 };
                 let tilt_str = f
                     .tilt_deg
                     .map(|t| format!("{t:.2}°"))
                     .unwrap_or_else(|| "-".into());
                 if zh {
-                    lines.push(format!(
-                        "{verdict} · 智能体 {} · 第 {} 轮",
-                        f.outer_agent, f.solved_on_round
-                    ));
+                    lines.push(format!("{verdict} · 智能体 {}", f.outer_agent));
                     if let (Some(p), Some(n)) = (f.gate_passed_count, f.gate_trials) {
                         let rate = f.gate_pass_rate.unwrap_or(p as f64 / n.max(1) as f64) * 100.0;
                         let req = f.gate_ratio.unwrap_or(0.80) * 100.0;
-                        lines.push(format!("Gate 通过率：{p}/{n}（{rate:.0}% · 门槛 ≥ {req:.0}%）"));
-                    }
-                    if !f.atomic_services.is_empty() {
-                        lines.push(format!("5 节点 Dora 服务：{}", f.atomic_services.join(" + ")));
+                        lines.push(format!("扰动大考：{p}/{n} 通过（{rate:.0}% · 门槛 ≥ {req:.0}%）"));
                     }
                     lines.push(format!(
-                        "仿真 {:.2} s（{} 步）· {} 帧 · 碰撞 {} · 倾角 {}",
-                        f.sim_time_s, f.ticks, f.video_frames, f.contacts_count, tilt_str
+                        "安全性：0 外部依赖 · 障碍碰撞 {} 次 · 最大晃动 {} · 仿真 {:.1} 秒",
+                        f.contacts_count, tilt_str, f.sim_time_s
                     ));
                 } else {
-                    lines.push(format!(
-                        "{verdict} [{}] · agent {} · round {}",
-                        f.verification_tier, f.outer_agent, f.solved_on_round
-                    ));
+                    lines.push(format!("{verdict} · agent {}", f.outer_agent));
                     if let (Some(p), Some(n)) = (f.gate_passed_count, f.gate_trials) {
                         let rate = f.gate_pass_rate.unwrap_or(p as f64 / n.max(1) as f64) * 100.0;
                         let req = f.gate_ratio.unwrap_or(0.80) * 100.0;
-                        lines.push(format!("Gate: {p}/{n} ({rate:.0}% · threshold ≥ {req:.0}%)"));
-                    }
-                    if !f.atomic_services.is_empty() {
-                        lines.push(format!("Dora 1.1.0 services: {}", f.atomic_services.join(" + ")));
+                        lines.push(format!("Perturbation tests: {p}/{n} ({rate:.0}% · req ≥ {req:.0}%)"));
                     }
                     lines.push(format!(
-                        "{:.2} s sim ({} ticks) · {} frames · {} contacts · tilt {}",
-                        f.sim_time_s, f.ticks, f.video_frames, f.contacts_count, tilt_str
-                    ));
-                }
-                if let Some(mp4) = &f.mp4_path {
-                    lines.push(format!(
-                        "2× MP4 · {}",
-                        mp4.file_name().and_then(|s| s.to_str()).unwrap_or("video.mp4")
+                        "Safety: 0-LLM offline · {} contacts · peak tilt {} · {:.1}s sim",
+                        f.contacts_count, tilt_str, f.sim_time_s
                     ));
                 }
                 for chk in &f.checks {
-                    let icon = if chk.passed { "✓" } else { "✗" };
-                    lines.push(format!("{icon} {}: {}", chk.name, chk.detail));
+                    lines.push(dorobot_studio_core::api::skill_registry::humanize_judge_check(
+                        &chk.name,
+                        &chk.detail,
+                        chk.passed,
+                        zh,
+                    ));
                 }
                 lines.join("\n")
             } else if zh {
                 let scene_part = sc
                     .scene_name
                     .as_deref()
-                    .map(|n| format!("场景：{n} · "))
+                    .map(|n| format!("房间：{n} · "))
                     .unwrap_or_default();
                 format!(
-                    "○ 待验收冻结 · {scene_part}{} 物体 · {} 可移动目标\n门槛：障碍碰撞 = 0 · 底盘倾角 < 5.0° · 通过率 ≥ 80%",
+                    "○ 尚未学习验收 · {scene_part}{} 个物体 · {} 个待操作目标\n验收标准：0 次碰撞 · 机身倾角 < 5.0° · 扰动通过率 ≥ 80%",
                     sc.object_count,
                     sc.dynamic_objects.len()
                 )
@@ -946,10 +964,10 @@ impl DoraFactoryPane {
                 let scene_part = sc
                     .scene_name
                     .as_deref()
-                    .map(|n| format!("Scene: {n} · "))
+                    .map(|n| format!("Room: {n} · "))
                     .unwrap_or_default();
                 format!(
-                    "○ Not yet frozen · {scene_part}{} objects · {} movable targets\nLimits: 0 collisions · tilt < 5.0° · pass rate ≥ 80%",
+                    "○ Not yet verified · {scene_part}{} objects · {} movable targets\nCriteria: 0 collisions · tilt < 5.0° · pass rate ≥ 80%",
                     sc.object_count,
                     sc.dynamic_objects.len()
                 )
