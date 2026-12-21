@@ -708,12 +708,25 @@ script_mod! {
     }
     mod.widgets.AisleEvidence=Page{
         sub_bar := SubHeaderBar{draw_bg +:{light:mod.widgets.ux.LIGHT}
-            ModeBar{trial_mode := Mode{text:"Run evidence"} ev_mode := Mode{text:"Experiment trials"}
-                evaluation_mode := Mode{text:"Batch evaluation"} qa_mode := Mode{text:"Skill qualification"}}
-            ev_heading := InlineHeading{text:"Run evidence"}
-            device_mode := SubTool{text:"Preflight results"}
+            ModeBar{
+                trial_mode := Mode{text:"Run history"}
+                qa_mode := Mode{text:"Release & Sign-off (Adv)"}
+            }
+            ev_heading := InlineHeading{text:"Run history"}
         }
         PageBody{
+        ev_release_header := Card{visible:false width:Fill height:Fit padding:Inset{left:14 right:14 top:9 bottom:9} spacing:6 flow:Down
+            ev_release_bar := Bar{spacing:6
+                qa_signoff_mode := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Release sign-off"}
+                evaluation_mode := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Batch evaluation"}
+                device_mode := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Robot preflight"}
+            }
+            ev_release_hint := Section{width:Fill max_lines:2 text:"For formal robot release sign-off, multi-layout batch evaluation, and hardware preflight only. Use Run history for everyday results and 3D replay."}
+        }
+        ev_catalog_bar := Card{visible:false width:Fill height:Fit padding:Inset{left:14 right:14 top:8 bottom:8} spacing:10 flow:Right align:Align{y:0.5}
+            ev_back_history := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"← Back to Run history"}
+            ev_catalog_hint := Section{width:Fill max_lines:2 text:"Browse multi-trial archives, 3D replays, and parameter variants from Run → Experiments."}
+        }
         qa_panel := ScrollYView{width:Fill height:Fill flow:Down spacing:10 visible:false
             qa_cohort_card := Card{width:Fill height:Fit spacing:7
                 Bar{Title{width:Fill text:"Registered simulation cohort"} qa_refresh := mod.widgets.ux.ToolButton{text:"Refresh"}}
@@ -772,6 +785,7 @@ script_mod! {
             Bar{
                 summary_title := Section{width:Fit text:"Task outcome"}
                 verdict := Title{width:Fill}
+                ev_mode := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"Batch archives"}
             }
             detail_scroll := ScrollYView{width:Fill height:142 flow:Down
                 scroll_bars +:{scroll_bar_y +:{bar_size:8.0 bar_side_margin:2.0}}
@@ -1103,7 +1117,12 @@ impl PluginPanel for Panel {
                     (ids!(qa_export), Themed::Both),
                     (ids!(qa_refresh), Themed::Both),
                     (ids!(qa_mode), Themed::Both),
+                    (ids!(qa_signoff_mode), Themed::Both),
+                    (ids!(evaluation_mode), Themed::Both),
                     (ids!(ev_mode), Themed::Both),
+                    (ids!(ev_back_history), Themed::Both),
+                    (ids!(ev_release_header), Themed::Bg),
+                    (ids!(ev_catalog_bar), Themed::Bg),
                     (ids!(decision_card), Themed::Bg),
                     (ids!(joint_card), Themed::Bg),
                     (ids!(standard_evidence.summary), Themed::Bg),
@@ -1114,30 +1133,61 @@ impl PluginPanel for Panel {
             self.providers_checked = false;
             self.theme_rev = theme_rev;
         }
-        if self.page=="aisle_evidence" {
-            let standard = !self.trial_catalog_open && !self.qualification.open;
+        if self.page == "aisle_evidence" {
+            let in_release = self.qualification.open || w.show_evaluation || w.show_device;
+            let in_signoff = self.qualification.open;
+            let in_evaluation = !self.qualification.open && w.show_evaluation;
+            let in_device = !self.qualification.open && !w.show_evaluation && w.show_device;
+            let in_catalog = !in_release && self.trial_catalog_open;
             for (id, selected) in [
-                (ids!(trial_mode) as &[LiveId], standard && !w.show_evaluation && !w.show_device),
-                (ids!(evaluation_mode), standard && w.show_evaluation),
-                (ids!(device_mode), standard && w.show_device),
-                (ids!(ev_mode), self.trial_catalog_open),
-                (ids!(qa_mode), self.qualification.open),
+                (ids!(trial_mode) as &[LiveId], !in_release),
+                (ids!(qa_mode), in_release),
+                (ids!(qa_signoff_mode), in_signoff),
+                (ids!(evaluation_mode), in_evaluation),
+                (ids!(device_mode), in_device),
+                (ids!(ev_mode), in_catalog),
             ] {
                 frame::sync_nav_button(cx, &self.root.widget(cx, id), selected, light);
             }
             for id in [ids!(trial_mode) as &[LiveId], ids!(evaluation_mode), ids!(device_mode)] {
                 self.root.button(cx, id).set_enabled(cx, !w.busy());
             }
-            self.root.widget(cx,ids!(qa_panel)).set_visible(cx,self.qualification.open);
-            self.root.widget(cx,ids!(standard_evidence)).set_visible(cx,!self.trial_catalog_open && !self.qualification.open);
-            self.root.widget(cx,ids!(ev_catalog)).set_visible(cx,self.trial_catalog_open);
-            self.label(cx,ids!(ev_heading),if self.trial_catalog_open {"Experiment trials"} else if w.show_evaluation {"Batch evaluation"} else if w.show_device {"Preflight results"} else {"Run evidence"});
-            if self.qualification.open {
-                self.label(cx,ids!(ev_heading),"Skill qualification");
-                self.qualification_sync(cx,w);
+            self.root
+                .widget(cx, ids!(ev_release_header))
+                .set_visible(cx, in_release);
+            self.root
+                .widget(cx, ids!(ev_catalog_bar))
+                .set_visible(cx, in_catalog);
+            self.root.widget(cx, ids!(qa_panel)).set_visible(cx, in_signoff);
+            self.root
+                .widget(cx, ids!(ev_catalog))
+                .set_visible(cx, in_catalog);
+            self.root
+                .widget(cx, ids!(standard_evidence))
+                .set_visible(cx, !in_signoff && !in_catalog);
+            self.label(
+                cx,
+                ids!(ev_heading),
+                if in_signoff {
+                    "Release · Sign-off"
+                } else if in_evaluation {
+                    "Release · Batch eval"
+                } else if in_device {
+                    "Release · Hardware preflight"
+                } else if in_catalog {
+                    "Run history · Batch archives"
+                } else {
+                    "Run history"
+                },
+            );
+            if in_signoff {
+                self.qualification_sync(cx, w);
                 return;
             }
-            if self.trial_catalog_open {self.root.trial_evidence(cx,ids!(ev_catalog)).update(cx,w);return;}
+            if in_catalog {
+                self.root.trial_evidence(cx, ids!(ev_catalog)).update(cx, w);
+                return;
+            }
         }
         let kind = match self.page.as_str() {
             "aisle_evidence" => &w.evidence["kind"],
@@ -1387,20 +1437,40 @@ impl PluginPanel for Panel {
             }
         }
         if self.page=="aisle_task" && self.skill_actions(cx,actions,b){return true;}
-        if self.page=="aisle_evidence" && b.aisle().is_some_and(|w|self.qualification_actions(cx,actions,w)){return true;}
         if self.page == "aisle_evidence" {
-            let trials = self.root.button(cx, ids!(ev_mode)).clicked(actions);
-            if trials {
+            if self.root.button(cx, ids!(ev_mode)).clicked(actions) {
                 self.qualification.open = false;
                 self.trial_catalog_open = true;
+                b.dispatch(Intent::Aisle(Action::ShowEvaluation(false)));
                 return true;
             }
-            if [ids!(trial_mode) as &[LiveId], ids!(evaluation_mode), ids!(device_mode)].iter()
-                .any(|id| self.root.button(cx, id).clicked(actions)) {
+            if self.root.button(cx, ids!(ev_back_history)).clicked(actions) {
+                self.qualification.open = false;
+                self.trial_catalog_open = false;
+                b.dispatch(Intent::Aisle(Action::ShowEvaluation(false)));
+                return true;
+            }
+            let open_release = self.root.button(cx, ids!(qa_mode)).clicked(actions);
+            let open_signoff = self.root.button(cx, ids!(qa_signoff_mode)).clicked(actions);
+            if open_release || open_signoff {
+                let already_release = self.qualification.open
+                    || b.aisle().is_some_and(|w| w.show_evaluation || w.show_device);
+                if open_signoff || !already_release {
+                    self.qualification.open_signoff();
+                    self.trial_catalog_open = false;
+                    b.dispatch(Intent::Aisle(Action::ShowEvaluation(false)));
+                }
+                return true;
+            }
+            if [ids!(trial_mode) as &[LiveId], ids!(evaluation_mode), ids!(device_mode)]
+                .iter()
+                .any(|id| self.root.button(cx, id).clicked(actions))
+            {
                 self.qualification.open = false;
                 self.trial_catalog_open = false;
             }
         }
+        if self.page=="aisle_evidence" && b.aisle().is_some_and(|w|self.qualification_actions(cx,actions,w)){return true;}
         if self.page == "aisle_run" {
             if self.root.button(cx, ids!(dora_mode)).clicked(actions) {
                 self.dora_factory_open = true;

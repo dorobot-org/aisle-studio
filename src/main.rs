@@ -6539,7 +6539,11 @@ impl App {
                         "aisle_scene.project_survey.next_photo",
                         "aisle_robot.compact_visuals",
                         "aisle_evidence.ev_mode",
+                        "aisle_evidence.ev_back_history",
                         "aisle_evidence.qa_mode",
+                        "aisle_evidence.qa_signoff_mode",
+                        "aisle_evidence.ev_release_header",
+                        "aisle_evidence.ev_catalog_bar",
                         "aisle_evidence.qa_panel",
                         "aisle_evidence.qa_selector",
                         "aisle_evidence.qa_refresh",
@@ -7678,7 +7682,13 @@ impl App {
                     }
                     "aisle_evidence" => {
                         candidates.extend([
-                            (ids!(aisle_evidence.ev_view_both) as &[LiveId], "同屏并排显示 3D 回放与目标接触曲线", "Show 3D replay and curve side by side", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.trial_mode) as &[LiveId], "查看每次仿真运行结果、自动验收成绩单、3D 回放与曲线", "View simulation results, verification reports, 3D replay, and curves", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.qa_mode), "高级功能：真机发布签核、多布局批量评估与真机硬件预检", "Advanced: formal release sign-off, batch evaluation, and hardware preflight", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_mode), "浏览「4 运行 → 批量实验」产生的多轮实验档案与参数变体", "Browse multi-trial archives and parameter variants from Run → Experiments", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.qa_signoff_mode), "注册正式验收测试集并由审批人签署真机发布许可", "Register formal held-out test suites and sign off release handoff", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.evaluation_mode), "导入并校验批量仿真包（batch.json），支持与基线对比", "Verify and compare candidate batch evaluation archives (batch.json)", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.device_mode), "通过 DDS 遥测接口对真机进行只读硬件预检（不发送运动指令）", "Run read-only DDS telemetry preflight against hardware (zero motor commands)", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_view_both), "同屏并排显示 3D 回放与目标接触曲线", "Show 3D replay and curve side by side", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.ev_view_video), "全宽显示 3D 回放画面", "Full-width 3D replay view", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.ev_view_curve), "全宽显示任务指标曲线", "Full-width metric curve view", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.ev_replay.cam_0), "操作员 3/4 透视视角（支持鼠标拖拽旋转、滚轮缩放）", "Operator 3/4 camera (drag to orbit, scroll to zoom)", TooltipPosition::Bottom),

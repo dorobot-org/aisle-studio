@@ -32,6 +32,15 @@ pub(super) struct Qualification {
     inspected: Value,
 }
 
+impl Qualification {
+    pub(super) fn open_signoff(&mut self) {
+        self.open = true;
+        if self.pending.is_none() {
+            self.robot = None;
+        }
+    }
+}
+
 fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -319,8 +328,11 @@ impl Panel {
         let pending = self.qualification.pending.is_some();
         let selected = s(v, "selected");
         let reg = !selected.is_empty();
+        let zh = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
         let scope = if let Some(desc) = v["suite_description"].as_str().filter(|s| !s.is_empty()) {
             format!("{} · {desc}", w.robot.name())
+        } else if zh {
+            format!("{} · 已注册独立仿真测试集 · 零安全绕过", w.robot.name())
         } else {
             format!(
                 "{} · registered held-out simulation suite · zero guard bypasses",
@@ -353,6 +365,8 @@ impl Panel {
                 s(v, "controller_sha256"),
                 selected
             )
+        } else if zh {
+            "请先在「3 任务」选择任务并准备控制器，再回来注册测试集。".into()
         } else {
             "Select a task skill in Task and prepare a controller to register it."
                 .into()
@@ -611,15 +625,6 @@ impl Panel {
         actions: &Actions,
         w: &Workbench,
     ) -> bool {
-        if self.root.button(cx, ids!(qa_mode)).clicked(actions) {
-            if self.qualification.open { return true; }
-            self.qualification.open = true;
-            self.trial_catalog_open = false;
-            if self.qualification.open && self.qualification.pending.is_none() {
-                self.qualification.robot = None;
-            }
-            return true;
-        }
         if !self.qualification.open || self.qualification.pending.is_some() {
             return false;
         }
