@@ -1396,6 +1396,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dora-pose-tree"
+version = "0.1.1"
+source = "git+https://github.com/dorobot-org/dora-pose-tree.git?rev=05db60b820628cc90465e607490b82fa82a140ec#05db60b820628cc90465e607490b82fa82a140ec"
+dependencies = [
+ "bytemuck 1.25.2",
+ "parking_lot",
+]
+
+[[package]]
+name = "dora-pose-tree-wire"
+version = "0.1.1"
+source = "git+https://github.com/dorobot-org/dora-pose-tree.git?rev=05db60b820628cc90465e607490b82fa82a140ec#05db60b820628cc90465e607490b82fa82a140ec"
+dependencies = [
+ "bytemuck 1.25.2",
+ "dora-pose-tree",
+]
+
+[[package]]
 name = "dorobot-agent-bridge"
 version = "0.1.0-rc.3"
 dependencies = [
@@ -1411,6 +1429,11 @@ name = "dorobot-dora-factory"
 version = "0.1.0-rc.3"
 dependencies = [
  "dora-node-api",
+ "dora-pose-tree",
+ "dora-pose-tree-wire",
+ "dorobot-agent-bridge",
+ "libc",
+ "png",
  "serde",
  "serde_json",
 ]

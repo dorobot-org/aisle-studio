@@ -2,6 +2,12 @@
   "schema": "dorobot.rsi.crystallized_skill_library/1",
   "generated_at_utc": "2026-12-22T01:29:17Z",
   "source_module": "tools/dora_skill_factory/rust_skill_runner/src/skills.rs",
+  "l2_catalog": "tools/dora_skill_factory/l2_nodes/catalog.json",
+  "l2_reused_repos": [
+    "https://github.com/dorobot-org/dora-pose-tree",
+    "https://github.com/dorobot-org/dorobot",
+    "https://github.com/dorobot-org/dorobot-studio"
+  ],
   "dora_version": "1.1.0",
   "robot": "Adora Nano",
   "anti_cheat": {
@@ -23,6 +29,8 @@
   "skills": [
     {
       "id": "tidybot.nav.safe_corridor",
+      "l2_node_id": "skill_safe_nav",
+      "l2_manifest": "tools/dora_skill_factory/l2_nodes/skill_safe_nav/dora-node.yml",
       "title": "Safe A* Corridor Navigation & Lead-Compensated Heading",
       "title_zh": "安全绕障导航与前馈航向控制",
       "symbol": "crate::skills::{safe_nav_corridor, safe_nav_corridor_speed, face_heading}",
@@ -49,6 +57,8 @@
     },
     {
       "id": "tidybot.manip.visual_servo_grasp",
+      "l2_node_id": "skill_visual_grasp",
+      "l2_manifest": "tools/dora_skill_factory/l2_nodes/skill_visual_grasp/dora-node.yml",
       "title": "Cardinal-Corridor Onboard-RGB Visual Servo Floor Grasp",
       "title_zh": "正交通道视觉伺服地面抓取",
       "symbol": "crate::skills::visual_servo_grasp",
@@ -76,6 +86,8 @@
     },
     {
       "id": "tidybot.manip.visual_dock_and_place",
+      "l2_node_id": "skill_dock_place",
+      "l2_manifest": "tools/dora_skill_factory/l2_nodes/skill_dock_place/dora-node.yml",
       "title": "Color-Agnostic Receptacle Rim Visual Dock & Cradle Place",
       "title_zh": "无色偏边缘视觉对准与轻放",
       "symbol": "crate::skills::visual_dock_and_place",
@@ -103,6 +115,8 @@
     },
     {
       "id": "tidybot.manip.visual_dock_and_toss",
+      "l2_node_id": "skill_dock_toss",
+      "l2_manifest": "tools/dora_skill_factory/l2_nodes/skill_dock_toss/dora-node.yml",
       "title": "Real-Physics Ballistic Visual Dock & Toss",
       "title_zh": "真实物理抛投入箱",
       "symbol": "crate::skills::visual_dock_and_toss",
@@ -127,6 +141,8 @@
     },
     {
       "id": "tidybot.manip.visual_align_and_push",
+      "l2_node_id": "skill_align_push",
+      "l2_manifest": "tools/dora_skill_factory/l2_nodes/skill_align_push/dora-node.yml",
       "title": "Visual-Aligned Heavy Crate & Box Push Sweep",
       "title_zh": "大件容器视觉对准平推",
       "symbol": "crate::skills::visual_align_and_push",
@@ -146,6 +162,8 @@
     },
     {
       "id": "tidybot.policy.personalized_sort_plan",
+      "l2_node_id": "skill_orchestrator",
+      "l2_manifest": "tools/dora_skill_factory/l2_nodes/skill_orchestrator/dora-node.yml",
       "title": "Personalized Multi-Receptacle TidyBot Sort Engine",
       "title_zh": "个性化多容器 TidyBot 收纳编排引擎",
       "symbol": "crate::skills::tidybot_execute_plan",

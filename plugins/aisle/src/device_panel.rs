@@ -39,11 +39,11 @@ impl Panel {
         let instructions = if !setup {
             "Open Robot → Hardware preflight to check an adapter for the selected robot."
         } else if !selected {
-            "Hardware preflight checklist (read-only · zero motor commands):\n1. Complete a passing closed-loop simulation for this robot in Run.\n2. Verify adapter / DDS telemetry endpoint (e.g. en0@0).\n3. Confirm operator approval via AISLE Studio host security boundary."
+            "Hardware preflight checklist (read-only · zero motor commands):\n1. Complete a passing closed-loop simulation for this robot in Run.\n2. L2 Real-Nano stack ready: Feetech STS3215 omni-base [IDs 13,14,15] (dorobot-studio) · 6-DOF arm_node + robot_gate (dorobot) · SE(3) TF tree (dora-pose-tree) · Qwen2-VL bridge (dorobot).\n3. Run `dora_skill_factory --preflight-real-nano` or choose Target: Real Nano Dry-Run in Task → Auto-Learn."
         } else if g1 {
             "Replay encoders and IMU from the selected simulation or observe an external DDS publisher. Motor output stays disabled."
         } else {
-            "Check which measurements the installed Feetech adapter provides for this controller."
+            "Adora Nano L2 Hardware Stack: Feetech STS3215 omni-base [13,14,15] + 250ms BaseGuard (dorobot-studio), 6-DOF arm_node + robot_gate (dorobot), and dora-pose-tree (DPT1). Check adapter measurements with 0 motor commands."
         };
         self.label(cx, ids!(device_info), instructions);
         self.root

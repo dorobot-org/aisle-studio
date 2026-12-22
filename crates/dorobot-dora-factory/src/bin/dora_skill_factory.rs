@@ -30,12 +30,74 @@ use std::time::{Duration, Instant};
 
 use dorobot_dora_factory::audit::audit_rust_skill_source;
 use dorobot_dora_factory::http::{http_bytes, http_json};
+use dorobot_dora_factory::l2_graph::{
+    audit_l2_plan, compile_scenario_to_l2_plan, write_l2_dataflow_yaml, write_l2_node_manifests,
+    L2DataflowConfig, L2ExecutionTarget, L2PerceptionMode, L2Plan, L2_SKILL_NODE_IDS,
+};
+use dorobot_dora_factory::real_nano::run_real_nano_preflight_self_test;
 use dorobot_dora_factory::rsi::{
     analyze_atomic_composition, build_perturbed_trial_reset, compile_trajectory_to_rust_skill,
     publish_gate_evidence_trial, AtomicServiceComposition, ExplorationProxy, GateConfig,
     GateReport, GateTrialResult, RsiTrajectory, ATOMIC_GRAPH_NODES,
 };
+use dorobot_dora_factory::vlm_bridge::DEFAULT_VLM_MANIFEST_REL;
 use serde_json::{json, Value};
+
+const L2_CODEX_PROMPT_REFERENCE: &str = r#"### AISLE Studio L2 Composable Dora 1.1.0 Skill Graph (`dorobot.l2.plan/1`, ZERO Rust Compilation)
+You are composing verified, pre-built Dora 1.1.0 L2 skill nodes into a declarative `plan.json`.
+DO NOT write Rust code. Output ONLY one valid ```json ... ``` block matching schema `dorobot.l2.plan/1`.
+
+Available Pre-Built Dora 1.1.0 L2 Nodes (all connected over Arrow IPC in `dataflow_l2.yml`):
+1. `pose_tree_node` (`dorobot-org/dora-pose-tree`): SE(3) time-indexed TF tree + zero-copy `DPT1` wire codec.
+2. `perception_node` (+ optional `dorobot/dora_vlm_node` Qwen2-VL-2B): Onboard RGB + VLM semantic grounding fused with `pose_tree_node`.
+3. `skill_safe_nav` (`tidybot.nav.safe_corridor`, Gate 39/45=87%): Collision-free A* corridor navigation & lead-compensated yaw alignment.
+4. `skill_visual_grasp` (`tidybot.manip.visual_servo_grasp`, Gate 39/45=87%): Cardinal-corridor visual servo floor grasp with deep_3 counterweight.
+5. `skill_dock_place` (`tidybot.manip.visual_dock_and_place`, Gate 39/45=87%): Visual rim alignment & zero-contact cradle placement.
+6. `skill_dock_toss` (`tidybot.manip.visual_dock_and_toss`, Gate 26/30=87%): Visual rim alignment & real-physics ballistic toss into bins/boxes.
+7. `skill_align_push` (`tidybot.manip.visual_align_and_push`, Gate 4/5=80%): Visual-aligned non-graspable heavy crate push sweep.
+8. `skill_orchestrator` (`tidybot.policy.personalized_sort_plan`): Executes your `plan.json` directly across nodes 1-7 with zero recompilation!
+
+Schema `dorobot.l2.plan/1`:
+```json
+{
+  "schema": "dorobot.l2.plan/1",
+  "scenario_id": "<id>",
+  "title": "<title>",
+  "instruction": "<summary>",
+  "perception_mode": "rust",
+  "execution_target": "sim",
+  "obstacles": [
+    { "name": "Table", "center": [0.15, 1.18], "half": [0.43, 0.26], "yaw_deg": 0.0 }
+  ],
+  "rules": [
+    {
+      "color": "red",
+      "vlm_label": "Red Toy Block",
+      "primitive": "place",
+      "search_hint_xy": [0.42, 0.24],
+      "obj_width_m": 0.04,
+      "obj_height_m": 0.04,
+      "receptacle": {
+        "name": "Table",
+        "center_xy": [0.15, 1.18],
+        "size_xy": [0.86, 0.52],
+        "height_m": 0.44,
+        "approach_yaw_deg": 90.0,
+        "front_half_depth_m": 0.26,
+        "dock_standoff_m": 0.365,
+        "reach_x_m": 0.455
+      },
+      "slot_offset_m": 0.12
+    }
+  ]
+}
+```
+Rules:
+- `primitive` must be `"place"`, `"toss"`, or `"push"` (for `"push"`, omit `receptacle` and provide `"push_params": [push_yaw_deg, push_dist_m, target_min_along_m]`).
+- For untouched floor items (e.g. Pet Toy), add them to `obstacles` with `"half": [0.07, 0.07]`.
+- Keep `dock_standoff_m >= 0.355` (never `< 0.34`). Use `reach_x_m: 0.455` for `place` and `0.460` for `toss`.
+- NEVER reference `/debug/*` or localhost URLs.
+"#;
 
 const RUST_SDK_REFERENCE: &str = r#"### Pure-Rust Dora 1.1.0 Atomic Service SDK (`crate::sdk::NanoSkill`)
 Write ONLY `skill_node.rs` (zero external crates, pure `std` + `crate::sdk`) exporting:
@@ -159,6 +221,20 @@ struct Cli {
     gate_perturb_xy: Option<f64>,
     gate_perturb_yaw_deg: Option<f64>,
     gate_early_stop: bool,
+    // L2 Composable Skill Architecture + 3 dorobot-org Reuses
+    l2_mode: bool,
+    l2_plan_path: Option<PathBuf>,
+    l2_compose_agent: bool,
+    perception_mode: L2PerceptionMode,
+    execution_target: L2ExecutionTarget,
+    dorobot_repo: Option<PathBuf>,
+    python_bin: String,
+    vlm_manifest: String,
+    base_port: Option<String>,
+    left_arm_port: Option<String>,
+    right_arm_port: Option<String>,
+    preflight_real_nano: bool,
+    export_l2_manifests: bool,
 }
 
 impl Cli {
@@ -270,6 +346,19 @@ fn parse_cli() -> Result<Cli, String> {
     let mut gate_perturb_xy: Option<f64> = None;
     let mut gate_perturb_yaw_deg: Option<f64> = None;
     let mut gate_early_stop = true;
+    let mut l2_mode = false;
+    let mut l2_plan_path: Option<PathBuf> = None;
+    let mut l2_compose_agent = false;
+    let mut perception_mode = L2PerceptionMode::Rust;
+    let mut execution_target = L2ExecutionTarget::Sim;
+    let mut dorobot_repo: Option<PathBuf> = std::env::var_os("DOROBOT_REPO").map(PathBuf::from);
+    let mut python_bin = std::env::var("DOROBOT_PYTHON_BIN").unwrap_or_else(|_| "python3".to_owned());
+    let mut vlm_manifest = DEFAULT_VLM_MANIFEST_REL.to_owned();
+    let mut base_port: Option<String> = None;
+    let mut left_arm_port: Option<String> = None;
+    let mut right_arm_port: Option<String> = None;
+    let mut preflight_real_nano = false;
+    let mut export_l2_manifests = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -317,7 +406,19 @@ fn parse_cli() -> Result<Cli, String> {
             "--gate-perturb-xy" => { gate_perturb_xy = Some(next(i)?.parse().map_err(|_| "bad --gate-perturb-xy")?); i += 2; }
             "--gate-perturb-yaw-deg" => { gate_perturb_yaw_deg = Some(next(i)?.parse().map_err(|_| "bad --gate-perturb-yaw-deg")?); i += 2; }
             "--no-gate-early-stop" => { gate_early_stop = false; i += 1; }
-            "--python-bin" => { i += 2; }
+            "--l2" => { l2_mode = true; i += 1; }
+            "--plan" | "--l2-plan" => { l2_mode = true; l2_plan_path = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--l2-compose-agent" => { l2_mode = true; l2_compose_agent = true; i += 1; }
+            "--perception-mode" => { perception_mode = L2PerceptionMode::parse(&next(i)?)?; i += 2; }
+            "--target" | "--execution-target" => { execution_target = L2ExecutionTarget::parse(&next(i)?)?; i += 2; }
+            "--dorobot-repo" => { dorobot_repo = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--vlm-manifest" => { vlm_manifest = next(i)?; i += 2; }
+            "--base-port" => { base_port = Some(next(i)?); i += 2; }
+            "--left-arm-port" => { left_arm_port = Some(next(i)?); i += 2; }
+            "--right-arm-port" => { right_arm_port = Some(next(i)?); i += 2; }
+            "--preflight-real-nano" => { preflight_real_nano = true; i += 1; }
+            "--export-l2-manifests" => { export_l2_manifests = true; i += 1; }
+            "--python-bin" => { python_bin = next(i)?; i += 2; }
             other => return Err(format!("Unknown argument: {other}")),
         }
     }
@@ -356,6 +457,19 @@ fn parse_cli() -> Result<Cli, String> {
         gate_perturb_xy,
         gate_perturb_yaw_deg,
         gate_early_stop,
+        l2_mode,
+        l2_plan_path,
+        l2_compose_agent,
+        perception_mode,
+        execution_target,
+        dorobot_repo,
+        python_bin,
+        vlm_manifest,
+        base_port,
+        left_arm_port,
+        right_arm_port,
+        preflight_real_nano,
+        export_l2_manifests,
     })
 }
 
@@ -1116,6 +1230,74 @@ fn prompt_outer_agent_rust(
     Ok(extracted)
 }
 
+fn extract_json_fenced_block(reply: &str) -> String {
+    if let Some(s) = reply.find("```json") {
+        let rest = &reply[s + 7..];
+        rest.split("```").next().unwrap_or(rest).trim().to_owned()
+    } else if let Some(s) = reply.find("```") {
+        let rest = &reply[s + 3..];
+        rest.split("```").next().unwrap_or(rest).trim().to_owned()
+    } else {
+        reply.trim().to_owned()
+    }
+}
+
+fn prompt_outer_agent_l2_plan(
+    cli: &Cli,
+    scenario: &Value,
+    round: usize,
+    prev_plan: Option<&str>,
+    prev_fb: Option<&str>,
+    out_plan_path: &Path,
+) -> Result<L2Plan, String> {
+    let mut prompt = String::new();
+    prompt.push_str(L2_CODEX_PROMPT_REFERENCE);
+    prompt.push_str("\n### Scenario Specification\n");
+    prompt.push_str(&format!(
+        "ID: {}\nTitle: {}\nInstruction:\n{}\n\nScene Objects:\n{}\n\nJudge Predicates:\n{}\n",
+        scenario["id"].as_str().unwrap_or("scenario"),
+        scenario["title"].as_str().unwrap_or(""),
+        scenario["instruction"].as_str().unwrap_or(""),
+        serde_json::to_string_pretty(&scenario["scene"]["objects"]).unwrap_or_default(),
+        serde_json::to_string_pretty(&scenario["judge_predicates"]).unwrap_or_default(),
+    ));
+    prompt.push_str(&format!(
+        "\nTarget perception_mode: \"{}\"\nTarget execution_target: \"{}\"\n",
+        cli.perception_mode.as_str(),
+        cli.execution_target.as_str(),
+    ));
+    if let (Some(pp), Some(fb)) = (prev_plan, prev_fb) {
+        prompt.push_str(&format!(
+            "\n### Round {round} Repair Feedback\nPrevious plan.json:\n```json\n{pp}\n```\nFailure feedback:\n{fb}\nFix the plan.json to pass all perturbed Gate trials.\n"
+        ));
+    }
+    prompt.push_str("\nIMPORTANT: Do NOT run shell commands. Output ONLY one complete valid JSON object inside a ```json ... ``` block.");
+
+    let out_msg = out_plan_path.with_extension("agent_reply.txt");
+    let reply = invoke_outer_agent(cli, &cli.outer_agent, &prompt, &out_msg, false)?;
+    let raw_json = extract_json_fenced_block(&reply);
+    fs::write(out_plan_path, &raw_json).map_err(|e| e.to_string())?;
+    let mut plan: L2Plan = serde_json::from_str(&raw_json)
+        .map_err(|e| format!("Codex L2 plan.json parse error: {e}"))?;
+    plan.perception_mode = cli.perception_mode;
+    plan.execution_target = cli.execution_target;
+    Ok(plan)
+}
+
+fn validate_dora_dataflow(dora_bin: &Path, df_path: &Path) -> Result<(), String> {
+    let out = Command::new(dora_bin)
+        .args(["validate", df_path.to_str().unwrap_or("dataflow.yml")])
+        .output()
+        .map_err(|e| format!("Failed to run `dora validate`: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        return Err(format!("`dora validate` failed:\n{stdout}\n{stderr}"));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn execute_episode_with_reset(
     cli: &Cli,
     dora_node_bin: &Path,
@@ -1125,6 +1307,7 @@ fn execute_episode_with_reset(
     run_dir: &Path,
     use_relax: bool,
     frozen_bin: Option<&Path>,
+    l2_plan_path: Option<&Path>,
     record_video: bool,
 ) -> Result<(bool, Value, i32, f64, usize, f64, String, bool), String> {
     if run_dir.exists() {
@@ -1156,21 +1339,59 @@ fn execute_episode_with_reset(
         actual_sim_fps = 100.0 / stride as f64;
     }
 
-    let df_path = run_dir.join("dataflow.yml");
-    write_atomic_dataflow_yaml(
-        &df_path,
-        dora_node_bin,
-        &cli.arena_url,
-        use_relax,
-        cli.relax_bin.as_deref(),
-        runner_dir,
-        frozen_bin,
-    )
-    .map_err(|e| e.to_string())?;
+    let df_path = if let Some(plan_path) = l2_plan_path {
+        let p = run_dir.join("dataflow_l2.yml");
+        let l2_cfg = L2DataflowConfig {
+            dora_node_bin: dora_node_bin.to_path_buf(),
+            plan_path: plan_path.to_path_buf(),
+            arena_url: cli.arena_url.clone(),
+            perception_mode: cli.perception_mode,
+            execution_target: cli.execution_target,
+            dorobot_repo: cli.dorobot_repo.clone(),
+            python_bin: cli.python_bin.clone(),
+            vlm_manifest: cli.vlm_manifest.clone(),
+            vlm_log_dir: run_dir.join("vlm_logs"),
+            default_instruction: scenario["instruction"]
+                .as_str()
+                .unwrap_or("sort workspace")
+                .chars()
+                .take(200)
+                .collect(),
+            base_port: cli.base_port.clone(),
+            left_arm_port: cli.left_arm_port.clone(),
+            right_arm_port: cli.right_arm_port.clone(),
+        };
+        write_l2_dataflow_yaml(&p, &l2_cfg).map_err(|e| e.to_string())?;
+        let _ = fs::copy(&p, run_dir.join("dataflow.yml"));
+        validate_dora_dataflow(&cli.dora_bin, &p)?;
+        p
+    } else {
+        let p = run_dir.join("dataflow.yml");
+        write_atomic_dataflow_yaml(
+            &p,
+            dora_node_bin,
+            &cli.arena_url,
+            use_relax,
+            cli.relax_bin.as_deref(),
+            runner_dir,
+            frozen_bin,
+        )
+        .map_err(|e| e.to_string())?;
+        p
+    };
 
     let timeout_s = scenario["timeout_s"].as_u64().unwrap_or(360).max(480) + 300;
+    let graph_desc = if l2_plan_path.is_some() {
+        format!(
+            "L2 composable Dora 1.1.0 dataflow (perception={}, target={})",
+            cli.perception_mode.as_str(),
+            cli.execution_target.as_str()
+        )
+    } else {
+        "5-node atomic Dora 1.1.0 dataflow".to_owned()
+    };
     println!(
-        "[dora_skill_factory] Launching 5-node atomic Dora 1.1.0 dataflow ({}, timeout {}s)...",
+        "[dora_skill_factory] Launching {graph_desc} ({}, timeout {}s)...",
         df_path.display(),
         timeout_s
     );
@@ -1216,6 +1437,7 @@ fn run_gate_verification(
     round_dir: &Path,
     use_relax: bool,
     frozen_bin: Option<&Path>,
+    l2_plan_path: Option<&Path>,
     gate_cfg: &GateConfig,
     rt_label: &str,
     tag_prefix: &str,
@@ -1271,6 +1493,7 @@ fn run_gate_verification(
                 &trial_dir,
                 use_relax,
                 frozen_bin,
+                l2_plan_path,
                 record_this_trial,
             )?;
 
@@ -1597,6 +1820,139 @@ fn freeze_skill_package(
     Ok(pkg_dir)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn freeze_l2_skill_package(
+    cli: &Cli,
+    factory_dir: &Path,
+    dora_node_bin: &Path,
+    scenario: &Value,
+    plan: &L2Plan,
+    run_dir: &Path,
+    verdict: &Value,
+    gate_report: &GateReport,
+    composition: &AtomicServiceComposition,
+    outer_agent: &str,
+    solved_round: usize,
+    wall_s: f64,
+    frames: usize,
+    runtime_label: &str,
+) -> Result<PathBuf, String> {
+    let sid = scenario["id"].as_str().ok_or("Scenario missing id")?;
+    let pkg_dir = factory_dir.join("skills").join(sid);
+    fs::create_dir_all(&pkg_dir).map_err(|e| e.to_string())?;
+
+    let plan_path = pkg_dir.join("plan.json");
+    fs::write(
+        &plan_path,
+        serde_json::to_vec_pretty(plan).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let l2_df_path = pkg_dir.join("dataflow_l2.yml");
+    let l2_cfg = L2DataflowConfig {
+        dora_node_bin: dora_node_bin.to_path_buf(),
+        plan_path: plan_path.clone(),
+        arena_url: cli.arena_url.clone(),
+        perception_mode: plan.perception_mode,
+        execution_target: plan.execution_target,
+        dorobot_repo: cli.dorobot_repo.clone(),
+        python_bin: cli.python_bin.clone(),
+        vlm_manifest: cli.vlm_manifest.clone(),
+        vlm_log_dir: pkg_dir.join("vlm_logs"),
+        default_instruction: plan.instruction.chars().take(200).collect(),
+        base_port: cli.base_port.clone(),
+        left_arm_port: cli.left_arm_port.clone(),
+        right_arm_port: cli.right_arm_port.clone(),
+    };
+    write_l2_dataflow_yaml(&l2_df_path, &l2_cfg).map_err(|e| e.to_string())?;
+    if !pkg_dir.join("skill_node.rs").is_file() {
+        let _ = fs::copy(&l2_df_path, pkg_dir.join("dataflow.yml"));
+    }
+
+    fs::write(
+        pkg_dir.join("gate_report.json"),
+        serde_json::to_vec_pretty(gate_report).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        pkg_dir.join("atomic_composition.json"),
+        serde_json::to_vec_pretty(composition).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    for fname in ["result.json", "recording.json", "frame.png", "dora.log"] {
+        let src = run_dir.join(fname);
+        if src.is_file() {
+            let _ = fs::copy(&src, pkg_dir.join(fname));
+        }
+    }
+    if run_dir.join("result.json").is_file() {
+        let _ = fs::copy(run_dir.join("result.json"), pkg_dir.join("verdict.json"));
+    }
+    if run_dir.join("keyframes").is_dir() {
+        let dst_kf = pkg_dir.join("keyframes");
+        let _ = fs::create_dir_all(&dst_kf);
+        if let Ok(entries) = fs::read_dir(run_dir.join("keyframes")) {
+            for e in entries.flatten() {
+                if e.path().is_file() {
+                    let _ = fs::copy(e.path(), dst_kf.join(e.file_name()));
+                }
+            }
+        }
+    }
+
+    let verification_tier = if gate_report.trials_requested > 1 {
+        "gate-verified"
+    } else {
+        "scene-verified"
+    };
+    let skill_meta = json!({
+        "id": sid,
+        "title": scenario["title"],
+        "architecture": "l2-composable",
+        "outer_agent": outer_agent,
+        "runtime": runtime_label,
+        "dora_version": "1.1.0",
+        "language": "rust+l2-plan-json",
+        "perception_mode": plan.perception_mode.as_str(),
+        "execution_target": plan.execution_target.as_str(),
+        "reused_components": [
+            "dorobot-org/dora-pose-tree",
+            "dorobot-org/dorobot:dora_vlm_node+arm_node+robot_gate",
+            "dorobot-org/dorobot-studio:feetech_sts3215_base"
+        ],
+        "verification_tier": verification_tier,
+        "passed": gate_report.gate_passed,
+        "solved_on_round": solved_round,
+        "ticks": verdict["tick"],
+        "sim_time_s": verdict["sim_time_s"],
+        "wall_time_s": (wall_s * 100.0).round() / 100.0,
+        "video_frames": frames,
+        "gate": {
+            "trials_requested": gate_report.trials_requested,
+            "trials_executed": gate_report.trials_executed,
+            "passed_count": gate_report.passed_count,
+            "pass_rate": gate_report.pass_rate,
+            "gate_ratio": gate_report.gate_ratio,
+            "min_required_passes": gate_report.min_required_passes,
+            "gate_passed": gate_report.gate_passed,
+            "perturb_xy_m": gate_report.perturb_xy_m,
+            "perturb_yaw_deg": gate_report.perturb_yaw_deg,
+        },
+        "atomic_services": composition.services_used,
+        "l2_graph_nodes": L2_SKILL_NODE_IDS,
+        "crystallized_skills_used": composition.crystallized_skills_used,
+        "perception_grounded": true,
+        "checks": verdict["checks"],
+    });
+    fs::write(
+        pkg_dir.join("skill.json"),
+        serde_json::to_vec_pretty(&skill_meta).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(pkg_dir)
+}
+
 fn print_verdict(tag: &str, passed: bool, verdict: &Value, wall_s: f64, frames: usize, rc: i32, rt: &str) {
     println!(
         "[{tag}] passed={passed} runtime={rt} ticks={} sim_t={:.2}s wall_t={wall_s:.2}s frames={frames} dora_rc={rc}",
@@ -1642,6 +1998,37 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    // Offline Utility Mode A: Adora Nano Real-Hardware Preflight Self-Test (0 motor commands, no arena needed)
+    if cli.preflight_real_nano {
+        let rep = run_real_nano_preflight_self_test();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&rep).unwrap_or_else(|_| rep.to_string())
+        );
+        if rep["passed"].as_bool().unwrap_or(false) {
+            return;
+        }
+        std::process::exit(1);
+    }
+
+    // Offline Utility Mode B: Generate `l2_nodes/*/dora-node.yml` + `catalog.json`
+    if cli.export_l2_manifests {
+        let target_dir = cli
+            .workspace_dir
+            .clone()
+            .unwrap_or_else(|| cli.studio_root.join("tools/dora_skill_factory"));
+        match write_l2_node_manifests(&target_dir) {
+            Ok(cat) => {
+                println!("[dora_skill_factory] Exported L2 Dora node manifests -> {}", cat.display());
+                return;
+            }
+            Err(e) => {
+                eprintln!("[dora_skill_factory] Export L2 manifests failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     let health = match http_json(&cli.arena_url, "GET", "/health", None) {
         Ok(h) => h,
@@ -1769,6 +2156,12 @@ fn main() {
             &run_dir,
             want_relax,
             frozen_bin_opt.as_deref(),
+            if cli.l2_mode && pkg_dir.join("plan.json").is_file() {
+                Some(pkg_dir.join("plan.json"))
+            } else {
+                None
+            }
+            .as_deref(),
             &gate_cfg,
             rt_label,
             sid,
@@ -1881,6 +2274,219 @@ fn main() {
             }
         }
         return;
+    }
+
+    // =========================================================================
+    // Mode L2: Zero-Compile Composable Multi-Node Dora 1.1.0 Execution & Gate
+    // =========================================================================
+    if cli.l2_mode {
+        let _ = write_l2_node_manifests(&builtin_factory_dir);
+        let Some(sid) = cli.scenario.as_deref() else {
+            eprintln!("L2 mode requires `--scenario <id>` (and optional `--plan <plan.json>` or `--l2-compose-agent`)");
+            std::process::exit(2);
+        };
+        let sc_path = cli
+            .scenario_file
+            .clone()
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| resolve_scenario_path(sid));
+        let scenario: Value = match fs::read_to_string(&sc_path).and_then(|s| {
+            serde_json::from_str(&s).map_err(|e| io::Error::other(e.to_string()))
+        }) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[dora_skill_factory:l2] Failed to load {}: {e}", sc_path.display());
+                std::process::exit(1);
+            }
+        };
+
+        let gate_cfg = cli.effective_gate_config(if cli.rsi_mode { 5 } else { 1 });
+        let rt_label = format!(
+            "l2-zero-compile+dora1.1.0({},{})",
+            cli.perception_mode.as_str(),
+            cli.execution_target.as_str()
+        );
+        let rounds: Vec<usize> = if cli.l2_compose_agent {
+            (1..=cli.max_rounds).collect()
+        } else {
+            vec![1]
+        };
+        let mut prev_plan_json: Option<String> = None;
+        let mut prev_fb: Option<String> = None;
+
+        for rnum in rounds {
+            let round_dir = factory_dir.join("runs").join(format!("{sid}_l2_r{rnum}"));
+            let _ = fs::create_dir_all(&round_dir);
+            let plan_file = round_dir.join("plan.json");
+
+            let plan = if let Some(explicit) = cli.l2_plan_path.as_deref() {
+                match fs::read_to_string(explicit).and_then(|s| {
+                    serde_json::from_str::<L2Plan>(&s)
+                        .map_err(|e| io::Error::other(e.to_string()))
+                }) {
+                    Ok(mut p) => {
+                        p.perception_mode = cli.perception_mode;
+                        p.execution_target = cli.execution_target;
+                        p
+                    }
+                    Err(e) => {
+                        eprintln!("[l2] Failed to load --plan {}: {e}", explicit.display());
+                        std::process::exit(1);
+                    }
+                }
+            } else if cli.l2_compose_agent {
+                match prompt_outer_agent_l2_plan(
+                    &cli,
+                    &scenario,
+                    rnum,
+                    prev_plan_json.as_deref(),
+                    prev_fb.as_deref(),
+                    &plan_file,
+                ) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("[l2 round {rnum}] Agent plan composition error: {e}");
+                        prev_fb = Some(e);
+                        continue;
+                    }
+                }
+            } else {
+                match compile_scenario_to_l2_plan(
+                    &scenario,
+                    cli.perception_mode,
+                    cli.execution_target,
+                ) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("[l2] {e}");
+                        std::process::exit(1);
+                    }
+                }
+            };
+
+            let issues = audit_l2_plan(&plan);
+            let serialized = serde_json::to_string_pretty(&plan).unwrap_or_default();
+            let _ = fs::write(&plan_file, &serialized);
+            if !issues.is_empty() {
+                let msg = format!("L2 plan anti-cheat audit failed: {issues:?}");
+                eprintln!("[l2 round {rnum}] {msg}");
+                prev_plan_json = Some(serialized);
+                prev_fb = Some(msg);
+                if !cli.l2_compose_agent {
+                    std::process::exit(1);
+                }
+                continue;
+            }
+
+            let crystallized = plan.crystallized_skills_used();
+            let comp = AtomicServiceComposition {
+                schema: "dorobot.dora.atomic_composition/1".to_owned(),
+                dora_version: "1.1.0".to_owned(),
+                graph_nodes: L2_SKILL_NODE_IDS.iter().map(|s| (*s).to_owned()).collect(),
+                services_used: vec![
+                    "pose_tree_node".to_owned(),
+                    "perception_node".to_owned(),
+                    "nav_node".to_owned(),
+                    "manip_node".to_owned(),
+                ],
+                operations_used: vec![
+                    "dora-pose-tree:se3".to_owned(),
+                    format!("perception:{}", cli.perception_mode.as_str()),
+                    format!("target:{}", cli.execution_target.as_str()),
+                ],
+                crystallized_skills_used: crystallized,
+                perception_grounded: true,
+                source_trajectory_steps: 0,
+                distill_mode: if cli.l2_compose_agent {
+                    "l2-codex-zero-compile".to_owned()
+                } else {
+                    "l2-declarative-plan".to_owned()
+                },
+            };
+
+            match run_gate_verification(
+                &cli,
+                &factory_dir,
+                &dora_node_bin,
+                &runner_dir,
+                &scenario,
+                &round_dir,
+                false,
+                None,
+                Some(&plan_file),
+                &gate_cfg,
+                &rt_label,
+                &format!("l2 r{rnum}"),
+            ) {
+                Ok((gate_report, best_dir, verdict, wall_s, frames, actual_fps)) => {
+                    if let Some(ev_root) = resolve_evidence_dir(&cli, &factory_dir) {
+                        let _ = publish_gate_evidence_trial(
+                            &ev_root,
+                            &scenario,
+                            &best_dir,
+                            &verdict,
+                            &gate_report,
+                            &comp,
+                            None,
+                            if cli.l2_compose_agent { &cli.outer_agent } else { "l2-orchestrator" },
+                            &rt_label,
+                            wall_s,
+                            frames,
+                            actual_fps,
+                        );
+                    }
+                    if gate_report.gate_passed {
+                        if cli.freeze_after {
+                            match freeze_l2_skill_package(
+                                &cli,
+                                &factory_dir,
+                                &dora_node_bin,
+                                &scenario,
+                                &plan,
+                                &best_dir,
+                                &verdict,
+                                &gate_report,
+                                &comp,
+                                if cli.l2_compose_agent { &cli.outer_agent } else { "l2-orchestrator" },
+                                rnum,
+                                wall_s,
+                                frames,
+                                &rt_label,
+                            ) {
+                                Ok(pkg) => println!(
+                                    "[l2] FROZEN L2 COMPOSABLE DORA 1.1.0 SKILL ({}/{} = {:.0}%) -> {}",
+                                    gate_report.passed_count,
+                                    gate_report.trials_requested,
+                                    gate_report.pass_rate * 100.0,
+                                    pkg.display()
+                                ),
+                                Err(e) => {
+                                    eprintln!("[l2] Freeze failed: {e}");
+                                    std::process::exit(1);
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    let fb = gate_report.summarize_failure_feedback();
+                    eprintln!("[l2 round {rnum}] Gate failed:\n{fb}");
+                    prev_plan_json = Some(serialized);
+                    prev_fb = Some(fb);
+                    if !cli.l2_compose_agent {
+                        std::process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[l2 round {rnum}] Execution error: {e}");
+                    prev_plan_json = Some(serialized);
+                    prev_fb = Some(e);
+                    if !cli.l2_compose_agent {
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
+        std::process::exit(1);
     }
 
     // =========================================================================
@@ -2103,6 +2709,7 @@ fn main() {
             &round_dir,
             use_relax_iter,
             built_opt.as_deref(),
+            None,
             &gate_cfg,
             rt_label,
             &format!("round {rnum}"),

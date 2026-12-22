@@ -8,5 +8,9 @@ description = "100% pure-Rust Dora 1.1.0 atomic nodes + Relax JIT / rustc Skill 
 [dependencies]
 dorobot-agent-bridge = { path = "../dorobot-agent-bridge" }
 dora-node-api = { version = "=1.1.0", default-features = false, features = ["arrow-v59"] }
+dora-pose-tree = { git = "https://github.com/dorobot-org/dora-pose-tree.git", rev = "05db60b820628cc90465e607490b82fa82a140ec", default-features = false }
+dora-pose-tree-wire = { git = "https://github.com/dorobot-org/dora-pose-tree.git", rev = "05db60b820628cc90465e607490b82fa82a140ec" }
+libc = "0.2"
+png = "0.18"
 serde = { workspace = true }
 serde_json = { workspace = true }

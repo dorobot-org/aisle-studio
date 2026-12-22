@@ -1,0 +1,256 @@
+{
+  "schema": "dorobot.l2.node_catalog/1",
+  "dora_version": "1.1.0",
+  "architecture": "L2 Composable Multi-Node Skill Graph",
+  "reused_repos": [
+    {
+      "repo": "dorobot-org/dora-pose-tree",
+      "component": "pose_tree_node (SE(3) TF tree + DPT1 binary wire codec)",
+      "language": "rust"
+    },
+    {
+      "repo": "dorobot-org/dorobot",
+      "component": "dora_vlm_node (Qwen2-VL-2B RGB8 contract) + arm_node + robot_gate",
+      "language": "python+rust-bridge"
+    },
+    {
+      "repo": "dorobot-org/dorobot-studio",
+      "component": "Feetech STS3215 omni-base driver (IDs 13,14,15) + 250ms BaseGuard",
+      "language": "rust"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "pose_tree_node",
+      "skill_id": "dorobot.tf.dora_pose_tree",
+      "role": "pose-tree",
+      "category": "transform",
+      "source_repo": "https://github.com/dorobot-org/dora-pose-tree",
+      "language": "rust",
+      "dora_version": "1.1.0",
+      "manifest": "l2_nodes/pose_tree_node/dora-node.yml",
+      "description": "Time-indexed SE(3) kinematic transform tree for Adora Nano backed by dorobot-org/dora-pose-tree + DPT1 binary wire codec.",
+      "inputs": [
+        "req_perception",
+        "req_grasp",
+        "req_place",
+        "req_toss",
+        "req_push",
+        "req_orchestrator"
+      ],
+      "outputs": [
+        "res_perception",
+        "res_grasp",
+        "res_place",
+        "res_toss",
+        "res_push",
+        "res_orchestrator",
+        "dpt1_tf"
+      ]
+    },
+    {
+      "id": "vlm_perception_bridge",
+      "skill_id": "dorobot.perception.dora_vlm_bridge",
+      "role": "perception",
+      "category": "perception",
+      "source_repo": "https://github.com/dorobot-org/dorobot",
+      "language": "rust+python-optional",
+      "dora_version": "1.1.0",
+      "manifest": "l2_nodes/vlm_perception_bridge/dora-node.yml",
+      "description": "Onboard RGB + dorobot/dora_vlm_node (Qwen2-VL-2B) RGB8/scene_understanding perception node fused with dora-pose-tree.",
+      "inputs": [
+        "req_orchestrator",
+        "req_safe_nav",
+        "req_grasp",
+        "req_place",
+        "req_toss",
+        "req_push",
+        "pose_res",
+        "vlm_scene_understanding"
+      ],
+      "outputs": [
+        "res_orchestrator",
+        "res_safe_nav",
+        "res_grasp",
+        "res_place",
+        "res_toss",
+        "res_push",
+        "pose_req",
+        "vlm_image",
+        "vlm_instruction",
+        "vlm_control_cmd"
+      ]
+    },
+    {
+      "id": "real_nano_feetech_base",
+      "skill_id": "dorobot.hardware.adora_nano_real",
+      "role": "feetech-base",
+      "category": "hardware",
+      "source_repo": "https://github.com/dorobot-org/dorobot-studio + https://github.com/dorobot-org/dorobot",
+      "language": "rust",
+      "dora_version": "1.1.0",
+      "manifest": "l2_nodes/real_nano_feetech_base/dora-node.yml",
+      "description": "Adora Nano Feetech STS3215 120-deg omni-base driver (IDs 13,14,15, 250ms BaseGuard) + dorobot arm_node/robot_gate execution target.",
+      "inputs": [
+        "base_cmd"
+      ],
+      "outputs": [
+        "base_status"
+      ]
+    },
+    {
+      "id": "skill_safe_nav",
+      "skill_id": "tidybot.nav.safe_corridor",
+      "role": "skill-safe-nav",
+      "category": "skill-navigation",
+      "source_repo": "https://github.com/dorobot-org/aisle-studio",
+      "language": "rust",
+      "dora_version": "1.1.0",
+      "manifest": "l2_nodes/skill_safe_nav/dora-node.yml",
+      "description": "Gate-verified (39/45, 87%) collision-free A* corridor navigation & lead-compensated yaw alignment node.",
+      "inputs": [
+        "skill_req",
+        "perceive_res",
+        "nav_res"
+      ],
+      "outputs": [
+        "skill_res",
+        "perceive_req",
+        "nav_req"
+      ]
+    },
+    {
+      "id": "skill_visual_grasp",
+      "skill_id": "tidybot.manip.visual_servo_grasp",
+      "role": "skill-visual-grasp",
+      "category": "skill-manipulation",
+      "source_repo": "https://github.com/dorobot-org/aisle-studio",
+      "language": "rust",
+      "dora_version": "1.1.0",
+      "manifest": "l2_nodes/skill_visual_grasp/dora-node.yml",
+      "description": "Gate-verified (39/45, 87%) onboard-RGB visual-servo floor grasp with deep_3 counterweight & wrist RGB carry confirmation.",
+      "inputs": [
+        "skill_req",
+        "perceive_res",
+        "nav_res",
+        "manip_res",
+        "pose_res"
+      ],
+      "outputs": [
+        "skill_res",
+        "perceive_req",
+        "nav_req",
+        "manip_req",
+        "pose_req"
+      ]
+    },
+    {
+      "id": "skill_dock_place",
+      "skill_id": "tidybot.manip.visual_dock_and_place",
+      "role": "skill-dock-place",
+      "category": "skill-manipulation",
+      "source_repo": "https://github.com/dorobot-org/aisle-studio",
+      "language": "rust",
+      "dora_version": "1.1.0",
+      "manifest": "l2_nodes/skill_dock_place/dora-node.yml",
+      "description": "Gate-verified (39/45, 87%) color-agnostic receptacle rim visual docking & zero-contact cradle placement node.",
+      "inputs": [
+        "skill_req",
+        "perceive_res",
+        "nav_res",
+        "manip_res",
+        "pose_res"
+      ],
+      "outputs": [
+        "skill_res",
+        "perceive_req",
+        "nav_req",
+        "manip_req",
+        "pose_req"
+      ]
+    },
+    {
+      "id": "skill_dock_toss",
+      "skill_id": "tidybot.manip.visual_dock_and_toss",
+      "role": "skill-dock-toss",
+      "category": "skill-manipulation",
+      "source_repo": "https://github.com/dorobot-org/aisle-studio",
+      "language": "rust",
+      "dora_version": "1.1.0",
+      "manifest": "l2_nodes/skill_dock_toss/dora-node.yml",
+      "description": "Gate-verified (26/30, 87%) visual rim docking & real-physics ballistic wrist-flick toss node for bins & storage boxes.",
+      "inputs": [
+        "skill_req",
+        "perceive_res",
+        "nav_res",
+        "manip_res",
+        "pose_res"
+      ],
+      "outputs": [
+        "skill_res",
+        "perceive_req",
+        "nav_req",
+        "manip_req",
+        "pose_req"
+      ]
+    },
+    {
+      "id": "skill_align_push",
+      "skill_id": "tidybot.manip.visual_align_and_push",
+      "role": "skill-align-push",
+      "category": "skill-manipulation",
+      "source_repo": "https://github.com/dorobot-org/aisle-studio",
+      "language": "rust",
+      "dora_version": "1.1.0",
+      "manifest": "l2_nodes/skill_align_push/dora-node.yml",
+      "description": "Gate-verified (4/5, 80%) visual-aligned non-graspable heavy crate push-sweep node.",
+      "inputs": [
+        "skill_req",
+        "perceive_res",
+        "nav_res",
+        "manip_res",
+        "pose_res"
+      ],
+      "outputs": [
+        "skill_res",
+        "perceive_req",
+        "nav_req",
+        "manip_req",
+        "pose_req"
+      ]
+    },
+    {
+      "id": "skill_orchestrator",
+      "skill_id": "tidybot.policy.personalized_sort_plan",
+      "role": "skill-orchestrator",
+      "category": "skill-orchestration",
+      "source_repo": "https://github.com/dorobot-org/aisle-studio",
+      "language": "rust",
+      "dora_version": "1.1.0",
+      "manifest": "l2_nodes/skill_orchestrator/dora-node.yml",
+      "description": "Zero-compile declarative L2 plan orchestrator (`dorobot.l2.plan/1`) dispatching tasks across all L2 Dora 1.1.0 skill nodes.",
+      "inputs": [
+        "perceive_res",
+        "nav_res",
+        "manip_res",
+        "pose_res",
+        "safe_nav_res",
+        "grasp_res",
+        "place_res",
+        "toss_res",
+        "push_res"
+      ],
+      "outputs": [
+        "perceive_req",
+        "nav_req",
+        "manip_req",
+        "pose_req",
+        "safe_nav_req",
+        "grasp_req",
+        "place_req",
+        "toss_req",
+        "push_req"
+      ]
+    }
+  ]
+}

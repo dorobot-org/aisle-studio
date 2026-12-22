@@ -1,0 +1,17 @@
+schema_version: 1
+name: real_nano_feetech_base
+version: 0.2.0
+skill_id: dorobot.hardware.adora_nano_real
+category: hardware
+language: rust
+dora_version: "1.1.0"
+source_repo: "https://github.com/dorobot-org/dorobot-studio + https://github.com/dorobot-org/dorobot"
+entrypoint: nano_dora_node
+args: "--role feetech-base"
+description: "Adora Nano Feetech STS3215 120-deg omni-base driver (IDs 13,14,15, 250ms BaseGuard) + dorobot arm_node/robot_gate execution target."
+inputs:
+  - name: base_cmd
+    type: arrow/json
+outputs:
+  - name: base_status
+    type: arrow/json

@@ -1,0 +1,49 @@
+schema_version: 1
+name: vlm_perception_bridge
+version: 0.2.0
+skill_id: dorobot.perception.dora_vlm_bridge
+category: perception
+language: rust+python-optional
+dora_version: "1.1.0"
+source_repo: "https://github.com/dorobot-org/dorobot"
+entrypoint: nano_dora_node
+args: "--role perception"
+description: "Onboard RGB + dorobot/dora_vlm_node (Qwen2-VL-2B) RGB8/scene_understanding perception node fused with dora-pose-tree."
+inputs:
+  - name: req_orchestrator
+    type: arrow/json
+  - name: req_safe_nav
+    type: arrow/json
+  - name: req_grasp
+    type: arrow/json
+  - name: req_place
+    type: arrow/json
+  - name: req_toss
+    type: arrow/json
+  - name: req_push
+    type: arrow/json
+  - name: pose_res
+    type: arrow/json
+  - name: vlm_scene_understanding
+    type: arrow/json
+outputs:
+  - name: res_orchestrator
+    type: arrow/json
+  - name: res_safe_nav
+    type: arrow/json
+  - name: res_grasp
+    type: arrow/json
+  - name: res_place
+    type: arrow/json
+  - name: res_toss
+    type: arrow/json
+  - name: res_push
+    type: arrow/json
+  - name: pose_req
+    type: arrow/json
+  - name: vlm_image
+    type: arrow/json
+  - name: vlm_instruction
+    type: arrow/json
+  - name: vlm_control_cmd
+    type: arrow/json

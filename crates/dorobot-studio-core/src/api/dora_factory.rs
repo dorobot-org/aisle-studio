@@ -673,8 +673,18 @@ pub fn list_scenarios(studio_root: &Path) -> io::Result<Vec<DoraScenarioSummary>
 
 pub fn read_skill_source_bundle(skill: &FrozenDoraSkill) -> String {
     let mut out = String::new();
+    if let Ok(plan) = fs::read_to_string(skill.skill_dir.join("plan.json")) {
+        out.push_str("# === plan.json (L2 Zero-Compile Declarative Plan · dorobot.l2.plan/1) ===\n");
+        out.push_str(&plan);
+        out.push('\n');
+    }
+    if let Ok(df_l2) = fs::read_to_string(skill.skill_dir.join("dataflow_l2.yml")) {
+        out.push_str("\n# === dataflow_l2.yml (L2 Composable Multi-Node Dora 1.1.0 Graph) ===\n");
+        out.push_str(&df_l2);
+        out.push('\n');
+    }
     if let Ok(comp) = fs::read_to_string(skill.skill_dir.join("atomic_composition.json")) {
-        out.push_str("# === atomic_composition.json (Dora 1.1.0 Atomic Service Graph) ===\n");
+        out.push_str("\n# === atomic_composition.json (Dora 1.1.0 Atomic Service Graph) ===\n");
         out.push_str(&comp);
         out.push('\n');
     }
@@ -691,9 +701,68 @@ pub fn read_skill_source_bundle(skill: &FrozenDoraSkill) -> String {
     out.push_str("\n// === skill_node.rs (Pure-Rust · Relax JIT / rustc · anti-cheat verified · 0 Python) ===\n");
     match fs::read_to_string(&skill.skill_code_path) {
         Ok(s) => out.push_str(&s),
-        Err(_) => out.push_str("(skill_node.rs not found)\n"),
+        Err(_) => out.push_str("(skill_node.rs not found — L2 zero-compile declarative package)\n"),
     }
     out
+}
+
+/// Summary of the L2 Composable Dora 1.1.0 Node Catalog (`tools/dora_skill_factory/l2_nodes/catalog.json`).
+#[derive(Clone, Debug)]
+pub struct L2NodeCatalogSummary {
+    pub node_count: usize,
+    pub node_ids: Vec<String>,
+    pub reused_repos: Vec<String>,
+}
+
+pub fn load_l2_node_catalog(studio_root: &Path) -> Option<L2NodeCatalogSummary> {
+    let path = factory_dir(studio_root).join("l2_nodes/catalog.json");
+    let v = read_json(&path)?;
+    let node_ids: Vec<String> = v["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n["id"].as_str().map(str::to_owned))
+        .collect();
+    let reused_repos: Vec<String> = v["reused_repos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["repo"].as_str().map(str::to_owned))
+        .collect();
+    Some(L2NodeCatalogSummary {
+        node_count: node_ids.len(),
+        node_ids,
+        reused_repos,
+    })
+}
+
+pub fn read_l2_catalog_preview(studio_root: &Path) -> String {
+    let path = factory_dir(studio_root).join("l2_nodes/catalog.json");
+    match fs::read_to_string(&path) {
+        Ok(s) => format!(
+            "# === L2 Composable Dora 1.1.0 Node Catalog (dora-node.yml manifests) ===\n# Reuses: dorobot-org/dora-pose-tree · dorobot-org/dorobot (VLM + arm_node + robot_gate) · dorobot-org/dorobot-studio (Feetech STS3215)\n{s}\n"
+        ),
+        Err(_) => String::new(),
+    }
+}
+
+/// Runs the zero-motor-command Adora Nano L2 hardware preflight self-test via `dora_skill_factory --preflight-real-nano`.
+pub fn run_real_nano_l2_preflight(studio_root: &Path) -> Result<Value, String> {
+    let factory_bin = find_factory_bin(studio_root);
+    let mut cmd = Command::new(&factory_bin);
+    configure_runner_env(&mut cmd);
+    let out = cmd
+        .current_dir(studio_root)
+        .arg("--preflight-real-nano")
+        .output()
+        .map_err(|e| format!("Failed to run dora_skill_factory --preflight-real-nano: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    serde_json::from_str::<Value>(stdout.trim()).map_err(|e| {
+        format!(
+            "Invalid preflight JSON ({e}): stdout={stdout} stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
 }
 
 fn color_hex(name: &str) -> (&'static str, &'static str) {

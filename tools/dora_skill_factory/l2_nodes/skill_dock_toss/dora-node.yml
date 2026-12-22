@@ -1,0 +1,33 @@
+schema_version: 1
+name: skill_dock_toss
+version: 0.2.0
+skill_id: tidybot.manip.visual_dock_and_toss
+category: skill-manipulation
+language: rust
+dora_version: "1.1.0"
+source_repo: "https://github.com/dorobot-org/aisle-studio"
+entrypoint: nano_dora_node
+args: "--role skill-dock-toss"
+description: "Gate-verified (26/30, 87%) visual rim docking & real-physics ballistic wrist-flick toss node for bins & storage boxes."
+inputs:
+  - name: skill_req
+    type: arrow/json
+  - name: perceive_res
+    type: arrow/json
+  - name: nav_res
+    type: arrow/json
+  - name: manip_res
+    type: arrow/json
+  - name: pose_res
+    type: arrow/json
+outputs:
+  - name: skill_res
+    type: arrow/json
+  - name: perceive_req
+    type: arrow/json
+  - name: nav_req
+    type: arrow/json
+  - name: manip_req
+    type: arrow/json
+  - name: pose_req
+    type: arrow/json

@@ -28,6 +28,9 @@ use std::{
 };
 
 const AGENT_CHOICES: [&str; 4] = ["codex", "agy", "claude", "octos"];
+const ARCH_CHOICES: [&str; 2] = ["l2", "l1"];
+const PERC_CHOICES: [&str; 3] = ["rust", "vlm-dryrun", "vlm"];
+const TARGET_CHOICES: [&str; 3] = ["sim", "real-nano-mock", "real-nano"];
 
 fn humanize_predicates_summary(preds: &[String], zh: bool) -> String {
     if preds.is_empty() {
@@ -136,6 +139,14 @@ script_mod! {
                     df_agent_lbl := Section{width:Fit text:"Agent"}
                     df_rsi_agent := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
                 }
+                Bar{
+                    df_arch_lbl := Section{width:Fit text:"Arch"}
+                    df_arch_choice := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
+                }
+                Bar{
+                    df_perc_choice := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
+                    df_target_choice := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}}
+                }
                 Bar{spacing:6
                     df_trials_lbl := Section{width:Fit text:"Trials"}
                     df_gate_trials := Field{width:44 text:"5" empty_text:"5"}
@@ -232,6 +243,12 @@ pub struct DoraFactoryPane {
     right_tab: RightTab,
     #[rust]
     rsi_agent_idx: usize,
+    #[rust]
+    arch_idx: usize,
+    #[rust]
+    perc_idx: usize,
+    #[rust]
+    target_idx: usize,
     #[rust]
     last_catalog_sync: Option<Instant>,
     #[rust]
@@ -459,6 +476,67 @@ impl DoraFactoryPane {
         let add = self.view.drop_down(cx, ids!(df_rsi_agent));
         add.set_labels(cx, agent_labels);
         add.set_selected_item(cx, self.rsi_agent_idx.min(AGENT_CHOICES.len() - 1));
+
+        let arch_labels: Vec<String> = if zh {
+            vec![
+                "L2 组合技能节点 (零编译 · PoseTree)".into(),
+                "L1 单体技能节点 (传统 Rust)".into(),
+            ]
+        } else {
+            vec![
+                "L2 Composable Nodes (Zero-Compile · PoseTree)".into(),
+                "L1 Monolithic Skill (Legacy Rust)".into(),
+            ]
+        };
+        let arch_dd = self.view.drop_down(cx, ids!(df_arch_choice));
+        arch_dd.set_labels(cx, arch_labels);
+        arch_dd.set_selected_item(cx, self.arch_idx.min(ARCH_CHOICES.len() - 1));
+
+        let perc_labels: Vec<String> = if zh {
+            vec![
+                "感知: 纯 Rust RGB".into(),
+                "感知: VLM 协议自检".into(),
+                "感知: dorobot VLM".into(),
+            ]
+        } else {
+            vec![
+                "Vision: Pure Rust RGB".into(),
+                "Vision: VLM Dry-Run".into(),
+                "Vision: dorobot VLM".into(),
+            ]
+        };
+        let perc_dd = self.view.drop_down(cx, ids!(df_perc_choice));
+        perc_dd.set_labels(cx, perc_labels);
+        perc_dd.set_selected_item(cx, self.perc_idx.min(PERC_CHOICES.len() - 1));
+
+        let target_labels: Vec<String> = if zh {
+            vec![
+                "目标: Nexus 仿真".into(),
+                "目标: Nano 真机干跑".into(),
+                "目标: Nano 真机 USB".into(),
+            ]
+        } else {
+            vec![
+                "Target: Nexus Sim".into(),
+                "Target: Real Nano Dry-Run".into(),
+                "Target: Real Nano USB".into(),
+            ]
+        };
+        let tgt_dd = self.view.drop_down(cx, ids!(df_target_choice));
+        tgt_dd.set_labels(cx, target_labels);
+        tgt_dd.set_selected_item(cx, self.target_idx.min(TARGET_CHOICES.len() - 1));
+    }
+
+    fn is_l2_selected(&self) -> bool {
+        self.arch_idx == 0
+    }
+
+    fn selected_perception_mode(&self) -> &'static str {
+        PERC_CHOICES.get(self.perc_idx).copied().unwrap_or("rust")
+    }
+
+    fn selected_execution_target(&self) -> &'static str {
+        TARGET_CHOICES.get(self.target_idx).copied().unwrap_or("sim")
     }
 
     fn read_gate_args(&self, cx: &mut Cx) -> (String, usize, f64, f64) {
@@ -734,6 +812,9 @@ impl DoraFactoryPane {
                 (ids!(df_right), Themed::Bg),
                 (ids!(df_scenario_choice), Themed::Bg),
                 (ids!(df_rsi_agent), Themed::Bg),
+                (ids!(df_arch_choice), Themed::Bg),
+                (ids!(df_perc_choice), Themed::Bg),
+                (ids!(df_target_choice), Themed::Bg),
                 (ids!(df_refresh), Themed::Both),
                 (ids!(df_edit_task_btn), Themed::Both),
                 (ids!(df_check_arena), Themed::Both),
@@ -865,6 +946,13 @@ impl DoraFactoryPane {
             },
         );
         self.view.label(cx, ids!(df_agent_lbl)).set_text(cx, if zh { "AI 智能体" } else { "AI Agent" });
+        self.view.label(cx, ids!(df_arch_lbl)).set_text(cx, if zh { "执行架构" } else { "Arch" });
+        self.view
+            .widget(cx, ids!(df_perc_choice))
+            .set_visible(cx, self.is_l2_selected());
+        self.view
+            .widget(cx, ids!(df_target_choice))
+            .set_visible(cx, self.is_l2_selected());
         self.view.label(cx, ids!(df_trials_lbl)).set_text(cx, if zh { "测试局数" } else { "Trials" });
         self.view.label(cx, ids!(df_ratio_lbl)).set_text(cx, if zh { "通过率%" } else { "Pass %" });
         self.view.label(cx, ids!(df_perturb_lbl)).set_text(cx, if zh { "扰动cm" } else { "±cm" });
@@ -1108,19 +1196,30 @@ impl DoraFactoryPane {
 
     fn sync_code_panel(&mut self, cx: &mut Cx, cur: Option<&DoraScenarioSummary>, zh: bool) {
         let Some(sc) = cur else { return };
-        if self.cached_code_id.as_deref() != Some(sc.id.as_str()) {
-            self.cached_code_id = Some(sc.id.clone());
-            self.cached_code_text = if let Some(f) = &sc.frozen {
-                dora_factory::read_skill_source_bundle(f)
+        let code_cache_key = format!(
+            "{}:{}",
+            sc.id,
+            if self.is_l2_selected() { "l2" } else { "l1" }
+        );
+        if self.cached_code_id.as_deref() != Some(code_cache_key.as_str()) {
+            self.cached_code_id = Some(code_cache_key);
+            let mut body = if self.is_l2_selected() {
+                dora_factory::read_l2_catalog_preview(&self.studio_root())
             } else {
-                std::fs::read_to_string(&sc.scenario_path).unwrap_or_else(|_| {
+                String::new()
+            };
+            if let Some(f) = &sc.frozen {
+                body.push_str(&dora_factory::read_skill_source_bundle(f));
+            } else {
+                body.push_str(&std::fs::read_to_string(&sc.scenario_path).unwrap_or_else(|_| {
                     if zh {
                         "未找到场景定义或冻结技能源码。".into()
                     } else {
                         "No frozen skill source yet.".into()
                     }
-                })
-            };
+                }));
+            }
+            self.cached_code_text = body;
         }
         self.view
             .label(cx, ids!(df_code_text))
@@ -1129,18 +1228,26 @@ impl DoraFactoryPane {
         let meta_col = if light_now > 0.5 { vec4(0.357, 0.384, 0.439, 1.0) } else { vec4(0.659, 0.690, 0.737, 1.0) };
         let mut meta_w = self.view.widget(cx, ids!(df_right_meta));
         script_apply_eval!(cx, meta_w, { draw_text +: { color: #(meta_col) } });
+        let l2_nodes_n = dora_factory::load_l2_node_catalog(&self.studio_root())
+            .map_or(9, |c| c.node_count);
         self.view.label(cx, ids!(df_right_meta)).set_text(
             cx,
-            if sc.frozen.is_some() {
+            &if self.is_l2_selected() {
                 if zh {
-                    "Dora 1.1.0 · 5 节点原子化服务 · 已通过防作弊静态审计"
+                    format!("Dora 1.1.0 L2 · {l2_nodes_n} 个可组合节点 · PoseTree + dorobot VLM + Feetech")
                 } else {
-                    "Dora 1.1.0 · 5-node atomic services · AST anti-cheat verified"
+                    format!("Dora 1.1.0 L2 · {l2_nodes_n} composable nodes · PoseTree + dorobot VLM + Feetech")
+                }
+            } else if sc.frozen.is_some() {
+                if zh {
+                    "Dora 1.1.0 L1 · 5 节点原子化服务 · 已通过防作弊静态审计".into()
+                } else {
+                    "Dora 1.1.0 L1 · 5-node atomic services · AST anti-cheat verified".into()
                 }
             } else if zh {
-                "当前任务的统一场景与物理裁判 JSON 定义"
+                "当前任务的统一场景与物理裁判 JSON 定义".into()
             } else {
-                "Unified task scene & physical judge JSON definition"
+                "Unified task scene & physical judge JSON definition".into()
             },
         );
     }
@@ -1428,6 +1535,28 @@ impl DoraFactoryPane {
         {
             self.rsi_agent_idx = idx;
         }
+        if let Some(idx) = self
+            .view
+            .drop_down(cx, ids!(df_arch_choice))
+            .selected(actions)
+        {
+            self.arch_idx = idx;
+            self.cached_code_id = None;
+        }
+        if let Some(idx) = self
+            .view
+            .drop_down(cx, ids!(df_perc_choice))
+            .selected(actions)
+        {
+            self.perc_idx = idx;
+        }
+        if let Some(idx) = self
+            .view
+            .drop_down(cx, ids!(df_target_choice))
+            .selected(actions)
+        {
+            self.target_idx = idx;
+        }
         if self.view.button(cx, ids!(df_refresh)).clicked(actions) {
             self.reload_catalog(cx, None);
             self.spawn_arena_probe(cx);
@@ -1451,66 +1580,127 @@ impl DoraFactoryPane {
         if self.view.button(cx, ids!(df_rsi_btn)).clicked(actions) {
             if let Some(sc) = self.current().cloned() {
                 let (agent, trials, ratio, perturb_m) = self.read_gate_args(cx);
-                self.spawn_orchestrate_job(
-                    cx,
-                    format!(
-                        "Auto-RSI ({agent}, {trials} trials ≥ {:.0}%) · {}",
-                        ratio * 100.0,
-                        sc.id
-                    ),
+                let args = if self.is_l2_selected() {
                     vec![
-                        "--rsi".into(),
+                        "--l2".into(),
+                        "--l2-compose-agent".into(),
                         "--scenario".into(),
-                        sc.id,
+                        sc.id.clone(),
                         "--outer-agent".into(),
-                        agent,
+                        agent.clone(),
+                        "--perception-mode".into(),
+                        self.selected_perception_mode().into(),
+                        "--target".into(),
+                        self.selected_execution_target().into(),
                         "--gate-trials".into(),
                         trials.to_string(),
                         "--gate-ratio".into(),
                         format!("{ratio:.3}"),
                         "--gate-perturb-xy".into(),
                         format!("{perturb_m:.4}"),
-                    ],
+                    ]
+                } else {
+                    vec![
+                        "--rsi".into(),
+                        "--scenario".into(),
+                        sc.id.clone(),
+                        "--outer-agent".into(),
+                        agent.clone(),
+                        "--gate-trials".into(),
+                        trials.to_string(),
+                        "--gate-ratio".into(),
+                        format!("{ratio:.3}"),
+                        "--gate-perturb-xy".into(),
+                        format!("{perturb_m:.4}"),
+                    ]
+                };
+                self.spawn_orchestrate_job(
+                    cx,
+                    format!(
+                        "{} ({agent}, {trials} trials ≥ {:.0}%) · {}",
+                        if self.is_l2_selected() { "L2 Zero-Compile" } else { "Auto-RSI" },
+                        ratio * 100.0,
+                        sc.id
+                    ),
+                    args,
                 );
             }
         }
         if self.view.button(cx, ids!(df_replay_btn)).clicked(actions) {
             if let Some(sc) = self.current().cloned() {
                 let (_, trials, ratio, perturb_m) = self.read_gate_args(cx);
-                self.spawn_orchestrate_job(
-                    cx,
-                    format!("Gate Verify ({trials} trials ≥ {:.0}%) · {}", ratio * 100.0, sc.id),
+                let args = if self.is_l2_selected() {
                     vec![
-                        "--replay-skill".into(),
-                        sc.id,
+                        "--l2".into(),
+                        "--scenario".into(),
+                        sc.id.clone(),
+                        "--perception-mode".into(),
+                        self.selected_perception_mode().into(),
+                        "--target".into(),
+                        self.selected_execution_target().into(),
                         "--gate-trials".into(),
                         trials.to_string(),
                         "--gate-ratio".into(),
                         format!("{ratio:.3}"),
                         "--gate-perturb-xy".into(),
                         format!("{perturb_m:.4}"),
-                    ],
+                    ]
+                } else {
+                    vec![
+                        "--replay-skill".into(),
+                        sc.id.clone(),
+                        "--gate-trials".into(),
+                        trials.to_string(),
+                        "--gate-ratio".into(),
+                        format!("{ratio:.3}"),
+                        "--gate-perturb-xy".into(),
+                        format!("{perturb_m:.4}"),
+                    ]
+                };
+                self.spawn_orchestrate_job(
+                    cx,
+                    format!(
+                        "{} Gate Verify ({trials} trials ≥ {:.0}%) · {}",
+                        if self.is_l2_selected() { "L2" } else { "L1" },
+                        ratio * 100.0,
+                        sc.id
+                    ),
+                    args,
                 );
             }
         }
         if self.view.button(cx, ids!(df_codex_btn)).clicked(actions) {
             if let Some(sc) = self.current().cloned() {
                 let (agent, trials, ratio, perturb_m) = self.read_gate_args(cx);
+                let mut args = vec![
+                    "--scenario".into(),
+                    sc.id.clone(),
+                    "--outer-agent".into(),
+                    agent.clone(),
+                    "--gate-trials".into(),
+                    trials.to_string(),
+                    "--gate-ratio".into(),
+                    format!("{ratio:.3}"),
+                    "--gate-perturb-xy".into(),
+                    format!("{perturb_m:.4}"),
+                ];
+                if self.is_l2_selected() {
+                    args.push("--l2".into());
+                    args.push("--l2-compose-agent".into());
+                    args.push("--perception-mode".into());
+                    args.push(self.selected_perception_mode().into());
+                    args.push("--target".into());
+                    args.push(self.selected_execution_target().into());
+                }
                 self.spawn_orchestrate_job(
                     cx,
-                    format!("Direct {agent} loop ({trials} trials ≥ {:.0}%) · {}", ratio * 100.0, sc.id),
-                    vec![
-                        "--scenario".into(),
-                        sc.id,
-                        "--outer-agent".into(),
-                        agent,
-                        "--gate-trials".into(),
-                        trials.to_string(),
-                        "--gate-ratio".into(),
-                        format!("{ratio:.3}"),
-                        "--gate-perturb-xy".into(),
-                        format!("{perturb_m:.4}"),
-                    ],
+                    format!(
+                        "{} {agent} loop ({trials} trials ≥ {:.0}%) · {}",
+                        if self.is_l2_selected() { "L2" } else { "Direct" },
+                        ratio * 100.0,
+                        sc.id
+                    ),
+                    args,
                 );
             }
         }

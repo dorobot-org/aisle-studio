@@ -1,0 +1,39 @@
+schema_version: 1
+name: pose_tree_node
+version: 0.2.0
+skill_id: dorobot.tf.dora_pose_tree
+category: transform
+language: rust
+dora_version: "1.1.0"
+source_repo: "https://github.com/dorobot-org/dora-pose-tree"
+entrypoint: nano_dora_node
+args: "--role pose-tree"
+description: "Time-indexed SE(3) kinematic transform tree for Adora Nano backed by dorobot-org/dora-pose-tree + DPT1 binary wire codec."
+inputs:
+  - name: req_perception
+    type: arrow/json
+  - name: req_grasp
+    type: arrow/json
+  - name: req_place
+    type: arrow/json
+  - name: req_toss
+    type: arrow/json
+  - name: req_push
+    type: arrow/json
+  - name: req_orchestrator
+    type: arrow/json
+outputs:
+  - name: res_perception
+    type: arrow/json
+  - name: res_grasp
+    type: arrow/json
+  - name: res_place
+    type: arrow/json
+  - name: res_toss
+    type: arrow/json
+  - name: res_push
+    type: arrow/json
+  - name: res_orchestrator
+    type: arrow/json
+  - name: dpt1_tf
+    type: arrow/json

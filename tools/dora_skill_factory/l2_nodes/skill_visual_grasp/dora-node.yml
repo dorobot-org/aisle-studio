@@ -1,0 +1,33 @@
+schema_version: 1
+name: skill_visual_grasp
+version: 0.2.0
+skill_id: tidybot.manip.visual_servo_grasp
+category: skill-manipulation
+language: rust
+dora_version: "1.1.0"
+source_repo: "https://github.com/dorobot-org/aisle-studio"
+entrypoint: nano_dora_node
+args: "--role skill-visual-grasp"
+description: "Gate-verified (39/45, 87%) onboard-RGB visual-servo floor grasp with deep_3 counterweight & wrist RGB carry confirmation."
+inputs:
+  - name: skill_req
+    type: arrow/json
+  - name: perceive_res
+    type: arrow/json
+  - name: nav_res
+    type: arrow/json
+  - name: manip_res
+    type: arrow/json
+  - name: pose_res
+    type: arrow/json
+outputs:
+  - name: skill_res
+    type: arrow/json
+  - name: perceive_req
+    type: arrow/json
+  - name: nav_req
+    type: arrow/json
+  - name: manip_req
+    type: arrow/json
+  - name: pose_req
+    type: arrow/json

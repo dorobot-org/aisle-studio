@@ -1,0 +1,49 @@
+schema_version: 1
+name: skill_orchestrator
+version: 0.2.0
+skill_id: tidybot.policy.personalized_sort_plan
+category: skill-orchestration
+language: rust
+dora_version: "1.1.0"
+source_repo: "https://github.com/dorobot-org/aisle-studio"
+entrypoint: nano_dora_node
+args: "--role skill-orchestrator"
+description: "Zero-compile declarative L2 plan orchestrator (`dorobot.l2.plan/1`) dispatching tasks across all L2 Dora 1.1.0 skill nodes."
+inputs:
+  - name: perceive_res
+    type: arrow/json
+  - name: nav_res
+    type: arrow/json
+  - name: manip_res
+    type: arrow/json
+  - name: pose_res
+    type: arrow/json
+  - name: safe_nav_res
+    type: arrow/json
+  - name: grasp_res
+    type: arrow/json
+  - name: place_res
+    type: arrow/json
+  - name: toss_res
+    type: arrow/json
+  - name: push_res
+    type: arrow/json
+outputs:
+  - name: perceive_req
+    type: arrow/json
+  - name: nav_req
+    type: arrow/json
+  - name: manip_req
+    type: arrow/json
+  - name: pose_req
+    type: arrow/json
+  - name: safe_nav_req
+    type: arrow/json
+  - name: grasp_req
+    type: arrow/json
+  - name: place_req
+    type: arrow/json
+  - name: toss_req
+    type: arrow/json
+  - name: push_req
+    type: arrow/json
