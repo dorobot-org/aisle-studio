@@ -247,7 +247,16 @@ pub fn friendly_scenario_title(id: &str, raw_title: &str, zh: bool) -> String {
         ("joint-inspection", false) => "Joint Inspection (PD)".into(),
         ("standing-inspection", true) => "双足站立平衡自检".into(),
         ("standing-inspection", false) => "Standing Balance Inspection".into(),
-        _ => raw_title.to_owned(),
+        _ => {
+            let trimmed = raw_title.trim();
+            if !trimmed.is_empty() {
+                trimmed.to_owned()
+            } else if !id.trim().is_empty() {
+                id.trim().replace('_', " ")
+            } else {
+                String::new()
+            }
+        }
     }
 }
 

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use khal::backend::{Backend as _, GpuBackend};
 use nexus3d::prelude::{NexusPipeline, NexusPipelineMask, NexusState};
@@ -69,6 +69,39 @@ struct VideoRecorder {
     gpu_recorder: crate::GpuReplayRecorder,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct SimRunMeta {
+    pub scenario_id: String,
+    pub scenario_title: String,
+    pub task_summary: String,
+    pub run_source: String,
+}
+
+#[derive(Clone, Debug)]
+struct LiveFrameSnapshot {
+    env_id: u64,
+    env_json_bytes: Vec<u8>,
+    frame_without_env: Vec<u8>,
+    health_json: Vec<u8>,
+}
+
+impl LiveFrameSnapshot {
+    fn frame_bytes(&self, include_env: bool) -> Vec<u8> {
+        if !include_env || self.env_json_bytes.is_empty() {
+            return self.frame_without_env.clone();
+        }
+        let mut out = Vec::with_capacity(self.frame_without_env.len() + self.env_json_bytes.len() + 10);
+        out.extend_from_slice(&self.frame_without_env);
+        if out.last() == Some(&b'}') {
+            out.pop();
+            out.extend_from_slice(b",\"env\":");
+            out.extend_from_slice(&self.env_json_bytes);
+            out.push(b'}');
+        }
+        out
+    }
+}
+
 /// Interactive floating-base Adora Nano simulation session on Nexus 3D (Metal / CPU).
 pub struct NanoSimSession {
     pub urdf_path: PathBuf,
@@ -111,6 +144,8 @@ pub struct NanoSimSession {
     pub peak_tilt_tick: usize,
     pub total_command_calls: usize,
     pub last_hud_note: String,
+    pub run_meta: SimRunMeta,
+    live_snapshot: Option<Arc<RwLock<LiveFrameSnapshot>>>,
     cam_width: u32,
     cam_height: u32,
     video: Option<VideoRecorder>,
@@ -817,6 +852,8 @@ impl NanoSimSession {
             peak_tilt_tick: 0,
             total_command_calls: 0,
             last_hud_note: "READY".to_owned(),
+            run_meta: SimRunMeta::default(),
+            live_snapshot: None,
             cam_width: cam_width.clamp(160, 1280),
             cam_height: cam_height.clamp(120, 960),
             video: None,
@@ -862,7 +899,9 @@ impl NanoSimSession {
         let env = new_env.unwrap_or_else(|| self.env.clone());
         let dyn_names = explicit_dynamic;
         let start = robot_start.unwrap_or(self.robot_start);
-        let rebuilt = Self::new_with_start(
+        let prev_snapshot = self.live_snapshot.clone();
+        let prev_meta = self.run_meta.clone();
+        let mut rebuilt = Self::new_with_start(
             &self.urdf_path,
             env,
             dyn_names,
@@ -870,8 +909,56 @@ impl NanoSimSession {
             self.cam_width,
             self.cam_height,
         )?;
+        rebuilt.live_snapshot = prev_snapshot;
+        rebuilt.run_meta = prev_meta;
         *self = rebuilt;
+        self.publish_live_snapshot();
         Ok(())
+    }
+
+    fn build_live_snapshot(&self, cached_env: Option<(u64, &[u8])>) -> LiveFrameSnapshot {
+        let env_json_bytes = match cached_env {
+            Some((id, bytes)) if id == self.env_id && !bytes.is_empty() => bytes.to_vec(),
+            _ => serde_json::to_vec(&self.env).unwrap_or_else(|_| b"{}".to_vec()),
+        };
+        let frame_without_env =
+            serde_json::to_vec(&self.scene_frame_json(false)).unwrap_or_else(|_| b"{}".to_vec());
+        let health_json = serde_json::to_vec(&json!({
+            "ok": true,
+            "robot": "Adora Nano",
+            "backend": self.backend_name,
+            "tick": self.tick,
+            "sim_time_s": (self.tick as f64) * (DT as f64),
+            "scenario_id": self.run_meta.scenario_id,
+            "scenario_title": self.run_meta.scenario_title,
+            "run_source": self.run_meta.run_source,
+        }))
+        .unwrap_or_else(|_| b"{}".to_vec());
+        LiveFrameSnapshot {
+            env_id: self.env_id,
+            env_json_bytes,
+            frame_without_env,
+            health_json,
+        }
+    }
+
+    fn publish_live_snapshot(&self) {
+        let Some(slot) = self.live_snapshot.as_ref() else {
+            return;
+        };
+        let cached_env = slot
+            .read()
+            .ok()
+            .filter(|s| s.env_id == self.env_id && !s.env_json_bytes.is_empty())
+            .map(|s| (s.env_id, s.env_json_bytes.clone()));
+        let next = self.build_live_snapshot(
+            cached_env
+                .as_ref()
+                .map(|(id, b)| (*id, b.as_slice())),
+        );
+        if let Ok(mut guard) = slot.write() {
+            *guard = next;
+        }
     }
 
     fn refresh_poses_and_encoders(&mut self) {
@@ -976,6 +1063,12 @@ impl NanoSimSession {
             "dynamic_poses": frame.dynamic_poses,
             "contacted": frame.contacted,
             "hud_note": frame.hud_note,
+            "scenario_id": self.run_meta.scenario_id,
+            "scenario_title": self.run_meta.scenario_title,
+            "task_summary": self.run_meta.task_summary,
+            "run_source": self.run_meta.run_source,
+            "peak_tilt_deg": self.peak_tilt_deg,
+            "contacts_count": self.env_contacts.len(),
         });
         if include_env {
             obj["env"] = serde_json::to_value(&self.env).unwrap_or(Value::Null);
@@ -1222,11 +1315,18 @@ impl NanoSimSession {
             .video
             .as_ref()
             .is_some_and(|v| self.tick >= v.last_capture_tick + v.stride_ticks);
-        if due_video || self.tick % 10 == 0 {
+        let due_contact = due_video || self.tick % 10 == 0;
+        let due_live = self.live_snapshot.is_some() && self.tick % 5 == 0;
+        if due_contact || due_live {
             self.refresh_poses_and_encoders();
-            self.check_contacts();
+            if due_contact {
+                self.check_contacts();
+            }
             if due_video {
                 self.maybe_record_video_frame(false)?;
+            }
+            if due_contact || due_live {
+                self.publish_live_snapshot();
             }
         }
         Ok(())
@@ -1238,6 +1338,7 @@ impl NanoSimSession {
         }
         self.refresh_poses_and_encoders();
         self.check_contacts();
+        self.publish_live_snapshot();
         Ok(())
     }
 
@@ -2396,8 +2497,11 @@ pub fn serve_http(
     cam_width: u32,
     cam_height: u32,
 ) -> io::Result<()> {
-    let session = NanoSimSession::new(&urdf_path, initial_env, explicit_dynamic, cam_width, cam_height)?;
+    let mut session = NanoSimSession::new(&urdf_path, initial_env, explicit_dynamic, cam_width, cam_height)?;
     let backend = session.backend_name;
+    let initial_snap = session.build_live_snapshot(None);
+    let live_snap = Arc::new(RwLock::new(initial_snap));
+    session.live_snapshot = Some(Arc::clone(&live_snap));
     let shared = Arc::new(Mutex::new(session));
     let listener = TcpListener::bind(bind)?;
     println!("nano-sim-server listening on http://{bind} (backend={backend}, cam={cam_width}x{cam_height})");
@@ -2412,12 +2516,21 @@ pub fn serve_http(
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let shared = Arc::clone(&shared);
-        let _ = handle_http_connection(stream, &shared);
+        let live_snap = Arc::clone(&live_snap);
+        let _ = std::thread::Builder::new()
+            .name("nano-sim-http".into())
+            .spawn(move || {
+                let _ = handle_http_connection(stream, &shared, &live_snap);
+            });
     }
     Ok(())
 }
 
-fn handle_http_connection(mut stream: TcpStream, shared: &Arc<Mutex<NanoSimSession>>) -> io::Result<()> {
+fn handle_http_connection(
+    mut stream: TcpStream,
+    shared: &Arc<Mutex<NanoSimSession>>,
+    live_snap: &Arc<RwLock<LiveFrameSnapshot>>,
+) -> io::Result<()> {
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
@@ -2450,7 +2563,7 @@ fn handle_http_connection(mut stream: TcpStream, shared: &Arc<Mutex<NanoSimSessi
         reader.read_exact(&mut body)?;
     }
 
-    let (status, content_type, payload) = dispatch_request(method, path, query, &body, shared);
+    let (status, content_type, payload) = dispatch_request(method, path, query, &body, shared, live_snap);
     let header = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         payload.len()
@@ -2489,6 +2602,7 @@ fn dispatch_request(
     query: &str,
     body: &[u8],
     shared: &Arc<Mutex<NanoSimSession>>,
+    live_snap: &Arc<RwLock<LiveFrameSnapshot>>,
 ) -> (&'static str, &'static str, Vec<u8>) {
     let ok_json = |v: Value| {
         (
@@ -2510,6 +2624,24 @@ fn dispatch_request(
     }
     if method == "GET" && path == "/" {
         return ("200 OK", "text/html; charset=utf-8", DASHBOARD_HTML.as_bytes().to_vec());
+    }
+    // Serve `/health` and `/scene/frame` lock-free from the latest published snapshot so the
+    // Metal 3D viewport polls smoothly at 20 FPS (< 0.5 ms) even during multi-second physics or
+    // onboard RGB vision calls without ever blocking on `shared.lock()`.
+    if method == "GET" && path == "/health" {
+        if let Ok(snap) = live_snap.read() {
+            return ("200 OK", "application/json", snap.health_json.clone());
+        }
+    }
+    if method == "GET" && path == "/scene/frame" {
+        if let Ok(snap) = live_snap.read() {
+            let have_env = query_u64(query, "have_env_id");
+            return (
+                "200 OK",
+                "application/json",
+                snap.frame_bytes(have_env != Some(snap.env_id)),
+            );
+        }
     }
 
     let Ok(mut sim) = shared.lock() else {
@@ -2629,6 +2761,27 @@ fn dispatch_request(
                     None
                 }
             });
+            let meta_src = if v["meta"].is_object() { &v["meta"] } else { &v };
+            let read_str = |key: &str| -> Option<String> {
+                v[key]
+                    .as_str()
+                    .or_else(|| meta_src[key].as_str())
+                    .map(|s| s.trim().to_owned())
+            };
+            let has_explicit_meta = read_str("scenario_id").is_some()
+                || read_str("scenario_title").is_some()
+                || read_str("task_summary").is_some()
+                || read_str("run_source").is_some();
+            if has_explicit_meta {
+                sim.run_meta = SimRunMeta {
+                    scenario_id: read_str("scenario_id").unwrap_or_default(),
+                    scenario_title: read_str("scenario_title").unwrap_or_default(),
+                    task_summary: read_str("task_summary").unwrap_or_default(),
+                    run_source: read_str("run_source").unwrap_or_default(),
+                };
+            } else if new_env.is_some() {
+                sim.run_meta = SimRunMeta::default();
+            }
             match sim.reset_with_start(new_env, dyn_names, robot_start) {
                 Ok(()) => ok_json(json!({ "ok": true, "tick": sim.tick })),
                 Err(e) => err_json("500 Internal Server Error", e.to_string()),
@@ -3154,5 +3307,32 @@ mod tests {
         assert_eq!(env.objects.len(), 1);
         assert_eq!(env.objects[0].name, "Yellow Crate");
         assert!(env.objects[0].movable);
+    }
+
+    #[test]
+    fn live_frame_snapshot_splices_env_json_cleanly() {
+        let snap = LiveFrameSnapshot {
+            env_id: 42,
+            env_json_bytes: serde_json::to_vec(&json!({ "gravity_z": -9.81, "objects": [] })).unwrap(),
+            frame_without_env: serde_json::to_vec(&json!({
+                "ok": true,
+                "tick": 120,
+                "env_id": 42,
+                "scenario_id": "tidybot_gen_unseen_loft",
+                "scenario_title": "Loft Unseen Generalization",
+                "run_source": "Dora L2 · codex · Trial 1/3",
+            }))
+            .unwrap(),
+            health_json: b"{\"ok\":true}".to_vec(),
+        };
+        let without_env: Value = serde_json::from_slice(&snap.frame_bytes(false)).expect("json no env");
+        assert_eq!(without_env["tick"], 120);
+        assert_eq!(without_env["scenario_id"], "tidybot_gen_unseen_loft");
+        assert!(without_env["env"].is_null());
+
+        let with_env: Value = serde_json::from_slice(&snap.frame_bytes(true)).expect("json with env");
+        assert_eq!(with_env["tick"], 120);
+        assert_eq!(with_env["env"]["gravity_z"], -9.81);
+        assert_eq!(with_env["run_source"], "Dora L2 · codex · Trial 1/3");
     }
 }

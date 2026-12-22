@@ -346,8 +346,6 @@ impl Panel {
         self.root
             .widget(cx, ids!(live_transport))
             .set_visible(cx, true);
-        self.label(cx, ids!(run_context_label), &live_breadcrumb);
-
         // Keep the live Metal 3D arena bridge enabled when viewing local Run so ARP chat control
         // and Dora Skill Factory runs animate directly in the main Run 3D viewport!
         self.arena_bridge.set_enabled(
@@ -356,9 +354,44 @@ impl Panel {
                 && !w.running_local_trial()
                 && w.live_view.mode() != LiveViewMode::Off,
         );
-        let arena_live_frame = (!w.workers_open && !w.running_local_trial())
-            .then(|| self.arena_bridge.latest_frame().map(|(f, _)| f))
+        let arena_live_snap = (!w.workers_open && !w.running_local_trial())
+            .then(|| self.arena_bridge.latest_snapshot())
             .flatten();
+        let arena_live_frame = arena_live_snap.as_ref().map(|s| std::sync::Arc::clone(&s.frame));
+        let arena_advancing = arena_live_snap
+            .as_ref()
+            .is_some_and(|s| s.last_tick_changed.elapsed() <= std::time::Duration::from_secs(4));
+
+        // When external live arena (e.g. Dora L2 / Auto-RSI / ARP) is active and no local trial
+        // is running, display the REAL running scenario & task in the top breadcrumb instead of
+        // a stale local `w.plan` (`room-table-cube-01`).
+        let effective_breadcrumb = if let Some(snap) = arena_live_snap.as_ref() {
+            let meta = &snap.meta;
+            let raw_title = if !meta.scenario_title.is_empty() {
+                meta.scenario_title.as_str()
+            } else {
+                ""
+            };
+            let scene_task = if !meta.scenario_id.is_empty() || !raw_title.is_empty() {
+                dorobot_studio_core::api::skill_registry::friendly_scenario_title(
+                    &meta.scenario_id,
+                    raw_title,
+                    zh,
+                )
+            } else if zh {
+                "实时外部物理仿真（127.0.0.1:8766）".to_owned()
+            } else {
+                "Live External Arena (127.0.0.1:8766)".to_owned()
+            };
+            if meta.run_source.is_empty() {
+                format!("Nano · {scene_task}")
+            } else {
+                format!("Nano · {scene_task} · {}", meta.run_source)
+            }
+        } else {
+            live_breadcrumb.clone()
+        };
+        self.label(cx, ids!(run_context_label), &effective_breadcrumb);
 
         let needs_controller = !w.workers_open
             && w.prepared.is_none()
@@ -670,9 +703,15 @@ impl Panel {
             ids!(measure_label),
             if using_arena_live && !active_local_progress {
                 if zh {
-                    "实时 3D 视口状态"
+                    if arena_advancing {
+                        "● 实时外部仿真遥测（Dora / ARP 共享考场）"
+                    } else {
+                        "实时 3D 考场状态（127.0.0.1:8766）"
+                    }
+                } else if arena_advancing {
+                    "● Live External Arena Telemetry (Dora / ARP)"
                 } else {
-                    "Live 3D viewport status"
+                    "Live 3D Arena Status (127.0.0.1:8766)"
                 }
             } else if active_local_progress && (transfer || mobile) {
                 if zh { "当前仿真遥测" } else { "Live task telemetry" }
@@ -685,23 +724,66 @@ impl Panel {
             },
         );
         let text = if using_arena_live && !active_local_progress {
-            if let Some(af) = arena_live_frame.as_ref() {
+            if let Some(snap) = arena_live_snap.as_ref() {
+                let af = &snap.frame;
+                let meta = &snap.meta;
                 let q = af.base_quat;
                 let yaw_deg = (2.0 * (q[3] * q[2] + q[0] * q[1]))
                     .atan2(1.0 - 2.0 * (q[1] * q[1] + q[2] * q[2]))
                     .to_degrees();
-                let sim_s = af.step as f64 * 0.01;
+                let sim_s = meta.sim_time_s;
+                let title = if !meta.scenario_id.is_empty() || !meta.scenario_title.is_empty() {
+                    dorobot_studio_core::api::skill_registry::friendly_scenario_title(
+                        &meta.scenario_id,
+                        &meta.scenario_title,
+                        zh,
+                    )
+                } else if zh {
+                    "共享物理仿真世界".to_owned()
+                } else {
+                    "Shared Physics Arena".to_owned()
+                };
+                let src_part = if meta.run_source.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", meta.run_source)
+                };
+                let tilt_part = meta
+                    .peak_tilt_deg
+                    .map(|t| {
+                        if zh {
+                            format!(" · 峰值倾角 {t:.2}°")
+                        } else {
+                            format!(" · peak tilt {t:.2}°")
+                        }
+                    })
+                    .unwrap_or_default();
+                let hud_part = af
+                    .hud_note
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!(" · 动作 {s}"))
+                    .unwrap_or_default();
+                let task_line = if !meta.task_summary.is_empty() {
+                    format!("任务：{}", meta.task_summary)
+                } else if zh {
+                    "点击上方 ▶ 启动本地仿真，或在左侧「场景 · 任务树」任选历史仿真查看 3D 回放与报告。".to_owned()
+                } else {
+                    "Click ▶ above to start a local run, or pick any historical run in the left tree.".to_owned()
+                };
                 if zh {
                     format!(
-                        "实时 3D 画面已连接 · 仿真时刻 {sim_s:.1} s · 场景物体 {} 个 · 底盘 ({:+.2}, {:+.2}) m · 航向 {yaw_deg:+.1}°\n点击上方 ▶ 启动新的本地仿真，或在左侧「场景 · 任务树」任选一次历史仿真查看回放与报告。",
+                        "场景：{title}{src_part} · 时刻 {sim_s:.1}s · 物体 {} · 碰撞 {}{tilt_part} · 底盘 ({:+.2}, {:+.2})m {yaw_deg:+.0}°{hud_part}\n{task_line}",
                         af.env.objects.len(),
+                        meta.contacts_count,
                         af.base_pos[0],
                         af.base_pos[1],
                     )
                 } else {
                     format!(
-                        "Live 3D viewport connected · t={sim_s:.1} s · {} objects · base ({:+.2}, {:+.2}) m · yaw {yaw_deg:+.1}°\nClick ▶ above to start a new local simulation, or pick any historical run in the left tree.",
+                        "Scene: {title}{src_part} · t={sim_s:.1}s · {} objs · contacts {}{tilt_part} · base ({:+.2}, {:+.2})m {yaw_deg:+.0}°\n{task_line}",
                         af.env.objects.len(),
+                        meta.contacts_count,
                         af.base_pos[0],
                         af.base_pos[1],
                     )
@@ -920,6 +1002,19 @@ impl Panel {
             (2.0, if zh { "● 运行中" } else { "● Running" })
         } else if w.busy() {
             (2.0, if zh { "执行中" } else { "Busy" })
+        } else if using_arena_live && !active_local_progress {
+            let is_l2 = arena_live_snap
+                .as_ref()
+                .is_some_and(|s| s.meta.run_source.contains("L2"));
+            if arena_advancing {
+                if is_l2 {
+                    (1.0, if zh { "● 运行中 · L2" } else { "● Running · L2" })
+                } else {
+                    (1.0, if zh { "● 运行中 · 考场" } else { "● Running · Arena" })
+                }
+            } else {
+                (2.0, if zh { "● 实时考场" } else { "● Live Arena" })
+            }
         } else if has_live_result && w.evidence["task_success"] == true {
             (1.0, if zh { "✓ 本次已通过" } else { "✓ Run passed" })
         } else if has_live_result {

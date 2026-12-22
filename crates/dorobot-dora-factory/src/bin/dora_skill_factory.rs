@@ -1013,6 +1013,19 @@ fn run_phase1_explore_trajectory(
         );
 
         // Reset arena to nominal scenario start
+        let stitle = scenario["title"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(sid);
+        let task_summary: String = scenario["instruction"]
+            .as_str()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(140)
+            .collect();
         http_json(
             &cli.arena_url,
             "POST",
@@ -1021,6 +1034,10 @@ fn run_phase1_explore_trajectory(
                 "scene": scenario["scene"],
                 "robot_start": scenario.get("robot_start").cloned().unwrap_or_else(|| json!([0.0, 0.0, 0.0])),
                 "dynamic_objects": scenario.get("dynamic_objects").cloned().unwrap_or_else(|| json!([])),
+                "scenario_id": sid,
+                "scenario_title": stitle,
+                "task_summary": task_summary,
+                "run_source": format!("RSI Explore · {} ({attempt}/{})", cli.outer_agent, cli.explore_rounds),
             })),
         )
         .map_err(|e| format!("Arena /reset failed before explore: {e}"))?;
@@ -1316,7 +1333,59 @@ fn execute_episode_with_reset(
     fs::create_dir_all(run_dir).map_err(|e| e.to_string())?;
 
     let t0 = Instant::now();
-    http_json(&cli.arena_url, "POST", "/reset", Some(reset_payload)).map_err(|e| e.to_string())?;
+    let mut enriched_reset = reset_payload.clone();
+    if let Some(obj) = enriched_reset.as_object_mut() {
+        let sid = scenario["id"].as_str().unwrap_or("scenario");
+        let stitle = scenario["title"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(sid);
+        let task_summary: String = scenario["instruction"]
+            .as_str()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(140)
+            .collect();
+        obj.entry("scenario_id".to_owned())
+            .or_insert_with(|| json!(sid));
+        obj.entry("scenario_title".to_owned())
+            .or_insert_with(|| json!(stitle));
+        obj.entry("task_summary".to_owned())
+            .or_insert_with(|| json!(task_summary));
+        let existing_src = obj
+            .get("run_source")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        let arch_prefix = if l2_plan_path.is_some() {
+            format!(
+                "Dora L2 · {} · {}",
+                if cli.l2_compose_agent {
+                    cli.outer_agent.as_str()
+                } else {
+                    "plan"
+                },
+                cli.perception_mode.as_str()
+            )
+        } else {
+            format!("Dora L1 · {}", cli.outer_agent)
+        };
+        let trial_suffix = existing_src
+            .split(" · ")
+            .last()
+            .filter(|s| s.starts_with("Trial "))
+            .map(|s| format!(" · {s}"))
+            .unwrap_or_default();
+        obj.insert(
+            "run_source".to_owned(),
+            json!(format!("{arch_prefix}{trial_suffix}")),
+        );
+    }
+    http_json(&cli.arena_url, "POST", "/reset", Some(&enriched_reset))
+        .map_err(|e| e.to_string())?;
 
     // Always record lightweight native Metal GPU pose frames (`gpu_frames.json`, zero CPU rasterization).
     let gpu_fps = if record_video { cli.sim_fps.max(1) } else { 10 };

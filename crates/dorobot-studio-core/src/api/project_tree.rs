@@ -200,7 +200,7 @@ pub fn friendly_task_title(
     zh: bool,
 ) -> String {
     if let Some(sid) = scenario_id.filter(|s| !s.is_empty()) {
-        return friendly_scenario_title(sid, "", zh);
+        return friendly_scenario_title(sid, instruction.trim(), zh);
     }
     let lower = instruction.to_ascii_lowercase();
     if zh {
@@ -693,8 +693,37 @@ fn load_survey_tasks(
     map
 }
 
+fn load_dora_scenario_titles(aisle_dir: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let dir = aisle_dir.join("dora_skill_factory").join("scenarios");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return map;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(doc) = read_json(&p) else { continue };
+        let id = doc["id"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| p.file_stem().and_then(|s| s.to_str()).map(str::to_owned));
+        let title = doc["title"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_owned());
+        if let (Some(id), Some(title)) = (id, title) {
+            map.insert(id, title);
+        }
+    }
+    map
+}
+
 fn map_scenario_to_scene(
     scenario_id: &str,
+    raw_title: &str,
     scene_titles: &HashMap<String, String>,
     zh: bool,
 ) -> (String, String) {
@@ -711,7 +740,6 @@ fn map_scenario_to_scene(
         "tidybot_06_study_bedroom_drawer" => Some(("scene-tidy07", "TidyBot S6 Study & Bedroom")),
         "tidybot_07_wardrobe_5way" => Some(("scene-tidy08", "TidyBot S7 Wardrobe 5-Way")),
         "tidybot_08_full_5way_sort" => Some(("scene-tidy09", "TidyBot S8 Full Living 5-Way")),
-        _ if lower.contains("tidybot") => Some(("scene-tidy01", "Princeton TidyBot Living Room")),
         _ => None,
     };
     if let Some((sid, raw)) = mapped {
@@ -721,7 +749,7 @@ fn map_scenario_to_scene(
         return (sid.into(), friendly_scene_title(sid, raw, zh));
     }
     let sid = format!("dora-scene:{scenario_id}");
-    let title = friendly_scenario_title(scenario_id, "", zh);
+    let title = friendly_scenario_title(scenario_id, raw_title, zh);
     (sid, title)
 }
 
@@ -730,6 +758,7 @@ impl ProjectTree {
     pub fn load(aisle_dir: &Path, history: &[PathBuf], zh: bool) -> Self {
         let mut scene_titles = load_survey_scenes(aisle_dir, zh);
         let survey_tasks = load_survey_tasks(aisle_dir, &mut scene_titles, zh);
+        let dora_scenario_titles = load_dora_scenario_titles(aisle_dir);
 
         // scene_id -> (scene_title, BTreeMap<task_key, TaskNode>)
         let mut scene_map: BTreeMap<String, (String, BTreeMap<String, TaskNode>)> = BTreeMap::new();
@@ -821,12 +850,14 @@ impl ProjectTree {
                         meta.instruction.clone(),
                     )
                 } else if let Some(sid) = scenario_id.as_deref() {
-                    let (sc_id, sc_title) = map_scenario_to_scene(sid, &scene_titles, zh);
-                    let t = friendly_scenario_title(
-                        sid,
-                        result["scenario_title"].as_str().unwrap_or(""),
-                        zh,
-                    );
+                    let raw_title = result["scenario_title"]
+                        .as_str()
+                        .or_else(|| result["title"].as_str())
+                        .or_else(|| controller["title"].as_str())
+                        .or_else(|| dora_scenario_titles.get(sid).map(String::as_str))
+                        .unwrap_or("");
+                    let (sc_id, sc_title) = map_scenario_to_scene(sid, raw_title, &scene_titles, zh);
+                    let t = friendly_scenario_title(sid, raw_title, zh);
                     (
                         sc_id,
                         sc_title,
@@ -1016,7 +1047,11 @@ impl ProjectTree {
             }
         }
         if let Some(sid) = plan["scenario_id"].as_str().filter(|s| !s.is_empty()) {
-            let title = friendly_scenario_title(sid, "", zh);
+            let raw = plan["scenario_title"]
+                .as_str()
+                .or_else(|| plan["title"].as_str())
+                .unwrap_or("");
+            let title = friendly_scenario_title(sid, raw, zh);
             let tag = if zh { "实时运行台" } else { "Live Run" };
             return (Some(format!("dora:{sid}")), format!("{robot} · {title}（{tag}）"));
         }
@@ -1273,6 +1308,61 @@ mod tests {
             })
             .collect();
         assert_eq!(run_numbers, vec![3, 2]);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn custom_unseen_tidybot_scenario_never_has_blank_title_or_wrong_scene() {
+        let tmp = std::env::temp_dir().join(format!(
+            "aisle_project_tree_custom_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let run1 = tmp.join("001-unseen-loft");
+        let scenarios_dir = tmp.join("dora_skill_factory/scenarios");
+        fs::create_dir_all(&run1).unwrap();
+        fs::create_dir_all(&scenarios_dir).unwrap();
+
+        fs::write(
+            scenarios_dir.join("tidybot_gen_unseen_loft.json"),
+            json!({
+                "id": "tidybot_gen_unseen_loft",
+                "title": "Loft Unseen Generalization (Place + Toss + Push)"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            run1.join("controller.json"),
+            json!({
+                "kind": "dora-gate",
+                "robot": "Nano",
+                "scenario_id": "tidybot_gen_unseen_loft",
+                "title": "Loft Unseen Generalization (Place + Toss + Push)"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            run1.join("result.json"),
+            json!({
+                "kind": "dora-gate",
+                "robot": "Nano",
+                "scenario_id": "tidybot_gen_unseen_loft",
+                "title": "Loft Unseen Generalization (Place + Toss + Push)",
+                "task_success": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let tree = ProjectTree::load(&tmp, &[run1.clone()], true);
+        let (sc, tk, _) = tree.find_run(&run1).expect("unseen loft linked");
+        assert_ne!(sc.scene_id, "scene-tidy01");
+        assert!(sc.title.contains("Loft Unseen"));
+        assert!(!tk.title.trim().is_empty());
+        assert!(tk.title.contains("Loft Unseen"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -872,6 +872,19 @@ pub fn build_perturbed_trial_reset(
     cfg: &GateConfig,
 ) -> (u64, Value, Value) {
     let sid = scenario["id"].as_str().unwrap_or("scenario");
+    let stitle = scenario["title"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(sid);
+    let task_summary: String = scenario["instruction"]
+        .as_str()
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(140)
+        .collect();
     let seed = fnv1a_64(sid.as_bytes())
         .wrapping_add((trial_idx as u64).wrapping_mul(0x9e3779b97f4a7c15));
     let mut scene = scenario["scene"].clone();
@@ -886,6 +899,10 @@ pub fn build_perturbed_trial_reset(
             "scene": scene,
             "robot_start": robot_start,
             "dynamic_objects": scenario.get("dynamic_objects").cloned().unwrap_or_else(|| json!([])),
+            "scenario_id": sid,
+            "scenario_title": stitle,
+            "task_summary": task_summary,
+            "run_source": format!("Dora Gate · Trial {trial_idx}/{}", cfg.trials),
         });
         let summary = json!({
             "nominal": true,
@@ -956,6 +973,10 @@ pub fn build_perturbed_trial_reset(
         "scene": scene,
         "robot_start": robot_start,
         "dynamic_objects": scenario.get("dynamic_objects").cloned().unwrap_or_else(|| json!([])),
+        "scenario_id": sid,
+        "scenario_title": stitle,
+        "task_summary": task_summary,
+        "run_source": format!("Dora Gate · Trial {trial_idx}/{}", cfg.trials),
     });
     let summary = json!({
         "nominal": false,
@@ -2647,6 +2668,7 @@ pub fn publish_gate_evidence_trial(
         "kind": "dora-gate",
         "robot": "Nano",
         "scenario_id": sid,
+        "scenario_title": title,
         "title": title,
         "outer_agent": outer_agent,
         "runtime": runtime_label,

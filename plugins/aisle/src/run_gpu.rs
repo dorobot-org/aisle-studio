@@ -87,13 +87,32 @@ pub(crate) fn preview_frame_from_scenario_json(
     })
 }
 
-/// Fetches a lightweight native Metal GPU `LiveSceneFrame` snapshot from a running
-/// `nano_sim_server` (`GET /scene/frame?have_env_id=...`), caching the static `NexusEnvironment`
-/// across ticks so steady-state polling only transfers ~2 KB of link & object poses.
-pub(crate) fn fetch_scene_frame_http(
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ArenaLiveMeta {
+    pub scenario_id: String,
+    pub scenario_title: String,
+    pub task_summary: String,
+    pub run_source: String,
+    pub peak_tilt_deg: Option<f64>,
+    pub contacts_count: usize,
+    pub sim_time_s: f64,
+}
+
+#[derive(Clone)]
+pub(crate) struct ArenaLiveSnapshot {
+    pub frame: Arc<LiveSceneFrame>,
+    pub meta: ArenaLiveMeta,
+    pub last_heartbeat: Instant,
+    pub last_tick_changed: Instant,
+}
+
+/// Fetches a lightweight native Metal GPU `LiveSceneFrame` snapshot AND active scenario metadata
+/// from a running `nano_sim_server` (`GET /scene/frame?have_env_id=...`), caching the static
+/// `NexusEnvironment` across ticks so steady-state polling only transfers ~2 KB of link & object poses.
+pub(crate) fn fetch_scene_frame_with_meta_http(
     arena_url: &str,
     cached_env: &mut Option<(u64, Arc<dorobot_nexus_native::NexusEnvironment>)>,
-) -> Option<LiveSceneFrame> {
+) -> Option<(LiveSceneFrame, ArenaLiveMeta)> {
     let host_port = arena_url
         .trim()
         .trim_start_matches("http://")
@@ -107,9 +126,9 @@ pub(crate) fn fetch_scene_frame_http(
         Some((id, _)) => format!("/scene/frame?have_env_id={id}"),
         None => "/scene/frame".to_owned(),
     };
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(120)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(2000)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
     let req = format!("GET {path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).ok()?;
     let mut raw = Vec::new();
@@ -200,9 +219,10 @@ pub(crate) fn fetch_scene_frame_http(
         .flatten()
         .filter_map(|s| s.as_str().map(str::to_owned))
         .collect();
-    Some(LiveSceneFrame {
+    let step = v["step"].as_u64().unwrap_or(0) as usize;
+    let frame = LiveSceneFrame {
         tick: v["tick"].as_u64().unwrap_or(0),
-        step: v["step"].as_u64().unwrap_or(0) as usize,
+        step,
         robot: v["robot"].as_str().unwrap_or("Adora Nano").to_owned(),
         floor_z: v["floor_z"].as_f64().unwrap_or(0.0) as f32,
         base_pos: parse_3(&v["base_pos"], [0.0, 0.0, 0.036]),
@@ -213,7 +233,26 @@ pub(crate) fn fetch_scene_frame_http(
         env_id: raw_env_id | ARENA_ENV_ID_MASK,
         contacted,
         hud_note: v["hud_note"].as_str().map(str::to_owned),
-    })
+    };
+    let meta = ArenaLiveMeta {
+        scenario_id: v["scenario_id"].as_str().unwrap_or("").trim().to_owned(),
+        scenario_title: v["scenario_title"].as_str().unwrap_or("").trim().to_owned(),
+        task_summary: v["task_summary"].as_str().unwrap_or("").trim().to_owned(),
+        run_source: v["run_source"].as_str().unwrap_or("").trim().to_owned(),
+        peak_tilt_deg: v["peak_tilt_deg"].as_f64(),
+        contacts_count: v["contacts_count"].as_u64().unwrap_or(0) as usize,
+        sim_time_s: v["sim_time_s"]
+            .as_f64()
+            .unwrap_or_else(|| step as f64 * 0.01),
+    };
+    Some((frame, meta))
+}
+
+pub(crate) fn fetch_scene_frame_http(
+    arena_url: &str,
+    cached_env: &mut Option<(u64, Arc<dorobot_nexus_native::NexusEnvironment>)>,
+) -> Option<LiveSceneFrame> {
+    fetch_scene_frame_with_meta_http(arena_url, cached_env).map(|(f, _)| f)
 }
 
 /// Lightweight background bridge unifying AISLE Studio's main Run Metal 3D viewport with
@@ -221,7 +260,7 @@ pub(crate) fn fetch_scene_frame_http(
 pub(crate) struct ArenaLiveBridge {
     enabled: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
-    latest: Arc<Mutex<Option<(Arc<LiveSceneFrame>, Instant)>>>,
+    latest: Arc<Mutex<Option<ArenaLiveSnapshot>>>,
     started: bool,
 }
 
@@ -253,33 +292,62 @@ impl ArenaLiveBridge {
                     let mut cached_env: Option<(u64, Arc<dorobot_nexus_native::NexusEnvironment>)> =
                         None;
                     let mut last_key: Option<(u64, u64)> = None;
+                    let mut last_meta: Option<ArenaLiveMeta> = None;
+                    let mut consecutive_failures: u32 = 0;
                     while !stop.load(Ordering::Acquire) {
                         if !enabled.load(Ordering::Acquire) {
                             std::thread::sleep(Duration::from_millis(250));
                             continue;
                         }
-                        match fetch_scene_frame_http(&url, &mut cached_env) {
-                            Some(frame) => {
+                        match fetch_scene_frame_with_meta_http(&url, &mut cached_env) {
+                            Some((frame, meta)) => {
+                                consecutive_failures = 0;
+                                let now = Instant::now();
                                 let key = (frame.env_id, frame.tick);
-                                let changed = last_key != Some(key);
-                                if changed {
+                                let tick_changed = last_key != Some(key);
+                                let meta_changed = last_meta.as_ref() != Some(&meta);
+                                if tick_changed || meta_changed {
                                     last_key = Some(key);
+                                    last_meta = Some(meta.clone());
                                     if let Ok(mut g) = latest.lock() {
-                                        *g = Some((Arc::new(frame), Instant::now()));
+                                        let prev_tick_ts = g
+                                            .as_ref()
+                                            .map(|s| s.last_tick_changed)
+                                            .unwrap_or(now);
+                                        *g = Some(ArenaLiveSnapshot {
+                                            frame: Arc::new(frame),
+                                            meta,
+                                            last_heartbeat: now,
+                                            last_tick_changed: if tick_changed { now } else { prev_tick_ts },
+                                        });
                                     }
                                     SignalToUI::set_ui_signal();
+                                } else if let Ok(mut g) = latest.lock() {
+                                    // Refresh heartbeat without wiping or triggering unnecessary redraws
+                                    // so pauses between Codex rounds never bounce back to stale local frames.
+                                    if let Some(snap) = g.as_mut() {
+                                        snap.last_heartbeat = now;
+                                    }
                                 }
-                                std::thread::sleep(Duration::from_millis(80));
+                                std::thread::sleep(Duration::from_millis(50));
                             }
                             None => {
-                                if last_key.take().is_some() {
-                                    cached_env = None;
-                                    if let Ok(mut g) = latest.lock() {
-                                        *g = None;
+                                consecutive_failures = consecutive_failures.saturating_add(1);
+                                // Require >= 8 consecutive misses (~4s) before clearing the live
+                                // frame so transient hiccups NEVER flash or wipe scene objects.
+                                if consecutive_failures >= 8 {
+                                    if last_key.take().is_some() {
+                                        last_meta = None;
+                                        cached_env = None;
+                                        if let Ok(mut g) = latest.lock() {
+                                            *g = None;
+                                        }
+                                        SignalToUI::set_ui_signal();
                                     }
-                                    SignalToUI::set_ui_signal();
+                                    std::thread::sleep(Duration::from_millis(1000));
+                                } else {
+                                    std::thread::sleep(Duration::from_millis(350));
                                 }
-                                std::thread::sleep(Duration::from_millis(1200));
                             }
                         }
                     }
@@ -287,8 +355,13 @@ impl ArenaLiveBridge {
         }
     }
 
-    pub(crate) fn latest_frame(&self) -> Option<(Arc<LiveSceneFrame>, Instant)> {
+    pub(crate) fn latest_snapshot(&self) -> Option<ArenaLiveSnapshot> {
         self.latest.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub(crate) fn latest_frame(&self) -> Option<(Arc<LiveSceneFrame>, Instant)> {
+        self.latest_snapshot()
+            .map(|s| (s.frame, s.last_heartbeat))
     }
 }
 
@@ -608,6 +681,36 @@ fn mesh_average_color(mesh: &NexusEnvMesh, fallback: [u8; 3]) -> [u8; 3] {
     [(r / n) as u8, (g / n) as u8, (b / n) as u8]
 }
 
+fn room_center_xy(frame: &LiveSceneFrame) -> Option<[f32; 2]> {
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut count = 0usize;
+    for o in &frame.env.objects {
+        if is_floor_support_object(o, frame.floor_z) || is_architectural_wall(o) {
+            continue;
+        }
+        let x = o.position_m[0] as f32;
+        let y = o.position_m[1] as f32;
+        if x.is_finite() && y.is_finite() {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+            count += 1;
+        }
+    }
+    if count == 0 {
+        None
+    } else {
+        Some([
+            ((min_x + max_x) * 0.5).clamp(-2.0, 2.0),
+            ((min_y + max_y) * 0.5).clamp(-2.0, 2.0),
+        ])
+    }
+}
+
 fn preset_eye_and_target(frame: &LiveSceneFrame, win: SimViewWindow) -> ([f32; 3], [f32; 3]) {
     let is_g1 = frame.robot.eq_ignore_ascii_case("G1");
     let has_env_objects = frame
@@ -616,9 +719,6 @@ fn preset_eye_and_target(frame: &LiveSceneFrame, win: SimViewWindow) -> ([f32; 3
         .iter()
         .any(|o| !is_floor_support_object(o, frame.floor_z));
     let [bx, by, bz] = frame.base_pos;
-    let fwd = quat_rotate(frame.base_quat, [1.0, 0.0, 0.0]);
-    let yaw = fwd[1].atan2(fwd[0]);
-    let (sy, cy) = yaw.sin_cos();
     let local_to_world = |lx: f32, ly: f32, lz: f32| -> [f32; 3] {
         let r = quat_rotate(frame.base_quat, [lx, ly, lz]);
         [bx + r[0], by + r[1], bz + r[2]]
@@ -631,15 +731,18 @@ fn preset_eye_and_target(frame: &LiveSceneFrame, win: SimViewWindow) -> ([f32; 3
                     [bx + 1.55, by + 1.20, bz + 0.47],
                     [bx + 0.05, by, bz - 0.10],
                 )
+            } else if has_env_objects {
+                // Stable room-anchored target with gentle robot tracking (zero yaw-swing and
+                // zero vertical wheel-bounce jitter) so walls, furniture, and cubes stay rock-solid.
+                let [rx, ry] = room_center_xy(frame).unwrap_or([bx, by]);
+                let tx = rx * 0.65 + bx * 0.35;
+                let ty = ry * 0.65 + by * 0.35;
+                let tz = frame.floor_z + 0.24;
+                ([tx + 1.95, ty - 1.90, frame.floor_z + 1.52], [tx, ty, tz])
             } else {
-                let (ox, oy, oz) = if has_env_objects {
-                    (1.38, -1.24, 1.06)
-                } else {
-                    (0.92, 0.88, 0.72)
-                };
                 (
-                    [bx + ox, by + oy, bz + oz],
-                    [bx + 0.12 * cy, by + 0.12 * sy, bz + 0.27],
+                    [bx + 0.92, by + 0.88, frame.floor_z + 0.72],
+                    [bx, by, frame.floor_z + 0.27],
                 )
             }
         }
@@ -647,12 +750,17 @@ fn preset_eye_and_target(frame: &LiveSceneFrame, win: SimViewWindow) -> ([f32; 3
             let z = if is_g1 {
                 3.35
             } else if has_env_objects {
-                3.70
+                4.10
             } else {
                 1.95
             };
-            let cx = if has_env_objects { bx + 0.35 } else { bx + 0.12 };
-            ([cx, by - 0.12, z], [cx, by, 0.0])
+            let [tx, ty] = if has_env_objects {
+                let [rx, ry] = room_center_xy(frame).unwrap_or([bx, by]);
+                [rx * 0.75 + bx * 0.25, ry * 0.75 + by * 0.25]
+            } else {
+                [bx + 0.12, by]
+            };
+            ([tx, ty - 0.10, z], [tx, ty, 0.0])
         }
         SimViewWindow::SideProfile => {
             if is_g1 {
@@ -661,10 +769,10 @@ fn preset_eye_and_target(frame: &LiveSceneFrame, win: SimViewWindow) -> ([f32; 3
                     [bx + 0.08, by, bz - 0.10],
                 )
             } else {
-                let y = if has_env_objects { -1.65 } else { -1.30 };
+                let y = if has_env_objects { -1.95 } else { -1.30 };
                 (
-                    [bx + 0.14, by + y, bz + 0.42],
-                    [bx + 0.14, by, bz + 0.26],
+                    [bx + 0.14, by + y, frame.floor_z + 0.48],
+                    [bx + 0.14, by, frame.floor_z + 0.26],
                 )
             }
         }
@@ -964,7 +1072,14 @@ pub(crate) fn apply_live_scene_frame(
 
     let frame_key = (frame.env_id, frame.tick);
     let tick_changed = state.last_frame_key != Some(frame_key);
-    let cam_key = (frame.env_id, win);
+    // For the live external arena, preserve the user's orbit/zoom across consecutive Gate trial
+    // resets (different `env_id`s sharing ARENA_ENV_ID_MASK) instead of snapping the camera.
+    let cam_group_id = if (frame.env_id & ARENA_ENV_ID_MASK) == ARENA_ENV_ID_MASK {
+        ARENA_ENV_ID_MASK
+    } else {
+        frame.env_id
+    };
+    let cam_key = (cam_group_id, win);
     let cam_preset_changed = state.last_camera_key != Some(cam_key);
 
     let (preset_eye, preset_target) = preset_eye_and_target(frame, win);
@@ -975,8 +1090,23 @@ pub(crate) fn apply_live_scene_frame(
         viewer.set_view_distance(cx, dist);
         state.last_camera_key = Some(cam_key);
     } else if tick_changed {
-        // Track the moving robot target while preserving the user's live mouse orbit & zoom.
-        viewer.set_camera_target(cx, preset_target);
+        // Gently low-pass filter target tracking while preserving the user's live mouse orbit & zoom.
+        let cur = viewer.camera_target();
+        let dx = preset_target[0] - cur[0];
+        let dy = preset_target[1] - cur[1];
+        let dz = preset_target[2] - cur[2];
+        let dist_sq = dx * dx + dy * dy + dz * dz;
+        let next_target = if dist_sq > 2.25 {
+            preset_target
+        } else {
+            let alpha = 0.14;
+            [
+                cur[0] + dx * alpha,
+                cur[1] + dy * alpha,
+                cur[2] + dz * alpha,
+            ]
+        };
+        viewer.set_camera_target(cx, next_target);
     }
 
     let target_now = viewer.camera_target();
@@ -1022,12 +1152,12 @@ impl Panel {
         let arena_entry = (!w.running_local_trial())
             .then(|| self.arena_bridge.latest_frame())
             .flatten();
-        // Prefer in-process simulation while actively running; otherwise switch seamlessly
-        // to the live Metal arena (`nano_sim_server`) whenever ARP/Dora is active or no local frame exists.
+        // Prefer in-process simulation while actively running; otherwise stay stably connected
+        // to the live Metal arena (`nano_sim_server`) as long as heartbeats are arriving.
         let (frame_opt, using_arena) = if w.running_local_trial() {
             (local_frame, false)
-        } else if let Some((a_frame, updated_at)) = arena_entry {
-            if local_frame.is_none() || updated_at.elapsed() <= Duration::from_secs(6) {
+        } else if let Some((a_frame, last_heartbeat)) = arena_entry {
+            if local_frame.is_none() || last_heartbeat.elapsed() <= Duration::from_secs(10) {
                 (Some(a_frame), true)
             } else {
                 (local_frame, false)
