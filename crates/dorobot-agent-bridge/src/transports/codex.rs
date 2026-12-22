@@ -456,6 +456,23 @@ impl CodexAppServerSession {
         self.rpc_call("turn/start", params)
     }
 
+    /// Best-effort asynchronous `turn/steer` (used for graceful pre-timeout wrap-up notices).
+    pub fn turn_steer_async(
+        &mut self,
+        thread_id: &str,
+        expected_turn_id: Option<&str>,
+        text: &str,
+    ) -> Result<u64, AgentError> {
+        let mut params = json!({
+            "threadId": thread_id,
+            "input": [{ "type": "text", "text": text }]
+        });
+        if let Some(tid) = expected_turn_id.filter(|s| !s.is_empty()) {
+            params["expectedTurnId"] = Value::String(tid.to_owned());
+        }
+        self.send_rpc_async("turn/steer", params)
+    }
+
     /// Reads JSON-RPC lines with deadline enforcement until a normalized `BridgeEvent` is produced
     /// or stdout closes (`Ok(None)`). Skips unmapped informational notifications (e.g. `thread/started`,
     /// `turn/started`, rate-limit updates). Server approval requests default-deny when `approve_cb` returns false.

@@ -892,10 +892,16 @@ print(json.dumps({"type":"result","session_id":"cl-1","is_error":False}), flush=
         mcp_bridge_binary: PathBuf::from(env!("CARGO_BIN_EXE_aisle-mcp-bridge")),
         mcp_bridge_args: vec!["--standalone-echo".into()],
         model: Some("claude-sonnet-4-6".into()),
+        effort: Some("high".into()),
         resume_session_id: None,
         bypass_permissions: false,
         ack_timeout_ms: CLAUDE_MIN_ACK_MS,
     };
+    let built_args = claude_cfg.build_args(None);
+    assert!(
+        built_args.windows(2).any(|w| w == ["--effort", "high"]),
+        "expected --effort high in claude CLI args, got {built_args:?}"
+    );
     let creds = BridgeCredentials::generate(dir.join("none.sock"), "s1", 1);
     let mut claude = ClaudeTurnRunner::start(&claude_cfg, "build living room", Some(&creds))
         .expect("start mock claude");
@@ -1142,4 +1148,52 @@ fn live_native_turns_codex_and_claude_stream_and_emit_aisle_action() {
     }
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unhobble_compute_budget_reset_visibility_and_hidden_compat_tools() {
+    let mut reg = EchoTestHandler::default_registry();
+    reg.hide_from_list("scene.append_note");
+    let handler = Arc::new(EchoTestHandler::default());
+    let disp = HostSecurityDispatcher::new(reg, AgentPolicy::PreviewFirst, handler);
+
+    // Hidden tool is omitted from `tools/list` yet remains 100% dispatchable.
+    let list = disp.list_tools_json();
+    let names: Vec<&str> = list["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(!names.contains(&"scene.append_note"));
+    assert_eq!(disp.registry_len(), 4);
+    let (note_res, _) = disp
+        .dispatch_tool("scene.append_note", &json!({"note": "compat ok", "expected_state_rev": 1}), Some(1), None)
+        .expect("hidden compat tool must remain dispatchable");
+    assert_eq!(note_res["stored"], "compat ok");
+
+    // ComputeJob response exposes `_compute_budget` and resets cleanly on new turn!
+    let (r1, _) = disp
+        .dispatch_tool("run.start_batch", &json!({"trial_count": 8}), None, None)
+        .expect("first 8 trials");
+    assert_eq!(r1["_compute_budget"]["turn_remaining"], 8);
+    assert_eq!(r1["_compute_budget"]["turn_max"], 16);
+
+    let (r2, _) = disp
+        .dispatch_tool("run.start_batch", &json!({"trial_count": 8}), None, None)
+        .expect("second 8 trials");
+    assert_eq!(r2["_compute_budget"]["turn_remaining"], 0);
+
+    // Exhausted in current turn...
+    let err = disp
+        .dispatch_tool("run.start_batch", &json!({"trial_count": 1}), None, None)
+        .unwrap_err();
+    assert!(matches!(err, AgentError::ComputeBudgetExceeded { turn_remaining: 0, .. }));
+
+    // ...and restored on next chat turn via `reset_turn()`!
+    disp.reset_turn();
+    let (r3, _) = disp
+        .dispatch_tool("run.start_batch", &json!({"trial_count": 4}), None, None)
+        .expect("new turn must restore compute budget");
+    assert_eq!(r3["_compute_budget"]["turn_remaining"], 12);
 }

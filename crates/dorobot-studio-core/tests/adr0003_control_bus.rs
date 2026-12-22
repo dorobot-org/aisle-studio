@@ -34,12 +34,18 @@ fn phase2_closed_loop_scene_build_self_correction_render_undo_and_cas() {
     }));
     let dispatcher = StudioControlBus::build_dispatcher(Arc::clone(&bus), AgentPolicy::PreviewFirst);
 
-    // Verify complete catalog (> 50 tools registered across all 7 stores).
+    // Verify full catalog is dispatchable (> 75 registered across all stores) while LLM-facing
+    // `tools/list` stays compact & unbloated (<= 50 composable primary tools).
+    assert!(
+        dispatcher.registry_len() >= 75,
+        "expected full ADR 0003 dispatchable catalog (>= 75), found {}",
+        dispatcher.registry_len()
+    );
     let list = dispatcher.list_tools_json();
     let tools = list["tools"].as_array().expect("tools array");
     assert!(
-        tools.len() >= 50,
-        "expected full ADR 0003 tool catalog (>= 50), found {}",
+        (25..=50).contains(&tools.len()),
+        "expected consolidated LLM-facing MCP tool surface (25..=50), found {}",
         tools.len()
     );
 

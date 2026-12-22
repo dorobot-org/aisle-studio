@@ -1061,6 +1061,16 @@ impl ExplorationProxy {
         outer_agent: String,
         camera_dir: PathBuf,
     ) -> std::io::Result<Self> {
+        Self::start_with_budget(arena_url, scenario_id, outer_agent, camera_dir, 600)
+    }
+
+    pub fn start_with_budget(
+        arena_url: String,
+        scenario_id: String,
+        outer_agent: String,
+        camera_dir: PathBuf,
+        wall_timeout_s: u64,
+    ) -> std::io::Result<Self> {
         let _ = fs::create_dir_all(&camera_dir);
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
@@ -1069,6 +1079,7 @@ impl ExplorationProxy {
         let stop = Arc::new(AtomicBool::new(false));
         let trajectory = Arc::new(Mutex::new(RsiTrajectory::new(scenario_id, outer_agent)));
         let arp_state = Arc::new(Mutex::new(ProxyArpState::new()));
+        let proxy_started = Instant::now();
         let stop_bg = Arc::clone(&stop);
         let traj_bg = Arc::clone(&trajectory);
         let arp_bg = Arc::clone(&arp_state);
@@ -1086,6 +1097,8 @@ impl ExplorationProxy {
                                 &camera_dir,
                                 &traj_bg,
                                 &arp_bg,
+                                proxy_started,
+                                wall_timeout_s,
                             );
                         }
                         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -2122,6 +2135,8 @@ fn handle_proxy_client(
     camera_dir: &Path,
     trajectory: &Arc<Mutex<RsiTrajectory>>,
     arp_state: &Arc<Mutex<ProxyArpState>>,
+    proxy_started: Instant,
+    wall_timeout_s: u64,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut writer = stream;
@@ -2167,11 +2182,23 @@ fn handle_proxy_client(
             403,
             &json!({
                 "ok": false,
-                "error": format!("Anti-cheat proxy blocked privileged route '{path}'. Use only onboard /sense, /perceive, /camera/*, /nav/plan, /kinematics/*, and /atomic/*.")
+                "error": format!("Anti-cheat proxy blocked privileged route '{path}'. Use only onboard /arp/v2/*, /camera/*, /nav/plan, and /kinematics/*.")
             }),
         );
         return Ok(());
     }
+
+    let budget_json = |steps: usize| -> Value {
+        let elapsed_s = proxy_started.elapsed().as_secs_f64();
+        let remaining_s = (wall_timeout_s as f64 - elapsed_s).max(0.0);
+        json!({
+            "elapsed_s": (elapsed_s * 10.0).round() / 10.0,
+            "remaining_s": (remaining_s * 10.0).round() / 10.0,
+            "wall_timeout_s": wall_timeout_s,
+            "steps_recorded": steps,
+        })
+    };
+    let steps_now = trajectory.lock().map(|t| t.steps.len()).unwrap_or(0);
 
     let t0 = Instant::now();
     let pre_odom = read_odom(arena_url);
@@ -2197,7 +2224,13 @@ fn handle_proxy_client(
             ("GET", "/health") => (
                 None,
                 json!({}),
-                json!({ "ok": true, "proxy": "rsi-arp-v2-exploration-proxy", "protocol": "robot-exec/2", "anti_cheat": true }),
+                json!({
+                    "ok": true,
+                    "proxy": "rsi-arp-v2-exploration-proxy",
+                    "protocol": "robot-exec/2",
+                    "anti_cheat": true,
+                    "budget": budget_json(steps_now),
+                }),
                 None,
             ),
             ("POST", "/arp/v2/open_session") => {
@@ -2272,6 +2305,7 @@ fn handle_proxy_client(
                             m.insert("protocol".into(), json!("robot-exec/2"));
                             m.insert("odometry".into(), s["odometry"].clone());
                             m.insert("wheel_guard".into(), s["wheel_guard"].clone());
+                            m.insert("budget".into(), budget_json(steps_now + 1));
                             m.insert(
                                 "saved_cameras".into(),
                                 json!({
@@ -2340,6 +2374,7 @@ fn handle_proxy_client(
                             "resource": resource,
                             "op": op_name,
                             "result": res,
+                            "budget": budget_json(steps_now + 1),
                         });
                         (Some(op_name), op_args, resp, None)
                     }
@@ -2447,26 +2482,18 @@ fn handle_proxy_client(
                     .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
                 (None, json!({}), res, None)
             }
-            ("POST", p) if p.starts_with("/atomic/") => {
-                let op_name = &p["/atomic/".len()..];
-                let res = execute_atomic_proxy_op(arena_url, op_name, &body_json);
-                if let Ok(png) = http_bytes(arena_url, "/camera/observer.png") {
-                    let tmp = camera_dir.join(".observer.png.tmp");
-                    if fs::write(&tmp, &png).is_ok() {
-                        let _ = fs::rename(&tmp, camera_dir.join("observer.png"));
-                    }
-                }
-                (Some(op_name), body_json.clone(), res, None)
-            }
-            ("POST", "/act/joint") => {
-                let res = http_json(arena_url, "POST", "/act/joint", Some(&body_json))
-                    .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
-                (Some("set_joints"), body_json.clone(), res, None)
-            }
-            ("POST", "/act/stop") => {
-                let res = http_json(arena_url, "POST", "/act/stop", Some(&json!({})))
-                    .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
-                (Some("stop"), json!({}), res, None)
+            ("POST", p) if p.starts_with("/atomic/") || p == "/act/joint" || p == "/act/stop" => {
+                write_http_json(
+                    &mut writer,
+                    403,
+                    &json!({
+                        "ok": false,
+                        "error": format!(
+                            "Legacy unauthenticated route '{p}' is closed on ExplorationProxy. Use the ARP robot-exec/2 control plane (/arp/v2/open_session -> /arp/v2/claim -> /arp/v2/submit_motion -> /arp/v2/stop)."
+                        ),
+                    }),
+                );
+                return Ok(());
             }
             _ => {
                 write_http_json(
@@ -3132,5 +3159,48 @@ mod tests {
             .iter()
             .any(|s| s == "tidybot.policy.personalized_sort_plan"));
         assert_eq!(comp.services_used.len(), 3);
+    }
+
+    #[test]
+    fn exploration_proxy_exposes_budget_and_blocks_legacy_atomic_bypass() {
+        let cam_dir = std::env::temp_dir().join(format!(
+            "rsi_proxy_unhobble_test_{}",
+            std::process::id()
+        ));
+        let proxy = ExplorationProxy::start_with_budget(
+            "http://127.0.0.1:1".into(),
+            "test_scene".into(),
+            "codex".into(),
+            cam_dir.clone(),
+            420,
+        )
+        .expect("start ExplorationProxy");
+        let base = proxy.base_url();
+
+        // 1. /health must expose wall_timeout_s & remaining_s budget telemetry.
+        let health = http_json(&base, "GET", "/health", None).expect("GET /health");
+        assert_eq!(health["ok"], true);
+        assert_eq!(health["budget"]["wall_timeout_s"], 420);
+        assert!(health["budget"]["remaining_s"].as_f64().unwrap_or(0.0) > 0.0);
+        assert_eq!(health["budget"]["steps_recorded"], 0);
+
+        // 2. Legacy unauthenticated /atomic/* and /act/joint routes MUST return 403.
+        let err_atomic = http_json(&base, "POST", "/atomic/nav_posture", Some(&json!({})))
+            .expect_err("legacy /atomic/* must be blocked")
+            .to_string();
+        assert!(
+            err_atomic.contains("403") && err_atomic.contains("robot-exec/2"),
+            "unexpected /atomic error: {err_atomic}"
+        );
+        let err_joint = http_json(&base, "POST", "/act/joint", Some(&json!({})))
+            .expect_err("legacy /act/joint must be blocked")
+            .to_string();
+        assert!(
+            err_joint.contains("403") && err_joint.contains("robot-exec/2"),
+            "unexpected /act/joint error: {err_joint}"
+        );
+
+        let _ = proxy.stop_and_take_trajectory();
+        let _ = fs::remove_dir_all(&cam_dir);
     }
 }

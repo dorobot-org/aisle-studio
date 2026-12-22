@@ -146,6 +146,59 @@ impl StudioControlBus {
         for spec in self.arp.lock().unwrap_or_else(|e| e.into_inner()).tool_specs() {
             reg.register(spec);
         }
+        // Unhobble LLM tool discovery: hide narrow UI micro-ops and low-level ARP session plumbing
+        // from `tools/list` while keeping every canonical tool 100% authorized & dispatchable for
+        // backward compatibility (`--ctl`, tests, and explicit callers).
+        // Cuts `tools/list` from 83 overlapping tools (~33 KB) down to ~35 composable tools (~13 KB).
+        for compat_hidden in [
+            // Raw ARP session plumbing (replaced in tools/list by host-managed `robot_v2_exec`)
+            "robot_v2_discover",
+            "robot_v2_describe",
+            "robot_v2_open_session",
+            "robot_v2_claim",
+            "robot_v2_heartbeat",
+            "robot_v2_get_session",
+            "robot_v2_release_session",
+            "robot_v2_submit_motion",
+            "robot_v2_lookup_submission",
+            "robot_v2_get_task",
+            "robot_v2_request_cancel",
+            "robot_v2_get_stop",
+            // Narrow single-field / viewport micro-ops in Scene
+            "scene.import_mesh",
+            "scene.resolve_preview",
+            "scene.set_viewport_overlays",
+            "scene.set_fixed_camera",
+            "scene.set_start_area",
+            "scene.upsert_rule",
+            "scene.select_and_frame",
+            "scene.redo",
+            // Narrow calibration & preview micro-ops in Robot
+            "robot.validate_calibration",
+            "robot.highlight_joints",
+            "robot.set_joint_positions",
+            "robot.import_calibration",
+            "robot.clear_calibration",
+            // Photo-survey sub-steps (keep survey.get_state + survey.propose_asset_from_photos)
+            "survey.update_asset_draft",
+            "survey.commit_asset_revision",
+            // Minor task revision helpers
+            "task.diff_revisions",
+            "task.clear_binding",
+            "task.select_revision",
+            // Minor run batch helpers
+            "run.preview_batch_layouts",
+            "run.cancel_trial",
+            "run.retry_trial",
+            // Evidence UI scrubber/annotation micro-ops
+            "evidence.seek_replay",
+            "evidence.set_replay_camera",
+            "evidence.annotate_trial",
+            "evidence.open_in_scene_editor",
+            "evidence.export_episode",
+        ] {
+            reg.hide_from_list(compat_hidden);
+        }
         reg
     }
 

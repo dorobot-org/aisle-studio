@@ -43,19 +43,19 @@ use dorobot_dora_factory::rsi::{
 use dorobot_dora_factory::vlm_bridge::DEFAULT_VLM_MANIFEST_REL;
 use serde_json::{json, Value};
 
-const L2_CODEX_PROMPT_REFERENCE: &str = r#"### AISLE Studio L2 Composable Dora 1.1.0 Skill Graph (`dorobot.l2.plan/1`, ZERO Rust Compilation)
+const L2_CODEX_PROMPT_REFERENCE: &str = r#"### AISLE Studio L2 Composable Dora 1.1.0 Skill Graph (`dorobot.l2.plan/1`, zero Rust compilation)
 You are composing verified, pre-built Dora 1.1.0 L2 skill nodes into a declarative `plan.json`.
-DO NOT write Rust code. Output ONLY one valid ```json ... ``` block matching schema `dorobot.l2.plan/1`.
+Output one valid ```json ... ``` block matching schema `dorobot.l2.plan/1` (no Rust code).
 
-Available Pre-Built Dora 1.1.0 L2 Nodes (all connected over Arrow IPC in `dataflow_l2.yml`):
+Available Pre-Built Dora 1.1.0 L2 Nodes (connected over Arrow IPC in `dataflow_l2.yml`):
 1. `pose_tree_node` (`dorobot-org/dora-pose-tree`): SE(3) time-indexed TF tree + zero-copy `DPT1` wire codec.
 2. `perception_node` (+ optional `dorobot/dora_vlm_node` Qwen2-VL-2B): Onboard RGB + VLM semantic grounding fused with `pose_tree_node`.
-3. `skill_safe_nav` (`tidybot.nav.safe_corridor`, Gate 39/45=87%): Collision-free A* corridor navigation & lead-compensated yaw alignment.
-4. `skill_visual_grasp` (`tidybot.manip.visual_servo_grasp`, Gate 39/45=87%): Cardinal-corridor visual servo floor grasp with deep_3 counterweight.
-5. `skill_dock_place` (`tidybot.manip.visual_dock_and_place`, Gate 39/45=87%): Visual rim alignment & zero-contact cradle placement.
-6. `skill_dock_toss` (`tidybot.manip.visual_dock_and_toss`, Gate 26/30=87%): Visual rim alignment & real-physics ballistic toss into bins/boxes.
-7. `skill_align_push` (`tidybot.manip.visual_align_and_push`, Gate 4/5=80%): Visual-aligned non-graspable heavy crate push sweep.
-8. `skill_orchestrator` (`tidybot.policy.personalized_sort_plan`): Executes your `plan.json` directly across nodes 1-7 with zero recompilation!
+3. `skill_safe_nav` (`tidybot.nav.safe_corridor`): Collision-free A* corridor navigation & lead-compensated yaw alignment.
+4. `skill_visual_grasp` (`tidybot.manip.visual_servo_grasp`): Cardinal-corridor visual servo floor grasp with counterweight.
+5. `skill_dock_place` (`tidybot.manip.visual_dock_and_place`): Visual rim alignment & zero-contact cradle placement.
+6. `skill_dock_toss` (`tidybot.manip.visual_dock_and_toss`): Visual rim alignment & ballistic toss into bins/boxes.
+7. `skill_align_push` (`tidybot.manip.visual_align_and_push`): Visual-aligned heavy crate push sweep.
+8. `skill_orchestrator` (`tidybot.policy.personalized_sort_plan`): Executes `plan.json` directly across nodes 1-7.
 
 Schema `dorobot.l2.plan/1`:
 ```json
@@ -83,24 +83,22 @@ Schema `dorobot.l2.plan/1`:
         "size_xy": [0.86, 0.52],
         "height_m": 0.44,
         "approach_yaw_deg": 90.0,
-        "front_half_depth_m": 0.26,
-        "dock_standoff_m": 0.365,
-        "reach_x_m": 0.455
+        "front_half_depth_m": 0.26
       },
       "slot_offset_m": 0.12
     }
   ]
 }
 ```
-Rules:
-- `primitive` must be `"place"`, `"toss"`, or `"push"` (for `"push"`, omit `receptacle` and provide `"push_params": [push_yaw_deg, push_dist_m, target_min_along_m]`).
-- For untouched floor items (e.g. Pet Toy), add them to `obstacles` with `"half": [0.07, 0.07]`.
-- Keep `dock_standoff_m >= 0.355` (never `< 0.34`). Use `reach_x_m: 0.455` for `place` and `0.460` for `toss`.
-- NEVER reference `/debug/*` or localhost URLs.
+Constraints:
+- `primitive` is `"place"`, `"toss"`, or `"push"` (for `"push"`, omit `receptacle` and provide `"push_params": [push_yaw_deg, push_dist_m, target_min_along_m]`).
+- Add untouched floor items (e.g. Pet Toy) to `obstacles` with `"half": [0.07, 0.07]`.
+- `dock_standoff_m` and `reach_x_m` default automatically in `l2_graph` (`0.365 m` standoff, `0.455 m` place / `0.460 m` toss); if overridden, keep `dock_standoff_m >= 0.355`.
+- Do not reference `/debug/*` or localhost URLs (enforced by static anti-cheat audit).
 "#;
 
 const RUST_SDK_REFERENCE: &str = r#"### Pure-Rust Dora 1.1.0 Atomic Service SDK (`crate::sdk::NanoSkill`)
-Write ONLY `skill_node.rs` (zero external crates, pure `std` + `crate::sdk`) exporting:
+Author `skill_node.rs` using `std` + `crate::sdk` + `crate::skills` (no external crates, `unsafe`, `std::net`, `std::fs`, `std::process`, or `/debug/*`—verified by static anti-cheat audit):
 ```rust
 use crate::sdk::{clamp, dist2, obj_world_xy, CubeDetection, NanoSkill, Obstacle, Perception, TableEdge};
 
@@ -109,44 +107,30 @@ pub fn run(skill: &NanoSkill) -> Result<(), String> {
     Ok(())
 }
 ```
-Every method below travels over the real 5-node Dora 1.1.0 Arrow IPC atomic service graph:
-`skill_node` -> (`perception_node` | `nav_node` | `manip_node`) -> `arena_node`:
+All methods travel over the 5-node Dora 1.1.0 Arrow IPC graph (`skill_node` -> `perception_node` | `nav_node` | `manip_node` -> `arena_node`):
 
-1. **Atomic Perception Service (`perception_node`)**:
+1. **Perception (`perception_node`)**:
    - `skill.sense() -> Result<SenseState, String>` (`odometry { x_m, y_m, yaw_rad, yaw_deg }`, `wheel_guard_ok`, `tilt_deg`, `peak_tilt_deg`)
    - `skill.perceive(colors: &[&str], cube_height_m: f64, object_heights: &[(&str, f64)], detect_table: bool, scan_obstacles: bool) -> Result<Perception, String>`
-     - `det.odometry` (`Odometry { x_m, y_m, yaw_rad, yaw_deg }`), `det.wheel_guard_ok`, `det.tilt_deg`, `det.peak_tilt_deg`, `det.held_in_left_wrist("red") -> bool`, `det.cube("red") -> Option<&CubeDetection>` (`base_xy: [f64; 2]`, `distance_m`, `bearing_rad`, `estimated_width_m`, `held_in_left_wrist`)
+     - `det.odometry`, `det.wheel_guard_ok`, `det.tilt_deg`, `det.peak_tilt_deg`, `det.held_in_left_wrist("red") -> bool`, `det.cube("red") -> Option<&CubeDetection>` (`base_xy: [f64; 2]`, `distance_m`, `bearing_rad`, `estimated_width_m`, `held_in_left_wrist`)
      - `det.table_edge: Option<TableEdge>` (`distance_m`, `height_m`, `normal: [nx, ny]`, `midpoint_xy: [mx, my]`)
 
-2. **Atomic Navigation Service (`nav_node`)**:
+2. **Navigation (`nav_node`)**:
    - `skill.nav_plan(start: [f64; 2], goal: [f64; 2], obstacles: &[Obstacle], clearance_m: f64, bounds: Option<[f64; 4]>) -> Result<Vec<[f64; 2]>, String>`
    - `skill.drive_to_xy(target_xy: [f64; 2], speed_m_s: f64, tol_m: f64) -> Result<(), String>`
    - `skill.follow_waypoints(waypoints: &[[f64; 2]], speed_m_s: f64, tol_m: f64) -> Result<(), String>`
    - `skill.drive_distance(distance_m: f64, speed_m_s: f64) -> Result<(), String>`
-   - `skill.strafe_distance(distance_m: f64, speed_m_s: f64) -> Result<(), String>` (holonomic lateral motion — ideal for damped 2–3 step visual servoing into grasp zone `cx in [0.292, 0.328], cy in [0.152, 0.188]` without adding constant overshoot bias!)
+   - `skill.strafe_distance(distance_m: f64, speed_m_s: f64) -> Result<(), String>`
    - `skill.turn_to_yaw(target_yaw_deg: f64, turn_rate: f64) -> Result<(), String>`
    - `skill.turn_by(angle_deg: f64, turn_rate: f64) -> Result<(), String>`
    - `skill.stop() -> Result<(), String>`
 
-3. **Atomic Manipulation Service (`manip_node`)**:
-   - `skill.nav_posture() -> Result<(), String>`
-   - `skill.observe_posture() -> Result<(), String>`
-   - `skill.carry_posture() -> Result<(), String>`
-   - `skill.home_posture() -> Result<(), String>`
-   - `skill.head_look(pan_rad: f64, tilt_rad: f64) -> Result<(), String>`
-   - `skill.move_arm_ik(target_xyz: [f64; 3], mode: &str, cube_width_m: f64, steps: usize) -> Result<(), String>`
-   - `skill.arm_relative(delta_xyz: [f64; 3], mode: &str, steps: usize) -> Result<(), String>`
-   - `skill.set_joints(values: &[(&str, f64)], steps: usize) -> Result<(), String>`
-   - `skill.open_gripper(val_rad: f64) -> Result<(), String>`
-   - `skill.close_gripper(val_rad: f64) -> Result<(), String>`
-   - `skill.grasp_floor_object(target_xy: [f64; 2], obj_w: f64, obj_h: f64) -> Result<f64, String>` (best target base_xy: `x in [0.292, 0.328], y in [0.152, 0.188]`)
-   - `skill.cradle_carry_lift(cube_width_m: f64) -> Result<(), String>`
-   - `skill.cradle_place_on_surface(surface_z_m: f64, reach_x_m: f64, reach_y_m: f64, cube_width_m: f64) -> Result<(), String>` (dock perpendicular to `table_edge.normal` at `distance_m ~ 0.365 m`, NEVER `< 0.33 m`!)
-   - `skill.toss_object(surface_z_m: f64, reach_x_m: f64, reach_y_m: f64, cube_width_m: f64) -> Result<(), String>` (real-physics ballistic pick-and-toss into open bins, laundry baskets, recycling bins, or storage boxes)
-   - `skill.push_sweep(approach_xyz: [f64; 3], push_distance_m: f64, push_speed_m_s: f64, retreat_m: f64) -> Result<(), String>`
-   - `skill.step(steps: usize) -> Result<(), String>`
+3. **Manipulation (`manip_node`)**:
+   - Postures: `nav_posture()`, `observe_posture()`, `carry_posture()`, `home_posture()`, `head_look(pan_rad, tilt_rad)`
+   - Direct arm/gripper: `move_arm_ik(target_xyz, mode, cube_width_m, steps)`, `arm_relative(delta_xyz, mode, steps)`, `set_joints(values, steps)`, `open_gripper(val_rad)`, `close_gripper(val_rad)`, `step(steps)`
+   - High-level primitives: `grasp_floor_object(target_xy, obj_w, obj_h)` (optimal zone `x in [0.292, 0.328], y in [0.152, 0.188]`), `cradle_carry_lift(cube_width_m)`, `cradle_place_on_surface(surface_z_m, reach_x_m, reach_y_m, cube_width_m)` (dock `distance_m ~ 0.365 m`, `>= 0.33 m`), `toss_object(surface_z_m, reach_x_m, reach_y_m, cube_width_m)`, `push_sweep(approach_xyz, push_distance_m, push_speed_m_s, retreat_m)`
 
-4. **Crystallized Reusable RSI Skill Library (`crate::skills`)** — Gate-verified mid-level skills distilled from prior RSI runs (100% onboard RGB + Dora 1.1.0 Arrow IPC, ZERO `/debug/*`):
+4. **Reusable Gate-Verified Skill Library (`crate::skills`)**:
 ```rust
 use crate::skills::{
     safe_nav_corridor, face_heading, visual_servo_grasp, visual_dock_and_place,
@@ -161,27 +145,22 @@ pub struct ReceptacleSpec<'a> {
     pub size_xy: [f64; 2],
     pub height_m: f64,
     pub approach_yaw_deg: f64,      // 0.0=+X, 90.0=+Y, 180.0=-X, -90.0=-Y
-    pub front_half_depth_m: f64,    // half-extent along approach axis
-    pub dock_standoff_m: f64,       // e.g. 0.365
-    pub reach_x_m: f64,             // e.g. 0.455 (Place) or 0.460 (Toss)
+    pub front_half_depth_m: f64,
+    pub dock_standoff_m: f64,       // default 0.365
+    pub reach_x_m: f64,             // default 0.455 (Place) or 0.460 (Toss)
 }
 pub struct SortRule<'a> {
     pub color: &'a str,             // "red"|"green"|"blue"|"yellow"|"cyan"|"purple"
     pub primitive: ManipPrimitive,
-    pub search_hint_xy: [f64; 2],   // nominal floor hint only; grasp uses live RGB perceive!
-    pub obj_width_m: f64,           // e.g. 0.04 for graspable items, 0.11 for push crates
-    pub obj_height_m: f64,          // e.g. 0.04 for graspable items, 0.10 for push crates
+    pub search_hint_xy: [f64; 2],   // nominal floor hint; grasp localizes via live RGB
+    pub obj_width_m: f64,
+    pub obj_height_m: f64,
     pub receptacle: Option<ReceptacleSpec<'a>>,
-    pub slot_offset_m: f64,         // lateral offset along receptacle.left() for multi-item spacing
+    pub slot_offset_m: f64,
     pub push_params: Option<(f64, f64, f64)>, // (push_yaw_deg, push_dist_m, target_min_along_m)
 }
-// For untouched floor items, include an Obstacle { name, center, half: [0.07, 0.07], yaw_deg: 0.0 }
-// in `OBSTACLES` so `safe_nav_corridor` automatically routes around them without touching!
 ```
-   - `tidybot_execute_plan(skill, OBSTACLES, &RULES) -> Result<(), String>` composes `safe_nav_corridor`, `visual_servo_grasp`, `visual_dock_and_place`, `visual_dock_and_toss`, `visual_align_and_push`, and automatic dropped-item recovery end-to-end!
-   STRONGLY PREFER composing `tidybot_execute_plan(skill, OBSTACLES, &RULES)` (or calling `crate::skills::*` directly) for TidyBot & multi-object household tasks instead of re-implementing low-level loops from scratch!
-
-STRICT PROHIBITION: NEVER use `std::net`, `TcpStream`, `std::fs`, `std::process`, `unsafe`, or `/debug/*`. Use ONLY `NanoSkill`!
+Prefer composing `tidybot_execute_plan(skill, OBSTACLES, &RULES)` (or `crate::skills::*`) for multi-object sorting tasks, adding untouched floor items as `Obstacle { half: [0.07, 0.07] }` so navigation routes around them automatically.
 "#;
 
 #[derive(Clone, Debug)]
@@ -840,6 +819,7 @@ fn invoke_outer_agent(
     prompt: &str,
     out_msg: &Path,
     allow_shell_tools: bool,
+    round_num: usize,
 ) -> Result<String, String> {
     use dorobot_agent_bridge::{
         load_profile_from_path, run_prompt_streaming, AgentPolicy, AgentRunSpec, BridgeEvent,
@@ -856,22 +836,34 @@ fn invoke_outer_agent(
             .filter(|p| p.runtime == runtime && !p.model_or_profile.trim().is_empty())
             .map(|p| p.model_or_profile.clone())
     });
-    let effort = cli.agent_effort.clone().or_else(|| {
-        saved_profile
-            .as_ref()
-            .filter(|p| p.runtime == runtime && !p.reasoning_effort.trim().is_empty())
-            .map(|p| p.reasoning_effort.clone())
-    }).or_else(|| (!allow_shell_tools).then(|| "medium".to_owned()));
+    // Native adaptive effort: use "medium" on initial synthesis, auto-escalate to "high" on
+    // Phase 4 Gate-failure repair rounds (>= 2) unless overridden explicitly via --agent-effort.
+    let effort = cli
+        .agent_effort
+        .clone()
+        .or_else(|| {
+            saved_profile
+                .as_ref()
+                .filter(|p| p.runtime == runtime && !p.reasoning_effort.trim().is_empty())
+                .map(|p| p.reasoning_effort.clone())
+        })
+        .or_else(|| {
+            if !allow_shell_tools {
+                Some(if round_num >= 2 { "high" } else { "medium" }.to_owned())
+            } else if round_num >= 2 {
+                Some("high".to_owned())
+            } else {
+                None
+            }
+        });
     let binary_override = if runtime == RuntimeKind::Codex && cli.codex_bin.is_file() {
         Some(cli.codex_bin.clone())
     } else {
         None
     };
-    let wall_s = if allow_shell_tools {
-        cli.agent_timeout_s
-    } else {
-        cli.agent_timeout_s.min(600)
-    };
+    // Respect explicit --agent-timeout-s without silently clamping at 600s.
+    let wall_s = cli.agent_timeout_s.max(60);
+    let idle_s = wall_s.min(600).max(300);
     let agent_cwd = if allow_shell_tools {
         out_msg
             .parent()
@@ -900,25 +892,24 @@ fn invoke_outer_agent(
             AgentPolicy::PreviewFirst
         },
         turn_id: if allow_shell_tools {
-            "dora-factory-explore".into()
+            format!("dora-factory-explore-r{round_num}")
         } else {
-            "dora-factory-distill".into()
+            format!("dora-factory-distill-r{round_num}")
         },
         prompt: prompt.to_owned(),
         ack_timeout: runtime.default_ack_timeout(),
-        idle_timeout: Duration::from_secs(if allow_shell_tools {
-            300
-        } else {
-            wall_s.min(480)
-        }),
+        idle_timeout: Duration::from_secs(idle_s),
         wall_timeout: Some(Duration::from_secs(wall_s)),
     };
     println!(
-        "[agent:start] runtime={} model={} sandbox={:?} timeout={}s",
+        "[agent:start] runtime={} model={} effort={} sandbox={:?} round={} wall={}s idle={}s",
         spec.runtime.display_name(),
         spec.model.as_deref().unwrap_or("default"),
+        spec.reasoning_effort.as_deref().unwrap_or("default"),
         spec.sandbox,
-        wall_s
+        round_num,
+        wall_s,
+        idle_s
     );
     let _ = io::stdout().flush();
 
@@ -1042,11 +1033,14 @@ fn run_phase1_explore_trajectory(
         )
         .map_err(|e| format!("Arena /reset failed before explore: {e}"))?;
 
-        let proxy = ExplorationProxy::start(
+        let wall_s = cli.agent_timeout_s.max(60);
+        let idle_s = wall_s.min(600).max(300);
+        let proxy = ExplorationProxy::start_with_budget(
             cli.arena_url.clone(),
             sid.to_owned(),
             cli.outer_agent.clone(),
             cam_dir.clone(),
+            wall_s,
         )
         .map_err(|e| format!("Failed to start ExplorationProxy: {e}"))?;
         let proxy_url = proxy.base_url();
@@ -1055,27 +1049,32 @@ fn run_phase1_explore_trajectory(
 
         let mut prompt = format!(
             "You are running Phase 1 (Autonomous Trajectory Exploration) of AISLE Studio's Gate RSI loop for Adora Nano.\n\
-             Drive the live robot step-by-step using the unified **ARP `robot-exec/2`** anti-cheat control plane at `{proxy_url}` until the task succeeds!\n\
-             Every ARP observation & motion is automatically recorded into canonical `dorobot.rsi.trajectory/1` for Phase 2 Dora 1.1.0 atomic skill distillation.\n\n\
-             ### Scenario: {sid} — {}\n\
-             ### Task Instruction:\n{}\n\n\
-             ### Judge Success Criteria (for awareness; `/debug/*` is strictly blocked by proxy):\n{}\n\n\
-             ### Unified ARP `robot-exec/2` Endpoints (`{proxy_url}`):\n\
-             1. `POST {proxy_url}/arp/v2/open_session` -> returns `{{\"session_id\", \"control_epoch\"}}`\n\
-             2. `POST {proxy_url}/arp/v2/claim` (`{{\"session_id\":\"...\",\"resources\":[\"base\",\"arm\",\"gripper\"]}}` — strict canonical order `base < arm < gripper`)\n\
-             3. `POST {proxy_url}/arp/v2/observe` -> onboard RGB detection (e.g. `{{\"colors\":[\"yellow\"],\"cube_height_m\":0.04,\"object_heights_m\":{{\"yellow\":0.18}},\"detect_table\":false,\"scan_obstacles\":false}}`); saves live PNGs to `{}`\n\
-             4. `POST {proxy_url}/nav/plan` -> A* planner (`{{\"start\":[x,y],\"goal\":[gx,gy],\"obstacles\":[...],\"clearance_m\":0.28}}`)\n\
-             5. `POST {proxy_url}/kinematics/fk` & `/kinematics/ik` -> direct forward/inverse kinematics for custom arm trajectories\n\
+             Drive the live robot through the unified ARP `robot-exec/2` anti-cheat control plane at `{proxy_url}` until the task succeeds.\n\
+             Every ARP observation and motion is recorded into `dorobot.rsi.trajectory/1` for Phase 2 Dora 1.1.0 skill distillation.\n\n\
+             ### Execution Budget\n\
+             - Exploration attempt: {attempt} / {explore_rounds}\n\
+             - Wall timeout: {wall_s}s (idle timeout: {idle_s}s)\n\
+             - Live remaining seconds & recorded step count are returned in `budget` on every `/arp/v2/observe` and `/arp/v2/submit_motion` response.\n\n\
+             ### Scenario: {sid} — {title}\n\
+             ### Task Instruction:\n{instr}\n\n\
+             ### Judge Success Criteria (reference only; `/debug/*` is blocked by proxy):\n{preds}\n\n\
+             ### ARP `robot-exec/2` Endpoints (`{proxy_url}`):\n\
+             1. `POST {proxy_url}/arp/v2/open_session` -> `{{\"session_id\", \"control_epoch\"}}`\n\
+             2. `POST {proxy_url}/arp/v2/claim` (`{{\"session_id\":\"...\",\"resources\":[\"base\",\"arm\",\"gripper\"]}}` — order `base < arm < gripper`)\n\
+             3. `POST {proxy_url}/arp/v2/observe` -> onboard RGB detection; saves live PNGs to `{cams}`\n\
+             4. `POST {proxy_url}/nav/plan` -> A* planner (`start`, `goal`, `obstacles`, `clearance_m`)\n\
+             5. `POST {proxy_url}/kinematics/fk` & `/kinematics/ik` -> forward/inverse kinematics\n\
              6. `POST {proxy_url}/arp/v2/submit_motion` (`{{\"session_id\":\"...\",\"resource\":\"base|arm|gripper\",\"motion\":{{...}}}}`):\n\
-                - `base`: `{{\"kind\":\"move_to\",\"x_m\":..,\"y_m\":..,\"speed_m_s\":0.15}}`, `{{\"kind\":\"follow_waypoints\",\"waypoints\":[[x,y],...]}}`, `{{\"kind\":\"drive_distance\",\"distance_m\":..,\"speed_m_s\":0.11}}`, `{{\"kind\":\"strafe_distance\",\"distance_m\":..,\"speed_m_s\":0.08}}`, `{{\"kind\":\"turn_to_yaw\",\"target_yaw_deg\":..,\"turn_rate\":0.40}}`, `{{\"kind\":\"turn_by\",\"angle_deg\":..,\"turn_rate\":0.40}}`\n\
-                - `arm`: `{{\"kind\":\"arm_named\",\"pose\":\"nav|observe|carry|home\"}}`, `{{\"kind\":\"head_look\",\"pan_rad\":0.0,\"tilt_rad\":0.14}}` (use tilt `0.60` for floor cubes, `0.14` for `detect_table=true`), `{{\"kind\":\"arm_pose\",\"xyz_m\":[x,y,z],\"mode\":\"down|supported|push|free\"}}`, `{{\"kind\":\"arm_relative\",\"delta_xyz\":[dx,dy,dz]}}`, `{{\"kind\":\"arm_joints\",\"values\":{{...}}}}`, `{{\"kind\":\"grasp_floor_object\",\"target_xy\":[cx,cy],\"object_width_m\":0.04,\"object_height_m\":0.04}}` (sweet grasp zone `cx in [0.292,0.328], cy in [0.152,0.188]`), `{{\"kind\":\"cradle_place_on_surface\",\"surface_z_m\":0.44,\"reach_x_m\":0.455,\"reach_y_m\":0.16,\"cube_width_m\":0.04}}` (dock at `table_edge.distance_m ~ 0.365 m`), `{{\"kind\":\"toss_object\",\"surface_z_m\":0.24,\"reach_x_m\":0.46,\"reach_y_m\":0.16,\"cube_width_m\":0.04}}` (ballistic pick-and-toss into open bin/basket/storage box), `{{\"kind\":\"push_sweep\",\"approach_xyz\":[0.42,0.18,0.05],\"push_distance_m\":0.52,\"push_speed_m_s\":0.09,\"retreat_m\":0.14}}` (align crate at `base_xy ~ [0.50, 0.18]` directly ahead of left arm)\n\
-                - `gripper`: `{{\"kind\":\"gripper\",\"opening\":1.0}}` (open) or `{{\"kind\":\"gripper\",\"opening\":0.0}}` / `width_m`\n\
-             7. `POST {proxy_url}/arp/v2/stop` -> fail-closed stop when done (`POST /arp/v2/rearm` with `expected_epoch` if resuming)\n\n\
-             EFFICIENCY & DIRECT MANIPULATION TIP: Write and run a concise, reusable Python closed-loop controller script against ONLY `{proxy_url}` (instead of 50 tiny shell turns!) so you complete all sub-tasks well within the timeout. Feel free to use direct manipulation (`arm_pose`, `arm_relative`, `arm_joints`, `gripper` + `/kinematics/{{fk,ik}}`) as well as atomic primitives (`grasp_floor_object`, `cradle_place_on_surface`, `push_sweep`). When two items go on the same table, offset their lateral placement so they don't collide! Call `POST {proxy_url}/arp/v2/stop` when done and summarize your trajectory.",
-            scenario["title"].as_str().unwrap_or(sid),
-            scenario["instruction"].as_str().unwrap_or(""),
-            serde_json::to_string_pretty(&scenario["judge_predicates"]).unwrap_or_default(),
-            cam_dir.display(),
+                - `base`: `move_to`, `follow_waypoints`, `drive_distance`, `strafe_distance`, `turn_to_yaw`, `turn_by`\n\
+                - `arm`: `arm_named` (`nav|observe|carry|home`), `head_look` (`tilt_rad` ~0.60 floor / ~0.14 table), `arm_pose`, `arm_relative`, `arm_joints`, `grasp_floor_object` (sweet zone `x in [0.292,0.328], y in [0.152,0.188]`), `cradle_place_on_surface` (dock `distance_m ~ 0.365 m`), `toss_object`, `push_sweep`\n\
+                - `gripper`: `{{\"kind\":\"gripper\",\"opening\":1.0|0.0}}` or `width_m`\n\
+             7. `POST {proxy_url}/arp/v2/stop` -> fail-closed stop when finished (`POST /arp/v2/rearm` with `expected_epoch` to resume)\n\n\
+             Tip: writing a small closed-loop Python controller script targeting `{proxy_url}` avoids per-step shell overhead. Offset lateral placement when placing multiple items on the same surface, then call `POST {proxy_url}/arp/v2/stop` and summarize.",
+            explore_rounds = cli.explore_rounds,
+            title = scenario["title"].as_str().unwrap_or(sid),
+            instr = scenario["instruction"].as_str().unwrap_or(""),
+            preds = serde_json::to_string_pretty(&scenario["judge_predicates"]).unwrap_or_default(),
+            cams = cam_dir.display(),
         );
         if let Some(fb) = &prev_explore_fb {
             prompt.push_str(&format!(
@@ -1089,6 +1088,7 @@ fn run_phase1_explore_trajectory(
             &prompt,
             &explore_dir.join("explore_agent_reply.txt"),
             true,
+            attempt,
         );
         let mut traj = proxy.stop_and_take_trajectory();
         let traj_path = explore_dir.join("trajectory.json");
@@ -1190,41 +1190,37 @@ fn prompt_outer_agent_rust(
             }
         }
     }
+    let wall_s = cli.agent_timeout_s.max(60);
+    let ep_timeout_s = scenario["timeout_s"].as_u64().unwrap_or(240);
     let mut prompt = format!(
-        "You are authoring/distilling a pure-Rust inner-loop Dora 1.1.0 atomic skill (`skill_node.rs`) for Adora Nano.\n\
-         **PURE-TEXT SYNTHESIS MODE — DO NOT RUN ANY SHELL COMMANDS**: Every required `NanoSkill` SDK method, struct field,\n\
-         static obstacle coordinate, judge predicate, and verified Phase 1 trajectory is ALREADY provided in full below.\n\
-         Do NOT call shell tools (`ls`, `rg`, `sed`, `cat`, `rustc`) — the Dora Skill Factory compiles, anti-cheat audits,\n\
-         and executes the {trials}-trial perturbed Dora 1.1.0 Gate automatically right after your response!\n\n\
-         Your skill runs inside a 5-node Dora 1.1.0 Arrow IPC service graph (`arena_node`, `perception_node`, `nav_node`, `manip_node`, `skill_node`)\n\
-         and MUST pass a multi-trial Gate of {trials} trials (pass rate >= {pct:.0}%, with ±{pxy:.3} m / ±{pyaw:.1} deg perturbations on trials 2..={trials}).\n\n\
-         ### Scenario: {} — {}\n\
-         ### Static Furniture Obstacles (exact `Obstacle` literals for `skill.nav_plan`):\n```rust\nconst OBSTACLES: &[Obstacle<'static>] = &[\n{}];\n```\n\
-         ### Movable Objects (exact dimensions; ALWAYS visually localize via onboard RGB):\n{}\n\
-         ### Task Instruction:\n{}\n\n\
-         ### Physical Judge Criteria (for awareness; NEVER access /debug/*):\n{}\n\n\
-         {}\n",
-        scenario["id"].as_str().unwrap_or(""),
-        scenario["title"].as_str().unwrap_or(""),
-        obstacle_lines,
-        movable_lines,
-        scenario["instruction"].as_str().unwrap_or(""),
-        serde_json::to_string_pretty(&scenario["judge_predicates"]).unwrap_or_default(),
-        RUST_SDK_REFERENCE,
+        "You are authoring a pure-Rust inner-loop Dora 1.1.0 atomic skill (`skill_node.rs`) for Adora Nano.\n\
+         All SDK signatures, obstacle literals, judge predicates, and trajectory data are included below; \
+         respond directly with code without running shell commands (the factory compiles, audits, and runs the Gate automatically).\n\n\
+         ### Synthesis & Gate Budget\n\
+         - Round: {round_num} / {max_rounds} | Synthesis timeout: {wall_s}s | Episode physics timeout: {ep_timeout_s}s\n\
+         - Gate target: {trials} trials, pass rate >= {pct:.0}%, ±{pxy:.3} m / ±{pyaw:.1} deg perturbations on trials 2..={trials}\n\n\
+         ### Scenario: {sc_id} — {sc_title}\n\
+         ### Static Furniture Obstacles (`Obstacle` literals for `skill.nav_plan`):\n```rust\nconst OBSTACLES: &[Obstacle<'static>] = &[\n{obstacle_lines}];\n```\n\
+         ### Movable Objects (visually localize via onboard RGB):\n{movable_lines}\n\
+         ### Task Instruction:\n{instr}\n\n\
+         ### Physical Judge Criteria (reference only; `/debug/*` is rejected by audit):\n{preds}\n\n\
+         {RUST_SDK_REFERENCE}\n",
+        max_rounds = cli.max_rounds,
         trials = gate_cfg.trials,
         pct = gate_cfg.gate_ratio * 100.0,
         pxy = gate_cfg.perturb_xy_m,
         pyaw = gate_cfg.perturb_yaw_deg,
+        sc_id = scenario["id"].as_str().unwrap_or(""),
+        sc_title = scenario["title"].as_str().unwrap_or(""),
+        instr = scenario["instruction"].as_str().unwrap_or(""),
+        preds = serde_json::to_string_pretty(&scenario["judge_predicates"]).unwrap_or_default(),
     );
     if let Some(traj) = trajectory {
         prompt.push_str(&format!(
-            "\n### Verified Agent Trajectory from Phase 1 Exploration (Distill & Generalize!):\n\
-             Convert this passing trajectory into a CLOSED-LOOP, perception-grounded composition of atomic Dora services\n\
-             (`perception_node` + `nav_node` + `manip_node`). Preserve any direct-manipulation skills discovered in Phase 1\n\
-             (`skill.move_arm_ik`, `skill.arm_relative`, `skill.set_joints`, `skill.open_gripper`, `skill.close_gripper`,\n\
-             `skill.grasp_floor_object`, `skill.cradle_place_on_surface`, `skill.push_sweep`). Do NOT blindly replay hardcoded\n\
-             movable-object coordinates—always visually localize targets with `skill.perceive(...)` and route around static\n\
-             furniture with `skill.nav_plan(...)` so all perturbed Gate trials pass reliably!\n\
+            "\n### Verified Phase 1 Exploration Trajectory (Distill & Generalize)\n\
+             Convert this passing trajectory into a closed-loop, perception-grounded composition of atomic Dora services \
+             (`perception_node` + `nav_node` + `manip_node`). Visually localize movable objects with `skill.perceive(...)` \
+             and plan around static furniture with `skill.nav_plan(...)` so perturbed Gate trials pass reliably.\n\
              ```\n{}\n```\n",
             traj.format_compact_ir()
         ));
@@ -1238,10 +1234,10 @@ fn prompt_outer_agent_rust(
             code
         ));
     }
-    prompt.push_str("\nIMPORTANT: Do NOT run any shell commands. Immediately output ONLY the complete valid Rust source code for `skill_node.rs` inside one ```rust ... ``` fenced block.");
+    prompt.push_str("\nOutput the complete valid Rust source for `skill_node.rs` in one ```rust ... ``` fenced block.");
 
     let out_msg = out_rs_path.with_extension("agent_reply.txt");
-    let reply = invoke_outer_agent(cli, &cli.outer_agent, &prompt, &out_msg, false)?;
+    let reply = invoke_outer_agent(cli, &cli.outer_agent, &prompt, &out_msg, false, round_num)?;
     let extracted = extract_rust_fenced_code(&reply);
     fs::write(out_rs_path, &extracted).map_err(|e| e.to_string())?;
     Ok(extracted)
@@ -1278,6 +1274,11 @@ fn prompt_outer_agent_l2_plan(
         serde_json::to_string_pretty(&scenario["scene"]["objects"]).unwrap_or_default(),
         serde_json::to_string_pretty(&scenario["judge_predicates"]).unwrap_or_default(),
     ));
+    let wall_s = cli.agent_timeout_s.max(60);
+    prompt.push_str(&format!(
+        "\n### Composition Budget\nRound: {round} / {} | Wall timeout: {wall_s}s\n",
+        cli.max_rounds
+    ));
     prompt.push_str(&format!(
         "\nTarget perception_mode: \"{}\"\nTarget execution_target: \"{}\"\n",
         cli.perception_mode.as_str(),
@@ -1288,10 +1289,10 @@ fn prompt_outer_agent_l2_plan(
             "\n### Round {round} Repair Feedback\nPrevious plan.json:\n```json\n{pp}\n```\nFailure feedback:\n{fb}\nFix the plan.json to pass all perturbed Gate trials.\n"
         ));
     }
-    prompt.push_str("\nIMPORTANT: Do NOT run shell commands. Output ONLY one complete valid JSON object inside a ```json ... ``` block.");
+    prompt.push_str("\nRespond directly with one complete valid JSON object in a ```json ... ``` block (no shell commands needed).");
 
     let out_msg = out_plan_path.with_extension("agent_reply.txt");
-    let reply = invoke_outer_agent(cli, &cli.outer_agent, &prompt, &out_msg, false)?;
+    let reply = invoke_outer_agent(cli, &cli.outer_agent, &prompt, &out_msg, false, round)?;
     let raw_json = extract_json_fenced_block(&reply);
     fs::write(out_plan_path, &raw_json).map_err(|e| e.to_string())?;
     let mut plan: L2Plan = serde_json::from_str(&raw_json)

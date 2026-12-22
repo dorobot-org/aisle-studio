@@ -31,6 +31,7 @@ use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_ROBOT_ID: &str = "adora-nano-sim";
@@ -131,6 +132,8 @@ pub struct ArpExecStore {
     stops: BTreeMap<String, ArpStopRecord>,
     pub recorded_motions: Vec<RecordedArpMotion>,
     rate_limiter: TokenBucket,
+    next_rsi_job: u64,
+    rsi_jobs: Arc<Mutex<BTreeMap<String, Value>>>,
 }
 
 impl Drop for ArpExecStore {
@@ -163,6 +166,8 @@ impl ArpExecStore {
             stops: BTreeMap::new(),
             recorded_motions: Vec::new(),
             rate_limiter: TokenBucket::new(12.0, 20.0),
+            next_rsi_job: 1,
+            rsi_jobs: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -1349,6 +1354,35 @@ impl AgentControllable for ArpExecStore {
                 }),
             ),
             spec_compute(
+                "robot_v2_exec",
+                "arp",
+                "Host-managed ARP robot-exec/2 motion executor: automatically manages session/claims (base < arm < gripper) and executes a motion on base (move_to), arm (arm_named, arm_joints, arm_pose, arm_relative), or gripper (gripper). Enforces stop-latch, control_epoch, and self-collision limits.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "robot_id": robot_prop,
+                        "resource": {"type": "string", "enum": ["base", "arm", "gripper"]},
+                        "motion": {"type": "object"},
+                        "request_id": {"type": "string", "description": "Optional idempotency key (auto-generated if omitted)"},
+                        "plan_only": {"type": "boolean"},
+                        "dry_run": {"type": "boolean"}
+                    },
+                    "required": ["resource", "motion"]
+                }),
+                "Executes a safe host-managed ARP robot-exec/2 motion on Adora Nano simulation",
+            ),
+            spec_ro(
+                "robot_v2_rsi_status",
+                "arp",
+                "Poll status and Gate verification report of a background robot_v2_run_auto_rsi or robot_v2_distill_skill job (or list all jobs if job_id is omitted).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "job_id": {"type": "string", "description": "Optional job_id returned by robot_v2_run_auto_rsi or robot_v2_distill_skill"}
+                    }
+                }),
+            ),
+            spec_compute(
                 "robot_v2_distill_skill",
                 "arp",
                 "Distill the current ARP session's recorded trajectory into a 5-node atomic Dora 1.1.0 skill AND automatically run multi-trial same-simulation Gate verification (freezing ONLY when pass_rate >= gate_ratio).",
@@ -1393,7 +1427,7 @@ impl AgentControllable for ArpExecStore {
 
     fn execute_command(&mut self, cmd: &AgentCommand) -> Result<CommandResult, AgentError> {
         self.sweep_expired_sessions();
-        let inv = UiInvalidation {
+        let mut inv = UiInvalidation {
             pages: vec!["aisle_run".into()],
             refresh_pipeline_badges: false,
             refresh_viewport: false,
@@ -1704,6 +1738,113 @@ impl AgentControllable for ArpExecStore {
                     "session_id": sid,
                     "released_resources": released,
                 })
+            }
+            "robot_v2_exec" => {
+                let robot_id = Self::validate_robot_id(&cmd.args, false)?;
+                let resource = cmd
+                    .args
+                    .get("resource")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .ok_or_else(|| AgentError::InvalidArgs("missing `resource`".into()))?;
+                if let Some(reason) = self.latched_resources.get(&resource) {
+                    return Err(AgentError::InvalidArgs(format!(
+                        "Resource '{resource}' is stop-latched ({reason}); call robot_v2_rearm with expected_epoch={}",
+                        self.control_epoch
+                    )));
+                }
+                // Reuse an active session holding `resource`, or open/claim a host-managed session
+                // in canonical lock order (`base < arm < gripper`).
+                let sid = if let Some(existing_id) = self
+                    .sessions
+                    .values()
+                    .find(|s| s.active && s.claimed_resources.contains(&resource))
+                    .map(|s| s.session_id.clone())
+                {
+                    if let Some(s) = self.sessions.get_mut(&existing_id) {
+                        s.last_touch = Some(Instant::now());
+                    }
+                    existing_id
+                } else {
+                    let existing_empty = self
+                        .sessions
+                        .values()
+                        .find(|s| s.active && s.claimed_resources.is_empty())
+                        .map(|s| s.session_id.clone());
+                    let sid = if let Some(id) = existing_empty {
+                        id
+                    } else {
+                        let id = format!("sess-{:04}", self.next_session);
+                        self.next_session += 1;
+                        self.sessions.insert(
+                            id.clone(),
+                            ArpSession {
+                                session_id: id.clone(),
+                                robot_id: robot_id.clone(),
+                                control_epoch: self.control_epoch,
+                                claimed_resources: Vec::new(),
+                                heartbeat_sequence: 0,
+                                keepalive_idle_s: 300.0,
+                                active: true,
+                                last_touch: Some(Instant::now()),
+                            },
+                        );
+                        id
+                    };
+                    // Claim all unlatched/unclaimed resources in canonical order (`base < arm < gripper`).
+                    let mut to_claim: Vec<String> = Vec::new();
+                    for &r in &RESOURCE_ORDER {
+                        let r_s = r.to_owned();
+                        let latched = self.latched_resources.contains_key(&r_s);
+                        let held_by_other = self
+                            .sessions
+                            .values()
+                            .any(|s| s.active && s.session_id != sid && s.claimed_resources.contains(&r_s));
+                        if !latched && !held_by_other {
+                            to_claim.push(r_s);
+                        }
+                    }
+                    if !to_claim.contains(&resource) {
+                        return Err(AgentError::InvalidArgs(format!(
+                            "Resource '{resource}' is currently unavailable (held by another active session or stop-latched)"
+                        )));
+                    }
+                    if let Some(s) = self.sessions.get_mut(&sid) {
+                        s.claimed_resources = to_claim;
+                        s.control_epoch = self.control_epoch;
+                        s.last_touch = Some(Instant::now());
+                    }
+                    sid
+                };
+                let req_id = cmd
+                    .args
+                    .get("request_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("auto-exec-{}-{}", self.state_rev, self.next_task));
+                let mut forwarded_args = cmd.args.as_object().cloned().unwrap_or_default();
+                forwarded_args.insert("session_id".into(), Value::String(sid));
+                forwarded_args.insert("request_id".into(), Value::String(req_id));
+                let mut forwarded = cmd.clone();
+                forwarded.op = "robot_v2_submit_motion".into();
+                forwarded.args = Value::Object(forwarded_args);
+                return self.execute_command(&forwarded);
+            }
+            "robot_v2_rsi_status" => {
+                inv.refresh_pipeline_badges = false;
+                inv.refresh_viewport = false;
+                let jobs = self.rsi_jobs.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(jid) = cmd.args.get("job_id").and_then(Value::as_str) {
+                    let job = jobs.get(jid).cloned().ok_or_else(|| {
+                        AgentError::InvalidArgs(format!("Unknown RSI job_id '{jid}'"))
+                    })?;
+                    json!({ "status": "ok", "job": job })
+                } else {
+                    let list: Vec<Value> = jobs.values().cloned().collect();
+                    json!({ "status": "ok", "jobs": list })
+                }
             }
             "robot_v2_submit_motion" => {
                 let robot_id = Self::validate_robot_id(&cmd.args, false)?;
@@ -2141,78 +2282,188 @@ impl AgentControllable for ArpExecStore {
                 } else {
                     self.ensure_arena_online()?;
                     let studio_root = runtime::root();
+                    let run_async = cmd
+                        .args
+                        .get("async")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
                     let traj_arg = trajectory_path.to_string_lossy().into_owned();
                     let trials_s = gate_trials.to_string();
                     let ratio_s = format!("{gate_ratio:.3}");
                     let pert_s = format!("{perturb_xy:.4}");
-                    let args_vec: Vec<&str> = vec![
-                        "--rsi",
-                        "--scenario",
-                        &id,
-                        "--trajectory",
-                        &traj_arg,
-                        "--outer-agent",
-                        &outer_agent,
-                        "--distill-mode",
-                        &distill_mode,
-                        "--gate-trials",
-                        &trials_s,
-                        "--gate-ratio",
-                        &ratio_s,
-                        "--gate-perturb-xy",
-                        &pert_s,
+                    let owned_args: Vec<String> = vec![
+                        "--rsi".into(),
+                        "--scenario".into(),
+                        id.clone(),
+                        "--trajectory".into(),
+                        traj_arg,
+                        "--outer-agent".into(),
+                        outer_agent.clone(),
+                        "--distill-mode".into(),
+                        distill_mode,
+                        "--gate-trials".into(),
+                        trials_s,
+                        "--gate-ratio".into(),
+                        ratio_s,
+                        "--gate-perturb-xy".into(),
+                        pert_s,
                     ];
-                    let mut proc_cmd = dora_factory::build_orchestrate_command(
-                        &studio_root,
-                        &self.arena_url,
-                        &args_vec,
-                    );
-                    let out = proc_cmd.output().map_err(|e| {
-                        AgentError::Protocol(format!("Failed to launch dora_skill_factory RSI Gate: {e}"))
-                    })?;
-                    let gate_report = fs::read(pkg.join("gate_report.json"))
-                        .or_else(|_| {
-                            fs::read(
-                                dora_factory::user_factory_dir_in(&self.aisle_root)
-                                    .join("runs")
-                                    .join(format!("{id}_r1"))
-                                    .join("gate_report.json"),
-                            )
+                    if run_async {
+                        let job_id = format!("rsi-job-{:04}", self.next_rsi_job);
+                        self.next_rsi_job += 1;
+                        let jobs_ref = Arc::clone(&self.rsi_jobs);
+                        let arena_url = self.arena_url.clone();
+                        let aisle_root = self.aisle_root.clone();
+                        let id_bg = id.clone();
+                        let pkg_bg = pkg.clone();
+                        let sc_path_bg = scenario_path.clone();
+                        let tr_path_bg = trajectory_path.clone();
+                        let rec_n = self.recorded_motions.len();
+                        let jid_bg = job_id.clone();
+                        {
+                            let mut jobs = jobs_ref.lock().unwrap_or_else(|e| e.into_inner());
+                            jobs.insert(
+                                job_id.clone(),
+                                json!({
+                                    "job_id": job_id,
+                                    "kind": "distill_skill",
+                                    "scenario_id": id,
+                                    "status": "running",
+                                    "started_unix_ms": Self::utc_now_ns() / 1_000_000,
+                                }),
+                            );
+                        }
+                        let _ = std::thread::Builder::new()
+                            .name(format!("aisle-{jid_bg}"))
+                            .spawn(move || {
+                                let t0 = Instant::now();
+                                let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
+                                let mut proc_cmd = dora_factory::build_orchestrate_command(
+                                    &studio_root,
+                                    &arena_url,
+                                    &arg_refs,
+                                );
+                                let final_entry = match proc_cmd.output() {
+                                    Ok(out) => {
+                                        let gate_report = fs::read(pkg_bg.join("gate_report.json"))
+                                            .or_else(|_| {
+                                                fs::read(
+                                                    dora_factory::user_factory_dir_in(&aisle_root)
+                                                        .join("runs")
+                                                        .join(format!("{id_bg}_r1"))
+                                                        .join("gate_report.json"),
+                                                )
+                                            })
+                                            .ok()
+                                            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                                        let gate_passed = out.status.success()
+                                            && gate_report
+                                                .as_ref()
+                                                .and_then(|g| g["gate_passed"].as_bool())
+                                                .unwrap_or(false);
+                                        let stderr_tail = String::from_utf8_lossy(&out.stderr)
+                                            .lines()
+                                            .rev()
+                                            .take(15)
+                                            .collect::<Vec<_>>()
+                                            .into_iter()
+                                            .rev()
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        json!({
+                                            "job_id": jid_bg,
+                                            "kind": "distill_skill",
+                                            "scenario_id": id_bg,
+                                            "status": if gate_passed { "ok" } else { "gate_failed" },
+                                            "passed": gate_passed,
+                                            "verification_tier": if gate_passed { "gate-verified" } else { "gate-failed" },
+                                            "elapsed_s": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                                            "skill_dir": pkg_bg.display().to_string(),
+                                            "scenario_path": sc_path_bg.display().to_string(),
+                                            "trajectory_path": tr_path_bg.display().to_string(),
+                                            "recorded_motions": rec_n,
+                                            "gate_report": gate_report,
+                                            "stderr_tail": stderr_tail,
+                                        })
+                                    }
+                                    Err(e) => json!({
+                                        "job_id": jid_bg,
+                                        "kind": "distill_skill",
+                                        "scenario_id": id_bg,
+                                        "status": "error",
+                                        "elapsed_s": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                                        "error": format!("Failed to launch dora_skill_factory: {e}"),
+                                    }),
+                                };
+                                let mut jobs = jobs_ref.lock().unwrap_or_else(|e| e.into_inner());
+                                jobs.insert(jid_bg, final_entry);
+                            });
+                        self.state_rev += 1;
+                        json!({
+                            "status": "running",
+                            "job_id": job_id,
+                            "skill_id": id,
+                            "skill_dir": pkg.display().to_string(),
+                            "scenario_path": scenario_path.display().to_string(),
+                            "trajectory_path": trajectory_path.display().to_string(),
+                            "recorded_motions": self.recorded_motions.len(),
+                            "poll_tool": "robot_v2_rsi_status",
+                            "note": "Gate verification launched asynchronously; poll robot_v2_rsi_status(job_id) for results.",
                         })
-                        .ok()
-                        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-                    let gate_passed = out.status.success()
-                        && gate_report
-                            .as_ref()
-                            .and_then(|g| g["gate_passed"].as_bool())
-                            .unwrap_or(false);
-                    let verification_tier = if gate_passed {
-                        "gate-verified"
                     } else {
-                        "gate-failed"
-                    };
-                    self.state_rev += 1;
-                    json!({
-                        "status": if gate_passed { "ok" } else { "gate_failed" },
-                        "skill_id": id,
-                        "skill_dir": pkg.display().to_string(),
-                        "scenario_path": scenario_path.display().to_string(),
-                        "trajectory_path": trajectory_path.display().to_string(),
-                        "recorded_motions": self.recorded_motions.len(),
-                        "verification_tier": verification_tier,
-                        "passed": gate_passed,
-                        "gate_report": gate_report,
-                        "dora_version": "1.1.0",
-                        "stderr_tail": String::from_utf8_lossy(&out.stderr)
-                            .lines()
-                            .rev()
-                            .take(15)
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    })
+                        let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
+                        let mut proc_cmd = dora_factory::build_orchestrate_command(
+                            &studio_root,
+                            &self.arena_url,
+                            &arg_refs,
+                        );
+                        let out = proc_cmd.output().map_err(|e| {
+                            AgentError::Protocol(format!("Failed to launch dora_skill_factory RSI Gate: {e}"))
+                        })?;
+                        let gate_report = fs::read(pkg.join("gate_report.json"))
+                            .or_else(|_| {
+                                fs::read(
+                                    dora_factory::user_factory_dir_in(&self.aisle_root)
+                                        .join("runs")
+                                        .join(format!("{id}_r1"))
+                                        .join("gate_report.json"),
+                                )
+                            })
+                            .ok()
+                            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                        let gate_passed = out.status.success()
+                            && gate_report
+                                .as_ref()
+                                .and_then(|g| g["gate_passed"].as_bool())
+                                .unwrap_or(false);
+                        let verification_tier = if gate_passed {
+                            "gate-verified"
+                        } else {
+                            "gate-failed"
+                        };
+                        self.state_rev += 1;
+                        json!({
+                            "status": if gate_passed { "ok" } else { "gate_failed" },
+                            "skill_id": id,
+                            "skill_dir": pkg.display().to_string(),
+                            "scenario_path": scenario_path.display().to_string(),
+                            "trajectory_path": trajectory_path.display().to_string(),
+                            "recorded_motions": self.recorded_motions.len(),
+                            "verification_tier": verification_tier,
+                            "passed": gate_passed,
+                            "gate_report": gate_report,
+                            "dora_version": "1.1.0",
+                            "stderr_tail": String::from_utf8_lossy(&out.stderr)
+                                .lines()
+                                .rev()
+                                .take(15)
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        })
+                    }
                 }
             }
             "robot_v2_run_auto_rsi" => {
@@ -2229,7 +2480,8 @@ impl AgentControllable for ArpExecStore {
                     .args
                     .get("outer_agent")
                     .and_then(Value::as_str)
-                    .unwrap_or("codex");
+                    .unwrap_or("codex")
+                    .to_owned();
                 let gate_trials = cmd
                     .args
                     .get("gate_trials")
@@ -2254,55 +2506,148 @@ impl AgentControllable for ArpExecStore {
                     .and_then(Value::as_u64)
                     .unwrap_or(4)
                     .clamp(1, 10);
+                let run_async = cmd
+                    .args
+                    .get("async")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
 
                 self.ensure_arena_online()?;
                 let studio_root = runtime::root();
-                let trials_s = gate_trials.to_string();
-                let ratio_s = format!("{gate_ratio:.3}");
-                let pert_s = format!("{perturb_xy:.4}");
-                let rounds_s = max_rounds.to_string();
-                let args_vec = vec![
-                    "--rsi",
-                    "--scenario",
-                    &id,
-                    "--outer-agent",
-                    outer_agent,
-                    "--gate-trials",
-                    &trials_s,
-                    "--gate-ratio",
-                    &ratio_s,
-                    "--gate-perturb-xy",
-                    &pert_s,
-                    "--max-rounds",
-                    &rounds_s,
+                let owned_args: Vec<String> = vec![
+                    "--rsi".into(),
+                    "--scenario".into(),
+                    id.clone(),
+                    "--outer-agent".into(),
+                    outer_agent.clone(),
+                    "--gate-trials".into(),
+                    gate_trials.to_string(),
+                    "--gate-ratio".into(),
+                    format!("{gate_ratio:.3}"),
+                    "--gate-perturb-xy".into(),
+                    format!("{perturb_xy:.4}"),
+                    "--max-rounds".into(),
+                    max_rounds.to_string(),
                 ];
-                let mut proc_cmd = dora_factory::build_orchestrate_command(
-                    &studio_root,
-                    &self.arena_url,
-                    &args_vec,
-                );
-                let out = proc_cmd.output().map_err(|e| {
-                    AgentError::Protocol(format!("Failed to launch Auto-RSI orchestrator: {e}"))
-                })?;
-                let user_dir = dora_factory::user_factory_dir_in(&self.aisle_root);
-                let gate_report = fs::read(user_dir.join("skills").join(&id).join("gate_report.json"))
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-                let passed = out.status.success()
-                    && gate_report
-                        .as_ref()
-                        .and_then(|g| g["gate_passed"].as_bool())
-                        .unwrap_or(false);
-                self.state_rev += 1;
-                json!({
-                    "status": if passed { "ok" } else { "gate_failed" },
-                    "scenario_id": id,
-                    "outer_agent": outer_agent,
-                    "passed": passed,
-                    "verification_tier": if passed { "gate-verified" } else { "gate-failed" },
-                    "gate_report": gate_report,
-                    "dora_version": "1.1.0",
-                })
+                if run_async {
+                    let job_id = format!("rsi-job-{:04}", self.next_rsi_job);
+                    self.next_rsi_job += 1;
+                    let jobs_ref = Arc::clone(&self.rsi_jobs);
+                    let arena_url = self.arena_url.clone();
+                    let aisle_root = self.aisle_root.clone();
+                    let id_bg = id.clone();
+                    let agent_bg = outer_agent.clone();
+                    let jid_bg = job_id.clone();
+                    {
+                        let mut jobs = jobs_ref.lock().unwrap_or_else(|e| e.into_inner());
+                        jobs.insert(
+                            job_id.clone(),
+                            json!({
+                                "job_id": job_id,
+                                "kind": "auto_rsi",
+                                "scenario_id": id,
+                                "outer_agent": outer_agent,
+                                "status": "running",
+                                "started_unix_ms": Self::utc_now_ns() / 1_000_000,
+                            }),
+                        );
+                    }
+                    let _ = std::thread::Builder::new()
+                        .name(format!("aisle-{jid_bg}"))
+                        .spawn(move || {
+                            let t0 = Instant::now();
+                            let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
+                            let mut proc_cmd = dora_factory::build_orchestrate_command(
+                                &studio_root,
+                                &arena_url,
+                                &arg_refs,
+                            );
+                            let final_entry = match proc_cmd.output() {
+                                Ok(out) => {
+                                    let user_dir = dora_factory::user_factory_dir_in(&aisle_root);
+                                    let gate_report = fs::read(
+                                        user_dir.join("skills").join(&id_bg).join("gate_report.json"),
+                                    )
+                                    .ok()
+                                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                                    let passed = out.status.success()
+                                        && gate_report
+                                            .as_ref()
+                                            .and_then(|g| g["gate_passed"].as_bool())
+                                            .unwrap_or(false);
+                                    let stderr_tail = String::from_utf8_lossy(&out.stderr)
+                                        .lines()
+                                        .rev()
+                                        .take(15)
+                                        .collect::<Vec<_>>()
+                                        .into_iter()
+                                        .rev()
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    json!({
+                                        "job_id": jid_bg,
+                                        "kind": "auto_rsi",
+                                        "scenario_id": id_bg,
+                                        "outer_agent": agent_bg,
+                                        "status": if passed { "ok" } else { "gate_failed" },
+                                        "passed": passed,
+                                        "verification_tier": if passed { "gate-verified" } else { "gate-failed" },
+                                        "elapsed_s": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                                        "gate_report": gate_report,
+                                        "stderr_tail": stderr_tail,
+                                    })
+                                }
+                                Err(e) => json!({
+                                    "job_id": jid_bg,
+                                    "kind": "auto_rsi",
+                                    "scenario_id": id_bg,
+                                    "status": "error",
+                                    "elapsed_s": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                                    "error": format!("Failed to launch Auto-RSI orchestrator: {e}"),
+                                }),
+                            };
+                            let mut jobs = jobs_ref.lock().unwrap_or_else(|e| e.into_inner());
+                            jobs.insert(jid_bg, final_entry);
+                        });
+                    self.state_rev += 1;
+                    json!({
+                        "status": "running",
+                        "job_id": job_id,
+                        "scenario_id": id,
+                        "outer_agent": outer_agent,
+                        "poll_tool": "robot_v2_rsi_status",
+                        "note": "Auto-RSI launched asynchronously; poll robot_v2_rsi_status(job_id) for progress and final gate report.",
+                    })
+                } else {
+                    let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
+                    let mut proc_cmd = dora_factory::build_orchestrate_command(
+                        &studio_root,
+                        &self.arena_url,
+                        &arg_refs,
+                    );
+                    let out = proc_cmd.output().map_err(|e| {
+                        AgentError::Protocol(format!("Failed to launch Auto-RSI orchestrator: {e}"))
+                    })?;
+                    let user_dir = dora_factory::user_factory_dir_in(&self.aisle_root);
+                    let gate_report = fs::read(user_dir.join("skills").join(&id).join("gate_report.json"))
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                    let passed = out.status.success()
+                        && gate_report
+                            .as_ref()
+                            .and_then(|g| g["gate_passed"].as_bool())
+                            .unwrap_or(false);
+                    self.state_rev += 1;
+                    json!({
+                        "status": if passed { "ok" } else { "gate_failed" },
+                        "scenario_id": id,
+                        "outer_agent": outer_agent,
+                        "passed": passed,
+                        "verification_tier": if passed { "gate-verified" } else { "gate-failed" },
+                        "gate_report": gate_report,
+                        "dora_version": "1.1.0",
+                    })
+                }
             }
             other => {
                 return Err(AgentError::UnknownTool(format!(

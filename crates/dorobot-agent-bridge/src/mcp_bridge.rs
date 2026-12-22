@@ -222,10 +222,23 @@ impl HostSecurityDispatcher {
         self.record_audit("operator", op, SafetyTier::RequiresHumanApproval, None, 0, 0, outcome)
     }
 
+    /// Total number of dispatchable tools (including compat aliases omitted from `tools/list`).
+    pub fn registry_len(&self) -> usize {
+        self.registry.len()
+    }
+
+    /// Reset per-turn compute budget at the start of a new operator chat turn.
+    pub fn reset_turn(&self) {
+        self.compute_guard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_turn();
+    }
+
     pub fn list_tools_json(&self) -> Value {
         let tools: Vec<Value> = self
             .registry
-            .list()
+            .list_visible()
             .into_iter()
             .map(|spec| {
                 json!({
@@ -279,24 +292,39 @@ impl HostSecurityDispatcher {
         }
 
         // Enforce ComputeJob blast-radius limits (per-call <= 8, per-turn <= 16, remote fleet escalation).
-        // The opt-in Full access policy lifts this budget; every other policy keeps it.
-        // A job for a remote fleet leaves this computer: it is escalated under every policy.
+        // Interactive single-step local ARP sim motions (`robot_v2_submit_motion` / `robot_v2_exec`
+        // with `!remote_fleet && trials <= 1`) are governed by ARP's token-bucket, stop-latch, and
+        // self-collision guards rather than the multi-trial batch sweep budget.
         let remote_fleet = arguments
             .get("remote_fleet")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if spec.safety_tier == SafetyTier::ComputeJob && (remote_fleet || policy.enforces_compute_budget()) {
-            let trials = arguments
-                .get("trial_count")
-                .or_else(|| arguments.get("repeats"))
-                .and_then(Value::as_u64)
-                .unwrap_or(1) as usize;
-            if let Err(err) = self
-                .compute_guard
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .try_consume(trials, remote_fleet)
-            {
+        let trials = arguments
+            .get("trial_count")
+            .or_else(|| arguments.get("repeats"))
+            .and_then(Value::as_u64)
+            .unwrap_or(1) as usize;
+        let is_single_local_arp_motion = !remote_fleet
+            && trials <= 1
+            && matches!(spec.name.as_str(), "robot_v2_submit_motion" | "robot_v2_exec");
+        let enforce_compute = spec.safety_tier == SafetyTier::ComputeJob
+            && !is_single_local_arp_motion
+            && (remote_fleet || policy.enforces_compute_budget());
+        let mut budget_snapshot: Option<(usize, usize, usize)> = None;
+        if enforce_compute {
+            let consume_res = {
+                let mut guard = self.compute_guard.lock().unwrap_or_else(|e| e.into_inner());
+                let res = guard.try_consume(trials, remote_fleet);
+                if res.is_ok() {
+                    budget_snapshot = Some((
+                        guard.remaining_in_turn(),
+                        guard.max_auto_trials_per_turn,
+                        guard.max_auto_batch_trials,
+                    ));
+                }
+                res
+            };
+            if let Err(err) = consume_res {
                 // Escalate over-budget compute calls to human approval if not already approved.
                 if !self.redeem_approval(approval_id, &spec.name, arguments) {
                     self.record_audit(&spec.target_page, tool, spec.safety_tier, approval_id, current_rev, current_rev, "compute_budget_exceeded");
@@ -336,7 +364,21 @@ impl HostSecurityDispatcher {
             });
         }
 
-        let res = self.handler.execute(spec, arguments, expected_state_rev);
+        let mut res = self.handler.execute(spec, arguments, expected_state_rev);
+        if let (Ok((ref mut val, _)), Some((rem, turn_max, per_call_max))) =
+            (&mut res, budget_snapshot)
+        {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "_compute_budget".into(),
+                    json!({
+                        "turn_remaining": rem,
+                        "turn_max": turn_max,
+                        "per_call_max": per_call_max,
+                    }),
+                );
+            }
+        }
         if spec.safety_tier != SafetyTier::ReadOnly {
             let _ = match &res {
                 Ok((_, new_rev)) => self.record_audit(
@@ -579,7 +621,13 @@ impl ControlSocketServer {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             let _ = stream.set_nonblocking(false);
-                            let _ = handle_socket_client(stream, &creds, &dispatcher);
+                            let c = creds.clone();
+                            let d = Arc::clone(&dispatcher);
+                            let _ = std::thread::Builder::new()
+                                .name("aisle-control-client".into())
+                                .spawn(move || {
+                                    let _ = handle_socket_client(stream, &c, &d);
+                                });
                         }
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(10));
@@ -702,7 +750,7 @@ pub fn call_host_socket(
     let mut stream = UnixStream::connect(&creds.socket_path)
         .map_err(|e| AgentError::Protocol(format!("connect control socket failed: {e}")))?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
+        .set_read_timeout(Some(Duration::from_secs(180)))
         .map_err(|e| AgentError::Protocol(e.to_string()))?;
     let req = SocketRequest {
         capability_token: creds.capability_token.clone(),

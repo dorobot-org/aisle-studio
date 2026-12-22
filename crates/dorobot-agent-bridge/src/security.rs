@@ -5,7 +5,7 @@
 use crate::types::{AgentError, AgentOrigin, AgentPolicy, SafetyTier, ToolSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -161,10 +161,15 @@ pub fn mcp_wire_tool_name(canonical: &str) -> String {
 
 /// Authoritative host-side registry mapping canonical tool names (and their MCP underscore
 /// wire aliases) to their `SafetyTier`.
+///
+/// Tools marked via `hide_from_list` remain 100% authorized, audited, and dispatchable (for
+/// backward compatibility with `--ctl`, tests, and explicit callers) while being omitted from
+/// `tools/list` so LLM contexts stay compact and unbloated.
 #[derive(Clone, Debug, Default)]
 pub struct ToolRegistry {
     specs: HashMap<String, ToolSpec>,
     aliases: HashMap<String, String>,
+    hidden_from_list: HashSet<String>,
 }
 
 impl ToolRegistry {
@@ -176,6 +181,18 @@ impl ToolRegistry {
         self.specs.insert(spec.name.clone(), spec);
     }
 
+    pub fn hide_from_list(&mut self, canonical_name: &str) {
+        self.hidden_from_list.insert(canonical_name.to_owned());
+    }
+
+    pub fn len(&self) -> usize {
+        self.specs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.specs.is_empty()
+    }
+
     pub fn get(&self, name: &str) -> Option<&ToolSpec> {
         self.specs
             .get(name)
@@ -184,6 +201,17 @@ impl ToolRegistry {
 
     pub fn list(&self) -> Vec<&ToolSpec> {
         let mut out: Vec<_> = self.specs.values().collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    /// Returns only the primary LLM-facing composable tools (excluding hidden compat aliases).
+    pub fn list_visible(&self) -> Vec<&ToolSpec> {
+        let mut out: Vec<_> = self
+            .specs
+            .values()
+            .filter(|s| !self.hidden_from_list.contains(&s.name))
+            .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
     }
@@ -246,6 +274,10 @@ impl Default for ComputeGuard {
 impl ComputeGuard {
     pub fn reset_turn(&mut self) {
         self.used_in_turn = 0;
+    }
+
+    pub fn remaining_in_turn(&self) -> usize {
+        self.max_auto_trials_per_turn.saturating_sub(self.used_in_turn)
     }
 
     pub fn try_consume(&mut self, requested_trials: usize, is_remote_fleet: bool) -> Result<(), AgentError> {

@@ -26,6 +26,7 @@ pub struct ClaudeLaunchConfig {
     pub mcp_bridge_binary: PathBuf,
     pub mcp_bridge_args: Vec<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub resume_session_id: Option<String>,
     pub bypass_permissions: bool,
     pub ack_timeout_ms: u64,
@@ -78,6 +79,7 @@ impl ClaudeLaunchConfig {
             mcp_bridge_binary: PathBuf::new(),
             mcp_bridge_args: Vec::new(),
             model,
+            effort: None,
             resume_session_id: None,
             bypass_permissions: false,
             ack_timeout_ms: CLAUDE_MIN_ACK_MS,
@@ -102,6 +104,15 @@ impl ClaudeLaunchConfig {
         if let Some(model) = &self.model {
             args.push("--model".into());
             args.push(model.clone());
+        }
+        if let Some(effort) = self
+            .effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            args.push("--effort".into());
+            args.push(effort.to_owned());
         }
         if let Some(resume) = &self.resume_session_id {
             args.push("--resume".into());

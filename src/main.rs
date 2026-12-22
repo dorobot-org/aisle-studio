@@ -194,7 +194,7 @@ fn format_recent_conversation(
 /// What the operator's policy means for the agent, said to the agent itself.
 fn policy_prompt_note(profile: &LocalAgentProfile, cwd: &std::path::Path) -> String {
     match profile.policy {
-        AgentPolicy::ReadOnlyAdvisor => " The operator's policy is READ-ONLY: inspect, explain and diagnose only. Do not emit actions that change or start anything; AISLE Studio refuses them.".to_owned(),
+        AgentPolicy::ReadOnlyAdvisor => " Policy: read-only advisor. Inspect, explain, and diagnose without mutating state or starting jobs (AISLE Studio refuses mutations).".to_owned(),
         AgentPolicy::FullAccess
             if matches!(
                 profile.runtime,
@@ -202,11 +202,11 @@ fn policy_prompt_note(profile: &LocalAgentProfile, cwd: &std::path::Path) -> Str
             ) =>
         {
             format!(
-                " The operator has granted FULL ACCESS: when the request needs it you may run shell commands, edit files under {} and use the network without asking. Studio changes go through AISLE Studio MCP tools or AISLE_ACTION lines. Hardware and release sign-off always wait for the operator.",
+                " Policy: full access. You may run shell commands, edit files under {}, and use the network without asking. Studio state changes go through AISLE Studio MCP tools. Hardware preflight and release sign-off always wait for operator approval.",
                 cwd.display()
             )
         }
-        AgentPolicy::FullAccess => " The operator has granted FULL ACCESS to AISLE Studio: actions apply without confirmation. Hardware and release sign-off always wait for the operator.".to_owned(),
+        AgentPolicy::FullAccess => " Policy: full access to AISLE Studio (actions apply without confirmation; hardware and release sign-off still wait for operator approval).".to_owned(),
         _ => String::new(),
     }
 }
@@ -3667,54 +3667,68 @@ impl App {
         } else {
             String::new()
         };
+        // Reset per-turn ComputeGuard budget at the start of every new operator chat turn!
+        if let Some(disp) = &self.security_dispatcher {
+            disp.reset_turn();
+        }
         let access_note = policy_prompt_note(&profile, &cwd);
-        let full_prompt = format!(
-            "You are the embedded robotics coding assistant inside AISLE Studio \
-             (AI-driven Simulation & Learning Environment — a local Rust robotics workbench with local Nexus 3D multibody physics for URDF robots). \
-             Current studio state: page={page}, task_view={task_view_name}, sim_state={sim_state}, robot={robot}, urdf={urdf_rel}, {bound_summary}, \
+        let mcp_attached = self.bridge_creds.is_some();
+        let state_delta = format!(
+            "Current studio state: page={page}, task_view={task_view_name}, sim_state={sim_state}, robot={robot}, urdf={urdf_rel}, {bound_summary}, \
              saved_scenes={saved_scene_names:?}, saved_tasks={saved_task_names:?}, \
-             graspable_objects={graspable_summary}, placement_surfaces={surface_summary}, {room_summary}, {scene_summary}, {sim_summary}. \
-             Do NOT ask unnecessary clarifying questions; respond in concise plain prose (no Markdown tables, no **asterisks**, no code fences).{access_note}\n\
-             CRITICAL DISTINCTION — ROBOT TASK DEFINITION vs SCENE LAYOUT EDITING:\n\
-             - When the user describes a ROBOT BEHAVIOR / GOAL (especially on page=aisle_task), \
-               NEVER use move_object to teleport objects to the goal destination! Teleporting objects defeats the robot task.\n\
-             - Instead, to define a robot task so it becomes Ready to run:\n\
-               1) If the scene is missing objects or surfaces needed for the task, add them at their STARTING positions using add_object.\n\
-               2) Emit bind_task to save & bind the task to the active scene (target_objects, target_surfaces, and criteria are all optional), AND emit prepare_task to synthesize the robot controller so the UI reports 'Ready to run'.\n\
-               3) Only emit start_simulation if the user explicitly asked to run/start the simulation now; otherwise stop after prepare_task.\n\
-             - Use move_object ONLY when the user explicitly asks to edit/reposition props or obstacles in the scene layout.\n\
-             - To resize existing objects without deleting them, ALWAYS use resize_object (supports either \"target\":\"Name\" or \"targets\":[\"A\",\"B\",...] with \"dimensions_m\":[w,d,h] or \"scale\":factor). Emit save_scene afterward if the user wants the updated scene persisted.\n\
-             - If sim_state=running and the user asks to restart the simulation, emit stop_simulation before prepare_task or start_simulation.\n\
-             - Tasks and Scenes both support full CRUD (create, edit/save revision, select, delete) with unique names.\n\
-             BUILDING A ROOM: positions are metres from the room centre, +Z up; the floor spans ±width/2 in X and ±depth/2 in Y.\n\
-             - First size the room with resize_room to fit its purpose at real scale (for example a bedroom about 4 x 3.5 m, a meeting room about 6 x 4 m). If the request does not say what the room is for, choose a common purpose that fits and say which.\n\
-             - Enclose it with walls: add_object boxes about 0.1 m thick and 2.5 m high along the room edges, just inside the floor, with movable and graspable false.\n\
-             - Furnish it with real-world sizes, leaving the robot room to move.\n\
-             Action directives (emit on their own lines using exact JSON syntax):\n\
-             AISLE_ACTION: {{\"op\":\"select_robot\",\"robot\":\"Nano\"}}\n\
-             AISLE_ACTION: {{\"op\":\"bind_task\",\"name\":\"Task title\",\"instruction\":\"Describe the robot goal\",\"target_objects\":[\"Object A\"],\"target_surfaces\":[\"Surface B\"],\"criteria\":[\"Success check\"]}}\n\
-             AISLE_ACTION: {{\"op\":\"save_task\",\"name\":\"Task title\",\"instruction\":\"Describe the robot goal\",\"criteria\":[\"Optional criterion\"]}}\n\
-             AISLE_ACTION: {{\"op\":\"select_task\",\"name\":\"Task title\"}}\n\
-             AISLE_ACTION: {{\"op\":\"delete_task\",\"name\":\"Task title\"}}\n\
-             AISLE_ACTION: {{\"op\":\"prepare_task\",\"task\":\"Describe the robot goal\"}}\n\
-             AISLE_ACTION: {{\"op\":\"save_scene\",\"name\":\"Unique scene name\"}}\n\
-             AISLE_ACTION: {{\"op\":\"delete_scene\",\"name\":\"Scene name\"}}\n\
-             AISLE_ACTION: {{\"op\":\"add_object\",\"name\":\"Object name\",\"dimensions_m\":[0.1,0.1,0.1],\"position_m\":[0.5,0.0,0.0],\"yaw_deg\":0,\"appearance\":\"blue\",\"shape\":\"box\",\"movable\":true,\"graspable\":true,\"friction\":0.7}}\n\
-             AISLE_ACTION: {{\"op\":\"move_object\",\"target\":\"Object name\",\"position_m\":[1.2,0.0,0.0],\"yaw_deg\":0}}\n\
-             AISLE_ACTION: {{\"op\":\"resize_object\",\"target\":\"Object name\",\"dimensions_m\":[0.03,0.03,0.03]}}\n\
-             AISLE_ACTION: {{\"op\":\"resize_object\",\"targets\":[\"Object A\",\"Object B\"],\"dimensions_m\":[0.03,0.03,0.03]}}\n\
-             AISLE_ACTION: {{\"op\":\"remove_object\",\"target\":\"Object name\"}}\n\
-             AISLE_ACTION: {{\"op\":\"clear_scene\"}}\n\
-             AISLE_ACTION: {{\"op\":\"resize_room\",\"width_m\":6.0,\"depth_m\":4.0}}\n\
-             AISLE_ACTION: {{\"op\":\"set_environment\",\"gravity_z\":-9.81,\"friction\":0.75,\"fixture\":\"standard\"}}\n\
-             AISLE_ACTION: {{\"op\":\"stop_simulation\"}}\n\
-             AISLE_ACTION: {{\"op\":\"start_simulation\"}}\n\
-             AISLE_ACTION: {{\"op\":\"repair_and_rerun\"}}\n\
-             AISLE_ACTION: {{\"op\":\"highlight_joint\",\"joint\":\"left_j2_pitch\"}}\n\
-             AISLE_ACTION: {{\"op\":\"diagnose_evidence\"}}\n\
-             AISLE_ACTION: {{\"op\":\"hardware_preflight\",\"endpoint\":\"en0@0\"}}\n\n\
-             {focus_block}{history_block}\n\n\
-             User request: {prompt}"
+             graspable_objects={graspable_summary}, placement_surfaces={surface_summary}, {room_summary}, {scene_summary}, {sim_summary}."
+        );
+        // Unhobble Studio Chat:
+        // 1. Inject static guidance ONCE on a new/reset session (`include_history == true`) so
+        //    persistent/resumed threads preserve prompt prefix cache and avoid 5.8 KB/turn bloat.
+        // 2. When MCP (`aisle_studio`) is attached, drop all 22 duplicate `AISLE_ACTION:` line
+        //    templates (keeping `AISLE_ACTION` strictly as a no-MCP fallback).
+        // 3. Calm engineering prose — no ALL-CAPS shouting or redundant post-mutation verify rituals.
+        let static_guidance = if include_history {
+            let fallback_actions = if mcp_attached {
+                "AISLE Studio's live MCP tools (`aisle_studio`: `shell_*`, `robot_*`, `scene_*`, `task_*`, `run_*`, `evidence_*`, `robot_v2_*`) are attached directly—call them instead of emitting text action directives. Mutating tools return the updated state and new `state_rev` synchronously."
+            } else {
+                "Action directives (emit on their own lines using exact JSON syntax):\n\
+                 AISLE_ACTION: {\"op\":\"select_robot\",\"robot\":\"Nano\"}\n\
+                 AISLE_ACTION: {\"op\":\"bind_task\",\"name\":\"Task title\",\"instruction\":\"Describe the robot goal\",\"target_objects\":[\"Object A\"],\"target_surfaces\":[\"Surface B\"],\"criteria\":[\"Success check\"]}\n\
+                 AISLE_ACTION: {\"op\":\"save_task\",\"name\":\"Task title\",\"instruction\":\"Describe the robot goal\",\"criteria\":[\"Optional criterion\"]}\n\
+                 AISLE_ACTION: {\"op\":\"select_task\",\"name\":\"Task title\"}\n\
+                 AISLE_ACTION: {\"op\":\"delete_task\",\"name\":\"Task title\"}\n\
+                 AISLE_ACTION: {\"op\":\"prepare_task\",\"task\":\"Describe the robot goal\"}\n\
+                 AISLE_ACTION: {\"op\":\"save_scene\",\"name\":\"Unique scene name\"}\n\
+                 AISLE_ACTION: {\"op\":\"delete_scene\",\"name\":\"Scene name\"}\n\
+                 AISLE_ACTION: {\"op\":\"add_object\",\"name\":\"Object name\",\"dimensions_m\":[0.1,0.1,0.1],\"position_m\":[0.5,0.0,0.0],\"yaw_deg\":0,\"appearance\":\"blue\",\"shape\":\"box\",\"movable\":true,\"graspable\":true,\"friction\":0.7}\n\
+                 AISLE_ACTION: {\"op\":\"move_object\",\"target\":\"Object name\",\"position_m\":[1.2,0.0,0.0],\"yaw_deg\":0}\n\
+                 AISLE_ACTION: {\"op\":\"resize_object\",\"target\":\"Object name\",\"dimensions_m\":[0.03,0.03,0.03]}\n\
+                 AISLE_ACTION: {\"op\":\"remove_object\",\"target\":\"Object name\"}\n\
+                 AISLE_ACTION: {\"op\":\"clear_scene\"}\n\
+                 AISLE_ACTION: {\"op\":\"resize_room\",\"width_m\":6.0,\"depth_m\":4.0}\n\
+                 AISLE_ACTION: {\"op\":\"set_environment\",\"gravity_z\":-9.81,\"friction\":0.75,\"fixture\":\"standard\"}\n\
+                 AISLE_ACTION: {\"op\":\"stop_simulation\"}\n\
+                 AISLE_ACTION: {\"op\":\"start_simulation\"}\n\
+                 AISLE_ACTION: {\"op\":\"repair_and_rerun\"}\n\
+                 AISLE_ACTION: {\"op\":\"highlight_joint\",\"joint\":\"left_j2_pitch\"}\n\
+                 AISLE_ACTION: {\"op\":\"diagnose_evidence\"}\n\
+                 AISLE_ACTION: {\"op\":\"hardware_preflight\",\"endpoint\":\"en0@0\"}"
+            };
+            format!(
+                "You are the embedded robotics coding assistant inside AISLE Studio \
+                 (local Rust robotics workbench with local Nexus 3D multibody physics for URDF robots). \
+                 Respond in concise plain prose (no Markdown tables, asterisks, or code fences).{access_note}\n\
+                 Guidance:\n\
+                 - Distinguish robot task goals from scene layout edits: when the user defines a robot behavior (especially on page=aisle_task), \
+                   add needed objects at their starting positions rather than teleporting them to the goal, then bind the task and prepare the controller \
+                   (only start simulation if explicitly asked).\n\
+                 - Use resize operations (not delete+re-add) to resize existing props; stop a running simulation before restarting.\n\
+                 - Room coordinates are meters from floor center (+Z up); size rooms to realistic scale with static enclosing walls (~0.1m thick, 2.5m tall) and navigable clearance.\n\
+                 - For direct robot control in simulation, prefer `robot_v2_observe` + `robot_v2_exec` (auto-manages ARP session/claims) and `robot_v2_run_auto_rsi` + `robot_v2_rsi_status` for async skill learning.\n\
+                 {fallback_actions}\n\n"
+            )
+        } else {
+            String::new()
+        };
+        let full_prompt = format!(
+            "{static_guidance}{state_delta}\n\n{focus_block}{history_block}\n\nUser request: {prompt}"
         );
 
         let (tx, rx) = mpsc::channel::<BridgeEvent>();
@@ -3735,12 +3749,7 @@ impl App {
                 ),
                 warn: false,
             });
-            let octos_prompt = format!(
-                "{full_prompt}\n\n\
-                 OCTOS HARNESS NOTE: This is a persistent multi-turn Octos OUP session. \
-                 AISLE Studio's live MCP tools (`shell_*`, `robot_*`, `scene_*`, `survey_*`, `task_*`, `run_*`, `evidence_*` — e.g. `scene_get_state`, `scene_patch`, `scene_save_revision`, `task_bind_scene`, `run_start_simulation`) \
-                 are registered in your tool catalog when connected; prefer calling them directly (and verify state after mutating) or emit AISLE_ACTION lines as needed."
-            );
+            let octos_prompt = full_prompt.clone();
             let harness = Arc::clone(&self.agent_harness);
             let creds = self.bridge_creds.clone();
             let mcp_bridge_exe = std::env::current_exe().ok();
@@ -3854,13 +3863,7 @@ impl App {
                 ),
                 warn: false,
             });
-            let codex_prompt = format!(
-                "{full_prompt}\n\n\
-                 CODEX HARNESS NOTE: This is a persistent multi-turn Codex app-server thread \
-                 (retained across turns and resumed across restarts). \
-                 AISLE Studio's live MCP tools (`shell_*`, `robot_*`, `scene_*`, `survey_*`, `task_*`, `run_*`, `evidence_*` — e.g. `scene_get_state`, `scene_patch`, `scene_save_revision`, `task_bind_scene`, `run_start_simulation`) \
-                 are attached under MCP server `aisle_studio` when connected; prefer calling them directly (and verify state after mutating) or emit AISLE_ACTION lines as needed."
-            );
+            let codex_prompt = full_prompt.clone();
             let harness = Arc::clone(&self.agent_harness);
             let creds = self.bridge_creds.clone();
             let mcp_bridge_exe = std::env::current_exe().ok();
@@ -3981,13 +3984,7 @@ impl App {
                 ),
                 warn: false,
             });
-            let agy_prompt = format!(
-                "{full_prompt}\n\n\
-                 ANTIGRAVITY HARNESS NOTE: This is a persistent multi-turn Antigravity ACP v1 session \
-                 (retained across turns and resumed across restarts). \
-                 AISLE Studio's live MCP tools (`shell_*`, `robot_*`, `scene_*`, `survey_*`, `task_*`, `run_*`, `evidence_*` — e.g. `scene_get_state`, `scene_patch`, `scene_save_revision`, `task_bind_scene`, `run_start_simulation`) \
-                 are attached under MCP server `aisle_studio` when connected; prefer calling them directly (and verify state after mutating) or emit AISLE_ACTION lines as needed."
-            );
+            let agy_prompt = full_prompt.clone();
             let harness = Arc::clone(&self.agent_harness);
             let creds = self.bridge_creds.clone();
             let mcp_bridge_exe = std::env::current_exe().ok();
@@ -4107,12 +4104,9 @@ impl App {
                 ),
                 warn: false,
             });
-            let claude_note = "\n\nCLAUDE CODE HARNESS NOTE: Your conversation is resumed across turns via `--resume`. \
-                 AISLE Studio's live MCP tools (`shell_*`, `robot_*`, `scene_*`, `survey_*`, `task_*`, `run_*`, `evidence_*` — e.g. `scene_get_state`, `scene_patch`, `scene_save_revision`, `task_bind_scene`, `run_start_simulation`) \
-                 are attached under MCP server `aisle_studio` when connected; prefer calling them directly (and verify state after mutating) or emit AISLE_ACTION lines as needed.";
-            let claude_prompt = format!("{full_prompt}{claude_note}");
+            let claude_prompt = full_prompt.clone();
             let claude_fallback_prompt = if !include_history && !recent_history_block.is_empty() {
-                format!("{full_prompt}{recent_history_block}{claude_note}")
+                format!("{full_prompt}{recent_history_block}")
             } else {
                 claude_prompt.clone()
             };
@@ -4120,6 +4114,8 @@ impl App {
             let mcp_bridge_exe = std::env::current_exe().ok();
             let mcp_dir = dorobot_studio_core::runtime::user_data().join("aisle/claude-runtime");
             let model_opt = (!model.trim().is_empty()).then_some(model.clone());
+            let effort_opt = (!profile.reasoning_effort.trim().is_empty())
+                .then_some(profile.reasoning_effort.clone());
             let resume_session_id = self.claude_session_id.clone();
             let bypass_permissions = profile.policy.unrestricted_runtime() || yolo;
             std::thread::Builder::new()
@@ -4145,6 +4141,7 @@ impl App {
                             mcp_bridge_binary: bridge_bin,
                             mcp_bridge_args: bridge_args,
                             model: model_opt.clone(),
+                            effort: effort_opt.clone(),
                             resume_session_id: resume_id,
                             bypass_permissions,
                             ack_timeout_ms:
@@ -4156,7 +4153,7 @@ impl App {
                             creds.as_ref(),
                             Some(&mcp_dir),
                         )?;
-                        let idle = runner.idle_allowance();
+                        let idle = std::time::Duration::from_secs(300).max(runner.idle_allowance());
                         let mut last_activity = std::time::Instant::now();
                         let mut saw_text = false;
                         let mut saw_session_ready = false;

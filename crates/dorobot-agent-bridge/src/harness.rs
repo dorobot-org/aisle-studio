@@ -107,7 +107,7 @@ impl AgentRunSpec {
                 if sandbox.is_unrestricted() {
                     Duration::from_secs(900)
                 } else {
-                    Duration::from_secs(90)
+                    Duration::from_secs(300)
                 }
             }
             RuntimeKind::Octos => {
@@ -117,8 +117,8 @@ impl AgentRunSpec {
                     Duration::from_secs(300)
                 }
             }
-            RuntimeKind::Antigravity => Duration::from_secs(if sandbox.is_unrestricted() { 600 } else { 180 }),
-            RuntimeKind::ClaudeCode => Duration::from_secs(if sandbox.is_unrestricted() { 600 } else { 180 }),
+            RuntimeKind::Antigravity => Duration::from_secs(if sandbox.is_unrestricted() { 600 } else { 300 }),
+            RuntimeKind::ClaudeCode => Duration::from_secs(if sandbox.is_unrestricted() { 600 } else { 300 }),
         };
         Self {
             runtime: profile.runtime,
@@ -160,7 +160,7 @@ impl AgentRunSpec {
         }
         let mut spec = Self::from_profile(&safe_profile, cwd, turn_id, prompt);
         spec.sandbox = SandboxMode::ReadOnly;
-        spec.wall_timeout = Some(Duration::from_secs(240));
+        spec.wall_timeout = Some(Duration::from_secs(480));
         spec
     }
 }
@@ -307,13 +307,22 @@ where
                 protocol: "codex app-server --listen stdio://".into(),
                 session_id: Some(thread_id.clone()),
             })?;
-            session.turn_start_with_options(
+            let start_res = session.turn_start_with_options(
                 &thread_id,
                 &spec.prompt,
                 sandbox,
                 spec.model.as_deref(),
                 spec.reasoning_effort.as_deref(),
             )?;
+            let active_turn_id = start_res["turn"]["id"]
+                .as_str()
+                .or_else(|| start_res["id"].as_str())
+                .map(str::to_owned);
+            let soft_warn_at = spec
+                .wall_timeout
+                .filter(|d| d.as_secs() >= 60)
+                .map(|d| started + Duration::from_secs_f64(d.as_secs_f64() * 0.85));
+            let mut soft_warn_sent = false;
             let ended = (|| {
                 while let Some(ev) = next_event_with_deadlines(
                     stop,
@@ -321,6 +330,24 @@ where
                     spec.wall_timeout,
                     wall_deadline,
                     |slice| {
+                        if !soft_warn_sent {
+                            if let (Some(warn_at), Some(deadline)) = (soft_warn_at, wall_deadline) {
+                                if Instant::now() >= warn_at {
+                                    soft_warn_sent = true;
+                                    let rem_s = deadline
+                                        .saturating_duration_since(Instant::now())
+                                        .as_secs()
+                                        .max(1);
+                                    let _ = session.turn_steer_async(
+                                        &thread_id,
+                                        active_turn_id.as_deref(),
+                                        &format!(
+                                            "Budget notice: ~{rem_s}s remaining before wall timeout. Please wrap up and emit your final output cleanly."
+                                        ),
+                                    );
+                                }
+                            }
+                        }
                         session.next_event(slice, |_method, _params| {
                             sandbox.accepts_runtime_approvals() && !stop.is_stopped()
                         })
@@ -411,6 +438,7 @@ where
                 spec.cwd.clone(),
                 spec.model.clone(),
             );
+            cfg.effort = spec.reasoning_effort.clone();
             cfg.bypass_permissions = spec.sandbox.is_unrestricted();
             cfg.ack_timeout_ms = spec.ack_timeout.as_millis() as u64;
             let mut runner = claude::ClaudeTurnRunner::start(&cfg, &spec.prompt, None)?;
@@ -462,12 +490,37 @@ where
                     session_id: Some(sid.clone()),
                 })?;
                 session.send_turn(&sid, &spec.prompt)?;
+                let soft_warn_at = spec
+                    .wall_timeout
+                    .filter(|d| d.as_secs() >= 60)
+                    .map(|d| started + Duration::from_secs_f64(d.as_secs_f64() * 0.85));
+                let mut soft_warn_sent = false;
                 while let Some(ev) = next_event_with_deadlines(
                     stop,
                     spec.idle_timeout,
                     spec.wall_timeout,
                     wall_deadline,
-                    |slice| session.next_event(slice),
+                    |slice| {
+                        if !soft_warn_sent {
+                            if let (Some(warn_at), Some(deadline)) = (soft_warn_at, wall_deadline) {
+                                if Instant::now() >= warn_at {
+                                    soft_warn_sent = true;
+                                    let rem_s = deadline
+                                        .saturating_duration_since(Instant::now())
+                                        .as_secs()
+                                        .max(1);
+                                    let _ = session.steer_turn_async(
+                                        &sid,
+                                        None,
+                                        &format!(
+                                            "Budget notice: ~{rem_s}s remaining before wall timeout. Please wrap up and emit your final output cleanly."
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                        session.next_event(slice)
+                    },
                 )?
                 {
                     if observe(ev)? {
