@@ -183,13 +183,26 @@ impl Panel {
             dd.set_selected_item(cx, 0);
         }
         controls::sync_ribbon_menu(cx, &self.root.widget(cx, ids!(run_menu)), light_nav);
-        let show_tree_toggle = normal && !w.workers_open;
+        let show_tree_toggle = (normal && !w.workers_open) || self.dora_factory_open;
         self.root.widget(cx, ids!(run_ribbon_tree)).set_visible(cx, show_tree_toggle);
         self.root.widget(cx, ids!(run_ribbon_tree_sep)).set_visible(cx, show_tree_toggle);
-        let tree_open = !self.root.project_tree_view(cx, ids!(project_tree)).is_collapsed();
+        let tree_open = if self.dora_factory_open {
+            !self
+                .root
+                .dora_factory_pane(cx, ids!(dora_factory_pane))
+                .is_browser_collapsed()
+        } else {
+            !self.root.project_tree_view(cx, ids!(project_tree)).is_collapsed()
+        };
         self.root.button(cx, ids!(run_ribbon_tree)).set_text(
             cx,
-            if zh_nav { "项目树" } else { "Tree" },
+            if self.dora_factory_open {
+                if zh_nav { "场景任务库" } else { "Browser" }
+            } else if zh_nav {
+                "项目树"
+            } else {
+                "Tree"
+            },
         );
         controls::sync_ribbon_btn(cx, &self.root.widget(cx, ids!(run_ribbon_tree)), tree_open, light_nav);
 

@@ -1015,6 +1015,7 @@ const DIALOG_ARCHIVE: LiveId = live_id!(aisle_pick_archive);
 const DIALOG_BASELINE: LiveId = live_id!(aisle_pick_baseline);
 const DIALOG_TASK_OPEN: LiveId = live_id!(aisle_task_ctrl_open);
 const DIALOG_TASK_SAVE_AS: LiveId = live_id!(aisle_task_ctrl_save_as);
+const DIALOG_DORA_IMPORT: LiveId = live_id!(aisle_dora_import_scenario);
 
 impl Panel {
     fn label(&self, cx: &mut Cx, id: &[LiveId], s: &str) {
@@ -1398,6 +1399,11 @@ impl PluginPanel for Panel {
                     } else if *id == DIALOG_BASELINE && self.page == "aisle_evidence" {
                         self.root.text_input(cx, ids!(baseline_path)).set_text(cx, &text);
                         return true;
+                    } else if *id == DIALOG_DORA_IMPORT && self.page == "aisle_run" {
+                        self.root
+                            .dora_factory_pane(cx, ids!(dora_factory_pane))
+                            .import_scenario_file(cx, path);
+                        return true;
                     } else if *id == DIALOG_TASK_OPEN && self.page == "aisle_task" {
                         let store = dorobot_studio_core::survey::Survey::new(
                             dorobot_studio_core::runtime::user_data().join("aisle/survey"),
@@ -1760,9 +1766,15 @@ impl PluginPanel for Panel {
                 }
             }
             if self.root.button(cx, ids!(run_ribbon_tree)).clicked(actions) {
-                self.root
-                    .project_tree_view(cx, ids!(project_tree))
-                    .toggle_collapsed(cx);
+                if self.dora_factory_open {
+                    self.root
+                        .dora_factory_pane(cx, ids!(dora_factory_pane))
+                        .toggle_browser(cx);
+                } else {
+                    self.root
+                        .project_tree_view(cx, ids!(project_tree))
+                        .toggle_collapsed(cx);
+                }
                 self.root.redraw(cx);
                 return true;
             }
@@ -1916,16 +1928,31 @@ impl PluginPanel for Panel {
                 b.dispatch(Intent::Aisle(Action::CycleRecordVideoFps));
                 return true;
             }
-            if self
+            match self
                 .root
                 .dora_factory_pane(cx, ids!(dora_factory_pane))
-                .job_finished(actions)
+                .action(actions)
             {
-                self.run_live_mode = false;
-                b.dispatch(Intent::Aisle(Action::RefreshHistory {
-                    select_newest: true,
-                }));
-                return true;
+                dora_factory::DoraFactoryAction::JobFinished => {
+                    self.run_live_mode = false;
+                    b.dispatch(Intent::Aisle(Action::RefreshHistory {
+                        select_newest: true,
+                    }));
+                    return true;
+                }
+                dora_factory::DoraFactoryAction::RequestImportDialog => {
+                    cx.open_select_file_dialog(
+                        FileDialog::new()
+                            .set_id(DIALOG_DORA_IMPORT)
+                            .set_title("Open Saved Scene, Task, or Scenario JSON".into())
+                            .add_filter(
+                                "AISLE Scene / Task / Scenario JSON".into(),
+                                vec!["json".into()],
+                            ),
+                    );
+                    return true;
+                }
+                dora_factory::DoraFactoryAction::None => {}
             }
         }
         if self.page == "aisle_evidence" {

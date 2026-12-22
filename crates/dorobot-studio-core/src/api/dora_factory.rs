@@ -24,6 +24,7 @@ pub struct JudgeCheckSummary {
 #[derive(Clone, Debug)]
 pub struct FrozenDoraSkill {
     pub skill_dir: PathBuf,
+    pub architecture: String,
     pub outer_agent: String,
     pub verification_tier: String,
     pub solved_on_round: u64,
@@ -54,8 +55,33 @@ pub enum ScenarioSource {
     ActiveStudioTask,
     /// Saved task in AISLE Studio's main Task Library (`survey/saved_tasks/`).
     SavedStudioTask,
+    /// User-imported or custom generalization scenario JSON in `<user_data>/aisle/dora_skill_factory/scenarios/`.
+    CustomScenario,
     /// Built-in starter demonstration or legacy standalone scenario.
     BuiltinDemo,
+}
+
+#[derive(Clone, Debug)]
+pub struct ScenarioTrainingRun {
+    pub id: String,
+    pub label: String,
+    pub timestamp_label: String,
+    pub run_dir: PathBuf,
+    pub architecture: String,
+    pub outer_agent: String,
+    pub passed: bool,
+    pub gate_passed: Option<usize>,
+    pub gate_trials: Option<usize>,
+    pub sim_time_s: f64,
+    pub contacts_count: usize,
+    pub peak_tilt_deg: Option<f64>,
+    pub summary_line: String,
+    pub checks: Vec<JudgeCheckSummary>,
+    pub gpu_frames_path: Option<PathBuf>,
+    pub code_or_plan_path: Option<PathBuf>,
+    pub dataflow_path: Option<PathBuf>,
+    pub log_path: Option<PathBuf>,
+    pub sort_key: u128,
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +95,7 @@ pub struct DoraScenarioSummary {
     pub object_count: usize,
     pub dynamic_objects: Vec<String>,
     pub predicate_names: Vec<String>,
+    pub training_run_count: usize,
     pub frozen: Option<FrozenDoraSkill>,
 }
 
@@ -324,11 +351,27 @@ pub(crate) fn load_frozen_skill_in(base_dir: &Path, skill_id: &str) -> Option<Fr
             }
         });
 
+    let architecture = skill_json["architecture"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if dir.join("plan.json").is_file() || dir.join("dataflow_l2.yml").is_file() {
+                "l2-composable".to_owned()
+            } else {
+                "l1-rust".to_owned()
+            }
+        });
+
     Some(FrozenDoraSkill {
         skill_code_path: dir.join("skill_node.rs"),
-        dataflow_path: dir.join("dataflow.yml"),
+        dataflow_path: if dir.join("dataflow_l2.yml").is_file() {
+            dir.join("dataflow_l2.yml")
+        } else {
+            dir.join("dataflow.yml")
+        },
         mp4_path: find_mp4_for_skill_in(base_dir, skill_id, &dir),
         skill_dir: dir,
+        architecture,
         outer_agent,
         verification_tier,
         solved_on_round,
@@ -378,13 +421,23 @@ fn collect_scenarios_from_base(
         }
         let title = v["title"].as_str().unwrap_or(&id).to_owned();
         let instruction = v["instruction"].as_str().unwrap_or("").to_owned();
-        let object_count = v["scene"]["objects"].as_array().map_or(0, Vec::len);
-        let dynamic_objects = v["dynamic_objects"]
+        let dynamic_objects: Vec<String> = v["dynamic_objects"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|x| x.as_str().map(str::to_owned))
             .collect();
+        let object_count = v["scene"]["objects"]
+            .as_array()
+            .map(Vec::len)
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| {
+                if !dynamic_objects.is_empty() {
+                    dynamic_objects.len() + 1
+                } else {
+                    4
+                }
+            });
         let predicate_names = v["judge_predicates"]
             .as_array()
             .into_iter()
@@ -396,6 +449,9 @@ fn collect_scenarios_from_base(
         let source = match v["source"].as_str() {
             Some("studio-task-active") => ScenarioSource::ActiveStudioTask,
             Some("studio-task") => ScenarioSource::SavedStudioTask,
+            Some("user-imported") | Some("user-generalization-test") | Some("custom") => {
+                ScenarioSource::CustomScenario
+            }
             _ => ScenarioSource::BuiltinDemo,
         };
         out.insert(
@@ -410,6 +466,7 @@ fn collect_scenarios_from_base(
                 object_count,
                 dynamic_objects,
                 predicate_names,
+                training_run_count: 0,
                 frozen,
             },
         );
@@ -481,6 +538,7 @@ fn build_studio_task_scenario_entry(
     let source_tag = match source {
         ScenarioSource::ActiveStudioTask => "studio-task-active",
         ScenarioSource::SavedStudioTask => "studio-task",
+        ScenarioSource::CustomScenario => "user-imported",
         ScenarioSource::BuiltinDemo => "builtin-demo",
     };
     let doc = json!({
@@ -510,6 +568,7 @@ fn build_studio_task_scenario_entry(
         object_count,
         dynamic_objects: dyn_objs,
         predicate_names,
+        training_run_count: 0,
         frozen,
     })
 }
@@ -630,7 +689,7 @@ pub fn list_unified_tasks_and_demos(
         }
     }
 
-    // 3. Built-in starter demos + any user-distilled ARP skills (excluding stale studio-task files)
+    // 3. User-imported / custom scenarios first, then built-in starter demos (excluding stale studio-task files)
     let mut legacy = list_scenarios_with_user(studio_root, Some(&user_dir))?;
     legacy.retain(|s| {
         !studio_ids.contains(&s.id)
@@ -639,8 +698,560 @@ pub fn list_unified_tasks_and_demos(
                 ScenarioSource::ActiveStudioTask | ScenarioSource::SavedStudioTask
             )
     });
-    studio_entries.extend(legacy);
+    let mut custom_entries: Vec<DoraScenarioSummary> = Vec::new();
+    let mut builtin_entries: Vec<DoraScenarioSummary> = Vec::new();
+    for s in legacy {
+        if s.source == ScenarioSource::CustomScenario {
+            custom_entries.push(s);
+        } else {
+            builtin_entries.push(s);
+        }
+    }
+    studio_entries.extend(custom_entries);
+    studio_entries.extend(builtin_entries);
+
+    // Populate lightweight training run counts per scenario in one fast directory pass.
+    let run_counts = count_training_runs_by_scenario(studio_root, aisle_root);
+    for entry in &mut studio_entries {
+        if let Some(&n) = run_counts.get(&entry.id) {
+            entry.training_run_count = n;
+        }
+    }
     Ok(studio_entries)
+}
+
+fn dir_mtime_nanos(path: &Path) -> u128 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+fn format_unix_mtime_short(nanos: u128) -> String {
+    if nanos == 0 {
+        return String::new();
+    }
+    let secs = (nanos / 1_000_000_000) as i64;
+    // Lightweight UTC->compact HH:MM / MM-DD formatting without extra crates
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    // Civil date from Unix days (Howard Hinnant algorithm)
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    format!("{m:02}-{d:02} {hh:02}:{mm:02}")
+}
+
+fn parse_checks_from_value(arr: Option<&Vec<Value>>) -> Vec<JudgeCheckSummary> {
+    let mut checks = Vec::new();
+    if let Some(items) = arr {
+        for item in items {
+            checks.push(JudgeCheckSummary {
+                name: item["name"].as_str().unwrap_or("check").to_owned(),
+                kind: item["type"].as_str().unwrap_or("").to_owned(),
+                passed: item["passed"].as_bool().unwrap_or(false),
+                detail: item["detail"].as_str().unwrap_or("").to_owned(),
+            });
+        }
+    }
+    checks
+}
+
+fn count_training_runs_by_scenario(
+    studio_root: &Path,
+    aisle_root: &Path,
+) -> BTreeMap<String, usize> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    // 1. Published evidence runs directly under `aisle_root`
+    if let Ok(entries) = fs::read_dir(aisle_root) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.contains("-dora-") {
+                continue;
+            }
+            let ctrl = read_json(&p.join("controller.json")).unwrap_or(Value::Null);
+            let res = read_json(&p.join("result.json")).unwrap_or(Value::Null);
+            if let Some(sid) = res["scenario_id"]
+                .as_str()
+                .or_else(|| ctrl["scenario_id"].as_str())
+                .filter(|s| !s.is_empty())
+            {
+                *counts.entry(sid.to_owned()).or_insert(0) += 1;
+            }
+        }
+    }
+    // 2. Round directories under user & builtin `dora_skill_factory/runs/`
+    for runs_dir in [
+        user_factory_dir_in(aisle_root).join("runs"),
+        factory_dir(studio_root).join("runs"),
+    ] {
+        if let Ok(entries) = fs::read_dir(&runs_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if let Some(gate) = read_json(&p.join("gate_report.json")) {
+                    if let Some(sid) = gate["scenario_id"].as_str().filter(|s| !s.is_empty()) {
+                        *counts.entry(sid.to_owned()).or_insert(0) += 1;
+                        continue;
+                    }
+                }
+                for suffix in ["_l2_r", "_explore_r", "_r"] {
+                    if let Some((prefix, rest)) = name.rsplit_once(suffix) {
+                        if !prefix.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                            *counts.entry(prefix.to_owned()).or_insert(0) += 1;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    counts
+}
+
+/// Lists ALL historical training rounds and Gate verification trials for `scenario_id`
+/// (newest-first), unifying published evidence trials (`<aisle_root>/*-dora-*-run/`) and
+/// round directories (`dora_skill_factory/runs/<scenario_id>_*`).
+pub fn list_training_runs_for_scenario(
+    studio_root: &Path,
+    aisle_root: &Path,
+    scenario_id: &str,
+) -> Vec<ScenarioTrainingRun> {
+    let mut runs: Vec<ScenarioTrainingRun> = Vec::new();
+    let mut seen_dirs: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+
+    // 1. Published evidence runs under `aisle_root` (each carries full gpu_frames.json + gate_report.json)
+    if let Ok(entries) = fs::read_dir(aisle_root) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let dir_name = entry.file_name().to_string_lossy().into_owned();
+            if !dir_name.contains("-dora-") {
+                continue;
+            }
+            let ctrl = read_json(&p.join("controller.json")).unwrap_or(Value::Null);
+            let res = read_json(&p.join("result.json")).unwrap_or(Value::Null);
+            let sid = res["scenario_id"]
+                .as_str()
+                .or_else(|| ctrl["scenario_id"].as_str())
+                .unwrap_or("");
+            if sid != scenario_id {
+                continue;
+            }
+            if !seen_dirs.insert(p.clone()) {
+                continue;
+            }
+            let gate = read_json(&p.join("gate_report.json")).unwrap_or(Value::Null);
+            let passed = gate["gate_passed"]
+                .as_bool()
+                .or_else(|| res["task_success"].as_bool())
+                .or_else(|| res["passed"].as_bool())
+                .unwrap_or(false);
+            let gate_passed = gate["passed_count"]
+                .as_u64()
+                .or_else(|| res["gate"]["passed_trials"].as_u64())
+                .map(|v| v as usize);
+            let gate_trials = gate["trials_requested"]
+                .as_u64()
+                .or_else(|| res["gate"]["trials"].as_u64())
+                .map(|v| v as usize);
+            let runtime_str = ctrl["runtime"]
+                .as_str()
+                .or_else(|| res["runtime"].as_str())
+                .unwrap_or("");
+            let architecture = if runtime_str.contains("l2") || p.join("plan.json").is_file() {
+                "L2".to_owned()
+            } else {
+                "L1".to_owned()
+            };
+            let outer_agent = ctrl["outer_agent"]
+                .as_str()
+                .or_else(|| res["outer_agent"].as_str())
+                .unwrap_or("codex")
+                .to_owned();
+            let sim_time_s = res["sim_time_s"].as_f64().unwrap_or(0.0);
+            let contacts_count = res["contacts_count"].as_u64().unwrap_or(0) as usize;
+            let peak_tilt_deg = res["peak_tilt_deg"].as_f64();
+            let checks = parse_checks_from_value(
+                res["checks"]
+                    .as_array()
+                    .or_else(|| gate["trials"][0]["checks"].as_array()),
+            );
+            let failed_detail = checks
+                .iter()
+                .find(|c| !c.passed)
+                .map(|c| format!("{}: {}", c.name, c.detail))
+                .unwrap_or_default();
+            let summary_line = if passed {
+                format!(
+                    "{}/{} checks passed · 0 contacts",
+                    checks.iter().filter(|c| c.passed).count(),
+                    checks.len().max(1)
+                )
+            } else if !failed_detail.is_empty() {
+                failed_detail
+            } else {
+                "Gate did not reach pass threshold".to_owned()
+            };
+            let stamp_ns = dir_name
+                .split('-')
+                .next()
+                .and_then(|s| s.parse::<u128>().ok())
+                .unwrap_or_else(|| dir_mtime_nanos(&p));
+            let ts_lbl = format_unix_mtime_short(stamp_ns);
+            let gpu_frames_path = p.join("gpu_frames.json").is_file().then(|| p.join("gpu_frames.json"));
+            let dataflow_path = p.join("dataflow.yml").is_file().then(|| p.join("dataflow.yml"));
+            let log_path = p.join("dora.log").is_file().then(|| p.join("dora.log"));
+            let code_or_plan_path = [p.join("plan.json"), p.join("skill_node.rs"), p.join("gate_report.json")]
+                .into_iter()
+                .find(|f| f.is_file());
+
+            runs.push(ScenarioTrainingRun {
+                id: dir_name,
+                label: format!("Gate · {architecture} · {outer_agent}"),
+                timestamp_label: ts_lbl,
+                run_dir: p,
+                architecture,
+                outer_agent,
+                passed,
+                gate_passed,
+                gate_trials,
+                sim_time_s,
+                contacts_count,
+                peak_tilt_deg,
+                summary_line,
+                checks,
+                gpu_frames_path,
+                code_or_plan_path,
+                dataflow_path,
+                log_path,
+                sort_key: stamp_ns,
+            });
+        }
+    }
+
+    // 2. Round directories under user & builtin `dora_skill_factory/runs/`
+    for runs_dir in [
+        user_factory_dir_in(aisle_root).join("runs"),
+        factory_dir(studio_root).join("runs"),
+    ] {
+        let Ok(entries) = fs::read_dir(&runs_dir) else { continue };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() || !seen_dirs.insert(p.clone()) {
+                continue;
+            }
+            let dir_name = entry.file_name().to_string_lossy().into_owned();
+            let prefix_with_sep = format!("{scenario_id}_");
+            if !dir_name.starts_with(&prefix_with_sep) {
+                continue;
+            }
+            let suffix = &dir_name[prefix_with_sep.len()..];
+            let (arch, round_lbl) = if let Some(n) = suffix.strip_prefix("l2_r") {
+                ("L2".to_owned(), format!("L2 Round {n}"))
+            } else if let Some(n) = suffix.strip_prefix("explore_r") {
+                ("Explore".to_owned(), format!("Explore #{n}"))
+            } else if let Some(n) = suffix.strip_prefix('r') {
+                ("L1".to_owned(), format!("RSI Round {n}"))
+            } else {
+                continue;
+            };
+            let gate = read_json(&p.join("gate_report.json")).unwrap_or(Value::Null);
+            let trial1_dir = p.join("trial_1");
+            let t1_res = read_json(&trial1_dir.join("result.json"))
+                .or_else(|| read_json(&p.join("explore_verdict.json")))
+                .unwrap_or(Value::Null);
+            let passed = gate["gate_passed"]
+                .as_bool()
+                .or_else(|| t1_res["passed"].as_bool())
+                .unwrap_or(false);
+            let gate_passed = gate["passed_count"].as_u64().map(|v| v as usize);
+            let gate_trials = gate["trials_requested"].as_u64().map(|v| v as usize);
+            let first_trial = gate["trials"].as_array().and_then(|a| a.first());
+            let sim_time_s = first_trial
+                .and_then(|t| t["sim_time_s"].as_f64())
+                .or_else(|| t1_res["sim_time_s"].as_f64())
+                .unwrap_or(0.0);
+            let contacts_count = first_trial
+                .and_then(|t| t["contacts_count"].as_u64())
+                .or_else(|| t1_res["eval"]["contacts"].as_object().map(|m| m.len() as u64))
+                .unwrap_or(0) as usize;
+            let peak_tilt_deg = first_trial
+                .and_then(|t| t["peak_tilt_deg"].as_f64())
+                .or_else(|| t1_res["eval"]["wheel_guard"]["peak_tilt_deg"].as_f64());
+            let checks = parse_checks_from_value(
+                t1_res["checks"]
+                    .as_array()
+                    .or_else(|| first_trial.and_then(|t| t["checks"].as_array())),
+            );
+            let failed_detail = first_trial
+                .and_then(|t| t["failed_checks"].as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+                .or_else(|| {
+                    checks
+                        .iter()
+                        .find(|c| !c.passed)
+                        .map(|c| format!("{}: {}", c.name, c.detail))
+                })
+                .unwrap_or_default();
+            let summary_line = if passed {
+                format!("Passed · {round_lbl}")
+            } else if !failed_detail.is_empty() {
+                failed_detail
+            } else {
+                format!("{round_lbl} incomplete")
+            };
+            let mtime = dir_mtime_nanos(&p);
+            let gpu_frames_path = [
+                trial1_dir.join("gpu_frames.json"),
+                p.join("gpu_frames.json"),
+            ]
+            .into_iter()
+            .find(|f| f.is_file());
+            let code_or_plan_path = [
+                p.join("plan.json"),
+                p.join("skill_node.rs"),
+                p.join("trajectory.json"),
+            ]
+            .into_iter()
+            .find(|f| f.is_file());
+            let dataflow_path = [
+                trial1_dir.join("dataflow_l2.yml"),
+                trial1_dir.join("dataflow.yml"),
+                p.join("dataflow.yml"),
+            ]
+            .into_iter()
+            .find(|f| f.is_file());
+            let log_path = [trial1_dir.join("dora.log"), p.join("dora.log")]
+                .into_iter()
+                .find(|f| f.is_file());
+
+            runs.push(ScenarioTrainingRun {
+                id: dir_name,
+                label: round_lbl,
+                timestamp_label: format_unix_mtime_short(mtime),
+                run_dir: p,
+                architecture: arch,
+                outer_agent: "agent".to_owned(),
+                passed,
+                gate_passed,
+                gate_trials,
+                sim_time_s,
+                contacts_count,
+                peak_tilt_deg,
+                summary_line,
+                checks,
+                gpu_frames_path,
+                code_or_plan_path,
+                dataflow_path,
+                log_path,
+                sort_key: mtime,
+            });
+        }
+    }
+
+    runs.sort_by(|a, b| b.sort_key.cmp(&a.sort_key).then_with(|| b.id.cmp(&a.id)));
+    runs
+}
+
+/// Reads the code/plan + dataflow + gate report bundle for a specific historical training run.
+pub fn read_training_run_artifacts(run: &ScenarioTrainingRun) -> String {
+    let mut out = String::new();
+    if let Some(p) = &run.code_or_plan_path {
+        if let Ok(text) = fs::read_to_string(p) {
+            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("artifact");
+            out.push_str(&format!("# === {fname} ({}) ===\n", run.label));
+            out.push_str(&text);
+            out.push('\n');
+        }
+    }
+    if let Some(df) = &run.dataflow_path {
+        if let Ok(text) = fs::read_to_string(df) {
+            out.push_str("\n# === dataflow.yml ===\n");
+            out.push_str(&text);
+            out.push('\n');
+        }
+    }
+    if let Ok(gate) = fs::read_to_string(run.run_dir.join("gate_report.json")) {
+        out.push_str("\n# === gate_report.json ===\n");
+        out.push_str(&gate);
+        out.push('\n');
+    }
+    if out.is_empty() {
+        format!("No code/plan artifacts found in {}", run.run_dir.display())
+    } else {
+        out
+    }
+}
+
+/// Reads the execution log for a specific historical training run (tail-bounded for snappy UI).
+pub fn read_training_run_log(run: &ScenarioTrainingRun) -> String {
+    if let Some(lp) = &run.log_path {
+        if let Ok(text) = fs::read_to_string(lp) {
+            let lines: Vec<&str> = text.lines().collect();
+            let start = lines.len().saturating_sub(260);
+            return lines[start..].join("\n");
+        }
+    }
+    format!("No dora.log recorded for {} ({}).", run.label, run.run_dir.display())
+}
+
+/// Imports ANY saved `.json` file (Dora Scenario JSON, AISLE Saved Task JSON, or AISLE Scene JSON)
+/// into `<aisle_root>/dora_skill_factory/scenarios/<id>.json` and returns the canonical scenario ID.
+pub fn import_scenario_or_task_file(aisle_root: &Path, path: &Path) -> io::Result<String> {
+    let raw = fs::read_to_string(path)?;
+    let doc: Value = serde_json::from_str(&raw)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("Invalid JSON: {e}")))?;
+    let user_dir = user_factory_dir_in(aisle_root);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("imported_scenario");
+
+    // Case A: Full Dora Scenario JSON (`doc["scene"]["objects"]`)
+    if doc["scene"]["objects"].is_array() {
+        let mut normalized = doc.clone();
+        let raw_id = normalized["id"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(stem);
+        let id = sanitize_scenario_id(raw_id);
+        let id = if id.is_empty() {
+            "imported_scenario".to_owned()
+        } else {
+            id
+        };
+        if let Some(obj) = normalized.as_object_mut() {
+            obj.insert("id".into(), json!(id));
+            if obj.get("title").and_then(|v| v.as_str()).is_none_or(|s| s.trim().is_empty()) {
+                obj.insert("title".into(), json!(stem.replace('_', " ")));
+            }
+            obj.insert("source".into(), json!("user-imported"));
+        }
+        let dst = user_dir.join("scenarios").join(format!("{id}.json"));
+        let bytes = serde_json::to_vec_pretty(&normalized).map_err(io::Error::other)?;
+        write_if_changed(&dst, &bytes)?;
+        return Ok(id);
+    }
+
+    // Case B: AISLE Saved Task JSON (`instruction` + optional `scene` pin)
+    if let Some(instr) = doc["instruction"].as_str().filter(|s| !s.trim().is_empty()) {
+        let survey = crate::survey::Survey::new(aisle_root.join("survey"));
+        let title = doc["name"]
+            .as_str()
+            .or_else(|| doc["title"].as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(stem)
+            .to_owned();
+        let raw_id = doc["id"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(stem);
+        let id = sanitize_scenario_id(raw_id);
+        let id = if id.is_empty() { "imported_task".into() } else { id };
+
+        let (scene_name, env_val) = if let Ok(pin) = serde_json::from_value::<crate::survey::scene::Revision>(doc["scene"].clone()) {
+            if let Ok(scene) = survey.scene_revision(&pin) {
+                let assets_map = survey.pinned_assets(&scene).unwrap_or_default();
+                let mut assets: Vec<_> = assets_map.into_values().collect();
+                assets.sort_by(|a, b| (&a.id, a.revision).cmp(&(&b.id, b.revision)));
+                let bound = json!({ "scene": scene, "assets": assets });
+                let env = dorobot_nexus_native::nexus_environment_from_bound_task_value(&bound);
+                (Some(scene.name), serde_json::to_value(&env).unwrap_or_else(|_| json!({"objects": []})))
+            } else {
+                (None, read_json(&aisle_root.join("nexus-env.json")).unwrap_or_else(|| json!({"objects": []})))
+            }
+        } else {
+            (None, read_json(&aisle_root.join("nexus-env.json")).unwrap_or_else(|| json!({"objects": []})))
+        };
+        let preds = doc["judge_predicates"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let robot_start = doc["robot_start"].as_array().and_then(|a| {
+            if a.len() >= 3 {
+                Some([
+                    a[0].as_f64().unwrap_or(0.0),
+                    a[1].as_f64().unwrap_or(0.0),
+                    a[2].as_f64().unwrap_or(0.0),
+                ])
+            } else {
+                None
+            }
+        });
+        let timeout_s = doc["timeout_s"].as_u64();
+        let entry = build_studio_task_scenario_entry(
+            &user_dir,
+            id,
+            title,
+            scene_name,
+            instr.to_owned(),
+            env_val,
+            &preds,
+            robot_start,
+            timeout_s,
+            ScenarioSource::CustomScenario,
+        )?;
+        return Ok(entry.id);
+    }
+
+    // Case C: Standalone AISLE / Nexus Scene JSON (`objects` or `environment.objects`)
+    let env_val = if doc["objects"].is_array() {
+        doc.clone()
+    } else if doc["environment"]["objects"].is_array() {
+        doc["environment"].clone()
+    } else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "JSON file does not contain a recognizable Dora Scenario (`scene.objects`), AISLE Task (`instruction`), or Scene (`objects`).",
+        ));
+    };
+    let id = sanitize_scenario_id(
+        doc["id"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(stem),
+    );
+    let id = if id.is_empty() { "imported_scene".into() } else { id };
+    let title = doc["name"]
+        .as_str()
+        .or_else(|| doc["title"].as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(stem)
+        .to_owned();
+    let entry = build_studio_task_scenario_entry(
+        &user_dir,
+        id,
+        title.clone(),
+        Some(title),
+        "Sort movable objects onto their designated surfaces with zero collisions.".into(),
+        env_val,
+        &[],
+        None,
+        Some(300),
+        ScenarioSource::CustomScenario,
+    )?;
+    Ok(entry.id)
 }
 
 /// Scans both built-in `tools/dora_skill_factory/` and optional writable `user_dir`
@@ -2650,5 +3261,103 @@ mod tests {
         let synced = read_json(&catalog[0].scenario_path).unwrap();
         assert_eq!(synced["timeout_s"], json!(240));
         assert_eq!(synced["robot_start"], json!([0.1, -0.05, 0.0]));
+    }
+
+    #[test]
+    fn import_scenario_or_task_file_handles_scenario_and_scene_and_lists_training_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let aisle_root = tmp.path().join("aisle");
+        fs::create_dir_all(&aisle_root).unwrap();
+
+        // 1. Import a standalone Dora Scenario JSON
+        let src_scenario = tmp.path().join("custom_loft.json");
+        fs::write(
+            &src_scenario,
+            serde_json::to_vec(&json!({
+                "id": "custom_loft_test",
+                "title": "Custom Loft Import",
+                "instruction": "Place red cube on desk.",
+                "scene": {
+                    "objects": [
+                        {"name": "Oak Desk", "position_m": [1.0, 0.0, 0.0], "dimensions_m": [0.5, 0.8, 0.42], "movable": false},
+                        {"name": "Red Cube", "position_m": [0.4, 0.1, 0.0], "dimensions_m": [0.04, 0.04, 0.04], "movable": true}
+                    ]
+                },
+                "dynamic_objects": ["Red Cube"],
+                "judge_predicates": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let imported_id = import_scenario_or_task_file(&aisle_root, &src_scenario).unwrap();
+        assert_eq!(imported_id, "custom_loft_test");
+
+        // 2. Seed both a published evidence trial and an L2 round directory for that scenario
+        let ev_dir = aisle_root.join("1700000000000000000-Nano-dora-custom_loft_test-run");
+        fs::create_dir_all(&ev_dir).unwrap();
+        fs::write(
+            ev_dir.join("controller.json"),
+            serde_json::to_vec(&json!({
+                "scenario_id": "custom_loft_test",
+                "outer_agent": "codex",
+                "runtime": "l2-zero-compile"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            ev_dir.join("result.json"),
+            serde_json::to_vec(&json!({
+                "scenario_id": "custom_loft_test",
+                "task_success": true,
+                "sim_time_s": 142.5,
+                "contacts_count": 0,
+                "peak_tilt_deg": 0.45,
+                "checks": [{"name": "red_on_desk", "type": "on_surface", "passed": true, "detail": "ok"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            ev_dir.join("gate_report.json"),
+            serde_json::to_vec(&json!({
+                "scenario_id": "custom_loft_test",
+                "passed_count": 2,
+                "trials_requested": 3,
+                "gate_passed": true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let r2_dir = user_factory_dir_in(&aisle_root).join("runs/custom_loft_test_l2_r2");
+        fs::create_dir_all(r2_dir.join("trial_1")).unwrap();
+        fs::write(
+            r2_dir.join("plan.json"),
+            serde_json::to_vec(&json!({"schema": "dorobot.l2.plan/1"})).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            r2_dir.join("gate_report.json"),
+            serde_json::to_vec(&json!({
+                "scenario_id": "custom_loft_test",
+                "passed_count": 0,
+                "trials_requested": 3,
+                "gate_passed": false,
+                "trials": [{"sim_time_s": 55.0, "contacts_count": 1, "peak_tilt_deg": 2.1, "failed_checks": ["zero_contacts: hit wall"]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let catalog = list_unified_tasks_and_demos(tmp.path(), &aisle_root).unwrap();
+        let entry = catalog.iter().find(|s| s.id == "custom_loft_test").expect("imported scenario visible");
+        assert_eq!(entry.source, ScenarioSource::CustomScenario);
+        assert_eq!(entry.training_run_count, 2);
+
+        let runs = list_training_runs_for_scenario(tmp.path(), &aisle_root, "custom_loft_test");
+        assert_eq!(runs.len(), 2);
+        assert!(runs.iter().any(|r| r.passed && r.gate_passed == Some(2) && r.architecture == "L2"));
+        assert!(runs.iter().any(|r| !r.passed && r.summary_line.contains("hit wall")));
     }
 }
