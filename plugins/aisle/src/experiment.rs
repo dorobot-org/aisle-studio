@@ -69,7 +69,7 @@ script_mod! {
                 Line{exp_preview_prev := Tool{text:"Previous layout"} exp_preview_next := Tool{text:"Next layout"}}
               }
             }
-            exp_form := ScrollYView{width:354 height:Fill flow:Down spacing:7 padding:Inset{bottom:16}
+            exp_form := ScrollYView{width:316 height:Fill flow:Down spacing:7 padding:Inset{bottom:16}
                 Label{text:"Run configuration"}
                 Line{Label{text:"Name"} exp_name := Field{empty_text:"Experiment name"}}
                 Line{Label{text:"Worker"} exp_worker := AisleChoice{width:Fill} exp_check_worker := Tool{text:"Check worker"}}
@@ -1683,9 +1683,44 @@ impl ExperimentPane {
     }
 }
 impl ExperimentPaneRef {
-    pub fn update(&self, cx: &mut Cx, w: &Workbench) {
+    pub fn update_with_scenario(
+        &self,
+        cx: &mut Cx,
+        w: &Workbench,
+        selected: Option<&dorobot_studio_core::api::dora_factory::DoraScenarioSummary>,
+    ) {
         if let Some(mut p) = self.borrow_mut() {
             p.context(cx, w);
+            if let Some(sc) = selected {
+                let zh = dorobot_studio_core::i18n::language()
+                    == dorobot_studio_core::i18n::Language::Chinese;
+                let friendly = dorobot_studio_core::api::skill_registry::friendly_scenario_title(
+                    &sc.id,
+                    &sc.title,
+                    zh,
+                );
+                let cur_ctx = p.view.label(cx, ids!(exp_context)).text();
+                let banner = if sc.source
+                    == dorobot_studio_core::api::dora_factory::ScenarioSource::ActiveStudioTask
+                {
+                    if zh {
+                        format!("当前场景任务：{friendly}   ·   {cur_ctx}")
+                    } else {
+                        format!("Selected: {friendly}   ·   {cur_ctx}")
+                    }
+                } else if zh {
+                    format!(
+                        "左侧已选：{friendly}（{} 物体）  ·  本地批量控制器：{cur_ctx}  ·  提示：扰动批量验收请直接切到「自动学习与验收」",
+                        sc.object_count
+                    )
+                } else {
+                    format!(
+                        "Selected: {friendly} ({} objs)  ·  Local batch controller: {cur_ctx}  ·  Tip: use Learn & Verify for Dora Gate perturbations",
+                        sc.object_count
+                    )
+                };
+                p.view.label(cx, ids!(exp_context)).set_text(cx, &banner);
+            }
         }
     }
 }

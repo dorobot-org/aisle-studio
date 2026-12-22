@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::dora_factory::{DoraScenarioSummary, ScenarioSource};
 use super::skill_registry::{friendly_scenario_title, humanize_judge_check};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1031,6 +1032,76 @@ impl ProjectTree {
         None
     }
 
+    /// Returns all historical runs in `self` belonging to a unified `SceneTaskBrowser` scenario,
+    /// newest-first. Matches Dora Gate runs by exact `scenario_id`, Studio saved/active tasks by
+    /// normalized instruction or `active_live_task_key`, and falls back to scene-ID match for the
+    /// active Studio task so local Nexus runs stay directly accessible under that task.
+    pub fn matching_runs_for_scenario<'a>(
+        &'a self,
+        scenario: &DoraScenarioSummary,
+        active_live_task_key: Option<&str>,
+    ) -> Vec<(&'a SceneNode, &'a TaskNode, &'a RunNode)> {
+        let sc_id = scenario.id.as_str();
+        let sc_inst = scenario
+            .instruction
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        let sc_scene = scenario
+            .scene_name
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+
+        let mut seen = HashSet::new();
+        let mut out: Vec<(&'a SceneNode, &'a TaskNode, &'a RunNode)> = Vec::new();
+        for sc_node in &self.scenes {
+            let scene_matches = sc_scene.as_deref().is_some_and(|sn| {
+                sc_node.scene_id.eq_ignore_ascii_case(sn)
+                    || sc_node.title.to_ascii_lowercase() == sn
+            });
+            for tk in &sc_node.tasks {
+                let tk_inst = tk
+                    .full_instruction
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_ascii_lowercase();
+                let task_matches_exact = tk.scenario_id.as_deref() == Some(sc_id)
+                    || (!sc_inst.is_empty() && !tk_inst.is_empty() && tk_inst == sc_inst)
+                    || (scenario.source == ScenarioSource::ActiveStudioTask
+                        && active_live_task_key.is_some_and(|k| k == tk.key))
+                    || (scenario.source == ScenarioSource::ActiveStudioTask
+                        && scene_matches
+                        && tk.scenario_id.is_none());
+
+                for run in &tk.runs {
+                    let run_matches =
+                        task_matches_exact || run.scenario_id.as_deref() == Some(sc_id);
+                    if run_matches && seen.insert(run.history_idx) {
+                        out.push((sc_node, tk, run));
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            b.2.run_number
+                .cmp(&a.2.run_number)
+                .then_with(|| b.2.history_idx.cmp(&a.2.history_idx))
+        });
+        out
+    }
+
+    pub fn run_count_for_scenario(
+        &self,
+        scenario: &DoraScenarioSummary,
+        active_live_task_key: Option<&str>,
+    ) -> usize {
+        self.matching_runs_for_scenario(scenario, active_live_task_key)
+            .len()
+    }
+
     pub fn live_context_breadcrumb(
         &self,
         robot: &str,
@@ -1363,6 +1434,102 @@ mod tests {
         assert!(sc.title.contains("Loft Unseen"));
         assert!(!tk.title.trim().is_empty());
         assert!(tk.title.contains("Loft Unseen"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn matches_dora_and_studio_runs_for_unified_browser_scenarios() {
+        let tmp = std::env::temp_dir().join(format!(
+            "aisle_project_tree_match_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("survey/scenes/room-table-cube-01")).unwrap();
+        fs::create_dir_all(tmp.join("survey/tasks")).unwrap();
+        fs::write(
+            tmp.join("survey/scenes/room-table-cube-01/1.json"),
+            json!({"id": "room-table-cube-01", "name": "room-table-cube-01", "revision": 1})
+                .to_string(),
+        )
+        .unwrap();
+        let sha = "abcdef1234567890";
+        fs::write(
+            tmp.join(format!("survey/tasks/{sha}.json")),
+            json!({
+                "robot": "Nano",
+                "scene": {"id": "room-table-cube-01", "name": "room-table-cube-01"},
+                "instruction": "Collect all six floor cubes onto the table",
+                "target_objects": ["Red cube"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let local_run = tmp.join("1000-Nano-run");
+        let dora_run = tmp.join("2000-Nano-dora-unseen-run");
+        fs::create_dir_all(&local_run).unwrap();
+        fs::create_dir_all(&dora_run).unwrap();
+        fs::write(
+            local_run.join("controller.json"),
+            json!({"bound_task_sha256": sha, "kind": "table-transfer", "robot": "Nano"}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            local_run.join("result.json"),
+            json!({"kind": "table-transfer", "robot": "Nano", "task_success": true, "cubes_placed": 6, "cubes_total": 6})
+                .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dora_run.join("controller.json"),
+            json!({"kind": "dora-gate", "robot": "Nano", "scenario_id": "tidybot_gen_unseen_loft"})
+                .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dora_run.join("result.json"),
+            json!({"kind": "dora-gate", "robot": "Nano", "scenario_id": "tidybot_gen_unseen_loft", "task_success": true})
+                .to_string(),
+        )
+        .unwrap();
+
+        let tree = ProjectTree::load(&tmp, &[local_run.clone(), dora_run.clone()], true);
+
+        let studio_sc = DoraScenarioSummary {
+            id: "task_collect".into(),
+            title: "Collect cubes".into(),
+            instruction: "Collect all six floor cubes onto the table".into(),
+            scenario_path: tmp.join("task_collect.json"),
+            source: ScenarioSource::ActiveStudioTask,
+            scene_name: Some("room-table-cube-01".into()),
+            object_count: 10,
+            dynamic_objects: vec!["Red cube".into()],
+            predicate_names: vec![],
+            training_run_count: 0,
+            frozen: None,
+        };
+        let dora_sc = DoraScenarioSummary {
+            id: "tidybot_gen_unseen_loft".into(),
+            title: "Unseen Loft".into(),
+            instruction: "Sort items in loft".into(),
+            scenario_path: tmp.join("unseen.json"),
+            source: ScenarioSource::CustomScenario,
+            scene_name: None,
+            object_count: 9,
+            dynamic_objects: vec![],
+            predicate_names: vec![],
+            training_run_count: 1,
+            frozen: None,
+        };
+
+        let m_studio = tree.matching_runs_for_scenario(&studio_sc, Some(sha));
+        assert_eq!(m_studio.len(), 1);
+        assert_eq!(m_studio[0].2.dir, local_run);
+
+        let m_dora = tree.matching_runs_for_scenario(&dora_sc, Some(sha));
+        assert_eq!(m_dora.len(), 1);
+        assert_eq!(m_dora[0].2.dir, dora_run);
 
         let _ = fs::remove_dir_all(&tmp);
     }

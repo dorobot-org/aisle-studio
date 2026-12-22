@@ -1,8 +1,6 @@
 //! Native AISLE Studio workspace pane for the Dora 1.1.0 Atomic Skill Factory & Full-Auto Gate RSI.
 //!
-//! 3-Zone Robotics Developer IDE layout:
-//! - Left foldable **Scene & Task Browser** (`PortalList` with search, source/status filters,
-//!   native file `Open / Import` for saved scenes/tasks/scenarios, and pinned bottom global arena bar).
+//! Right contextual stage driven by the shared `SceneTaskBrowser` in `4 Run`:
 //! - Top **Selected Scene+Task Context Header & Parameter Bar** (100% scoped to the selected task,
 //!   zero redundant buttons between L2 zero-compile and L1 Rust modes).
 //! - Main **Contextual Inspector** with 4 tabs:
@@ -37,15 +35,6 @@ const AGENT_CHOICES: [&str; 4] = ["codex", "agy", "claude", "octos"];
 const ARCH_CHOICES: [&str; 2] = ["l2", "l1"];
 const PERC_CHOICES: [&str; 3] = ["rust", "vlm-dryrun", "vlm"];
 const TARGET_CHOICES: [&str; 3] = ["sim", "real-nano-mock", "real-nano"];
-
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum BrowserFilter {
-    #[default]
-    All,
-    Mine,
-    Verified,
-    Pending,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum RightTab {
@@ -447,138 +436,11 @@ script_mod! {
     }
 
     mod.widgets.DoraFactoryPane = set_type_default() do mod.widgets.DoraFactoryPaneBase{
-        width:Fill height:Fill flow:Right spacing:10
-
-        // ====================================================================
-        // ZONE 1: Foldable Scene & Task Browser (replaces cramped dropdown)
-        // ====================================================================
-        df_browser_collapsed := Card{
-            visible: false
-            width: 38 height: Fill
-            padding: Inset{left: 5 right: 5 top: 8 bottom: 8}
-            flow: Down align: Align{x: 0.5} spacing: 8
-            df_browser_expand := Tool{width: 28 height: 28 min_height: 28 padding: 0 text: "›"}
-            df_browser_count_mini := CardSubLabel{width: Fit text: "0"}
-            View{width: 1 height: Fill}
-            df_collapsed_arena_btn := mod.widgets.nx.NxBtn{
-                width: 26 height: 26 min_height: 26
-                padding: 0 align: Align{x: 0.5 y: 0.5}
-                text: "●"
-                draw_bg +: {
-                    light: mod.widgets.ux.LIGHT
-                    pixel: fn() {
-                        let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                        sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 5.0)
-                        let base = mix(#x1F242D, #xEEF2F7, self.light)
-                        let hov = mix(#x2B313E, #xE2E8F0, self.light)
-                        sdf.fill_keep(mix(base, hov, self.hover))
-                        sdf.stroke(mix(#x333945, #xCBD5E1, self.light), 1.0)
-                        return sdf.result
-                    }
-                }
-                draw_text +: {
-                    light: mod.widgets.ux.LIGHT
-                    online: instance(0.0)
-                    text_style: mod.widgets.ux.FONT_BOLD{font_size: 12.0}
-                    get_color: fn() {
-                        let off = mix(#xF59E0B, #xB45309, self.light)
-                        let on = mix(#x4ADE80, #x16A34A, self.light)
-                        return mix(off, on, self.online)
-                    }
-                }
-            }
-        }
-
-        df_browser := Card{width: 304 height: Fill padding: Inset{left: 10 right: 10 top: 10 bottom: 8} spacing: 6
-            // Header
-            Bar{spacing: 4
-                df_title := Label{
-                    width: Fit height: Fit max_lines: 1
-                    draw_text +: {
-                        light: mod.widgets.ux.LIGHT
-                        text_style: mod.widgets.ux.FONT_BOLD{font_size: 12.5}
-                        get_color: fn() { return mix(#xF3F4F6, #x111827, self.light) }
-                    }
-                    text: "Scene · Task Browser"
-                }
-                df_summary := CardSubLabel{width: Fill align: Align{x: 1.0 y: 0.5} text: ""}
-                df_refresh := IconBtn{width: 24 height: 24 min_height: 24 a11y_name: "Refresh tasks & skills" draw_icon.svg: crate_resource("self:resources/modeling/refresh.svg")}
-                df_browser_collapse := Tool{width: 24 height: 24 min_height: 24 padding: 0 text: "‹"}
-            }
-
-            // Open / Load saved Scene+Task from disk + Create/Edit in Task page
-            Bar{spacing: 5
-                df_import_btn := Tool{width: Fill height: 27 min_height: 27 text: "Open / Load…"}
-                df_edit_task_btn := Tool{width: Fill height: 27 min_height: 27 text: "+ New / Edit"}
-            }
-
-            // Instant search
-            df_search := Field{height: 30 text: "" empty_text: "Search scene, task, object…"}
-
-            // Filter pills
-            Bar{spacing: 4
-                df_flt_all := FilterPill{width: Fill text: "All"}
-                df_flt_mine := FilterPill{width: Fill text: "Mine"}
-                df_flt_verified := FilterPill{width: Fill text: "Verified"}
-                df_flt_pending := FilterPill{width: Fill text: "Pending"}
-            }
-
-            // Scrollable Scene+Task Browser list
-            View{width: Fill height: Fill flow: Overlay
-                df_browser_empty := Body{
-                    visible: false
-                    margin: Inset{top: 20 left: 4 right: 4}
-                    text: "No matching scenes or tasks."
-                }
-                df_scenario_list := PortalList{
-                    width: Fill height: Fill
-                    ScenarioRow := View{
-                        width: Fill height: 60 flow: Overlay
-                        padding: Inset{top: 2 bottom: 2}
-                        row_btn := BrowserCardBg{}
-                        View{
-                            width: Fill height: Fill flow: Down
-                            padding: Inset{left: 13 right: 10 top: 9 bottom: 7}
-                            spacing: 4
-                            Bar{height: 18 spacing: 6 align: Align{y: 0.5}
-                                title_lbl := CardTitleLabel{text: ""}
-                                badge := CardBadgeLabel{text: ""}
-                            }
-                            sub := CardSubLabel{height: 15 text: ""}
-                        }
-                    }
-                }
-            }
-
-            // Pinned Global Physics Engine Footer (visually decoupled from task workflow!)
-            df_arena_footer := SubBanner{padding: Inset{left: 8 right: 8 top: 6 bottom: 6} spacing: 5
-                Bar{spacing: 4
-                    df_arena_status := Label{
-                        width: Fill height: Fit max_lines: 1 text_overflow: Ellipsis
-                        draw_text +: {
-                            light: mod.widgets.ux.LIGHT
-                            online: instance(0.0)
-                            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.0}
-                            get_color: fn() {
-                                let off = mix(#xF59E0B, #xB45309, self.light)
-                                let on = mix(#x4ADE80, #x15803D, self.light)
-                                return mix(off, on, self.online)
-                            }
-                        }
-                        text: "● Checking arena…"
-                    }
-                    df_check_arena := IconBtn{width: 24 height: 24 min_height: 24 a11y_name: "Check physics arena health" draw_icon.svg: crate_resource("self:resources/modeling/pulse.svg")}
-                    df_start_arena := IconBtn{width: 24 height: 24 min_height: 24 a11y_name: "Start physics arena" draw_icon.svg: crate_resource("self:resources/modeling/play.svg")}
-                    df_arena_cfg_btn := IconBtn{width: 24 height: 24 min_height: 24 a11y_name: "Configure arena URL" draw_icon.svg: crate_resource("self:resources/modeling/gear.svg")}
-                }
-                df_arena_url_row := Bar{visible: false
-                    df_arena_url := Field{height: 26 text: "http://127.0.0.1:8766" empty_text: "http://127.0.0.1:8766"}
-                }
-            }
-        }
+        width:Fill height:Fill flow:Down spacing:8
 
         // ====================================================================
         // ZONE 2 & 3: Selected Scene+Task Context Stage + Tabbed Inspector
+        // (Left Scene+Task Browser is shared across all 4-Run modes!)
         // ====================================================================
         df_workspace := View{width: Fill height: Fill flow: Down spacing: 8
 
@@ -843,15 +705,13 @@ pub enum DoraFactoryAction {
     #[default]
     None,
     JobFinished,
-    RequestImportDialog,
 }
 
 enum RunnerMsg {
     Log(String),
     LiveStatus(String),
     LiveGpuFrame(Box<LiveSceneFrame>),
-    Arena(Result<String, String>),
-    Finished { ok: bool, summary: String },
+    Finished { summary: String },
 }
 
 #[derive(Clone, Debug)]
@@ -874,19 +734,9 @@ pub struct DoraFactoryPane {
     #[rust]
     lang_rev: u64,
     #[rust]
-    browser_collapsed: bool,
+    current_scenario: Option<DoraScenarioSummary>,
     #[rust]
-    arena_cfg_open: bool,
-    #[rust]
-    filter: BrowserFilter,
-    #[rust]
-    search_query: String,
-    #[rust]
-    scenarios: Vec<DoraScenarioSummary>,
-    #[rust]
-    filtered_indices: Vec<usize>,
-    #[rust]
-    selected: usize,
+    arena_url: String,
     #[rust]
     runs_scenario_id: Option<String>,
     #[rust]
@@ -912,17 +762,15 @@ pub struct DoraFactoryPane {
     #[rust]
     target_idx: usize,
     #[rust]
-    last_catalog_sync: Option<Instant>,
-    #[rust]
-    last_synced_scene_id: Option<String>,
-    #[rust]
-    arena_status: String,
-    #[rust]
     status_note: String,
     #[rust]
     log_lines: Vec<String>,
     #[rust]
     running: bool,
+    #[rust]
+    running_scenario_id: Option<String>,
+    #[rust]
+    running_label: String,
     #[rust]
     active_child: Arc<Mutex<Option<Child>>>,
     #[rust]
@@ -957,8 +805,6 @@ pub struct DoraFactoryPane {
     cached_preview_frame: Option<LiveSceneFrame>,
     #[rust]
     pending_job_finished: bool,
-    #[rust]
-    pending_import_dialog: bool,
 }
 
 impl DoraFactoryPane {
@@ -971,116 +817,16 @@ impl DoraFactoryPane {
     }
 
     fn current(&self) -> Option<&DoraScenarioSummary> {
-        self.scenarios.get(self.selected)
+        self.current_scenario.as_ref()
     }
 
-    fn is_mine(sc: &DoraScenarioSummary) -> bool {
-        matches!(
-            sc.source,
-            ScenarioSource::ActiveStudioTask
-                | ScenarioSource::SavedStudioTask
-                | ScenarioSource::CustomScenario
-        )
-    }
-
-    fn is_verified(sc: &DoraScenarioSummary) -> bool {
-        sc.frozen.as_ref().is_some_and(|f| f.passed)
-    }
-
-    fn find_scenario_for_active_scene(
-        scenarios: &[DoraScenarioSummary],
-        scene: &dorobot_studio_core::studio_state::ActiveSceneRef,
-    ) -> Option<usize> {
-        let s_name = scene.name.trim().to_ascii_lowercase();
-        let s_id = scene.id.trim().to_ascii_lowercase();
-        if s_name.is_empty() && s_id.is_empty() {
-            return None;
+    fn effective_arena_url(&self) -> String {
+        let u = self.arena_url.trim();
+        if u.is_empty() {
+            "http://127.0.0.1:8766".to_owned()
+        } else {
+            u.to_owned()
         }
-        if let Some(pos) = scenarios.iter().position(|sc| {
-            sc.source == ScenarioSource::ActiveStudioTask
-                && sc
-                    .scene_name
-                    .as_deref()
-                    .is_some_and(|n| n.trim().eq_ignore_ascii_case(&s_name))
-        }) {
-            return Some(pos);
-        }
-        if let Some(pos) = scenarios.iter().position(|sc| {
-            sc.scene_name
-                .as_deref()
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case(&s_name))
-        }) {
-            return Some(pos);
-        }
-        if s_id == "scene-tidy01" || s_name.contains("tidybot") {
-            if let Some(pos) = scenarios
-                .iter()
-                .position(|sc| sc.id == "07_tidybot_living_room_sort")
-            {
-                return Some(pos);
-            }
-        }
-        if !s_name.is_empty() {
-            if let Some(pos) = scenarios.iter().position(|sc| {
-                let t = sc.title.to_ascii_lowercase();
-                let sn = sc.scene_name.as_deref().unwrap_or("").to_ascii_lowercase();
-                t.contains(&s_name) || (!sn.is_empty() && s_name.contains(&sn))
-            }) {
-                return Some(pos);
-            }
-        }
-        None
-    }
-
-    fn rebuild_filtered_list(&mut self, zh: bool) {
-        let q = self.search_query.trim().to_ascii_lowercase();
-        self.filtered_indices.clear();
-        for (i, sc) in self.scenarios.iter().enumerate() {
-            let pass_filter = match self.filter {
-                BrowserFilter::All => true,
-                BrowserFilter::Mine => Self::is_mine(sc),
-                BrowserFilter::Verified => Self::is_verified(sc),
-                BrowserFilter::Pending => !Self::is_verified(sc),
-            };
-            if !pass_filter {
-                continue;
-            }
-            if !q.is_empty() {
-                let friendly = friendly_scenario_title(&sc.id, &sc.title, zh).to_ascii_lowercase();
-                let hay = format!(
-                    "{} {} {} {} {}",
-                    sc.id.to_ascii_lowercase(),
-                    sc.title.to_ascii_lowercase(),
-                    friendly,
-                    sc.scene_name.as_deref().unwrap_or("").to_ascii_lowercase(),
-                    sc.dynamic_objects.join(" ").to_ascii_lowercase()
-                );
-                if !hay.contains(&q) {
-                    continue;
-                }
-            }
-            self.filtered_indices.push(i);
-        }
-        // Smart robotics-developer sort:
-        // 0 = Active Studio bound task, 1 = Mine/Custom with verified skill or runs (e.g. Unseen Loft),
-        // 2 = Verified built-in benchmarks (TidyBot etc.), 3 = Remaining Mine tasks, 4 = Pending demos.
-        let scenarios = &self.scenarios;
-        self.filtered_indices.sort_by_key(|&idx| {
-            let sc = &scenarios[idx];
-            let has_activity = Self::is_verified(sc) || sc.training_run_count > 0;
-            let tier = if sc.source == ScenarioSource::ActiveStudioTask {
-                0u8
-            } else if Self::is_mine(sc) && has_activity {
-                1u8
-            } else if Self::is_verified(sc) {
-                2u8
-            } else if Self::is_mine(sc) {
-                3u8
-            } else {
-                4u8
-            };
-            (tier, std::cmp::Reverse(sc.training_run_count), idx)
-        });
     }
 
     fn ensure_runs_loaded_for_current(&mut self, zh: bool) {
@@ -1167,101 +913,92 @@ impl DoraFactoryPane {
         }
     }
 
-    fn select_scenario(&mut self, cx: &mut Cx, idx: usize) {
-        if idx >= self.scenarios.len() {
-            return;
-        }
-        self.selected = idx;
-        self.runs_scenario_id = None;
-        self.cached_code_key = None;
-        self.cached_hist_log_key = None;
-        self.cached_preview_key = None;
-        self.cached_preview_frame = None;
-        self.shown_frame = None;
-        self.pinned_keyframe = None;
-        self.cursor_key = None;
-        self.view.metal_replay_view(cx, ids!(df_replay)).clear_gpu_frames();
-        self.view.redraw(cx);
-    }
+    fn apply_selected_context(&mut self, cx: &mut Cx, selected: Option<DoraScenarioSummary>) {
+        let old_id = self.current_scenario.as_ref().map(|s| s.id.clone());
+        let old_runs = self.current_scenario.as_ref().map(|s| s.training_run_count);
+        let old_passed = self
+            .current_scenario
+            .as_ref()
+            .and_then(|s| s.frozen.as_ref())
+            .map(|f| f.passed);
+        let new_id = selected.as_ref().map(|s| s.id.clone());
+        let new_runs = selected.as_ref().map(|s| s.training_run_count);
+        let new_passed = selected
+            .as_ref()
+            .and_then(|s| s.frozen.as_ref())
+            .map(|f| f.passed);
 
-    fn reload_catalog(&mut self, cx: &mut Cx, preferred_id: Option<&str>) {
-        let old_selected_id = self.current().map(|s| s.id.clone());
-        let prev_id = preferred_id
-            .map(str::to_owned)
-            .or_else(|| old_selected_id.clone());
-        let aisle_root = self.aisle_root();
-        let active_scene = dorobot_studio_core::studio_state::active_editor_scene();
-        let active_scene_id = active_scene.as_ref().map(|s| s.id.clone());
-        let scene_switched = active_scene_id.is_some() && active_scene_id != self.last_synced_scene_id;
-        self.last_synced_scene_id = active_scene_id;
-
-        self.scenarios = dora_factory::list_unified_tasks_and_demos(&self.studio_root(), &aisle_root)
-            .unwrap_or_default();
-        self.last_catalog_sync = Some(Instant::now());
-        if preferred_id.is_some() {
-            if let Some(id) = prev_id {
-                self.selected = self.scenarios.iter().position(|s| s.id == id).unwrap_or(0);
-            }
-        } else if scene_switched {
-            if let Some(scene) = active_scene.as_ref() {
-                if let Some(pos) = Self::find_scenario_for_active_scene(&self.scenarios, scene) {
-                    self.selected = pos;
-                } else if let Some(id) = prev_id {
-                    self.selected = self.scenarios.iter().position(|s| s.id == id).unwrap_or(0);
-                } else {
-                    self.selected = 0;
-                }
-            } else {
-                self.selected = 0;
-            }
-        } else if let Some(id) = prev_id {
-            self.selected = self.scenarios.iter().position(|s| s.id == id).unwrap_or(0);
-        } else {
-            self.selected = 0;
-        }
-        let new_selected_id = self.current().map(|s| s.id.clone());
-        let selection_changed = new_selected_id != old_selected_id || preferred_id.is_some();
-        if selection_changed {
+        self.current_scenario = selected;
+        if old_id != new_id {
             self.runs_scenario_id = None;
             self.cached_code_key = None;
             self.cached_hist_log_key = None;
-            self.view.metal_replay_view(cx, ids!(df_replay)).clear_gpu_frames();
             self.cached_preview_key = None;
             self.cached_preview_frame = None;
             self.shown_frame = None;
             self.pinned_keyframe = None;
             self.cursor_key = None;
+            self.view.metal_replay_view(cx, ids!(df_replay)).clear_gpu_frames();
+            self.view.redraw(cx);
+        } else if old_runs != new_runs || old_passed != new_passed {
+            self.runs_scenario_id = None;
+            self.cached_code_key = None;
         }
-        let zh = i18n::language() == i18n::Language::Chinese;
-        self.rebuild_filtered_list(zh);
-        self.populate_dropdowns(cx);
     }
 
-    pub fn import_scenario_file(&mut self, cx: &mut Cx, path: &Path) {
-        let zh = i18n::language() == i18n::Language::Chinese;
-        match dora_factory::import_scenario_or_task_file(&self.aisle_root(), path) {
-            Ok(imported_id) => {
-                self.filter = BrowserFilter::All;
-                self.search_query.clear();
-                self.view.text_input(cx, ids!(df_search)).set_text(cx, "");
-                self.reload_catalog(cx, Some(&imported_id));
-                self.status_note = if zh {
-                    format!("✓ 已加载并选中：{imported_id}")
-                } else {
-                    format!("✓ Loaded & selected: {imported_id}")
-                };
-                self.right_tab = RightTab::Video;
-                self.view.redraw(cx);
-            }
-            Err(e) => {
-                self.status_note = if zh {
-                    format!("✕ 导入失败：{e}")
-                } else {
-                    format!("✕ Import failed: {e}")
-                };
-                self.view.redraw(cx);
-            }
+    pub fn set_status_note(&mut self, cx: &mut Cx, note: String) {
+        self.status_note = note;
+        self.view.redraw(cx);
+    }
+
+    pub fn start_live_skill_run(
+        &mut self,
+        cx: &mut Cx,
+        sc: &DoraScenarioSummary,
+        arena_url: &str,
+    ) {
+        if self.running {
+            return;
         }
+        self.arena_url = arena_url.to_owned();
+        let zh = i18n::language() == i18n::Language::Chinese;
+        let friendly = friendly_scenario_title(&sc.id, &sc.title, zh);
+        let use_l1 = sc
+            .frozen
+            .as_ref()
+            .is_some_and(|f| !f.architecture.to_ascii_lowercase().contains("l2"));
+        let args = if use_l1 {
+            vec![
+                "--replay-skill".into(),
+                sc.id.clone(),
+                "--gate-trials".into(),
+                "1".into(),
+                "--gate-perturb-xy".into(),
+                "0.0".into(),
+            ]
+        } else {
+            vec![
+                "--l2".into(),
+                "--scenario".into(),
+                sc.id.clone(),
+                "--perception-mode".into(),
+                self.selected_perception_mode().into(),
+                "--target".into(),
+                self.selected_execution_target().into(),
+                "--gate-trials".into(),
+                "1".into(),
+                "--gate-perturb-xy".into(),
+                "0.0".into(),
+            ]
+        };
+        let mode_tag = if use_l1 { "L1" } else { "L2" };
+        self.running_scenario_id = Some(sc.id.clone());
+        self.running_label = friendly.clone();
+        self.spawn_orchestrate_job(
+            cx,
+            format!("Live {mode_tag} · {friendly}"),
+            args,
+        );
     }
 
     fn populate_dropdowns(&mut self, cx: &mut Cx) {
@@ -1375,28 +1112,21 @@ impl DoraFactoryPane {
         (agent, trials, ratio, perturb_cm / 100.0)
     }
 
-    fn spawn_arena_probe(&mut self, cx: &mut Cx) {
-        let url = self.view.text_input(cx, ids!(df_arena_url)).text();
-        let (tx, rx) = mpsc::channel();
-        if !self.running {
-            self.rx = Some(rx);
-            std::thread::spawn(move || {
-                let res = dora_factory::probe_arena_health(&url);
-                let _ = tx.send(RunnerMsg::Arena(res));
-                SignalToUI::set_ui_signal();
-            });
-        }
-    }
-
-    fn spawn_orchestrate_job(&mut self, cx: &mut Cx, label: String, extra_args: Vec<String>) {
+    fn spawn_orchestrate_job(&mut self, _cx: &mut Cx, label: String, extra_args: Vec<String>) {
         if self.running {
             return;
         }
-        let arena_url = self.view.text_input(cx, ids!(df_arena_url)).text();
+        let arena_url = self.effective_arena_url();
         let root = self.studio_root();
         let arg_refs: Vec<&str> = extra_args.iter().map(String::as_str).collect();
         let mut cmd = dora_factory::build_orchestrate_command(&root, &arena_url, &arg_refs);
         self.running = true;
+        if self.running_scenario_id.is_none() {
+            self.running_scenario_id = self.current().map(|s| s.id.clone());
+        }
+        if self.running_label.is_empty() {
+            self.running_label = label.clone();
+        }
         self.cancel_flag.store(false, Ordering::SeqCst);
         self.right_tab = RightTab::Video;
         self.live_gpu_frame = None;
@@ -1426,8 +1156,7 @@ impl DoraFactoryPane {
                             if cancel_flag.load(Ordering::SeqCst) {
                                 break;
                             }
-                            if let Ok(ok) = dora_factory::probe_arena_health(&poll_arena_url) {
-                                let _ = tx.send(RunnerMsg::Arena(Ok(ok)));
+                            if dora_factory::probe_arena_health(&poll_arena_url).is_ok() {
                                 ready = true;
                                 break;
                             }
@@ -1435,7 +1164,6 @@ impl DoraFactoryPane {
                         }
                         if !ready {
                             let _ = tx.send(RunnerMsg::Finished {
-                                ok: false,
                                 summary: format!("Metal arena did not become healthy at {poll_arena_url}"),
                             });
                             SignalToUI::set_ui_signal();
@@ -1444,7 +1172,6 @@ impl DoraFactoryPane {
                     }
                     Err(e) => {
                         let _ = tx.send(RunnerMsg::Finished {
-                            ok: false,
                             summary: format!("Failed to auto-start Metal arena: {e}"),
                         });
                         SignalToUI::set_ui_signal();
@@ -1457,7 +1184,6 @@ impl DoraFactoryPane {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = tx.send(RunnerMsg::Finished {
-                        ok: false,
                         summary: format!("Failed to launch pure-Rust dora_skill_factory: {e}"),
                     });
                     SignalToUI::set_ui_signal();
@@ -1530,7 +1256,7 @@ impl DoraFactoryPane {
             } else {
                 format!("✕ Finished with failures · {label}")
             };
-            let _ = tx.send(RunnerMsg::Finished { ok, summary });
+            let _ = tx.send(RunnerMsg::Finished { summary });
             SignalToUI::set_ui_signal();
         });
     }
@@ -1553,9 +1279,8 @@ impl DoraFactoryPane {
         }
     }
 
-    fn drain_messages(&mut self, cx: &mut Cx) {
+    fn drain_messages(&mut self) {
         let mut finished = false;
-        let mut need_reload = false;
         if let Some(rx) = &self.rx {
             while let Ok(msg) = rx.try_recv() {
                 match msg {
@@ -1573,17 +1298,14 @@ impl DoraFactoryPane {
                     RunnerMsg::LiveGpuFrame(frame) => {
                         self.live_gpu_frame = Some(*frame);
                     }
-                    RunnerMsg::Arena(res) => match res {
-                        Ok(ok) => self.arena_status = ok,
-                        Err(err) => self.arena_status = err,
-                    },
-                    RunnerMsg::Finished { ok, summary } => {
+                    RunnerMsg::Finished { summary } => {
                         self.running = false;
+                        self.running_scenario_id = None;
+                        self.running_label.clear();
                         self.live_gpu_frame = None;
                         self.status_note = summary.clone();
                         self.log_lines.push(format!("[studio] {summary}"));
                         finished = true;
-                        need_reload = ok || true;
                     }
                 }
             }
@@ -1591,11 +1313,7 @@ impl DoraFactoryPane {
         if finished {
             self.rx = None;
             self.pending_job_finished = true;
-            if need_reload {
-                let prev = self.current().map(|s| s.id.clone());
-                self.reload_catalog(cx, prev.as_deref());
-                self.runs_scenario_id = None;
-            }
+            self.runs_scenario_id = None;
         }
     }
 
@@ -1604,11 +1322,8 @@ impl DoraFactoryPane {
         let theme_rev = frame::theme_revision();
         if self.theme_rev != theme_rev {
             for (id, kind) in [
-                (ids!(df_browser_collapsed) as &[LiveId], Themed::Bg),
-                (ids!(df_browser), Themed::Bg),
-                (ids!(df_context_card), Themed::Bg),
+                (ids!(df_context_card) as &[LiveId], Themed::Bg),
                 (ids!(df_right), Themed::Bg),
-                (ids!(df_arena_footer), Themed::Bg),
                 (ids!(df_video_footer), Themed::Bg),
                 (ids!(df_frozen_banner), Themed::Bg),
                 (ids!(df_run_detail_card), Themed::Bg),
@@ -1617,11 +1332,6 @@ impl DoraFactoryPane {
                 (ids!(df_arch_choice), Themed::Bg),
                 (ids!(df_perc_choice), Themed::Bg),
                 (ids!(df_target_choice), Themed::Bg),
-                (ids!(df_title), Themed::Text),
-                (ids!(df_summary), Themed::Text),
-                (ids!(df_browser_count_mini), Themed::Text),
-                (ids!(df_browser_empty), Themed::Text),
-                (ids!(df_arena_status), Themed::Text),
                 (ids!(df_ctx_title), Themed::Text),
                 (ids!(df_ctx_meta), Themed::Text),
                 (ids!(df_arch_lbl), Themed::Text),
@@ -1646,15 +1356,6 @@ impl DoraFactoryPane {
                 (ids!(df_code_text), Themed::Text),
                 (ids!(df_log_banner), Themed::Text),
                 (ids!(df_log_text), Themed::Text),
-                (ids!(df_browser_expand), Themed::Both),
-                (ids!(df_collapsed_arena_btn), Themed::Both),
-                (ids!(df_browser_collapse), Themed::Both),
-                (ids!(df_import_btn), Themed::Both),
-                (ids!(df_edit_task_btn), Themed::Both),
-                (ids!(df_flt_all), Themed::Both),
-                (ids!(df_flt_mine), Themed::Both),
-                (ids!(df_flt_verified), Themed::Both),
-                (ids!(df_flt_pending), Themed::Both),
                 (ids!(df_art_all), Themed::Both),
                 (ids!(df_art_plan), Themed::Both),
                 (ids!(df_art_flow), Themed::Both),
@@ -1679,8 +1380,6 @@ impl DoraFactoryPane {
                 (ids!(df_kf_2), Themed::Both),
                 (ids!(df_kf_3), Themed::Both),
                 (ids!(df_kf_4), Themed::Both),
-                (ids!(df_search), Themed::Both),
-                (ids!(df_arena_url), Themed::Both),
                 (ids!(df_gate_trials), Themed::Both),
                 (ids!(df_gate_ratio), Themed::Both),
                 (ids!(df_gate_perturb), Themed::Both),
@@ -1696,11 +1395,7 @@ impl DoraFactoryPane {
                 }
             }
             for id in [
-                ids!(df_refresh) as &[LiveId],
-                ids!(df_open_folder),
-                ids!(df_check_arena),
-                ids!(df_start_arena),
-                ids!(df_arena_cfg_btn),
+                ids!(df_open_folder) as &[LiveId],
                 ids!(df_run_open_dir_btn),
             ] {
                 frame::sync_icon_button(cx, &self.view.widget(cx, id), light);
@@ -1710,14 +1405,17 @@ impl DoraFactoryPane {
         let lang_rev = i18n::language_revision();
         if self.lang_rev != lang_rev {
             self.lang_rev = lang_rev;
-            let zh = i18n::language() == i18n::Language::Chinese;
-            self.rebuild_filtered_list(zh);
             self.runs_scenario_id = None;
             self.populate_dropdowns(cx);
         }
     }
 
-    pub fn sync(&mut self, cx: &mut Cx) {
+    pub fn sync_with_context(
+        &mut self,
+        cx: &mut Cx,
+        selected: Option<DoraScenarioSummary>,
+        arena_url: &str,
+    ) {
         if !self.loaded {
             self.loaded = true;
             if let Ok(raw) =
@@ -1731,173 +1429,18 @@ impl DoraFactoryPane {
                     }
                 }
             }
-            let pending = dorobot_studio_core::studio_state::take_pending_dora_factory_scenario();
-            self.reload_catalog(cx, pending.as_deref());
-            self.spawn_arena_probe(cx);
-        } else if let Some(pending) =
-            dorobot_studio_core::studio_state::take_pending_dora_factory_scenario()
-        {
-            self.reload_catalog(cx, Some(&pending));
-        } else if !self.running {
-            let active_scene_id =
-                dorobot_studio_core::studio_state::active_editor_scene().map(|s| s.id);
-            let scene_changed =
-                active_scene_id.is_some() && active_scene_id != self.last_synced_scene_id;
-            if scene_changed
-                || self
-                    .last_catalog_sync
-                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(6))
-            {
-                self.reload_catalog(cx, None);
-            }
+            self.populate_dropdowns(cx);
         }
-        self.drain_messages(cx);
+        if !arena_url.trim().is_empty() {
+            self.arena_url = arena_url.trim().to_owned();
+        }
+        self.apply_selected_context(cx, selected);
+        self.drain_messages();
         self.sync_theme_and_lang(cx);
 
         let zh = i18n::language() == i18n::Language::Chinese;
         let light = frame::light_mode();
-
-        // Track live search input changes
-        let cur_search = self.view.text_input(cx, ids!(df_search)).text();
-        if cur_search != self.search_query {
-            self.search_query = cur_search;
-            self.rebuild_filtered_list(zh);
-        }
         self.ensure_runs_loaded_for_current(zh);
-
-        // --- Zone 1: Scene & Task Browser chrome ---
-        self.view
-            .widget(cx, ids!(df_browser_collapsed))
-            .set_visible(cx, self.browser_collapsed);
-        self.view
-            .widget(cx, ids!(df_browser))
-            .set_visible(cx, !self.browser_collapsed);
-
-        let total_n = self.scenarios.len();
-        let mine_n = self.scenarios.iter().filter(|s| Self::is_mine(s)).count();
-        let verified_n = self.scenarios.iter().filter(|s| Self::is_verified(s)).count();
-        let pending_n = total_n.saturating_sub(verified_n);
-
-        self.view.label(cx, ids!(df_title)).set_text(
-            cx,
-            if zh { "场景 · 任务浏览器" } else { "Scene · Task Browser" },
-        );
-        self.view.label(cx, ids!(df_summary)).set_text(
-            cx,
-            &if zh {
-                format!("{verified_n}/{total_n} 过关")
-            } else {
-                format!("{verified_n}/{total_n} pass")
-            },
-        );
-        self.view
-            .label(cx, ids!(df_browser_count_mini))
-            .set_text(cx, &total_n.to_string());
-        self.view.button(cx, ids!(df_import_btn)).set_text(
-            cx,
-            if zh { "打开 / 导入…" } else { "Open / Load…" },
-        );
-        self.view.button(cx, ids!(df_edit_task_btn)).set_text(
-            cx,
-            if zh { "+ 新建 / 编辑" } else { "+ New / Edit" },
-        );
-        if let Some(mut search_in) = self.view.text_input(cx, ids!(df_search)).borrow_mut() {
-            let ph = if zh { "搜索场景、任务或物体…" } else { "Search scene, task, object…" };
-            if search_in.empty_text() != ph {
-                search_in.set_empty_text(cx, ph.to_owned());
-            }
-        }
-
-        let filter_specs: [(&[LiveId], BrowserFilter, String); 4] = [
-            (
-                ids!(df_flt_all),
-                BrowserFilter::All,
-                if zh { format!("全部 {total_n}") } else { format!("All {total_n}") },
-            ),
-            (
-                ids!(df_flt_mine),
-                BrowserFilter::Mine,
-                if zh { format!("我的 {mine_n}") } else { format!("Mine {mine_n}") },
-            ),
-            (
-                ids!(df_flt_verified),
-                BrowserFilter::Verified,
-                if zh { format!("已过 {verified_n}") } else { format!("Pass {verified_n}") },
-            ),
-            (
-                ids!(df_flt_pending),
-                BrowserFilter::Pending,
-                if zh { format!("待训 {pending_n}") } else { format!("Todo {pending_n}") },
-            ),
-        ];
-        for (id, kind, label) in filter_specs {
-            self.view.button(cx, id).set_text(cx, &label);
-            let on = if self.filter == kind { 1.0 } else { 0.0 };
-            let mut b = self.view.widget(cx, id);
-            script_apply_eval!(cx, b, {
-                draw_bg +: { on: #(on) light: #(light) }
-                draw_text +: { on: #(on) light: #(light) }
-            });
-        }
-        let empty_browser = self.filtered_indices.is_empty();
-        self.view
-            .widget(cx, ids!(df_browser_empty))
-            .set_visible(cx, empty_browser);
-        self.view
-            .widget(cx, ids!(df_scenario_list))
-            .set_visible(cx, !empty_browser);
-        if empty_browser {
-            self.view.label(cx, ids!(df_browser_empty)).set_text(
-                cx,
-                if zh {
-                    "当前筛选条件下无匹配场景/任务，可点击「打开 / 导入…」加载本地 JSON，或切换「全部」。"
-                } else {
-                    "No matching scenes/tasks. Click Open / Load… to import a saved JSON or switch to All."
-                },
-            );
-        }
-
-        // Global Physics Engine footer
-        self.view
-            .widget(cx, ids!(df_arena_url_row))
-            .set_visible(cx, self.arena_cfg_open);
-        let arena_online = self.arena_status.starts_with("Online");
-        let port = self
-            .view
-            .text_input(cx, ids!(df_arena_url))
-            .text()
-            .rsplit(':')
-            .next()
-            .unwrap_or("8766")
-            .to_owned();
-        let arena_lbl = if self.arena_status.is_empty() {
-            if zh { "○ 检测物理引擎…" } else { "○ Checking arena…" }.into()
-        } else if arena_online {
-            if zh {
-                format!("● 物理引擎在线 :{port}")
-            } else {
-                format!("● Arena Online :{port}")
-            }
-        } else if zh {
-            "○ 物理引擎离线（点 ▶ 启动）".into()
-        } else {
-            "○ Arena offline (click ▶)".into()
-        };
-        let online_f = if arena_online { 1.0 } else { 0.0 };
-        let mut st_w = self.view.widget(cx, ids!(df_arena_status));
-        script_apply_eval!(cx, st_w, { draw_text +: { light: #(light) online: #(online_f) } });
-        self.view.label(cx, ids!(df_arena_status)).set_text(cx, &arena_lbl);
-        let mut col_dot = self.view.widget(cx, ids!(df_collapsed_arena_btn));
-        script_apply_eval!(cx, col_dot, {
-            draw_bg +: { light: #(light) }
-            draw_text +: { light: #(light) online: #(online_f) }
-        });
-        self.view
-            .button(cx, ids!(df_collapsed_arena_btn))
-            .set_text(cx, if arena_online { "●" } else { "○" });
-        self.view
-            .button(cx, ids!(df_start_arena))
-            .set_enabled(cx, !arena_online && !self.running);
 
         // --- Zone 2: Active Scene+Task Context Header & Controls ---
         let cur = self.current().cloned();
@@ -2985,55 +2528,6 @@ impl DoraFactoryPane {
     }
 
     fn handle_panel_actions(&mut self, cx: &mut Cx, actions: &Actions) {
-        let zh = i18n::language() == i18n::Language::Chinese;
-
-        // Browser collapse / expand
-        if self.view.button(cx, ids!(df_browser_collapse)).clicked(actions) {
-            self.browser_collapsed = true;
-            self.view.redraw(cx);
-        } else if self.view.button(cx, ids!(df_browser_expand)).clicked(actions) {
-            self.browser_collapsed = false;
-            self.view.redraw(cx);
-        } else if self.view.button(cx, ids!(df_collapsed_arena_btn)).clicked(actions) {
-            self.browser_collapsed = false;
-            self.arena_cfg_open = true;
-            self.view.redraw(cx);
-        }
-        if self.view.button(cx, ids!(df_arena_cfg_btn)).clicked(actions) {
-            self.arena_cfg_open = !self.arena_cfg_open;
-            self.view.redraw(cx);
-        }
-        if self.view.button(cx, ids!(df_import_btn)).clicked(actions) {
-            self.pending_import_dialog = true;
-        }
-
-        // Filter pills
-        for (id, kind) in [
-            (ids!(df_flt_all) as &[LiveId], BrowserFilter::All),
-            (ids!(df_flt_mine), BrowserFilter::Mine),
-            (ids!(df_flt_verified), BrowserFilter::Verified),
-            (ids!(df_flt_pending), BrowserFilter::Pending),
-        ] {
-            if self.view.button(cx, id).clicked(actions) {
-                self.filter = kind;
-                self.rebuild_filtered_list(zh);
-                self.view.redraw(cx);
-            }
-        }
-
-        // Click on Scene+Task Browser list item
-        if !self.browser_collapsed {
-            let list = self.view.portal_list(cx, ids!(df_scenario_list));
-            for (item_id, item) in list.items_with_actions(actions) {
-                if item.button(cx, ids!(row_btn)).clicked(actions) {
-                    if let Some(&sc_idx) = self.filtered_indices.get(item_id) {
-                        self.select_scenario(cx, sc_idx);
-                    }
-                    break;
-                }
-            }
-        }
-
         // Click on Training History runs list item
         if self.right_tab == RightTab::History {
             let rlist = self.view.portal_list(cx, ids!(df_runs_list));
@@ -3125,28 +2619,14 @@ impl DoraFactoryPane {
             self.target_idx = idx;
         }
 
-        if self.view.button(cx, ids!(df_refresh)).clicked(actions) {
-            self.reload_catalog(cx, None);
-            self.spawn_arena_probe(cx);
-        }
-        if self.view.button(cx, ids!(df_check_arena)).clicked(actions) {
-            self.spawn_arena_probe(cx);
-        }
-        if self.view.button(cx, ids!(df_start_arena)).clicked(actions) {
-            let url = self.view.text_input(cx, ids!(df_arena_url)).text();
-            match dora_factory::build_start_arena_command(&self.studio_root(), &url)
-                .and_then(|mut c| c.spawn())
-            {
-                Ok(_) => {
-                    self.arena_status = format!("Starting nano_sim_server at {url} ...");
-                }
-                Err(e) => {
-                    self.arena_status = format!("Cannot start arena: {e}");
-                }
-            }
-        }
         if self.view.button(cx, ids!(df_rsi_btn)).clicked(actions) {
             if let Some(sc) = self.current().cloned() {
+                self.running_scenario_id = Some(sc.id.clone());
+                self.running_label = friendly_scenario_title(
+                    &sc.id,
+                    &sc.title,
+                    i18n::language() == i18n::Language::Chinese,
+                );
                 let (agent, trials, ratio, perturb_m) = self.read_gate_args(cx);
                 let args = if self.is_l2_selected() {
                     vec![
@@ -3196,6 +2676,12 @@ impl DoraFactoryPane {
         }
         if self.view.button(cx, ids!(df_replay_btn)).clicked(actions) {
             if let Some(sc) = self.current().cloned() {
+                self.running_scenario_id = Some(sc.id.clone());
+                self.running_label = friendly_scenario_title(
+                    &sc.id,
+                    &sc.title,
+                    i18n::language() == i18n::Language::Chinese,
+                );
                 let (_, trials, ratio, perturb_m) = self.read_gate_args(cx);
                 let args = if self.is_l2_selected() {
                     vec![
@@ -3367,29 +2853,62 @@ impl DoraFactoryPane {
 }
 
 impl DoraFactoryPaneRef {
-    pub fn update(&self, cx: &mut Cx) {
+    pub fn sync_with_context(
+        &self,
+        cx: &mut Cx,
+        selected: Option<DoraScenarioSummary>,
+        arena_url: &str,
+    ) {
         if let Some(mut inner) = self.borrow_mut() {
-            inner.sync(cx);
+            inner.sync_with_context(cx, selected, arena_url);
         }
     }
 
-    pub fn toggle_browser(&self, cx: &mut Cx) -> bool {
+    pub fn poll_background(&self) -> bool {
         if let Some(mut inner) = self.borrow_mut() {
-            inner.browser_collapsed = !inner.browser_collapsed;
-            inner.view.redraw(cx);
-            inner.browser_collapsed
-        } else {
-            false
+            inner.drain_messages();
+            if inner.pending_job_finished {
+                inner.pending_job_finished = false;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn start_live_skill_run(
+        &self,
+        cx: &mut Cx,
+        sc: &DoraScenarioSummary,
+        arena_url: &str,
+    ) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.start_live_skill_run(cx, sc, arena_url);
         }
     }
 
-    pub fn is_browser_collapsed(&self) -> bool {
-        self.borrow().is_some_and(|i| i.browser_collapsed)
+    pub fn stop_active_job(&self) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.stop_active_job();
+        }
     }
 
-    pub fn import_scenario_file(&self, cx: &mut Cx, path: &Path) {
+    pub fn is_running(&self) -> bool {
+        self.borrow().is_some_and(|i| i.running)
+    }
+
+    pub fn running_scenario_id(&self) -> Option<String> {
+        self.borrow().and_then(|i| i.running_scenario_id.clone())
+    }
+
+    pub fn running_label(&self) -> String {
+        self.borrow()
+            .map(|i| i.running_label.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_status_note(&self, cx: &mut Cx, note: String) {
         if let Some(mut inner) = self.borrow_mut() {
-            inner.import_scenario_file(cx, path);
+            inner.set_status_note(cx, note);
         }
     }
 
@@ -3400,10 +2919,6 @@ impl DoraFactoryPaneRef {
             DoraFactoryAction::None
         }
     }
-
-    pub fn job_finished(&self, actions: &Actions) -> bool {
-        self.action(actions) == DoraFactoryAction::JobFinished
-    }
 }
 
 impl Widget for DoraFactoryPane {
@@ -3411,7 +2926,7 @@ impl Widget for DoraFactoryPane {
         if !self.view.visible {
             return;
         }
-        self.drain_messages(cx);
+        self.drain_messages();
         let uid = self.widget_uid();
         if self.pending_job_finished {
             self.pending_job_finished = false;
@@ -3419,88 +2934,14 @@ impl Widget for DoraFactoryPane {
         }
         let actions = cx.capture_actions(|cx| self.view.handle_event(cx, event, scope));
         self.handle_panel_actions(cx, &actions);
-        if self.pending_import_dialog {
-            self.pending_import_dialog = false;
-            cx.widget_action(uid, DoraFactoryAction::RequestImportDialog);
-        }
         cx.extend_actions(actions);
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         let light = frame::light_mode();
-        let zh = i18n::language() == i18n::Language::Chinese;
         while let Some(item) = self.view.draw_walk(cx, scope, walk).step() {
             if let Some(mut list) = item.as_portal_list().borrow_mut() {
-                if item.widget_uid() == self.view.portal_list(cx, ids!(df_scenario_list)).widget_uid() {
-                    list.set_item_range(cx, 0, self.filtered_indices.len());
-                    while let Some(item_id) = list.next_visible_item(cx) {
-                        let Some(&sc_idx) = self.filtered_indices.get(item_id) else {
-                            continue;
-                        };
-                        let Some(sc) = self.scenarios.get(sc_idx) else {
-                            continue;
-                        };
-                        let view = list.item(cx, item_id, id!(ScenarioRow));
-                        let selected = sc_idx == self.selected;
-                        let on = if selected { 1.0 } else { 0.0 };
-                        let friendly = friendly_scenario_title(&sc.id, &sc.title, zh);
-                        let (icon, badge, tone): (&str, String, f64) = match &sc.frozen {
-                            Some(f) if f.passed => {
-                                let arch = if f.architecture.contains("l2") { "L2" } else { "L1" };
-                                let b = match (f.gate_passed_count, f.gate_trials) {
-                                    (Some(p), Some(n)) => format!("{arch} {p}/{n}"),
-                                    _ => format!("{arch} ✓"),
-                                };
-                                ("✓", b, 1.0)
-                            }
-                            Some(_) => ("◐", if zh { "草稿" } else { "Draft" }.into(), 2.0),
-                            None if sc.training_run_count > 0 => {
-                                ("◐", format!("{} 次", sc.training_run_count), 2.0)
-                            }
-                            None => ("○", if zh { "待训练" } else { "Todo" }.into(), 0.0),
-                        };
-                        let origin = match (sc.source, zh) {
-                            (ScenarioSource::ActiveStudioTask, true) => "★ 当前",
-                            (ScenarioSource::ActiveStudioTask, false) => "★ Active",
-                            (ScenarioSource::SavedStudioTask, true) => "我的",
-                            (ScenarioSource::SavedStudioTask, false) => "Saved",
-                            (ScenarioSource::CustomScenario, true) => "自定义",
-                            (ScenarioSource::CustomScenario, false) => "Custom",
-                            (ScenarioSource::BuiltinDemo, true) => "示例",
-                            (ScenarioSource::BuiltinDemo, false) => "Demo",
-                        };
-                        let runs_part = if sc.training_run_count > 0 {
-                            if zh {
-                                format!(" · {} 次训练", sc.training_run_count)
-                            } else {
-                                format!(" · {} runs", sc.training_run_count)
-                            }
-                        } else {
-                            String::new()
-                        };
-                        let sub = if zh {
-                            format!("{origin} · {} 物体{runs_part}", sc.object_count)
-                        } else {
-                            format!("{origin} · {} objs{runs_part}", sc.object_count)
-                        };
-                        let full_title = format!("{icon} {friendly}");
-                        let mut btn = view.widget(cx, ids!(row_btn));
-                        btn.set_text(cx, &full_title);
-                        script_apply_eval!(cx, btn, {
-                            draw_bg +: { on: #(on) tone: #(tone) light: #(light) }
-                        });
-                        let mut t = view.widget(cx, ids!(title_lbl));
-                        t.set_text(cx, &full_title);
-                        script_apply_eval!(cx, t, { draw_text +: { on: #(on) light: #(light) } });
-                        let mut b = view.widget(cx, ids!(badge));
-                        b.set_text(cx, &badge);
-                        script_apply_eval!(cx, b, { draw_text +: { tone: #(tone) light: #(light) } });
-                        let mut s = view.widget(cx, ids!(sub));
-                        s.set_text(cx, &sub);
-                        script_apply_eval!(cx, s, { draw_text +: { light: #(light) } });
-                        view.draw_all(cx, scope);
-                    }
-                } else if item.widget_uid() == self.view.portal_list(cx, ids!(df_runs_list)).widget_uid() {
+                if item.widget_uid() == self.view.portal_list(cx, ids!(df_runs_list)).widget_uid() {
                     list.set_item_range(cx, 0, self.run_rows.len());
                     while let Some(item_id) = list.next_visible_item(cx) {
                         let Some(row) = self.run_rows.get(item_id) else {

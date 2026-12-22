@@ -29,6 +29,7 @@ pub mod replay_scrubber;
 mod run_gpu;
 mod run_panel;
 pub mod scene_editor;
+pub mod scene_task_browser;
 mod skills;
 mod survey;
 pub mod task_binding;
@@ -36,8 +37,8 @@ pub mod trial_evidence;
 mod workspace_panels;
 use capabilities::{registered_worker_aliases, RobotCapabilities};
 use metal_replay_view::{MetalReplayAction, MetalReplayViewWidgetRefExt};
-use project_tree_view::{ProjectTreeAction, ProjectTreeViewWidgetRefExt};
 use replay_scrubber::{ReplayCursor, ReplayScrubberAction, ReplayScrubberWidgetRefExt};
+use scene_task_browser::{SceneTaskBrowserAction, SceneTaskBrowserWidgetRefExt};
 use trial_evidence::TrialEvidenceWidgetRefExt;
 use dora_factory::DoraFactoryPaneWidgetRefExt;
 use experiment::ExperimentPaneWidgetRefExt;
@@ -86,6 +87,7 @@ impl StudioPlugin for AislePlugin {
         replay_scrubber::script_mod(vm);
         metal_replay_view::script_mod(vm);
         project_tree_view::script_mod(vm);
+        scene_task_browser::script_mod(vm);
         survey::script_mod(vm);
         scene_editor::gpu::script_mod(vm);
         scene_editor::script_mod(vm);
@@ -139,7 +141,7 @@ impl StudioPlugin for AislePlugin {
             arena_bridge: Default::default(),
             project_tree: Default::default(),
             project_tree_key: (usize::MAX, None, u64::MAX),
-            run_live_mode: false,
+            run_live_mode: true,
             user_pinned_replay: false,
             was_on_air: false,
             live_session_result_dir: None,
@@ -149,6 +151,12 @@ impl StudioPlugin for AislePlugin {
             run_stage_video_dir: None,
             run_stage_video_frames: Vec::new(),
             run_stage_video_shown: None,
+            run_preview_key: None,
+            run_preview_frame: None,
+            scene_run_indices: Vec::new(),
+            scene_runs_choice_key: (String::new(), usize::MAX, None, u64::MAX),
+            user_selected_browser_scenario: false,
+            pending_dora_job_finished: false,
             scene_task_count_cache: None,
             ribbon_menu_lang_rev: u64::MAX,
             skills:Default::default(),
@@ -632,12 +640,12 @@ script_mod! {
         sub_bar := RibbonBar{
             run_menu := RibbonMenu{labels:["Run" "Switch to Live Run" "Start local simulation" "Stop simulation" "Refresh run history" "Open selected run folder" "Export LeRobot episode"]}
             RibbonSep{}
-            run_ribbon_tree := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/collection.svg") text:"Tree"}
+            run_ribbon_tree := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/collection.svg") text:"Browser"}
             run_ribbon_tree_sep := RibbonSep{}
             ModeBar{
                 local_run := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"Simulation"}
+                dora_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/loop.svg") text:"Learn & Verify"}
                 experiment_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/filter.svg") text:"Experiments"}
-                dora_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/loop.svg") text:"Dora Skill Factory"}
             }
             run_heading := InlineHeading{text:"Live simulation"}
             workers := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/globe.svg") text:"Remote worker"}
@@ -645,11 +653,12 @@ script_mod! {
         }
         context_label := Section{visible:false}
         PageBody{
+        run_shell := View{width:Fill height:Fill flow:Right spacing:10
+        scene_browser := SceneTaskBrowser{}
+        run_workspace := View{width:Fill height:Fill flow:Down spacing:0
         experiment_pane := ExperimentPane{visible:false}
         dora_factory_pane := DoraFactoryPane{visible:false}
-        normal_run := View{width:Fill height:Fill flow:Right spacing:10
-        project_tree := ProjectTreeView{}
-        run_stage := View{width:Fill height:Fill flow:Down spacing:8
+        normal_run := View{width:Fill height:Fill flow:Down spacing:8
         empty_run := Card{visible:false width:Fill height:Fit spacing:10 padding:18
             FormTitle{text:"Pre-Flight Readiness Checklist"}
             ready_row_robot := ReadyRow{
@@ -704,9 +713,19 @@ script_mod! {
             restart_run := mod.widgets.ux.IconButton{width:34 height:34 min_height:34 a11y_name:"Restart simulation from beginning" draw_icon.svg:crate_resource("self:resources/modeling/refresh.svg")}
             stop_run := mod.widgets.ux.StopIconButton{width:34 height:34 min_height:34 a11y_name:"Stop simulation" draw_icon.svg:crate_resource("self:resources/modeling/stop.svg")}
             }
+            live_skill_bar := Bar{visible:false width:Fit spacing:6
+                run_live_skill_btn := mod.widgets.ux.PrimaryButton{height:30 min_height:30 padding:Inset{left:11 right:11 top:0 bottom:0} text:"▶ Run skill live"}
+                goto_learn_btn := mod.widgets.ux.ToolButton{height:30 min_height:30 padding:Inset{left:10 right:10 top:0 bottom:0} text:"✦ Learn & Verify →"}
+                stop_live_skill_btn := mod.widgets.ux.StopIconButton{visible:false width:30 height:30 min_height:30 a11y_name:"Stop live skill run" draw_icon.svg:crate_resource("self:resources/modeling/stop.svg")}
+            }
             switch_to_live_btn := RibbonPrimary{visible:false draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"▶ New simulation"}
             readiness := Bar{width:Fit check_robot := FormButton{height:30 min_height:30 text:"Review robot"} check_scene := FormButton{height:30 min_height:30 text:"Review scene"}}
             open_evidence := RibbonBtn{visible:false draw_icon.svg:crate_resource("self:resources/modeling/export.svg") text:"Export & Sign-off →"}
+        }
+        scene_runs_bar := Card{visible:false width:Fill height:Fit padding:Inset{left:10 right:10 top:5 bottom:5} flow:Right spacing:8 align:Align{y:0.5}
+            scene_runs_live_pill := mod.widgets.ux.ToolButton{height:26 min_height:26 padding:Inset{left:9 right:9 top:0 bottom:0} text:"● Live 3D"}
+            scene_runs_label := Section{width:Fit max_lines:1 text:"Runs"}
+            scene_runs_choice := AisleChoice{width:Fill height:26 draw_text +:{max_lines:1 text_overflow:Ellipsis}}
         }
         run_replay_wrap := View{visible:false width:Fill height:Fill flow:Down spacing:8
             run_replay_card := Card{width:Fill height:Fill spacing:6 padding:12
@@ -784,7 +803,8 @@ script_mod! {
         }
         status := Body{visible:false}
         }
-    }
+        }
+        }
         }
     }
     mod.widgets.AisleEvidence=Page{
@@ -997,6 +1017,12 @@ struct Panel {
     run_stage_video_dir: Option<PathBuf>,
     run_stage_video_frames: Vec<PathBuf>,
     run_stage_video_shown: Option<(PathBuf, usize)>,
+    run_preview_key: Option<PathBuf>,
+    run_preview_frame: Option<std::sync::Arc<dorobot_nexus_native::LiveSceneFrame>>,
+    scene_run_indices: Vec<usize>,
+    scene_runs_choice_key: (String, usize, Option<PathBuf>, u64),
+    user_selected_browser_scenario: bool,
+    pending_dora_job_finished: bool,
     scene_task_count_cache: Option<(String, u64, usize, std::time::Instant)>,
     ribbon_menu_lang_rev: u64,
     skills:skills::Skills,
@@ -1157,6 +1183,11 @@ impl PluginPanel for Panel {
                     (ids!(diagnose_ev), Themed::Both),
                     (ids!(open_evidence), Themed::Both),
                     (ids!(sim_control_bar), Themed::Bg),
+                    (ids!(scene_runs_bar), Themed::Bg),
+                    (ids!(scene_runs_live_pill), Themed::Both),
+                    (ids!(scene_runs_label), Themed::Text),
+                    (ids!(scene_runs_choice), Themed::Bg),
+                    (ids!(goto_learn_btn), Themed::Both),
                     (ids!(run_context_label), Themed::Text),
                     (ids!(run_replay_card), Themed::Bg),
                     (ids!(run_report_card), Themed::Bg),
@@ -1400,9 +1431,34 @@ impl PluginPanel for Panel {
                         self.root.text_input(cx, ids!(baseline_path)).set_text(cx, &text);
                         return true;
                     } else if *id == DIALOG_DORA_IMPORT && self.page == "aisle_run" {
+                        let zh = dorobot_studio_core::i18n::language()
+                            == dorobot_studio_core::i18n::Language::Chinese;
+                        let note = match self
+                            .root
+                            .scene_task_browser(cx, ids!(scene_browser))
+                            .import_scenario_file(cx, path)
+                        {
+                            Ok(imported_id) => {
+                                self.user_selected_browser_scenario = true;
+                                self.run_live_mode = true;
+                                self.user_pinned_replay = false;
+                                if zh {
+                                    format!("✓ 已加载并选中：{imported_id}")
+                                } else {
+                                    format!("✓ Loaded & selected: {imported_id}")
+                                }
+                            }
+                            Err(e) => {
+                                if zh {
+                                    format!("✕ 导入失败：{e}")
+                                } else {
+                                    format!("✕ Import failed: {e}")
+                                }
+                            }
+                        };
                         self.root
                             .dora_factory_pane(cx, ids!(dora_factory_pane))
-                            .import_scenario_file(cx, path);
+                            .set_status_note(cx, note);
                         return true;
                     } else if *id == DIALOG_TASK_OPEN && self.page == "aisle_task" {
                         let store = dorobot_studio_core::survey::Survey::new(
@@ -1724,6 +1780,15 @@ impl PluginPanel for Panel {
         }
         if self.page=="aisle_evidence" && b.aisle().is_some_and(|w|self.qualification_actions(cx,actions,w)){return true;}
         if self.page == "aisle_run" {
+            if self.pending_dora_job_finished {
+                self.pending_dora_job_finished = false;
+                self.root
+                    .scene_task_browser(cx, ids!(scene_browser))
+                    .refresh_catalog(cx, None);
+                b.dispatch(Intent::Aisle(Action::RefreshHistory {
+                    select_newest: true,
+                }));
+            }
             if let Some(idx) = self.root.drop_down(cx, ids!(run_menu)).selected(actions) {
                 self.root.drop_down(cx, ids!(run_menu)).set_selected_item(cx, 0);
                 match idx {
@@ -1745,10 +1810,16 @@ impl PluginPanel for Panel {
                         return true;
                     }
                     3 => {
+                        self.root
+                            .dora_factory_pane(cx, ids!(dora_factory_pane))
+                            .stop_active_job();
                         b.dispatch(Intent::Aisle(Action::Stop));
                         return true;
                     }
                     4 => {
+                        self.root
+                            .scene_task_browser(cx, ids!(scene_browser))
+                            .refresh_catalog(cx, None);
                         b.dispatch(Intent::Aisle(Action::RefreshHistory {
                             select_newest: false,
                         }));
@@ -1766,41 +1837,97 @@ impl PluginPanel for Panel {
                 }
             }
             if self.root.button(cx, ids!(run_ribbon_tree)).clicked(actions) {
-                if self.dora_factory_open {
-                    self.root
-                        .dora_factory_pane(cx, ids!(dora_factory_pane))
-                        .toggle_browser(cx);
-                } else {
-                    self.root
-                        .project_tree_view(cx, ids!(project_tree))
-                        .toggle_collapsed(cx);
-                }
+                self.root
+                    .scene_task_browser(cx, ids!(scene_browser))
+                    .toggle_collapsed(cx);
                 self.root.redraw(cx);
                 return true;
             }
             match self
                 .root
-                .project_tree_view(cx, ids!(project_tree))
+                .scene_task_browser(cx, ids!(scene_browser))
                 .action(actions)
             {
-                ProjectTreeAction::SelectRun(idx) => {
-                    self.run_live_mode = false;
-                    self.user_pinned_replay = true;
-                    b.dispatch(Intent::Aisle(Action::SelectTrial(idx)));
-                    self.root.redraw(cx);
-                    return true;
-                }
-                ProjectTreeAction::SelectLive => {
+                SceneTaskBrowserAction::SelectedScenario(_) => {
+                    self.user_selected_browser_scenario = true;
                     self.run_live_mode = true;
                     self.user_pinned_replay = false;
                     self.root.redraw(cx);
                     return true;
                 }
-                ProjectTreeAction::ToggledCollapse(_) => {
+                SceneTaskBrowserAction::ClickOnAir => {
+                    self.experiment_open = false;
+                    self.dora_factory_open = false;
+                    self.run_live_mode = true;
+                    self.user_pinned_replay = false;
+                    self.user_selected_browser_scenario = false;
                     self.root.redraw(cx);
                     return true;
                 }
-                ProjectTreeAction::None => {}
+                SceneTaskBrowserAction::RequestImportDialog => {
+                    cx.open_select_file_dialog(
+                        FileDialog::new()
+                            .set_id(DIALOG_DORA_IMPORT)
+                            .set_title("Open Saved Scene, Task, or Scenario JSON".into())
+                            .add_filter(
+                                "AISLE Scene / Task / Scenario JSON".into(),
+                                vec!["json".into()],
+                            ),
+                    );
+                    return true;
+                }
+                SceneTaskBrowserAction::ToggledCollapse(_) => {
+                    self.root.redraw(cx);
+                    return true;
+                }
+                SceneTaskBrowserAction::None => {}
+            }
+            if self.root.button(cx, ids!(run_live_skill_btn)).clicked(actions) {
+                let browser = self.root.scene_task_browser(cx, ids!(scene_browser));
+                if let Some(sc) = browser.selected_scenario() {
+                    let url = browser.arena_url(cx);
+                    self.user_selected_browser_scenario = false;
+                    self.run_live_mode = true;
+                    self.user_pinned_replay = false;
+                    self.root
+                        .dora_factory_pane(cx, ids!(dora_factory_pane))
+                        .start_live_skill_run(cx, &sc, &url);
+                    self.root.redraw(cx);
+                    return true;
+                }
+            }
+            if self.root.button(cx, ids!(stop_live_skill_btn)).clicked(actions) {
+                self.root
+                    .dora_factory_pane(cx, ids!(dora_factory_pane))
+                    .stop_active_job();
+                self.root.redraw(cx);
+                return true;
+            }
+            if self.root.button(cx, ids!(goto_learn_btn)).clicked(actions) {
+                self.dora_factory_open = true;
+                self.experiment_open = false;
+                self.root.redraw(cx);
+                return true;
+            }
+            if self.root.button(cx, ids!(scene_runs_live_pill)).clicked(actions) {
+                self.run_live_mode = true;
+                self.user_pinned_replay = false;
+                self.root.redraw(cx);
+                return true;
+            }
+            if let Some(idx) = self.root.drop_down(cx, ids!(scene_runs_choice)).selected(actions) {
+                if idx == 0 {
+                    self.run_live_mode = true;
+                    self.user_pinned_replay = false;
+                    self.root.redraw(cx);
+                    return true;
+                } else if let Some(&hist_idx) = self.scene_run_indices.get(idx - 1) {
+                    self.run_live_mode = false;
+                    self.user_pinned_replay = true;
+                    b.dispatch(Intent::Aisle(Action::SelectTrial(hist_idx)));
+                    self.root.redraw(cx);
+                    return true;
+                }
             }
             if self.root.button(cx, ids!(switch_to_live_btn)).clicked(actions) {
                 self.run_live_mode = true;
@@ -1934,22 +2061,12 @@ impl PluginPanel for Panel {
                 .action(actions)
             {
                 dora_factory::DoraFactoryAction::JobFinished => {
-                    self.run_live_mode = false;
+                    self.root
+                        .scene_task_browser(cx, ids!(scene_browser))
+                        .refresh_catalog(cx, None);
                     b.dispatch(Intent::Aisle(Action::RefreshHistory {
                         select_newest: true,
                     }));
-                    return true;
-                }
-                dora_factory::DoraFactoryAction::RequestImportDialog => {
-                    cx.open_select_file_dialog(
-                        FileDialog::new()
-                            .set_id(DIALOG_DORA_IMPORT)
-                            .set_title("Open Saved Scene, Task, or Scenario JSON".into())
-                            .add_filter(
-                                "AISLE Scene / Task / Scenario JSON".into(),
-                                vec!["json".into()],
-                            ),
-                    );
                     return true;
                 }
                 dora_factory::DoraFactoryAction::None => {}

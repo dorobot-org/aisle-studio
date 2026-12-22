@@ -7320,7 +7320,7 @@ impl MatchEvent for App {
             self.navigate("aisle_run");
         } else if self.ui.button(cx, ids!(aisle_task.open_skill_library)).clicked(actions) {
             self.select_task_view(cx, TaskView::Skills);
-        } else if self.ui.button(cx, ids!(aisle_run.dora_factory_pane.df_edit_task_btn)).clicked(actions) {
+        } else if self.ui.button(cx, ids!(aisle_run.scene_browser.stb_edit_task_btn)).clicked(actions) {
             self.navigate("aisle_task");
             self.select_task_view(cx, TaskView::Scene);
             self.sync(cx);
@@ -7765,14 +7765,24 @@ impl App {
                     }
                     "aisle_run" => {
                         candidates.extend([
-                            // Live Simulation transport & Project Tree
+                            // Unified Scene + Task Browser & Run Ribbon
                             (ids!(aisle_run.run_menu) as &[LiveId], "仿真运行菜单：切换运行台、启动/停止、刷新历史、导出数据集", "Run menu: switch Live Run, start/stop, refresh history, export", TooltipPosition::Bottom),
-                            (ids!(aisle_run.run_ribbon_tree), "展开或折叠左侧「场景 · 任务树」项目栏", "Toggle left Scene · Task Tree sidebar", TooltipPosition::Bottom),
-                            (ids!(aisle_run.project_tree.tree_collapse_btn), "折叠左侧「场景 · 任务树」以全宽显示 3D 视口", "Collapse Scene · Task Tree for full-width 3D view", TooltipPosition::Right),
-                            (ids!(aisle_run.project_tree.tree_expand_btn), "展开「场景 · 任务树」切换查看全部历史仿真", "Expand Scene · Task Tree to browse all runs", TooltipPosition::Right),
-                            (ids!(aisle_run.project_tree.tree_live_btn), "切换到实时仿真运行台，准备并执行新的本地仿真", "Switch to Live Run stage to launch a new simulation", TooltipPosition::Bottom),
-                            (ids!(aisle_run.project_tree.tree_filter_pass), "仅显示已通过的仿真运行记录", "Show passed runs only", TooltipPosition::Bottom),
-                            (ids!(aisle_run.switch_to_live_btn), "切换到实时仿真运行台，为当前任务发起新的本地仿真", "Switch to Live Run stage to start a new simulation", TooltipPosition::Bottom),
+                            (ids!(aisle_run.run_ribbon_tree), "展开或折叠左侧统一「场景 · 任务浏览器」", "Toggle unified left Scene · Task Browser", TooltipPosition::Bottom),
+                            (ids!(aisle_run.scene_browser.stb_collapse), "折叠左侧「场景 · 任务浏览器」以全宽显示工作区", "Collapse Scene · Task Browser for full-width workspace", TooltipPosition::Right),
+                            (ids!(aisle_run.scene_browser.stb_expand), "展开「场景 · 任务浏览器」切换场景与任务", "Expand Scene · Task Browser to switch scenes & tasks", TooltipPosition::Right),
+                            (ids!(aisle_run.scene_browser.stb_on_air_btn), "当前有实时仿真或训练正在运行，点击立刻观看实时 3D 画面", "Simulation or training is live — click to watch ON AIR 3D stream", TooltipPosition::Bottom),
+                            (ids!(aisle_run.scene_browser.stb_refresh), "刷新场景任务库、技能状态与物理引擎连接", "Refresh scene/task browser, skills & physics arena", TooltipPosition::Bottom),
+                            (ids!(aisle_run.scene_browser.stb_import_btn), "从本地打开/导入已保存的场景、任务或 Scenario JSON 文件", "Open/Load a saved Scene, Task, or Scenario JSON file", TooltipPosition::Bottom),
+                            (ids!(aisle_run.scene_browser.stb_edit_task_btn), "跳转到「3 任务 → 场景与任务」新建或编辑任务", "Jump to Task -> Scene & task to create/edit tasks", TooltipPosition::Bottom),
+                            (ids!(aisle_run.scene_browser.stb_check_arena), "检测全局 3D 物理仿真引擎连接状态", "Probe global 3D physics arena health", TooltipPosition::Top),
+                            (ids!(aisle_run.scene_browser.stb_start_arena), "启动全局 3D 物理仿真引擎（在线时已自动就绪）", "Start global 3D physics arena", TooltipPosition::Top),
+                            (ids!(aisle_run.scene_browser.stb_arena_cfg_btn), "展开或隐藏物理引擎连接地址配置", "Show/hide arena URL setting", TooltipPosition::Top),
+                            // Live Simulation transport & Per-Scene Run Strip
+                            (ids!(aisle_run.run_live_skill_btn), "在实时 3D 物理引擎中直接运行当前选中任务的已冻结 Dora 技能", "Run selected scenario's frozen Dora skill live in the 3D arena", TooltipPosition::Bottom),
+                            (ids!(aisle_run.goto_learn_btn), "保持当前场景与任务上下文，切到「自动学习与验收」训练或复测技能", "Switch to Learn & Verify for this exact Scene+Task", TooltipPosition::Bottom),
+                            (ids!(aisle_run.stop_live_skill_btn), "停止当前正在运行的实时技能进程", "Stop active live skill run", TooltipPosition::Bottom),
+                            (ids!(aisle_run.scene_runs_live_pill), "切回当前场景的实时 3D 视口", "Switch back to Live 3D viewport for this scenario", TooltipPosition::Bottom),
+                            (ids!(aisle_run.switch_to_live_btn), "返回实时 3D 视口", "Back to Live 3D viewport", TooltipPosition::Bottom),
                             (ids!(aisle_run.run_diagnose_btn), "让智能体分析本次仿真结果并自动修复控制器或场景", "Let Agent diagnose this run and propose a fix", TooltipPosition::Top),
                             (ids!(aisle_run.run_open_folder_btn), "在 Finder 中打开本次运行目录", "Open run folder in Finder", TooltipPosition::Top),
                             (ids!(aisle_run.run_export_btn), "导出为 LeRobot 数据集片段用于策略训练", "Export as LeRobot dataset episode", TooltipPosition::Top),
@@ -7782,19 +7792,13 @@ impl App {
                             (ids!(aisle_run.stop_run), "立即停止当前仿真进程", "Stop active simulation", TooltipPosition::Bottom),
                             (ids!(aisle_run.open_evidence), "前往「5 证据」进行曲线对比、导出数据集、批量档案或上机签核", "Open Evidence for curve metrics, dataset export, batch archives, and sign-off", TooltipPosition::Bottom),
                             (ids!(aisle_run.workers), "切换到远程计算节点（SSH Worker）执行仿真", "Switch between local and remote SSH worker", TooltipPosition::Bottom),
-                            (ids!(aisle_run.dora_open_evidence), "前往「证据」页查看历史回放、曲线与验收结论", "Open Evidence to review replays & verdicts", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_open_evidence), "前往「5 证据」页查看历史回放、曲线与验收结论", "Open Evidence to review replays & verdicts", TooltipPosition::Bottom),
                             (ids!(aisle_run.live_cadence_basis), "切换实时画面刷新策略：按帧率 (FPS) 或按物理步长", "Switch live render cadence: by FPS or by physics steps", TooltipPosition::Top),
                             (ids!(aisle_run.live_cadence_rate), "切换实时画面刷新频率", "Cycle live refresh rate", TooltipPosition::Top),
                             (ids!(aisle_run.run_record_video), "开关证据 3D 轨迹录制", "Toggle Evidence 3D trace recording", TooltipPosition::Top),
                             (ids!(aisle_run.run_record_fps), "切换证据轨迹录制帧率", "Cycle Evidence recording FPS", TooltipPosition::Top),
                             // Dora Skill Factory
-                            (ids!(aisle_run.dora_factory_pane.df_refresh), "刷新场景任务库与训练记录", "Refresh scene/task browser & training runs", TooltipPosition::Bottom),
-                            (ids!(aisle_run.dora_factory_pane.df_import_btn), "从本地打开/导入已保存的场景、任务或 Scenario JSON 文件", "Open/Load a saved Scene, Task, or Scenario JSON file", TooltipPosition::Bottom),
                             (ids!(aisle_run.dora_factory_pane.df_open_folder), "在 Finder 中打开当前任务的离线技能包或场景目录", "Open skill package or scenario folder in Finder", TooltipPosition::Bottom),
-                            (ids!(aisle_run.dora_factory_pane.df_edit_task_btn), "跳转到「任务 → 场景与任务」新建或编辑任务", "Jump to Task -> Scene & task to create/edit tasks", TooltipPosition::Bottom),
-                            (ids!(aisle_run.dora_factory_pane.df_check_arena), "检测全局 3D 物理仿真引擎连接状态", "Probe global 3D physics arena health", TooltipPosition::Top),
-                            (ids!(aisle_run.dora_factory_pane.df_start_arena), "启动全局 3D 物理仿真引擎（在线时已自动就绪）", "Start global 3D physics arena", TooltipPosition::Top),
-                            (ids!(aisle_run.dora_factory_pane.df_arena_cfg_btn), "展开或隐藏物理引擎连接地址配置", "Show/hide arena URL setting", TooltipPosition::Top),
                             (ids!(aisle_run.dora_factory_pane.df_rsi_btn), "针对当前选中的场景与任务，由 AI 生成/优化方案并执行多轮扰动门禁验收", "Compose/learn & run N perturbed Gate trials for this Scene+Task", TooltipPosition::Bottom),
                             (ids!(aisle_run.dora_factory_pane.df_stop_btn), "停止当前正在运行的训练或验收任务", "Stop active learning/verification job", TooltipPosition::Bottom),
                             (ids!(aisle_run.dora_factory_pane.df_replay_btn), "0 LLM 成本：直接用当前冻结/默认策略重跑 N 轮扰动大考", "Offline 0-LLM re-test: run N perturbed Gate trials on saved policy", TooltipPosition::Bottom),

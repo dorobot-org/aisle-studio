@@ -152,9 +152,13 @@ impl Panel {
         self.root.widget(cx, ids!(normal_run)).set_visible(cx, normal);
         self.root.widget(cx, ids!(experiment_pane)).set_visible(cx, self.experiment_open);
         self.root.widget(cx, ids!(dora_factory_pane)).set_visible(cx, self.dora_factory_open);
-        let zh_nav = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
+        let lang = dorobot_studio_core::i18n::language();
+        let zh_nav = lang == dorobot_studio_core::i18n::Language::Chinese;
+        let zh = zh_nav;
         let light_nav = frame::light_mode();
+        let light = light_nav;
         let lang_rev_nav = dorobot_studio_core::i18n::language_revision();
+        let lang_rev = lang_rev_nav;
         if self.ribbon_menu_lang_rev != lang_rev_nav {
             self.ribbon_menu_lang_rev = lang_rev_nav;
             let items = if zh_nav {
@@ -183,54 +187,169 @@ impl Panel {
             dd.set_selected_item(cx, 0);
         }
         controls::sync_ribbon_menu(cx, &self.root.widget(cx, ids!(run_menu)), light_nav);
-        let show_tree_toggle = (normal && !w.workers_open) || self.dora_factory_open;
-        self.root.widget(cx, ids!(run_ribbon_tree)).set_visible(cx, show_tree_toggle);
-        self.root.widget(cx, ids!(run_ribbon_tree_sep)).set_visible(cx, show_tree_toggle);
-        let tree_open = if self.dora_factory_open {
-            !self
-                .root
-                .dora_factory_pane(cx, ids!(dora_factory_pane))
-                .is_browser_collapsed()
-        } else {
-            !self.root.project_tree_view(cx, ids!(project_tree)).is_collapsed()
-        };
+
+        // One-shot cached ProjectTree load (scenes -> tasks -> runs), always fresh across all 3
+        // Run sub-modes so the unified Scene+Task Browser shows accurate local + Dora run counts.
+        let tree_key = (w.history.len(), w.selected.clone(), lang_rev);
+        if self.project_tree_key != tree_key {
+            let aisle_root = dorobot_studio_core::runtime::user_data().join("aisle");
+            self.project_tree =
+                dorobot_studio_core::api::project_tree::ProjectTree::load(&aisle_root, &w.history, zh);
+            self.project_tree_key = tree_key;
+        }
+
+        // Drain background Dora job messages even when watching Live Simulation or Experiments.
+        let dora_pane = self.root.dora_factory_pane(cx, ids!(dora_factory_pane));
+        if !self.dora_factory_open && dora_pane.poll_background() {
+            self.pending_dora_job_finished = true;
+            self.root
+                .scene_task_browser(cx, ids!(scene_browser))
+                .refresh_catalog(cx, None);
+        }
+        let dora_running = dora_pane.is_running();
+
+        // Keep live Metal 3D arena polling active whenever not in remote workers, not in an
+        // in-process trial, and not using DoraFactoryPane's own live frame pump.
+        self.arena_bridge.set_enabled(
+            !w.workers_open
+                && !w.running_local_trial()
+                && !self.dora_factory_open
+                && w.live_view.mode() != LiveViewMode::Off,
+        );
+        let arena_live_snap = (!w.workers_open && !w.running_local_trial())
+            .then(|| self.arena_bridge.latest_snapshot())
+            .flatten();
+        let arena_advancing = arena_live_snap.as_ref().is_some_and(|s| {
+            s.last_tick_changed
+                .is_some_and(|ts| ts.elapsed() <= std::time::Duration::from_secs(4))
+        });
+        let is_on_air = w.running_local_trial() || dora_running || arena_advancing;
+        let (on_air_scenario_id, on_air_label): (Option<String>, Option<String>) =
+            if w.running_local_trial() {
+                (
+                    None,
+                    Some(if zh { "本地仿真运行中" } else { "Local Sim Running" }.into()),
+                )
+            } else if dora_running {
+                let lbl = dora_pane.running_label();
+                (
+                    dora_pane.running_scenario_id(),
+                    Some(if lbl.is_empty() {
+                        if zh { "自动学习 / 技能运行中" } else { "Skill Job Running" }.into()
+                    } else {
+                        lbl
+                    }),
+                )
+            } else if arena_advancing {
+                if let Some(snap) = arena_live_snap.as_ref() {
+                    let sid = (!snap.meta.scenario_id.is_empty())
+                        .then(|| snap.meta.scenario_id.clone());
+                    let lbl = if !snap.meta.scenario_id.is_empty()
+                        || !snap.meta.scenario_title.is_empty()
+                    {
+                        dorobot_studio_core::api::skill_registry::friendly_scenario_title(
+                            &snap.meta.scenario_id,
+                            &snap.meta.scenario_title,
+                            zh,
+                        )
+                    } else if zh {
+                        "实时物理仿真".into()
+                    } else {
+                        "Live Physics Arena".into()
+                    };
+                    (sid, Some(lbl))
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
+
+        if is_on_air && (!self.was_on_air || (!self.user_pinned_replay && !self.user_selected_browser_scenario)) {
+            if normal {
+                self.run_live_mode = true;
+                self.user_pinned_replay = false;
+            }
+        }
+        self.was_on_air = is_on_air;
+
+        let (active_live_task_key, live_breadcrumb) =
+            self.project_tree
+                .live_context_breadcrumb(w.robot.name(), &w.plan, zh);
+
+        // Unified persistent left Scene+Task Browser across Simulation, Learn & Verify, and Experiments.
+        let show_browser = !w.workers_open;
+        self.root
+            .widget(cx, ids!(scene_browser))
+            .set_visible(cx, show_browser);
+        if show_browser {
+            self.root.scene_task_browser(cx, ids!(scene_browser)).sync(
+                cx,
+                &self.project_tree,
+                active_live_task_key.as_deref(),
+                is_on_air,
+                on_air_scenario_id.as_deref(),
+                on_air_label.as_deref(),
+                dora_running,
+            );
+        }
+        let selected_sc = self
+            .root
+            .scene_task_browser(cx, ids!(scene_browser))
+            .selected_scenario();
+        let arena_url = self
+            .root
+            .scene_task_browser(cx, ids!(scene_browser))
+            .arena_url(cx);
+
+        self.root.widget(cx, ids!(run_ribbon_tree)).set_visible(cx, show_browser);
+        self.root.widget(cx, ids!(run_ribbon_tree_sep)).set_visible(cx, show_browser);
+        let browser_open = !self
+            .root
+            .scene_task_browser(cx, ids!(scene_browser))
+            .is_collapsed();
         self.root.button(cx, ids!(run_ribbon_tree)).set_text(
             cx,
-            if self.dora_factory_open {
-                if zh_nav { "场景任务库" } else { "Browser" }
-            } else if zh_nav {
-                "项目树"
-            } else {
-                "Tree"
-            },
+            if zh_nav { "场景任务库" } else { "Browser" },
         );
-        controls::sync_ribbon_btn(cx, &self.root.widget(cx, ids!(run_ribbon_tree)), tree_open, light_nav);
+        controls::sync_ribbon_btn(
+            cx,
+            &self.root.widget(cx, ids!(run_ribbon_tree)),
+            browser_open,
+            light_nav,
+        );
 
         self.root
             .button(cx, ids!(local_run))
             .set_text(cx, if zh_nav { "实时仿真" } else { "Simulation" });
         self.root
-            .button(cx, ids!(experiment_mode))
-            .set_text(cx, if zh_nav { "批量实验" } else { "Experiments" });
-        self.root
             .button(cx, ids!(dora_mode))
             .set_text(cx, if zh_nav { "自动学习与验收" } else { "Learn & Verify" });
+        self.root
+            .button(cx, ids!(experiment_mode))
+            .set_text(cx, if zh_nav { "批量实验" } else { "Experiments" });
         for (id, selected) in [
             (ids!(local_run) as &[LiveId], normal),
-            (ids!(experiment_mode), self.experiment_open),
             (ids!(dora_mode), self.dora_factory_open),
+            (ids!(experiment_mode), self.experiment_open),
         ] {
             controls::sync_ribbon_btn(cx, &self.root.widget(cx, id), selected, light_nav);
         }
         self.root.widget(cx, ids!(workers)).set_visible(cx, normal);
-        self.root
-            .widget(cx, ids!(dora_open_evidence))
-            .set_visible(cx, self.dora_factory_open);
+        self.root.widget(cx, ids!(dora_open_evidence)).set_visible(
+            cx,
+            !w.workers_open && (self.dora_factory_open || self.experiment_open || w.selected.is_some()),
+        );
         self.root.button(cx, ids!(dora_open_evidence)).set_text(
             cx,
             if zh_nav { "导出与签核 →" } else { "Export & Sign-off →" },
         );
-        controls::sync_ribbon_btn(cx, &self.root.widget(cx, ids!(dora_open_evidence)), false, light_nav);
+        controls::sync_ribbon_btn(
+            cx,
+            &self.root.widget(cx, ids!(dora_open_evidence)),
+            false,
+            light_nav,
+        );
         self.root.button(cx, ids!(workers)).set_text(
             cx,
             if w.workers_open {
@@ -269,12 +388,14 @@ impl Panel {
                     "Learn & Verify · Multi-trial validation"
                 },
             );
-            self.root.dora_factory_pane(cx, ids!(dora_factory_pane)).update(cx);
+            dora_pane.sync_with_context(cx, selected_sc, &arena_url);
             return;
         }
         if self.experiment_open {
             self.label(cx, ids!(context_label), "AISLE · Nexus   /   Experiments");
-            self.root.experiment_pane(cx, ids!(experiment_pane)).update(cx, w);
+            self.root
+                .experiment_pane(cx, ids!(experiment_pane))
+                .update_with_scenario(cx, w, selected_sc.as_ref());
             return;
         }
         if w.workers_open && !self.workers_loaded {
@@ -302,72 +423,102 @@ impl Panel {
             self.live_session_result_dir = w.selected.clone();
         }
 
-        let lang = dorobot_studio_core::i18n::language();
-        let zh = lang == dorobot_studio_core::i18n::Language::Chinese;
-        let lang_rev = dorobot_studio_core::i18n::language_revision();
-        let light = frame::light_mode();
+        let in_replay_mode =
+            !self.run_live_mode && !w.running_local_trial() && !w.workers_open && w.selected.is_some();
 
-        // One-shot cached ProjectTree load (scenes -> tasks -> runs). Reloads only when history
-        // count, selected run, or UI language changes.
-        let tree_key = (w.history.len(), w.selected.clone(), lang_rev);
-        if self.project_tree_key != tree_key {
-            let aisle_root = dorobot_studio_core::runtime::user_data().join("aisle");
-            self.project_tree =
-                dorobot_studio_core::api::project_tree::ProjectTree::load(&aisle_root, &w.history, zh);
-            self.project_tree_key = tree_key;
-            if let Some(sel) = w.selected.as_deref() {
-                if let Some((sc, tk, _)) = self.project_tree.find_run(sel) {
-                    self.root
-                        .project_tree_view(cx, ids!(project_tree))
-                        .expand_scene_and_task(&sc.scene_id, &tk.key);
+        // Contextual per-scenario historical runs strip inside Live Simulation.
+        let matching_runs = selected_sc
+            .as_ref()
+            .map(|sc| {
+                self.project_tree
+                    .matching_runs_for_scenario(sc, active_live_task_key.as_deref())
+            })
+            .unwrap_or_default();
+        let show_runs_strip = !w.workers_open && (!matching_runs.is_empty() || in_replay_mode);
+        self.root
+            .widget(cx, ids!(scene_runs_bar))
+            .set_visible(cx, show_runs_strip);
+        if show_runs_strip {
+            let live_pill_txt = if is_on_air {
+                if zh { "● ON AIR 实时" } else { "● ON AIR Live" }
+            } else if zh {
+                "● 实时 3D"
+            } else {
+                "● Live 3D"
+            };
+            self.root
+                .button(cx, ids!(scene_runs_live_pill))
+                .set_text(cx, live_pill_txt);
+            frame::sync_nav_button(
+                cx,
+                &self.root.widget(cx, ids!(scene_runs_live_pill)),
+                !in_replay_mode,
+                light,
+            );
+            self.label(
+                cx,
+                ids!(scene_runs_label),
+                &if zh {
+                    format!("历史仿真 ({})", matching_runs.len())
+                } else {
+                    format!("Runs ({})", matching_runs.len())
+                },
+            );
+            let sc_id_key = selected_sc.as_ref().map(|s| s.id.clone()).unwrap_or_default();
+            let choice_key = (sc_id_key, matching_runs.len(), w.selected.clone(), lang_rev);
+            if self.scene_runs_choice_key != choice_key {
+                self.scene_runs_choice_key = choice_key;
+                self.scene_run_indices.clear();
+                let mut labels = Vec::with_capacity(matching_runs.len() + 1);
+                labels.push(if matching_runs.is_empty() {
+                    if zh {
+                        "该任务暂无历史仿真记录".into()
+                    } else {
+                        "No historical runs for this task".into()
+                    }
+                } else if zh {
+                    format!("当前为实时 3D · 下拉回放 {} 次历史记录…", matching_runs.len())
+                } else {
+                    format!("Live 3D active · pick from {} past runs…", matching_runs.len())
+                });
+                let mut selected_choice = 0usize;
+                for (i, (_, _, run)) in matching_runs.iter().enumerate() {
+                    self.scene_run_indices.push(run.history_idx);
+                    labels.push(format!(
+                        "{} #{} · {}",
+                        run.outcome.symbol(),
+                        run.run_number,
+                        run.short_meta
+                    ));
+                    if in_replay_mode && w.selected.as_deref() == Some(run.dir.as_path()) {
+                        selected_choice = i + 1;
+                    }
+                }
+                let dd = self.root.drop_down(cx, ids!(scene_runs_choice));
+                dd.set_labels(cx, labels);
+                dd.set_selected_item(cx, selected_choice);
+                dd.set_disabled(cx, matching_runs.is_empty());
+            } else {
+                let desired = if in_replay_mode {
+                    matching_runs
+                        .iter()
+                        .position(|(_, _, r)| w.selected.as_deref() == Some(r.dir.as_path()))
+                        .map(|p| p + 1)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                let dd = self.root.drop_down(cx, ids!(scene_runs_choice));
+                if dd.selected_item() != desired {
+                    dd.set_selected_item(cx, desired);
                 }
             }
         }
 
-        // Keep the live Metal 3D arena bridge enabled across BOTH Live and Replay modes on the Run
-        // stage so ON AIR broadcast red pulsing works while browsing history AND automatically
-        // enters the live 3D viewport when a Dora L2 / Auto-RSI / ARP simulation starts running!
-        self.arena_bridge.set_enabled(
-            normal
-                && !w.workers_open
-                && !w.running_local_trial()
-                && w.live_view.mode() != LiveViewMode::Off,
-        );
-        let arena_live_snap = (!w.workers_open && !w.running_local_trial())
-            .then(|| self.arena_bridge.latest_snapshot())
-            .flatten();
-        let arena_advancing = arena_live_snap
-            .as_ref()
-            .is_some_and(|s| s.last_tick_changed.elapsed() <= std::time::Duration::from_secs(4));
-        let is_on_air = w.running_local_trial() || arena_advancing;
-        if is_on_air && (!self.was_on_air || !self.user_pinned_replay) {
-            self.run_live_mode = true;
-            self.user_pinned_replay = false;
-        }
-        self.was_on_air = is_on_air;
-
-        let (active_live_task_key, live_breadcrumb) =
-            self.project_tree
-                .live_context_breadcrumb(w.robot.name(), &w.plan, zh);
-        let in_replay_mode =
-            !self.run_live_mode && !w.running_local_trial() && !w.workers_open && w.selected.is_some();
-
-        self.root
-            .widget(cx, ids!(project_tree))
-            .set_visible(cx, !w.workers_open);
-        if !w.workers_open {
-            self.root.project_tree_view(cx, ids!(project_tree)).sync(
-                cx,
-                &self.project_tree,
-                w.selected.as_deref(),
-                !in_replay_mode,
-                is_on_air,
-                active_live_task_key.as_deref(),
-                light,
-            );
-        }
-
         if in_replay_mode {
+            self.root
+                .widget(cx, ids!(live_skill_bar))
+                .set_visible(cx, false);
             self.sync_run_replay_stage(cx, w, light, zh, is_on_air);
             return;
         }
@@ -378,15 +529,39 @@ impl Panel {
         self.root
             .widget(cx, ids!(switch_to_live_btn))
             .set_visible(cx, false);
-        self.root
-            .widget(cx, ids!(live_transport))
-            .set_visible(cx, true);
-        let arena_live_frame = arena_live_snap.as_ref().map(|s| std::sync::Arc::clone(&s.frame));
 
-        // When external live arena (e.g. Dora L2 / Auto-RSI / ARP) is active and no local trial
-        // is running, display the REAL running scenario & task in the top breadcrumb instead of
-        // a stale local `w.plan` (`room-table-cube-01`).
-        let effective_breadcrumb = if let Some(snap) = arena_live_snap.as_ref() {
+        let is_active_studio_task = selected_sc.as_ref().is_none_or(|s| {
+            s.source == dorobot_studio_core::api::dora_factory::ScenarioSource::ActiveStudioTask
+        });
+        let arena_matches_selected = arena_live_snap.as_ref().is_some_and(|snap| {
+            selected_sc.as_ref().is_some_and(|sc| {
+                !snap.meta.scenario_id.is_empty() && snap.meta.scenario_id == sc.id
+            })
+        });
+        let show_live_arena_on_air = arena_advancing && !self.user_selected_browser_scenario;
+        let prefer_preview = !w.running_local_trial()
+            && !show_live_arena_on_air
+            && !arena_matches_selected
+            && selected_sc.is_some();
+
+        if let Some(sc) = selected_sc.as_ref() {
+            if self.run_preview_key.as_ref() != Some(&sc.scenario_path) {
+                self.run_preview_key = Some(sc.scenario_path.clone());
+                self.run_preview_frame =
+                    run_gpu::preview_frame_from_scenario_json(&sc.scenario_path, &sc.id)
+                        .map(std::sync::Arc::new);
+            }
+        } else {
+            self.run_preview_key = None;
+            self.run_preview_frame = None;
+        }
+        let preview_frame = self.run_preview_frame.clone();
+        let arena_live_frame = arena_live_snap
+            .as_ref()
+            .map(|s| std::sync::Arc::clone(&s.frame));
+
+        let effective_breadcrumb = if !prefer_preview && arena_live_snap.is_some() {
+            let snap = arena_live_snap.as_ref().unwrap();
             let meta = &snap.meta;
             let raw_title = if !meta.scenario_title.is_empty() {
                 meta.scenario_title.as_str()
@@ -409,16 +584,25 @@ impl Panel {
             } else {
                 format!("Nano · {scene_task} · {}", meta.run_source)
             }
+        } else if let Some(sc) = selected_sc.as_ref() {
+            let friendly = dorobot_studio_core::api::skill_registry::friendly_scenario_title(
+                &sc.id,
+                &sc.title,
+                zh,
+            );
+            format!("Nano · {friendly}")
         } else {
             live_breadcrumb.clone()
         };
         self.label(cx, ids!(run_context_label), &effective_breadcrumb);
 
-        let needs_controller = !w.workers_open
+        let needs_controller = is_active_studio_task
+            && !w.workers_open
             && w.prepared.is_none()
             && !w.busy()
             && w.progress.is_null()
-            && arena_live_frame.is_none();
+            && arena_live_frame.is_none()
+            && preview_frame.is_none();
         self.root
             .widget(cx, ids!(fleet_controls))
             .set_visible(cx, w.workers_open);
@@ -442,9 +626,8 @@ impl Panel {
         self.root
             .widget(cx, ids!(sim_control_bar))
             .set_visible(cx, !needs_controller && !w.workers_open);
-        self.root
-            .widget(cx, ids!(readiness))
-            .set_visible(cx, !needs_controller && !w.workers_open && !w.running_local_trial());
+        // Keep `sim_control_bar` uncluttered so the active Scene+Task title never truncates to `...`.
+        self.root.widget(cx, ids!(readiness)).set_visible(cx, false);
         if w.workers_open {
             self.fleet(cx, w);
             return;
@@ -651,7 +834,8 @@ impl Panel {
         } else {
             self.root.widget(cx, ids!(camera)).set_visible(cx, false);
             self.root.widget(cx, ids!(live_gpu)).set_visible(cx, true);
-            let (has_preview, arena_active) = self.sync_live_gpu(cx, w, win);
+            let (has_preview, arena_active) =
+                self.sync_live_gpu(cx, w, win, preview_frame.clone(), prefer_preview);
             using_arena_live = arena_active;
             let show_sneak_hint = mode == LiveViewMode::Sneak && !has_preview;
             self.root
@@ -738,13 +922,59 @@ impl Panel {
                 if zh { "当前仿真遥测" } else { "Live task telemetry" }
             } else if active_local_progress && standing {
                 if zh { "平衡与关节遥测" } else { "Balance & joint telemetry" }
+            } else if !is_active_studio_task && selected_sc.is_some() {
+                if zh { "已选场景 · 任务预览" } else { "Selected Scene · Task Preview" }
             } else if zh {
                 "运行台就绪状态"
             } else {
                 "Live run readiness"
             },
         );
-        let text = if using_arena_live && !active_local_progress {
+        let text = if !using_arena_live && !active_local_progress && !is_active_studio_task {
+            if let Some(sc) = selected_sc.as_ref() {
+                let instr = sc.instruction.trim();
+                let short_instr: String = instr.chars().take(90).collect();
+                let skill_summary = match &sc.frozen {
+                    Some(f) if f.passed => {
+                        let arch = if f.architecture.contains("l2") { "L2" } else { "L1" };
+                        let gate = match (f.gate_passed_count, f.gate_trials) {
+                            (Some(p), Some(n)) => format!("{p}/{n}"),
+                            _ => if zh { "通过" } else { "pass" }.into(),
+                        };
+                        if zh {
+                            format!("已冻结 {arch} 技能 ({gate}) · 点上方「▶ 实时运行技能」实时执行")
+                        } else {
+                            format!("Frozen {arch} ({gate}) · Click ▶ Run skill live above")
+                        }
+                    }
+                    Some(_) => if zh {
+                        "存在草稿技能 · 点上方「自动学习与验收 →」完善与复测".into()
+                    } else {
+                        "Draft skill · Click Learn & Verify → above to refine".into()
+                    },
+                    None => if zh {
+                        "尚未训练 · 点上方「✦ 自动学习此任务 →」自动编排验收".into()
+                    } else {
+                        "Untrained · Click ✦ Learn Task → above to train & verify".into()
+                    },
+                };
+                if zh {
+                    format!(
+                        "{} 物体 · {} 目标 · {skill_summary}\n任务：{short_instr}",
+                        sc.object_count,
+                        sc.dynamic_objects.len(),
+                    )
+                } else {
+                    format!(
+                        "{} objs · {} targets · {skill_summary}\nTask: {short_instr}",
+                        sc.object_count,
+                        sc.dynamic_objects.len(),
+                    )
+                }
+            } else {
+                String::new()
+            }
+        } else if using_arena_live && !active_local_progress {
             if let Some(snap) = arena_live_snap.as_ref() {
                 let af = &snap.frame;
                 let meta = &snap.meta;
@@ -1012,40 +1242,93 @@ impl Panel {
         self.label(cx, ids!(detail), &text);
         let has_live_result =
             !w.busy() && live_session_matched && w.evidence["task_success"].is_boolean();
+        let use_skill_bar = dora_running || !is_active_studio_task || w.prepared.is_none();
+        self.root
+            .widget(cx, ids!(live_transport))
+            .set_visible(cx, !use_skill_bar);
+        self.root
+            .widget(cx, ids!(live_skill_bar))
+            .set_visible(cx, use_skill_bar);
+        if use_skill_bar {
+            let has_frozen_skill = selected_sc.as_ref().is_some_and(|s| s.frozen.is_some());
+            self.root
+                .widget(cx, ids!(run_live_skill_btn))
+                .set_visible(cx, has_frozen_skill);
+            self.root.button(cx, ids!(run_live_skill_btn)).set_text(
+                cx,
+                if zh { "▶ 实时运行技能" } else { "▶ Run skill live" },
+            );
+            frame::set_button_enabled(
+                cx,
+                &self.root.widget(cx, ids!(run_live_skill_btn)),
+                has_frozen_skill && !dora_running && !w.busy(),
+            );
+            self.root.button(cx, ids!(goto_learn_btn)).set_text(
+                cx,
+                if has_frozen_skill {
+                    if zh { "自动学习与验收 →" } else { "Learn & Verify →" }
+                } else if zh {
+                    "✦ 自动学习此任务 →"
+                } else {
+                    "✦ Learn Task →"
+                },
+            );
+            self.root
+                .widget(cx, ids!(stop_live_skill_btn))
+                .set_visible(cx, dora_running);
+            frame::set_button_enabled(
+                cx,
+                &self.root.widget(cx, ids!(stop_live_skill_btn)),
+                dora_running,
+            );
+        }
         let can_start = !w.busy() && w.prepared.is_some();
         let can_pause = w.can_pause_run();
         let can_restart = w.prepared.is_some() && (w.running_local_trial() || has_live_result);
         let can_stop = w.busy();
 
-        let (chip_tone, chip_text): (f64, &str) = if is_paused {
-            (3.0, if zh { "已暂停" } else { "Paused" })
+        let (chip_tone, chip_text): (f64, String) = if is_paused {
+            (3.0, if zh { "已暂停" } else { "Paused" }.into())
         } else if w.running_local_trial() {
-            (1.0, if zh { "● ON AIR · 运行中" } else { "● ON AIR · Running" })
+            (1.0, if zh { "● ON AIR · 运行中" } else { "● ON AIR · Running" }.into())
+        } else if dora_running {
+            (3.0, if zh { "● ON AIR · 技能运行中" } else { "● ON AIR · Skill Live" }.into())
         } else if w.busy() {
-            (2.0, if zh { "执行中" } else { "Busy" })
+            (2.0, if zh { "执行中" } else { "Busy" }.into())
         } else if using_arena_live && !active_local_progress {
             let is_l2 = arena_live_snap
                 .as_ref()
                 .is_some_and(|s| s.meta.run_source.contains("L2"));
             if arena_advancing {
                 if is_l2 {
-                    (1.0, if zh { "● ON AIR · L2 运行中" } else { "● ON AIR · L2 Live" })
+                    (1.0, if zh { "● ON AIR · L2 运行中" } else { "● ON AIR · L2 Live" }.into())
                 } else {
-                    (1.0, if zh { "● ON AIR · 实时考场" } else { "● ON AIR · Live Arena" })
+                    (1.0, if zh { "● ON AIR · 实时考场" } else { "● ON AIR · Live Arena" }.into())
                 }
             } else {
-                (2.0, if zh { "● 实时考场" } else { "● Live Arena" })
+                (2.0, if zh { "● 实时考场" } else { "● Live Arena" }.into())
+            }
+        } else if !is_active_studio_task {
+            if let Some(f) = selected_sc.as_ref().and_then(|s| s.frozen.as_ref()) {
+                let arch = if f.architecture.contains("l2") { "L2" } else { "L1" };
+                if f.passed {
+                    (1.0, if zh { format!("✓ 技能就绪 · {arch}") } else { format!("✓ Skill Ready · {arch}") })
+                } else {
+                    (2.0, if zh { "◐ 草稿技能" } else { "◐ Draft Skill" }.into())
+                }
+            } else {
+                (0.0, if zh { "○ 待训练" } else { "○ Untrained" }.into())
             }
         } else if has_live_result && w.evidence["task_success"] == true {
-            (1.0, if zh { "✓ 本次已通过" } else { "✓ Run passed" })
+            (1.0, if zh { "✓ 本次已通过" } else { "✓ Run passed" }.into())
         } else if has_live_result {
-            (3.0, if zh { "✕ 本次未通过" } else { "✕ Run failed" })
+            (3.0, if zh { "✕ 本次未通过" } else { "✕ Run failed" }.into())
         } else if w.prepared.is_some() {
-            (2.0, if zh { "就绪" } else { "Ready" })
+            (2.0, if zh { "就绪" } else { "Ready" }.into())
         } else {
-            (0.0, if zh { "待准备任务" } else { "Idle" })
+            (0.0, if zh { "待准备任务" } else { "Idle" }.into())
         };
-        let show_local_btns = w.prepared.is_some() || w.busy() || has_live_result;
+        let show_local_btns = !use_skill_bar && (w.prepared.is_some() || w.busy() || has_live_result);
         for id in [
             ids!(start_run) as &[LiveId],
             ids!(pause_run),
@@ -1060,7 +1343,7 @@ impl Panel {
         script_apply_eval!(cx, chip_lbl, { draw_text +: { light: #(light), tone: #(chip_tone) } });
         self.root
             .label(cx, ids!(sim_state_chip.chip_text))
-            .set_text(cx, chip_text);
+            .set_text(cx, &chip_text);
 
         let promote_start: f64 = if can_start && !has_live_result { 1.0 } else { 0.0 };
         let start_icon_col = if promote_start > 0.5 {
@@ -1087,17 +1370,12 @@ impl Panel {
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(stop_run)), can_stop);
 
         let has_any_selected = w.selected.is_some();
-        self.root
-            .widget(cx, ids!(open_evidence))
-            .set_visible(cx, has_any_selected);
-        self.root.button(cx, ids!(open_evidence)).set_text(
-            cx,
-            if zh { "导出与签核 →" } else { "Export & Sign-off →" },
-        );
-        controls::sync_ribbon_btn(cx, &self.root.widget(cx, ids!(open_evidence)), false, light);
+        // `Export & Sign-off →` now lives consistently in the top ribbon (`dora_open_evidence`)
+        // so `sim_control_bar` gives maximum width to the selected Scene+Task title and actions.
+        self.root.widget(cx, ids!(open_evidence)).set_visible(cx, false);
         frame::set_button_enabled(
             cx,
-            &self.root.widget(cx, ids!(open_evidence)),
+            &self.root.widget(cx, ids!(dora_open_evidence)),
             has_any_selected && !w.busy(),
         );
     }
@@ -1118,7 +1396,7 @@ impl Panel {
         self.root.widget(cx, ids!(live_transport)).set_visible(cx, false);
         self.root.widget(cx, ids!(readiness)).set_visible(cx, false);
         self.root.widget(cx, ids!(switch_to_live_btn)).set_visible(cx, true);
-        self.root.widget(cx, ids!(open_evidence)).set_visible(cx, true);
+        self.root.widget(cx, ids!(open_evidence)).set_visible(cx, false);
         self.root.widget(cx, ids!(run_replay_wrap)).set_visible(cx, true);
 
         self.root.button(cx, ids!(switch_to_live_btn)).set_text(
@@ -1176,9 +1454,9 @@ impl Panel {
                     if zh { "历史仿真记录" } else { "Historical simulation" }.into(),
                     if zh { "运行报告" } else { "Run report" }.into(),
                     if zh {
-                        "在左侧「场景 · 任务树」选择任意一次仿真即可查看 3D 回放与结果。"
+                        "在上方「历史仿真」下拉框选择任意一次仿真即可查看 3D 回放与结果。"
                     } else {
-                        "Select any simulation run in the left tree to inspect its 3D replay and report."
+                        "Select any simulation run in the Runs picker above to inspect its 3D replay and report."
                     }
                     .into(),
                 )

@@ -103,7 +103,7 @@ pub(crate) struct ArenaLiveSnapshot {
     pub frame: Arc<LiveSceneFrame>,
     pub meta: ArenaLiveMeta,
     pub last_heartbeat: Instant,
-    pub last_tick_changed: Instant,
+    pub last_tick_changed: Option<Instant>,
 }
 
 /// Fetches a lightweight native Metal GPU `LiveSceneFrame` snapshot AND active scenario metadata
@@ -304,7 +304,9 @@ impl ArenaLiveBridge {
                                 consecutive_failures = 0;
                                 let now = Instant::now();
                                 let key = (frame.env_id, frame.tick);
+                                let is_initial = last_key.is_none();
                                 let tick_changed = last_key != Some(key);
+                                let tick_advanced = !is_initial && tick_changed;
                                 let meta_changed = last_meta.as_ref() != Some(&meta);
                                 if tick_changed || meta_changed {
                                     last_key = Some(key);
@@ -312,13 +314,12 @@ impl ArenaLiveBridge {
                                     if let Ok(mut g) = latest.lock() {
                                         let prev_tick_ts = g
                                             .as_ref()
-                                            .map(|s| s.last_tick_changed)
-                                            .unwrap_or(now);
+                                            .and_then(|s| s.last_tick_changed);
                                         *g = Some(ArenaLiveSnapshot {
                                             frame: Arc::new(frame),
                                             meta,
                                             last_heartbeat: now,
-                                            last_tick_changed: if tick_changed { now } else { prev_tick_ts },
+                                            last_tick_changed: if tick_advanced { Some(now) } else { prev_tick_ts },
                                         });
                                     }
                                     SignalToUI::set_ui_signal();
@@ -1138,13 +1139,16 @@ pub(crate) fn apply_live_scene_frame(
 
 impl Panel {
     /// Synchronizes the Run tab's native Metal GPU `RobotView` (`live_gpu`) with either the
-    /// active in-process Nexus simulation OR the live `nano_sim_server` arena (ARP / Dora).
+    /// active in-process Nexus simulation, the live `nano_sim_server` arena (ARP / Dora), or
+    /// the selected Scene+Task Browser scenario's interactive 3D room preview.
     /// Returns `(has_frame, using_arena_live)`.
     pub(crate) fn sync_live_gpu(
         &mut self,
         cx: &mut Cx,
         w: &Workbench,
         win: SimViewWindow,
+        preview_frame: Option<Arc<LiveSceneFrame>>,
+        prefer_preview: bool,
     ) -> (bool, bool) {
         let viewer_ref = self.root.robot_view(cx, ids!(live_gpu));
 
@@ -1152,22 +1156,26 @@ impl Panel {
         let arena_entry = (!w.running_local_trial())
             .then(|| self.arena_bridge.latest_frame())
             .flatten();
-        // Prefer in-process simulation while actively running; otherwise stay stably connected
-        // to the live Metal arena (`nano_sim_server`) as long as heartbeats are arriving.
+        // Prefer in-process simulation while actively running; otherwise honor an explicit
+        // browser scene preview when idle, or stay connected to the live Metal arena.
         let (frame_opt, using_arena) = if w.running_local_trial() {
             (local_frame, false)
+        } else if prefer_preview && preview_frame.is_some() {
+            (preview_frame, false)
         } else if let Some((a_frame, last_heartbeat)) = arena_entry {
             if local_frame.is_none() || last_heartbeat.elapsed() <= Duration::from_secs(10) {
                 (Some(a_frame), true)
             } else {
-                (local_frame, false)
+                (local_frame.or(preview_frame), false)
             }
+        } else if preview_frame.is_some() {
+            (preview_frame, false)
         } else {
             (local_frame, false)
         };
 
         // 1. Load or swap the full high-res URDF mesh asynchronously on robot switch.
-        let wanted_robot = if using_arena {
+        let wanted_robot = if using_arena || (prefer_preview && frame_opt.is_some()) {
             Robot::Nano
         } else {
             w.robot
