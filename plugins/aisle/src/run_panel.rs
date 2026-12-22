@@ -311,6 +311,28 @@ impl Panel {
             }
         }
 
+        // Keep the live Metal 3D arena bridge enabled across BOTH Live and Replay modes on the Run
+        // stage so ON AIR broadcast red pulsing works while browsing history AND automatically
+        // enters the live 3D viewport when a Dora L2 / Auto-RSI / ARP simulation starts running!
+        self.arena_bridge.set_enabled(
+            normal
+                && !w.workers_open
+                && !w.running_local_trial()
+                && w.live_view.mode() != LiveViewMode::Off,
+        );
+        let arena_live_snap = (!w.workers_open && !w.running_local_trial())
+            .then(|| self.arena_bridge.latest_snapshot())
+            .flatten();
+        let arena_advancing = arena_live_snap
+            .as_ref()
+            .is_some_and(|s| s.last_tick_changed.elapsed() <= std::time::Duration::from_secs(4));
+        let is_on_air = w.running_local_trial() || arena_advancing;
+        if is_on_air && (!self.was_on_air || !self.user_pinned_replay) {
+            self.run_live_mode = true;
+            self.user_pinned_replay = false;
+        }
+        self.was_on_air = is_on_air;
+
         let (active_live_task_key, live_breadcrumb) =
             self.project_tree
                 .live_context_breadcrumb(w.robot.name(), &w.plan, zh);
@@ -326,14 +348,14 @@ impl Panel {
                 &self.project_tree,
                 w.selected.as_deref(),
                 !in_replay_mode,
+                is_on_air,
                 active_live_task_key.as_deref(),
                 light,
             );
         }
 
         if in_replay_mode {
-            self.arena_bridge.set_enabled(false);
-            self.sync_run_replay_stage(cx, w, light, zh);
+            self.sync_run_replay_stage(cx, w, light, zh, is_on_air);
             return;
         }
 
@@ -346,21 +368,7 @@ impl Panel {
         self.root
             .widget(cx, ids!(live_transport))
             .set_visible(cx, true);
-        // Keep the live Metal 3D arena bridge enabled when viewing local Run so ARP chat control
-        // and Dora Skill Factory runs animate directly in the main Run 3D viewport!
-        self.arena_bridge.set_enabled(
-            normal
-                && !w.workers_open
-                && !w.running_local_trial()
-                && w.live_view.mode() != LiveViewMode::Off,
-        );
-        let arena_live_snap = (!w.workers_open && !w.running_local_trial())
-            .then(|| self.arena_bridge.latest_snapshot())
-            .flatten();
         let arena_live_frame = arena_live_snap.as_ref().map(|s| std::sync::Arc::clone(&s.frame));
-        let arena_advancing = arena_live_snap
-            .as_ref()
-            .is_some_and(|s| s.last_tick_changed.elapsed() <= std::time::Duration::from_secs(4));
 
         // When external live arena (e.g. Dora L2 / Auto-RSI / ARP) is active and no local trial
         // is running, display the REAL running scenario & task in the top breadcrumb instead of
@@ -999,7 +1007,7 @@ impl Panel {
         let (chip_tone, chip_text): (f64, &str) = if is_paused {
             (3.0, if zh { "已暂停" } else { "Paused" })
         } else if w.running_local_trial() {
-            (2.0, if zh { "● 运行中" } else { "● Running" })
+            (1.0, if zh { "● ON AIR · 运行中" } else { "● ON AIR · Running" })
         } else if w.busy() {
             (2.0, if zh { "执行中" } else { "Busy" })
         } else if using_arena_live && !active_local_progress {
@@ -1008,9 +1016,9 @@ impl Panel {
                 .is_some_and(|s| s.meta.run_source.contains("L2"));
             if arena_advancing {
                 if is_l2 {
-                    (1.0, if zh { "● 运行中 · L2" } else { "● Running · L2" })
+                    (1.0, if zh { "● ON AIR · L2 运行中" } else { "● ON AIR · L2 Live" })
                 } else {
-                    (1.0, if zh { "● 运行中 · 考场" } else { "● Running · Arena" })
+                    (1.0, if zh { "● ON AIR · 实时考场" } else { "● ON AIR · Live Arena" })
                 }
             } else {
                 (2.0, if zh { "● 实时考场" } else { "● Live Arena" })
@@ -1081,7 +1089,14 @@ impl Panel {
         );
     }
 
-    fn sync_run_replay_stage(&mut self, cx: &mut Cx, w: &Workbench, light: f64, zh: bool) {
+    fn sync_run_replay_stage(
+        &mut self,
+        cx: &mut Cx,
+        w: &Workbench,
+        light: f64,
+        zh: bool,
+        on_air: bool,
+    ) {
         self.root.widget(cx, ids!(empty_run)).set_visible(cx, false);
         self.root.widget(cx, ids!(row)).set_visible(cx, false);
         self.root.widget(cx, ids!(inspector)).set_visible(cx, false);
@@ -1095,9 +1110,30 @@ impl Panel {
 
         self.root.button(cx, ids!(switch_to_live_btn)).set_text(
             cx,
-            if zh { "发起新仿真" } else { "New simulation" },
+            if on_air {
+                if zh { "返回实时画面 · ON AIR" } else { "Watch Live · ON AIR" }
+            } else if zh {
+                "返回实时画面"
+            } else {
+                "Back to Live"
+            },
         );
-        controls::sync_ribbon_primary(cx, &self.root.widget(cx, ids!(switch_to_live_btn)), light);
+        let pulse = if on_air {
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            0.5 + 0.5 * (secs * std::f64::consts::TAU * 0.9).sin()
+        } else {
+            0.0
+        };
+        controls::sync_ribbon_on_air(
+            cx,
+            &self.root.widget(cx, ids!(switch_to_live_btn)),
+            on_air,
+            pulse,
+            light,
+        );
         self.root.button(cx, ids!(open_evidence)).set_text(
             cx,
             if zh { "导出与签核 →" } else { "Export & Sign-off →" },

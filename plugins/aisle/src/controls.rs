@@ -45,7 +45,22 @@ pub fn sync_ribbon_primary(cx: &mut Cx, button: &WidgetRef, light: f64) {
     }
     let mut b = button.clone();
     script_apply_eval!(cx, b, {
-        draw_bg +: { light: #(light) }
+        draw_bg +: { light: #(light) on_air: 0.0 pulse: 0.0 }
+        draw_text +: { light: #(light) }
+        draw_icon +: { color: #(vec4(1.0, 1.0, 1.0, 1.0)) }
+    });
+}
+
+/// Sync a `RibbonPrimary` button in broadcast ON AIR red pulsing mode (when a live sim is running)
+/// or standard accent mode when idle.
+pub fn sync_ribbon_on_air(cx: &mut Cx, button: &WidgetRef, on_air: bool, pulse: f64, light: f64) {
+    if button.is_empty() {
+        return;
+    }
+    let air = if on_air { 1.0 } else { 0.0 };
+    let mut b = button.clone();
+    script_apply_eval!(cx, b, {
+        draw_bg +: { light: #(light) on_air: #(air) pulse: #(pulse) }
         draw_text +: { light: #(light) }
         draw_icon +: { color: #(vec4(1.0, 1.0, 1.0, 1.0)) }
     });
@@ -231,15 +246,22 @@ script_mod! {
         }
         draw_bg +: {
             light: mod.widgets.ux.LIGHT
+            on_air: instance(0.0)
+            pulse: instance(0.0)
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 4.0)
                 let base = mix(#x0A84FF, #x007AFF, self.light)
                 let press = mix(#x0066CC, #x0055B8, self.light)
-                let fill = mix(mix(base, press, self.hover * 0.35), press, self.down)
+                let normal_fill = mix(mix(base, press, self.hover * 0.35), press, self.down)
+                let p = 0.28 + 0.72 * self.pulse
+                let air_fill = mix(mix(#x7F1D1D, #xDC2626, p), mix(#xB91C1C, #xEF4444, p), self.light)
+                let fill = mix(normal_fill, air_fill, self.on_air)
                 let dis = mix(#x2A2D34, #xD1D1D6, self.light)
                 sdf.fill_keep(mix(fill, dis, self.disabled))
-                sdf.stroke(mix(vec4(0.0, 0.0, 0.0, 0.0), #x64B5FF, self.focus), 1.2)
+                let edge_norm = mix(vec4(0.0, 0.0, 0.0, 0.0), #x64B5FF, self.focus)
+                let edge_air = mix(#xF87171, #xFF6B6B, self.pulse)
+                sdf.stroke(mix(edge_norm, edge_air, self.on_air), 1.2)
                 return sdf.result
             }
         }

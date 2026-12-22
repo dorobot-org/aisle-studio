@@ -142,6 +142,61 @@ script_mod! {
         }
     }
 
+    let TreeLiveBtn = mod.widgets.nx.NxBtn {
+        width: Fill height: 28 min_height: 28
+        align: Align{x: 0.5 y: 0.5}
+        padding: Inset{left: 10 right: 10 top: 0 bottom: 0}
+        draw_text +: {
+            light: mod.widgets.ux.LIGHT
+            on_air: instance(0.0)
+            pulse: instance(0.0)
+            text_style: mod.widgets.ux.FONT_BOLD{font_size: 11.5}
+            max_lines: 1 text_overflow: Ellipsis
+            get_color: fn() {
+                let idle = mix(#xD5DBE5, #x2A323F, self.light)
+                let sel = mix(#x64B5FF, #x0066CC, self.light)
+                let normal = mix(idle, sel, self.on)
+                let air_txt = mix(#xFFF5F5, #xFFFFFF, self.pulse)
+                return mix(normal, air_txt, self.on_air)
+            }
+        }
+        draw_bg +: {
+            light: mod.widgets.ux.LIGHT
+            on_air: instance(0.0)
+            pulse: instance(0.0)
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 5.0)
+                let idle = mix(#x2B2E35, #xFFFFFF, self.light)
+                let hov = mix(#x343842, #xF0F4FA, self.light)
+                let sel = mix(#x19334D, #xDCEBFF, self.light)
+                let normal_fill = mix(mix(idle, hov, self.hover), sel, self.on)
+                let normal_edge = mix(mix(#x3E424B, #xD1D1D6, self.light), mix(#x0A84FF, #x007AFF, self.light), self.on)
+
+                // Broadcast studio ON AIR pulsing tally-red pill
+                let p = 0.28 + 0.72 * self.pulse
+                let air_dark = mix(#x6E141B, #xDC2626, p)
+                let air_light = mix(#xB91C1C, #xEF4444, p)
+                let air_fill = mix(air_dark, air_light, self.light)
+                let air_edge = mix(#xF87171, #xFF6B6B, self.pulse)
+
+                sdf.fill_keep(mix(normal_fill, air_fill, self.on_air))
+                sdf.stroke(mix(normal_edge, air_edge, self.on_air), mix(1.0, 1.35, self.on_air))
+
+                // Glowing pulsing ON AIR tally LED dot on left edge when live
+                if self.on_air > 0.5 {
+                    let cy = self.rect_size.y * 0.5
+                    let cx = 13.0
+                    sdf.circle(cx, cy, 6.4)
+                    sdf.fill(vec4(1.0, 0.30, 0.30, 0.14 + 0.38 * self.pulse))
+                    sdf.circle(cx, cy, 3.5)
+                    sdf.fill(mix(vec4(1.0, 0.50, 0.50, 1.0), vec4(1.0, 1.0, 1.0, 1.0), self.pulse * 0.8))
+                }
+                return sdf.result
+            }
+        }
+    }
+
     let TreeMeta = Label {
         width: Fit height: Fit max_lines: 1
         draw_text +: {
@@ -194,8 +249,8 @@ script_mod! {
 
             View {
                 width: Fill height: Fit flow: Right align: Align{y: 0.5} spacing: 5
-                tree_live_btn := mod.widgets.ux.ToolButton {
-                    width: Fill height: 28 min_height: 28 text: "▶ Live Run"
+                tree_live_btn := TreeLiveBtn {
+                    text: "▶ Live Run"
                 }
                 tree_filter_pass := mod.widgets.ux.ToolButton {
                     width: Fit height: 28 min_height: 28 text: "Passed"
@@ -260,12 +315,36 @@ pub struct ProjectTreeView {
     #[rust]
     in_live_mode: bool,
     #[rust]
+    on_air: bool,
+    #[rust]
+    pulse_timer: Timer,
+    #[rust]
     total_runs: usize,
     #[rust]
     passed_runs: usize,
 }
 
+fn on_air_pulse_value() -> f64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    // Smooth broadcast studio tally pulse (~0.9 Hz)
+    0.5 + 0.5 * (secs * std::f64::consts::TAU * 0.9).sin()
+}
+
 impl ProjectTreeView {
+    fn sync_on_air_visual(&mut self, cx: &mut Cx, light: f64) {
+        let on_air_f = if self.on_air { 1.0 } else { 0.0 };
+        let pulse = if self.on_air { on_air_pulse_value() } else { 0.0 };
+        let on_f = if self.in_live_mode { 1.0 } else { 0.0 };
+        let mut live_btn = self.view.widget(cx, ids!(tree_live_btn));
+        script_apply_eval!(cx, live_btn, {
+            draw_bg +: { light: #(light) on: #(on_f) on_air: #(on_air_f) pulse: #(pulse) }
+            draw_text +: { light: #(light) on: #(on_f) on_air: #(on_air_f) pulse: #(pulse) }
+        });
+    }
+
     fn rebuild_rows(
         &mut self,
         tree: &ProjectTree,
@@ -301,7 +380,16 @@ impl ProjectTreeView {
         );
     }
 
-    fn sync_chrome(&mut self, cx: &mut Cx, light: f64, zh: bool) {
+    fn sync_chrome(&mut self, cx: &mut Cx, light: f64, zh: bool, on_air: bool) {
+        self.on_air = on_air;
+        if on_air {
+            if self.pulse_timer.is_empty() {
+                self.pulse_timer = cx.start_interval(0.08);
+            }
+        } else if !self.pulse_timer.is_empty() {
+            cx.stop_timer(self.pulse_timer);
+            self.pulse_timer = Timer::empty();
+        }
         self.view
             .widget(cx, ids!(tree_collapsed))
             .set_visible(cx, self.collapsed);
@@ -349,7 +437,16 @@ impl ProjectTreeView {
             .set_text(cx, &self.total_runs.to_string());
         self.view
             .button(cx, ids!(tree_live_btn))
-            .set_text(cx, if zh { "▶ 实时运行台" } else { "▶ Live Run" });
+            .set_text(
+                cx,
+                if on_air {
+                    if zh { "   ON AIR · 实时运行中" } else { "   ON AIR · Live" }
+                } else if zh {
+                    "▶ 实时运行台"
+                } else {
+                    "▶ Live Run"
+                },
+            );
         self.view.button(cx, ids!(tree_filter_pass)).set_text(
             cx,
             if self.only_passed {
@@ -360,12 +457,7 @@ impl ProjectTreeView {
                 "Passed"
             },
         );
-        frame::sync_nav_button(
-            cx,
-            &self.view.widget(cx, ids!(tree_live_btn)),
-            self.in_live_mode,
-            light,
-        );
+        self.sync_on_air_visual(cx, light);
         frame::sync_nav_button(
             cx,
             &self.view.widget(cx, ids!(tree_filter_pass)),
@@ -398,6 +490,12 @@ impl ProjectTreeView {
 impl Widget for ProjectTreeView {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         if !self.view.visible {
+            return;
+        }
+        if self.on_air && self.pulse_timer.is_event(event).is_some() {
+            let light = frame::light_mode();
+            self.sync_on_air_visual(cx, light);
+            self.view.widget(cx, ids!(tree_live_btn)).redraw(cx);
             return;
         }
         let uid = self.widget_uid();
@@ -561,13 +659,14 @@ impl ProjectTreeViewRef {
         tree: &ProjectTree,
         selected_run_dir: Option<&Path>,
         in_live_mode: bool,
+        on_air: bool,
         active_live_task_key: Option<&str>,
         light: f64,
     ) {
         if let Some(mut inner) = self.borrow_mut() {
             let zh = i18n::language() == i18n::Language::Chinese;
             inner.rebuild_rows(tree, selected_run_dir, in_live_mode, active_live_task_key, zh);
-            inner.sync_chrome(cx, light, zh);
+            inner.sync_chrome(cx, light, zh, on_air);
         }
     }
 

@@ -140,6 +140,8 @@ impl StudioPlugin for AislePlugin {
             project_tree: Default::default(),
             project_tree_key: (usize::MAX, None, u64::MAX),
             run_live_mode: false,
+            user_pinned_replay: false,
+            was_on_air: false,
             live_session_result_dir: None,
             was_running_local: false,
             run_stage_replay_cursor: ReplayCursor::default(),
@@ -986,6 +988,8 @@ struct Panel {
     project_tree: dorobot_studio_core::api::project_tree::ProjectTree,
     project_tree_key: (usize, Option<PathBuf>, u64),
     run_live_mode: bool,
+    user_pinned_replay: bool,
+    was_on_air: bool,
     live_session_result_dir: Option<PathBuf>,
     was_running_local: bool,
     run_stage_replay_cursor: ReplayCursor,
@@ -1721,6 +1725,7 @@ impl PluginPanel for Panel {
                         self.experiment_open = false;
                         self.dora_factory_open = false;
                         self.run_live_mode = true;
+                        self.user_pinned_replay = false;
                         self.root.redraw(cx);
                         return true;
                     }
@@ -1728,6 +1733,7 @@ impl PluginPanel for Panel {
                         self.experiment_open = false;
                         self.dora_factory_open = false;
                         self.run_live_mode = true;
+                        self.user_pinned_replay = false;
                         self.live_session_result_dir = None;
                         b.dispatch(Intent::Aisle(Action::Run));
                         return true;
@@ -1767,12 +1773,14 @@ impl PluginPanel for Panel {
             {
                 ProjectTreeAction::SelectRun(idx) => {
                     self.run_live_mode = false;
+                    self.user_pinned_replay = true;
                     b.dispatch(Intent::Aisle(Action::SelectTrial(idx)));
                     self.root.redraw(cx);
                     return true;
                 }
                 ProjectTreeAction::SelectLive => {
                     self.run_live_mode = true;
+                    self.user_pinned_replay = false;
                     self.root.redraw(cx);
                     return true;
                 }
@@ -1784,6 +1792,7 @@ impl PluginPanel for Panel {
             }
             if self.root.button(cx, ids!(switch_to_live_btn)).clicked(actions) {
                 self.run_live_mode = true;
+                self.user_pinned_replay = false;
                 self.root.redraw(cx);
                 return true;
             }
@@ -1849,6 +1858,8 @@ impl PluginPanel for Panel {
             if self.root.button(cx, ids!(local_run)).clicked(actions) {
                 self.experiment_open = false;
                 self.dora_factory_open = false;
+                self.run_live_mode = true;
+                self.user_pinned_replay = false;
                 if b.aisle().is_some_and(|w| w.workers_open && !w.busy()) {
                     b.dispatch(Intent::Aisle(Action::Workers(false)));
                 }
