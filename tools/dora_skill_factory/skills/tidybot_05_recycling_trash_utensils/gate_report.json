@@ -1,0 +1,580 @@
+{
+  "schema": "dorobot.rsi.gate_report/1",
+  "scenario_id": "tidybot_05_recycling_trash_utensils",
+  "trials_requested": 5,
+  "trials_executed": 5,
+  "passed_count": 4,
+  "pass_rate": 0.8,
+  "gate_ratio": 0.8,
+  "min_required_passes": 4,
+  "gate_passed": true,
+  "early_stopped": false,
+  "perturb_xy_m": 0.02,
+  "perturb_yaw_deg": 3.0,
+  "trials": [
+    {
+      "trial": 1,
+      "seed": 11754651167333109239,
+      "perturbation": {
+        "nominal": true,
+        "robot_delta": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "objects_perturbed": 0
+      },
+      "passed": false,
+      "ticks": 18220,
+      "sim_time_s": 182.19999592751265,
+      "wall_time_s": 536.67,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.12381099620068768,
+      "dora_rc": 1,
+      "timed_out": false,
+      "failed_checks": [
+        "yellow_napkin_in_trash_can: 'Yellow Paper Napkin' on 'Trash Can'=false (xyz=[-0.696,0.566,0.019], top_z=0.260), peak_lift=0.204m (req>=0.15)",
+        "cyan_can_tossed_in_recycling_bin: 'Cyan Soda Can' on 'Recycling Bin'=false (xyz=[-0.460,-0.340,0.019], top_z=0.260), peak_lift=0.000m (req>=0.22)",
+        "purple_bag_in_black_box: 'Purple Plastic Bag' on 'Black Storage Box'=false (xyz=[0.480,-0.300,0.019], top_z=0.240), peak_lift=0.000m (req>=0.15)"
+      ],
+      "checks": [
+        {
+          "detail": "'Red Plastic Fork' on 'Coffee Table'=true (xyz=[0.368,1.081,0.459], top_z=0.440), peak_lift=0.667m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6668177712708712,
+            "on_surface": true,
+            "peak_z_m": 0.6863812804222107,
+            "xyz_m": [
+              0.367802768945694,
+              1.0814038515090942,
+              0.45949387550354
+            ]
+          },
+          "name": "red_fork_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Paper Napkin' on 'Trash Can'=false (xyz=[-0.696,0.566,0.019], top_z=0.260), peak_lift=0.204m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.20403042063117027,
+            "on_surface": false,
+            "peak_z_m": 0.2236073762178421,
+            "xyz_m": [
+              -0.6959269642829895,
+              0.5661124587059021,
+              0.01949192024767399
+            ]
+          },
+          "name": "yellow_napkin_in_trash_can",
+          "passed": false,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Cyan Soda Can' on 'Recycling Bin'=false (xyz=[-0.460,-0.340,0.019], top_z=0.260), peak_lift=0.000m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.0,
+            "on_surface": false,
+            "peak_z_m": 0.019581349566578865,
+            "xyz_m": [
+              -0.4599182903766632,
+              -0.33976131677627563,
+              0.01949751190841198
+            ]
+          },
+          "name": "cyan_can_tossed_in_recycling_bin",
+          "passed": false,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Plastic Bag' on 'Black Storage Box'=false (xyz=[0.480,-0.300,0.019], top_z=0.240), peak_lift=0.000m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.0,
+            "on_surface": false,
+            "peak_z_m": 0.019562939181923863,
+            "xyz_m": [
+              0.479971706867218,
+              -0.2997001111507416,
+              0.01949499361217022
+            ]
+          },
+          "name": "purple_bag_in_black_box",
+          "passed": false,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=0.12 @tick 3810 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.12381099620068768,
+            "peak_tilt_tick": 3810,
+            "supported_ticks": 4239,
+            "tilt_deg": 0.1178990002600268
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "05:46:33 stdout skill_node: [skill] ERROR: visual_servo_grasp(yellow) did not hold object after retry: \n05:46:33 stdout skill_node: [nano_dora_node:skill-bridge] ERROR: Skill exited with exit status: 1\n\u001b[2m2026-12-21T13:46:33.851604Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[1mnode_failure\u001b[0m: \u001b[2mdora_daemon::spawn::prepared\u001b[0m\u001b[2m:\u001b[0m node exited with error: ExitCode(1) \u001b[2m\u001b[3mnode_id\u001b[0m\u001b[2m=\u001b[0mskill_node \u001b[3mdataflow_id\u001b[0m\u001b[2m=\u001b[0m01a298d2-729f-7528-a862-d656b1b549ee\u001b[0m\n05:46:33 ERROR  skill_node: daemon exited with code 1 with stderr output:\n[skill] ERROR: visual_servo_grasp(yellow) did not hold object after retry: \n[nano_dora_node:skill-bridge] ERROR: Skill exited with exit status: 1\n[ERROR]\n[skill] ERROR: visual_servo_grasp(yellow) did not hold object after retry: \n[nano_dora_node:skill-bridge] ERROR: Skill exited with exit status: 1\n\nDataflow failed:\nNode `skill_node` failed: exited with code 1 with stderr output:\n---------------------------------------------------------------------------------\nLocation:\n    binaries/cli/src/common.rs:55:17"
+    },
+    {
+      "trial": 2,
+      "seed": 4708621912946756108,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          0.016,
+          0.02,
+          1.6
+        ],
+        "objects_perturbed": 4
+      },
+      "passed": true,
+      "ticks": 30389,
+      "sim_time_s": 303.8899932075292,
+      "wall_time_s": 1022.99,
+      "contacts_count": 0,
+      "peak_tilt_deg": 4.371436052717158,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Plastic Fork' on 'Coffee Table'=true (xyz=[0.365,1.075,0.459], top_z=0.440), peak_lift=0.665m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.665220495313406,
+            "on_surface": true,
+            "peak_z_m": 0.6847834587097168,
+            "xyz_m": [
+              0.364500105381012,
+              1.0747928619384766,
+              0.45949217677116394
+            ]
+          },
+          "name": "red_fork_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Paper Napkin' on 'Trash Can'=true (xyz=[-1.194,0.453,0.279], top_z=0.260), peak_lift=0.663m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.663041427731514,
+            "on_surface": true,
+            "peak_z_m": 0.6826436519622803,
+            "xyz_m": [
+              -1.194244623184204,
+              0.45301151275634766,
+              0.27949225902557373
+            ]
+          },
+          "name": "yellow_napkin_in_trash_can",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Cyan Soda Can' on 'Recycling Bin'=true (xyz=[-1.200,-0.437,0.279], top_z=0.260), peak_lift=0.660m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6597267743200064,
+            "on_surface": true,
+            "peak_z_m": 0.6792861223220825,
+            "xyz_m": [
+              -1.1998131275177002,
+              -0.43741148710250854,
+              0.2794952094554901
+            ]
+          },
+          "name": "cyan_can_tossed_in_recycling_bin",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Plastic Bag' on 'Black Storage Box'=true (xyz=[1.185,-0.019,0.259], top_z=0.240), peak_lift=0.662m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.66158027946949,
+            "on_surface": true,
+            "peak_z_m": 0.6811460256576538,
+            "xyz_m": [
+              1.1854411363601685,
+              -0.018992234021425247,
+              0.25949254631996155
+            ]
+          },
+          "name": "purple_bag_in_black_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=4.37 @tick 19285 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 4.371436052717158,
+            "peak_tilt_tick": 19285,
+            "supported_ticks": 7061,
+            "tilt_deg": 0.11905082084182206
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "05:46:35 INFO   manip_node: daemon node is ready\n05:46:35 INFO   skill_node: daemon node is ready\n05:46:35 INFO   [dora]: daemon all nodes are ready, starting dataflow\n06:03:36 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:03:36 INFO   skill_node: daemon skill_node finished successfully\n06:03:36 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:03:36 INFO   perception_node: daemon perception_node finished successfully\n06:03:36 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:03:36 INFO   manip_node: daemon manip_node finished successfully\n06:03:36 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:03:36 INFO   nav_node: daemon nav_node finished successfully\n06:03:36 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:03:36 INFO   arena_node: daemon arena_node finished successfully\n06:03:36 INFO   [dora]: daemon dataflow finished on machine `01a298da-a393-7b70-8495-d5a160f17201`\n\u001b[2m2026-12-21T14:03:36.853298Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a298da-a393-7b70-8495-d5a160f17201 }\u001b[0m"
+    },
+    {
+      "trial": 3,
+      "seed": 16109336732269954593,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          0.02,
+          0.019,
+          2.4
+        ],
+        "objects_perturbed": 4
+      },
+      "passed": true,
+      "ticks": 30317,
+      "sim_time_s": 303.16999322362244,
+      "wall_time_s": 1031.04,
+      "contacts_count": 0,
+      "peak_tilt_deg": 4.321376575491418,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Plastic Fork' on 'Coffee Table'=true (xyz=[0.361,1.130,0.459], top_z=0.440), peak_lift=0.671m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6714519336819649,
+            "on_surface": true,
+            "peak_z_m": 0.6910170912742615,
+            "xyz_m": [
+              0.36086586117744446,
+              1.1303058862686155,
+              0.4594932496547699
+            ]
+          },
+          "name": "red_fork_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Paper Napkin' on 'Trash Can'=true (xyz=[-1.140,0.474,0.279], top_z=0.260), peak_lift=0.662m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6616455875337124,
+            "on_surface": true,
+            "peak_z_m": 0.6812878251075745,
+            "xyz_m": [
+              -1.1400436162948608,
+              0.47380006313323975,
+              0.2794894576072693
+            ]
+          },
+          "name": "yellow_napkin_in_trash_can",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Cyan Soda Can' on 'Recycling Bin'=true (xyz=[-1.244,-0.466,0.279], top_z=0.260), peak_lift=0.662m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6624996494501829,
+            "on_surface": true,
+            "peak_z_m": 0.6820778250694275,
+            "xyz_m": [
+              -1.2435312271118164,
+              -0.4663630425930023,
+              0.27949488162994385
+            ]
+          },
+          "name": "cyan_can_tossed_in_recycling_bin",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Plastic Bag' on 'Black Storage Box'=true (xyz=[1.164,-0.032,0.259], top_z=0.240), peak_lift=0.659m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6587189603596926,
+            "on_surface": true,
+            "peak_z_m": 0.6782815456390381,
+            "xyz_m": [
+              1.1639735698699951,
+              -0.03160492703318596,
+              0.2594952881336212
+            ]
+          },
+          "name": "purple_bag_in_black_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=4.32 @tick 15715 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 4.321376575491418,
+            "peak_tilt_tick": 15715,
+            "supported_ticks": 7039,
+            "tilt_deg": 0.12004989471997318
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "06:03:38 INFO   skill_node: daemon node is ready\n06:03:38 INFO   nav_node: daemon node is ready\n06:03:38 INFO   [dora]: daemon all nodes are ready, starting dataflow\n06:20:47 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:20:47 INFO   skill_node: daemon skill_node finished successfully\n06:20:47 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:20:47 INFO   perception_node: daemon perception_node finished successfully\n06:20:47 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:20:47 INFO   nav_node: daemon nav_node finished successfully\n06:20:47 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:20:47 INFO   manip_node: daemon manip_node finished successfully\n06:20:47 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:20:47 INFO   arena_node: daemon arena_node finished successfully\n06:20:47 INFO   [dora]: daemon dataflow finished on machine `01a298ea-3f33-7eb0-b15e-42ac50361a12`\n\u001b[2m2026-12-21T14:20:47.905392Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a298ea-3f33-7eb0-b15e-42ac50361a12 }\u001b[0m"
+    },
+    {
+      "trial": 4,
+      "seed": 9063307477883601462,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          0.019,
+          0.019,
+          3.0
+        ],
+        "objects_perturbed": 4
+      },
+      "passed": true,
+      "ticks": 30609,
+      "sim_time_s": 306.08999315835536,
+      "wall_time_s": 1029.98,
+      "contacts_count": 0,
+      "peak_tilt_deg": 4.232253059509643,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Plastic Fork' on 'Coffee Table'=true (xyz=[0.324,1.099,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6655182223767042,
+            "on_surface": true,
+            "peak_z_m": 0.6850800514221191,
+            "xyz_m": [
+              0.3243386745452881,
+              1.0992435216903689,
+              0.4594915807247162
+            ]
+          },
+          "name": "red_fork_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Paper Napkin' on 'Trash Can'=true (xyz=[-1.175,0.464,0.279], top_z=0.260), peak_lift=0.663m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6632812991738319,
+            "on_surface": true,
+            "peak_z_m": 0.6828616857528687,
+            "xyz_m": [
+              -1.1750950813293457,
+              0.4638332724571228,
+              0.27949362993240356
+            ]
+          },
+          "name": "yellow_napkin_in_trash_can",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Cyan Soda Can' on 'Recycling Bin'=true (xyz=[-1.194,-0.455,0.279], top_z=0.260), peak_lift=0.666m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6657910514622927,
+            "on_surface": true,
+            "peak_z_m": 0.6854010820388794,
+            "xyz_m": [
+              -1.193506956100464,
+              -0.4551371037960053,
+              0.2794947624206543
+            ]
+          },
+          "name": "cyan_can_tossed_in_recycling_bin",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Plastic Bag' on 'Black Storage Box'=true (xyz=[1.169,-0.017,0.259], top_z=0.240), peak_lift=0.665m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6645764075219631,
+            "on_surface": true,
+            "peak_z_m": 0.6841406226158142,
+            "xyz_m": [
+              1.1686583757400513,
+              -0.016516603529453278,
+              0.25949180126190186
+            ]
+          },
+          "name": "purple_bag_in_black_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=4.23 @tick 19245 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 4.232253059509643,
+            "peak_tilt_tick": 19245,
+            "supported_ticks": 7101,
+            "tilt_deg": 0.11671672170465872
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "06:20:49 INFO   arena_node: daemon node is ready\n06:20:49 INFO   skill_node: daemon node is ready\n06:20:49 INFO   [dora]: daemon all nodes are ready, starting dataflow\n06:37:57 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:37:57 INFO   skill_node: daemon skill_node finished successfully\n06:37:57 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:37:57 INFO   perception_node: daemon perception_node finished successfully\n06:37:57 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:37:57 INFO   nav_node: daemon nav_node finished successfully\n06:37:57 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:37:57 INFO   manip_node: daemon manip_node finished successfully\n06:37:57 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:37:57 INFO   arena_node: daemon arena_node finished successfully\n06:37:57 INFO   [dora]: daemon dataflow finished on machine `01a298f9-fb46-7cb0-8980-b6509908b431`\n\u001b[2m2026-12-21T14:37:57.831249Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a298f9-fb46-7cb0-8980-b6509908b431 }\u001b[0m"
+    },
+    {
+      "trial": 5,
+      "seed": 2017278223497248331,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          0.019,
+          0.014,
+          2.9
+        ],
+        "objects_perturbed": 4
+      },
+      "passed": true,
+      "ticks": 30605,
+      "sim_time_s": 306.0499931592494,
+      "wall_time_s": 1035.68,
+      "contacts_count": 0,
+      "peak_tilt_deg": 4.380159136065569,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Plastic Fork' on 'Coffee Table'=true (xyz=[0.357,1.091,0.459], top_z=0.440), peak_lift=0.668m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6684667319059372,
+            "on_surface": true,
+            "peak_z_m": 0.68803471326828,
+            "xyz_m": [
+              0.3573848307132721,
+              1.0906471014022827,
+              0.4594942033290863
+            ]
+          },
+          "name": "red_fork_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Paper Napkin' on 'Trash Can'=true (xyz=[-1.253,0.479,0.279], top_z=0.260), peak_lift=0.667m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6665833797305822,
+            "on_surface": true,
+            "peak_z_m": 0.6861599683761597,
+            "xyz_m": [
+              -1.252966284751892,
+              0.4793337881565094,
+              0.27949103713035583
+            ]
+          },
+          "name": "yellow_napkin_in_trash_can",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Cyan Soda Can' on 'Recycling Bin'=true (xyz=[-1.161,-0.443,0.279], top_z=0.260), peak_lift=0.665m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6645050793886185,
+            "on_surface": true,
+            "peak_z_m": 0.6840728521347046,
+            "xyz_m": [
+              -1.1609539985656738,
+              -0.44253021478652954,
+              0.2794948220252991
+            ]
+          },
+          "name": "cyan_can_tossed_in_recycling_bin",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Plastic Bag' on 'Black Storage Box'=true (xyz=[1.191,-0.046,0.259], top_z=0.240), peak_lift=0.660m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6600511241704226,
+            "on_surface": true,
+            "peak_z_m": 0.6796143054962158,
+            "xyz_m": [
+              1.1908237934112549,
+              -0.046057041734457016,
+              0.25949567556381226
+            ]
+          },
+          "name": "purple_bag_in_black_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=4.38 @tick 15658 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 4.380159136065569,
+            "peak_tilt_tick": 15658,
+            "supported_ticks": 7106,
+            "tilt_deg": 0.12169314251210148
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "06:37:59 INFO   manip_node: daemon node is ready\n06:37:59 INFO   arena_node: daemon node is ready\n06:37:59 INFO   [dora]: daemon all nodes are ready, starting dataflow\n06:55:13 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:55:13 INFO   skill_node: daemon skill_node finished successfully\n06:55:13 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:55:13 INFO   nav_node: daemon nav_node finished successfully\n06:55:13 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:55:13 INFO   perception_node: daemon perception_node finished successfully\n06:55:13 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:55:13 INFO   manip_node: daemon manip_node finished successfully\n06:55:13 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n06:55:13 INFO   arena_node: daemon arena_node finished successfully\n06:55:13 INFO   [dora]: daemon dataflow finished on machine `01a29909-b25a-7871-bdd3-ac2e315d8c06`\n\u001b[2m2026-12-21T14:55:13.511478Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a29909-b25a-7871-bdd3-ac2e315d8c06 }\u001b[0m"
+    }
+  ]
+}

@@ -1,0 +1,223 @@
+{
+  "checks": [
+    {
+      "detail": "'Blue Shirt' on 'White Laundry Basket'=true (xyz=[-0.614,0.989,0.319], top_z=0.300), peak_lift=0.660m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6602784488350153,
+        "on_surface": true,
+        "peak_z_m": 0.6798419952392578,
+        "xyz_m": [
+          -0.6140052080154419,
+          0.9886307716369629,
+          0.3194926977157593
+        ]
+      },
+      "name": "blue_shirt_in_white_basket",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Purple Tote Bag' on 'Living Sofa'=true (xyz=[0.067,-1.185,0.399], top_z=0.380), peak_lift=0.665m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6650595404207706,
+        "on_surface": true,
+        "peak_z_m": 0.684619665145874,
+        "xyz_m": [
+          0.06681623309850693,
+          -1.1845499277114868,
+          0.39949315786361694
+        ]
+      },
+      "name": "purple_bag_on_sofa",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Green Chips' on 'Black Storage Box'=true (xyz=[0.541,1.055,0.259], top_z=0.240), peak_lift=0.660m (req>=0.22)",
+      "measured": {
+        "lift_m": 0.6602849662303925,
+        "on_surface": true,
+        "peak_z_m": 0.6798496246337891,
+        "xyz_m": [
+          0.5413529276847839,
+          1.0548807382583618,
+          0.25949469208717346
+        ]
+      },
+      "name": "green_chips_tossed_in_black_box",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Yellow Snack Bar' on 'Black Storage Box'=true (xyz=[0.707,1.089,0.259], top_z=0.240), peak_lift=0.661m (req>=0.22)",
+      "measured": {
+        "lift_m": 0.6609909143298864,
+        "on_surface": true,
+        "peak_z_m": 0.6805517077445984,
+        "xyz_m": [
+          0.7070859670639038,
+          1.0894019603729248,
+          0.2594926059246063
+        ]
+      },
+      "name": "yellow_snack_tossed_in_black_box",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "0 forbidden static obstacle contacts",
+      "measured": {
+        "all_contacts": {},
+        "forbidden_contacts": {}
+      },
+      "name": "zero_furniture_contacts",
+      "passed": true,
+      "type": "zero_contacts"
+    },
+    {
+      "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=4.22 @tick 5420 (req < 5.0)",
+      "measured": {
+        "ok": true,
+        "peak_tilt_deg": 4.219068021436497,
+        "peak_tilt_tick": 5420,
+        "supported_ticks": 8297,
+        "tilt_deg": 0.12115986872315747
+      },
+      "name": "upright_supported",
+      "passed": true,
+      "type": "wheel_guard_ok"
+    }
+  ],
+  "command_calls": 911,
+  "eval": {
+    "base": {
+      "xyz_m": [
+        0.9084056615829468,
+        0.35843104124069214,
+        0.03375598043203354
+      ],
+      "yaw_deg": 90.22146262004833,
+      "yaw_rad": 1.574661578684833
+    },
+    "command_calls": 911,
+    "contacts": {},
+    "cubes_on_table": 0,
+    "cubes_total": 4,
+    "dynamic_objects": {
+      "Blue Shirt": {
+        "initial_xyz_m": [
+          -0.5199282765388489,
+          0.2400016486644745,
+          0.019563546404242516
+        ],
+        "max_z_m": 0.6798419952392578,
+        "on_table": null,
+        "xyz_m": [
+          -0.6140052080154419,
+          0.9886307716369629,
+          0.3194926977157593
+        ]
+      },
+      "Green Chips": {
+        "initial_xyz_m": [
+          0.5200712084770203,
+          0.24000248312950134,
+          0.019564658403396606
+        ],
+        "max_z_m": 0.6798496246337891,
+        "on_table": null,
+        "xyz_m": [
+          0.5413529276847839,
+          1.0548807382583618,
+          0.25949469208717346
+        ]
+      },
+      "Purple Tote Bag": {
+        "initial_xyz_m": [
+          -0.3799295127391815,
+          -0.33999964594841003,
+          0.01956012472510338
+        ],
+        "max_z_m": 0.684619665145874,
+        "on_table": null,
+        "xyz_m": [
+          0.06681623309850693,
+          -1.1845499277114868,
+          0.39949315786361694
+        ]
+      },
+      "Yellow Snack Bar": {
+        "initial_xyz_m": [
+          0.4600706994533539,
+          -0.31999969482421875,
+          0.019560793414711952
+        ],
+        "max_z_m": 0.6805517077445984,
+        "on_table": null,
+        "xyz_m": [
+          0.7070859670639038,
+          1.0894019603729248,
+          0.2594926059246063
+        ]
+      }
+    },
+    "sim_time_s": 356.43999203294516,
+    "static_objects": [
+      {
+        "dimensions_m": [
+          0.52,
+          0.44,
+          0.3
+        ],
+        "name": "White Laundry Basket",
+        "position_m": [
+          -0.55,
+          1.18,
+          0.0
+        ],
+        "top_z_m": 0.3
+      },
+      {
+        "dimensions_m": [
+          0.48,
+          0.42,
+          0.24
+        ],
+        "name": "Black Storage Box",
+        "position_m": [
+          0.65,
+          1.18,
+          0.0
+        ],
+        "top_z_m": 0.24
+      },
+      {
+        "dimensions_m": [
+          1.4,
+          0.56,
+          0.38
+        ],
+        "name": "Living Sofa",
+        "position_m": [
+          0.0,
+          -1.35,
+          0.0
+        ],
+        "top_z_m": 0.38
+      }
+    ],
+    "tick": 35644,
+    "wheel_guard": {
+      "ok": true,
+      "peak_tilt_deg": 4.219068021436497,
+      "peak_tilt_tick": 5420,
+      "supported_ticks": 8297,
+      "tilt_deg": 0.12115986872315747
+    }
+  },
+  "ok": true,
+  "passed": true,
+  "sim_time_s": 356.43999203294516,
+  "task_success": true,
+  "tick": 35644
+}

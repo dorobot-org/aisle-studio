@@ -953,9 +953,15 @@ pub fn check_wrist_carry(
     (held, features)
 }
 
-/// Recover the front rim of a floor-supported wooden plinth from its visible vertical face.
+/// Recover the front rim of a floor-supported table or receptacle from its visible vertical face.
 /// Back-project the lower silhouette to the floor. Intersect rays through the upper edge
 /// of the same shaded face with the resulting vertical plane.
+///
+/// Priority 1: Warm wooden / seagrass plinths (`H in 8..=34, S >= 45, V >= 55`) for 100% parity
+/// with oak tables & wooden shelves.
+/// Priority 2: General architectural TidyBot receptacles (white laundry basket, plastic storage
+/// box, muted steel recycling bin, warm gray trash can, taupe sofa/chair, drawer) contrasted
+/// cleanly against the dark slate simulator floor without matching vivid target cubes.
 pub fn detect_table_edge(
     rgb: &[u8],
     w: u32,
@@ -963,20 +969,60 @@ pub fn detect_table_edge(
     fov: f64,
     cam: &Transform3,
 ) -> Option<([f64; 2], [f64; 2], f64)> {
+    let wood = |[r, g, b]: [u8; 3]| {
+        let [hh, s, v] = rgb_to_hsv_u8(r, g, b);
+        (8..=34).contains(&hh) && s >= 45 && v >= 55
+    };
+    if let Some(hit) = detect_vertical_face_with(rgb, w, h, fov, cam, 0.22, 19, 0.32, 0.15, wood) {
+        return Some(hit);
+    }
+    let receptacle_surface = |[r, g, b]: [u8; 3]| {
+        let [hh, s, v] = rgb_to_hsv_u8(r, g, b);
+        let is_wood = (8..=34).contains(&hh) && s >= 45 && v >= 55;
+        let is_light_neutral = v >= 104 && s <= 95;
+        let is_muted_steel = v >= 95 && s <= 115 && (85..=115).contains(&hh);
+        is_wood || is_light_neutral || is_muted_steel
+    };
+    detect_vertical_face_with(
+        rgb,
+        w,
+        h,
+        fov,
+        cam,
+        0.16,
+        12,
+        0.28,
+        0.14,
+        receptacle_surface,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn detect_vertical_face_with<F>(
+    rgb: &[u8],
+    w: u32,
+    h: u32,
+    fov: f64,
+    cam: &Transform3,
+    min_len_m: f64,
+    min_inliers: usize,
+    min_dist_m: f64,
+    min_height_m: f64,
+    pred: F,
+) -> Option<([f64; 2], [f64; 2], f64)>
+where
+    F: Fn([u8; 3]) -> bool,
+{
     let pixel = |x: u32, y: u32| {
         let i = ((y * w + x) * 3) as usize;
         [rgb[i], rgb[i + 1], rgb[i + 2]]
-    };
-    let wood = |[r, g, b]: [u8; 3]| {
-        let [h, s, v] = rgb_to_hsv_u8(r, g, b);
-        (8..=34).contains(&h) && s >= 45 && v >= 55
     };
     if w < 5 || h < 5 || rgb.len() != w as usize * h as usize * 3 {
         return None;
     }
     let mut samples = Vec::new();
     for x in (2..w - 2).step_by(3) {
-        let Some(y) = (2..h - 2).rev().find(|&y| wood(pixel(x, y))) else {
+        let Some(y) = (2..h - 2).rev().find(|&y| pred(pixel(x, y))) else {
             continue;
         };
         if y >= h - 4 {
@@ -1009,10 +1055,11 @@ pub fn detect_table_edge(
     // Fit the longest contiguous visible face, excluding clipped floor silhouettes.
     let mut best = None;
     let mut best_count = 0;
+    let skip_step = if min_inliers < 16 { 6 } else { 10 };
     for (i, (a, _)) in samples.iter().enumerate().step_by(3) {
-        for (b, _) in samples.iter().skip(i + 10).step_by(5) {
+        for (b, _) in samples.iter().skip(i + skip_step).step_by(4) {
             let len = (a[0] - b[0]).hypot(a[1] - b[1]);
-            if len < 0.22 {
+            if len < min_len_m {
                 continue;
             }
             let mut n = [(a[1] - b[1]) / len, (b[0] - a[0]) / len];
@@ -1021,21 +1068,21 @@ pub fn detect_table_edge(
                 n = n.map(|v| -v);
                 d = -d;
             }
-            if !(0.32..3.5).contains(&d) {
+            if !(min_dist_m..3.5).contains(&d) {
                 continue;
             }
             let mut points = Vec::new();
             for (q, ray) in &samples {
-                if ((q[0] - a[0]) * n[0] + (q[1] - a[1]) * n[1]).abs() > 0.007 {
+                if ((q[0] - a[0]) * n[0] + (q[1] - a[1]) * n[1]).abs() > 0.008 {
                     continue;
                 }
                 let t = d / (ray[0] * n[0] + ray[1] * n[1]);
                 let z = cam.pos[2] + t * ray[2];
-                if t > 0. && (0.15..0.75).contains(&z) {
+                if t > 0. && (min_height_m..0.75).contains(&z) {
                     points.push((*q, z))
                 }
             }
-            if points.len() > best_count.max(19) {
+            if points.len() > best_count.max(min_inliers) {
                 let mid = points[points.len() / 2].0;
                 points.sort_by(|a, b| a.1.total_cmp(&b.1));
                 best_count = points.len();

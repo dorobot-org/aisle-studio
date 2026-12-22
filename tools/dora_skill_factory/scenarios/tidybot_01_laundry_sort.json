@@ -1,0 +1,190 @@
+{
+  "id": "tidybot_01_laundry_sort",
+  "title": "Princeton TidyBot Scenario 1: Laundry Light vs Dark Sort (Seagrass & White Baskets)",
+  "max_rounds": 4,
+  "timeout_s": 1500,
+  "robot_start": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "dynamic_objects": [
+    "Cream Pants",
+    "White Shirt",
+    "Dark Blue Jeans",
+    "Dark Purple Hat"
+  ],
+  "scene": {
+    "gravity_z": -9.81,
+    "friction": 0.9,
+    "objects": [
+      {
+        "id": "seagrass_laundry_basket",
+        "name": "Seagrass Laundry Basket",
+        "position_m": [
+          -0.55,
+          1.18,
+          0.0
+        ],
+        "dimensions_m": [
+          0.62,
+          0.46,
+          0.3
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#CCA370"
+      },
+      {
+        "id": "white_laundry_basket",
+        "name": "White Laundry Basket",
+        "position_m": [
+          0.65,
+          1.18,
+          0.0
+        ],
+        "dimensions_m": [
+          0.54,
+          0.46,
+          0.3
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#E4E6EC"
+      },
+      {
+        "id": "living_sofa",
+        "name": "Living Sofa",
+        "position_m": [
+          0.0,
+          -1.55,
+          0.0
+        ],
+        "dimensions_m": [
+          1.6,
+          0.56,
+          0.44
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#A89784"
+      },
+      {
+        "id": "cream_pants",
+        "name": "Cream Pants",
+        "position_m": [
+          -0.52,
+          0.2,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#F5D818"
+      },
+      {
+        "id": "white_shirt",
+        "name": "White Shirt",
+        "position_m": [
+          -0.38,
+          -0.35,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#14C8D8"
+      },
+      {
+        "id": "dark_blue_jeans",
+        "name": "Dark Blue Jeans",
+        "position_m": [
+          0.48,
+          0.22,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#1C56EE"
+      },
+      {
+        "id": "dark_purple_hat",
+        "name": "Dark Purple Hat",
+        "position_m": [
+          0.45,
+          -0.35,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#C822C8"
+      }
+    ]
+  },
+  "instruction": "Princeton TidyBot Real-World Scenario 1 (jimmyyhwu/tidybot scenario-01.yml): Sort laundry into light-colored vs dark-colored clothing using ONLY onboard RGB perception and crystallized Dora 1.1.0 skills (`crate::skills::*`).\n\n### Personalized Rules:\n1) **Light-colored clothing -> Seagrass Laundry Basket** (`Seagrass Laundry Basket`, center [-0.55, 1.18], size [0.62, 0.46], height 0.30 m, approach yaw 90 deg, front_half_depth 0.23 m):\n   - Pick and **place** `Cream Pants` (`yellow`, hint [-0.52, 0.20]) at slot_offset +0.12 m.\n   - Pick and **place** `White Shirt` (`cyan`, hint [-0.38, -0.35]) at slot_offset -0.12 m.\n2) **Dark-colored clothing -> White Laundry Basket** (`White Laundry Basket`, center [0.65, 1.18], size [0.54, 0.46], height 0.30 m, approach yaw 90 deg, front_half_depth 0.23 m):\n   - Pick and **place** `Dark Blue Jeans` (`blue`, hint [0.48, 0.22]) at slot_offset +0.10 m.\n   - Pick and **place** `Dark Purple Hat` (`purple`, hint [0.45, -0.35]) at slot_offset -0.10 m.\n3) Keep ZERO contacts with all static furniture (`Seagrass Laundry Basket`, `White Laundry Basket`, `Living Sofa`) and `wheel_guard` tilt < 5.0 deg.",
+  "judge_predicates": [
+    {
+      "name": "cream_pants_in_seagrass_basket",
+      "type": "object_on_surface",
+      "object": "Cream Pants",
+      "surface": "Seagrass Laundry Basket",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "white_shirt_in_seagrass_basket",
+      "type": "object_on_surface",
+      "object": "White Shirt",
+      "surface": "Seagrass Laundry Basket",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "dark_blue_jeans_in_white_basket",
+      "type": "object_on_surface",
+      "object": "Dark Blue Jeans",
+      "surface": "White Laundry Basket",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "dark_purple_hat_in_white_basket",
+      "type": "object_on_surface",
+      "object": "Dark Purple Hat",
+      "surface": "White Laundry Basket",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "zero_furniture_contacts",
+      "type": "zero_contacts",
+      "allow": []
+    },
+    {
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "max_tilt_deg": 5.0
+    }
+  ]
+}

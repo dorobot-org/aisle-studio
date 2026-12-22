@@ -311,12 +311,22 @@ impl DoraFactoryPane {
                 return Some(pos);
             }
         }
-        // Priority 3: Known built-in TidyBot scene -> verified TidyBot living room sort scenario.
-        if s_id == "scene-tidy01" || s_name.contains("tidybot") {
-            if let Some(pos) = scenarios
-                .iter()
-                .position(|sc| sc.id == "07_tidybot_living_room_sort")
-            {
+        // Priority 3: Known built-in TidyBot scenes -> exact matching verified TidyBot scenario.
+        let tidy_match = match s_id.as_str() {
+            "scene-tidy01" => Some("07_tidybot_living_room_sort"),
+            "scene-tidy02" => Some("tidybot_01_laundry_sort"),
+            "scene-tidy03" => Some("tidybot_02_toys_table_box"),
+            "scene-tidy04" => Some("tidybot_03_three_shelves"),
+            "scene-tidy05" => Some("tidybot_04_clothes_bags_snacks"),
+            "scene-tidy06" => Some("tidybot_05_recycling_trash_utensils"),
+            "scene-tidy07" => Some("tidybot_06_study_bedroom_drawer"),
+            "scene-tidy08" => Some("tidybot_07_wardrobe_5way"),
+            "scene-tidy09" => Some("tidybot_08_full_5way_sort"),
+            _ if s_name.contains("tidybot") => Some("07_tidybot_living_room_sort"),
+            _ => None,
+        };
+        if let Some(target_sid) = tidy_match {
+            if let Some(pos) = scenarios.iter().position(|sc| sc.id == target_sid) {
                 return Some(pos);
             }
         }

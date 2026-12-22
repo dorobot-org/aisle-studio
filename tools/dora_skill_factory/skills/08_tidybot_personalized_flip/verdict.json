@@ -1,0 +1,310 @@
+{
+  "checks": [
+    {
+      "detail": "'Green Snack Tin' on 'Coffee Table'=true (xyz=[0.237,1.092,0.459], top_z=0.440), peak_lift=0.670m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6699181739240885,
+        "on_surface": true,
+        "peak_z_m": 0.6894874572753906,
+        "xyz_m": [
+          0.2372564673423767,
+          1.0915946960449219,
+          0.45949265360832214
+        ]
+      },
+      "name": "green_snack_on_coffee_table",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Purple Pet Toy' on 'Coffee Table'=true (xyz=[-0.037,1.027,0.459], top_z=0.440), peak_lift=0.669m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6687170155346394,
+        "on_surface": true,
+        "peak_z_m": 0.6882790327072144,
+        "xyz_m": [
+          -0.036764346063137054,
+          1.0273984670639038,
+          0.45949214696884155
+        ]
+      },
+      "name": "purple_pet_toy_on_coffee_table",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Red Toy Block' on 'Kitchen Sideboard'=true (xyz=[1.368,0.288,0.459], top_z=0.440), peak_lift=0.672m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6719371806830168,
+        "on_surface": true,
+        "peak_z_m": 0.6915019154548645,
+        "xyz_m": [
+          1.3682053089141846,
+          0.2876100540161133,
+          0.4594932794570923
+        ]
+      },
+      "name": "red_toy_on_sideboard",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Yellow Laundry Crate' moved dist=0.486m (dx=+0.467, dy=+0.132; req dist>=0.30)",
+      "measured": {
+        "distance_m": 0.4855018601885085,
+        "dx_m": 0.46726709604263306,
+        "dy_m": 0.13180863857269287,
+        "final_xyz": [
+          0.8472710847854614,
+          -0.6481931209564209,
+          0.049491800367832184
+        ],
+        "initial_xyz": [
+          0.38000398874282837,
+          -0.7800017595291138,
+          0.04962741956114769
+        ]
+      },
+      "name": "yellow_crate_pushed_east",
+      "passed": true,
+      "type": "object_moved_by"
+    },
+    {
+      "detail": "'Yellow Laundry Crate' xyz=[0.847,-0.648,0.049] in x=[0.72,1.58], y=[-1.25,-0.48]",
+      "measured": {
+        "xyz_m": [
+          0.8472710847854614,
+          -0.6481931209564209,
+          0.049491800367832184
+        ]
+      },
+      "name": "yellow_crate_in_laundry_zone",
+      "passed": true,
+      "type": "object_in_zone"
+    },
+    {
+      "detail": "'Blue Toy Block' xyz=[-0.450,0.260,0.019] in x=[-0.53,-0.37], y=[0.18,0.34]",
+      "measured": {
+        "xyz_m": [
+          -0.4497283101081848,
+          0.2600950598716736,
+          0.019494755193591118
+        ]
+      },
+      "name": "blue_toy_untouched",
+      "passed": true,
+      "type": "object_in_zone"
+    },
+    {
+      "detail": "0 forbidden static obstacle contacts",
+      "measured": {
+        "all_contacts": {},
+        "forbidden_contacts": {}
+      },
+      "name": "zero_furniture_contacts",
+      "passed": true,
+      "type": "zero_contacts"
+    },
+    {
+      "detail": "wheel_guard ok=true, tilt_deg=0.11, peak_tilt_deg=0.73 @tick 18055 (req < 5.0)",
+      "measured": {
+        "ok": true,
+        "peak_tilt_deg": 0.7316425912896244,
+        "peak_tilt_tick": 18055,
+        "supported_ticks": 9899,
+        "tilt_deg": 0.10622980177576892
+      },
+      "name": "upright_supported",
+      "passed": true,
+      "type": "wheel_guard_ok"
+    }
+  ],
+  "command_calls": 1169,
+  "eval": {
+    "base": {
+      "xyz_m": [
+        0.24682629108428955,
+        -0.8817723989486694,
+        0.033733341842889786
+      ],
+      "yaw_deg": 1.083364875973534,
+      "yaw_rad": 0.018908284086198174
+    },
+    "command_calls": 1169,
+    "contacts": {},
+    "cubes_on_table": 2,
+    "cubes_total": 5,
+    "dynamic_objects": {
+      "Blue Toy Block": {
+        "initial_xyz_m": [
+          -0.44992977380752563,
+          0.2599982023239136,
+          0.019563186913728714
+        ],
+        "max_z_m": 0.019563186913728714,
+        "on_table": null,
+        "xyz_m": [
+          -0.4497283101081848,
+          0.2600950598716736,
+          0.019494755193591118
+        ]
+      },
+      "Green Snack Tin": {
+        "initial_xyz_m": [
+          0.5400679111480713,
+          -0.21999070048332214,
+          0.019569283351302147
+        ],
+        "max_z_m": 0.6894874572753906,
+        "on_table": "Coffee Table",
+        "xyz_m": [
+          0.2372564673423767,
+          1.0915946960449219,
+          0.45949265360832214
+        ]
+      },
+      "Purple Pet Toy": {
+        "initial_xyz_m": [
+          -0.5799290537834167,
+          -0.4199974834918976,
+          0.019562017172574997
+        ],
+        "max_z_m": 0.6882790327072144,
+        "on_table": "Coffee Table",
+        "xyz_m": [
+          -0.036764346063137054,
+          1.0273984670639038,
+          0.45949214696884155
+        ]
+      },
+      "Red Toy Block": {
+        "initial_xyz_m": [
+          0.42007139325141907,
+          0.2400027960538864,
+          0.019564734771847725
+        ],
+        "max_z_m": 0.6915019154548645,
+        "on_table": null,
+        "xyz_m": [
+          1.3682053089141846,
+          0.2876100540161133,
+          0.4594932794570923
+        ]
+      },
+      "Yellow Laundry Crate": {
+        "initial_xyz_m": [
+          0.38000398874282837,
+          -0.7800017595291138,
+          0.04962741956114769
+        ],
+        "max_z_m": 0.07086998969316483,
+        "on_table": null,
+        "xyz_m": [
+          0.8472710847854614,
+          -0.6481931209564209,
+          0.049491800367832184
+        ]
+      }
+    },
+    "sim_time_s": 422.28999056108296,
+    "static_objects": [
+      {
+        "dimensions_m": [
+          0.86,
+          0.52,
+          0.44
+        ],
+        "name": "Coffee Table",
+        "position_m": [
+          0.15,
+          1.18,
+          0.0
+        ],
+        "top_z_m": 0.44
+      },
+      {
+        "dimensions_m": [
+          0.5,
+          0.86,
+          0.44
+        ],
+        "name": "Kitchen Sideboard",
+        "position_m": [
+          1.48,
+          -0.05,
+          0.0
+        ],
+        "top_z_m": 0.44
+      },
+      {
+        "dimensions_m": [
+          0.52,
+          1.3,
+          0.54
+        ],
+        "name": "Living Sofa",
+        "position_m": [
+          -1.45,
+          0.2,
+          0.0
+        ],
+        "top_z_m": 0.54
+      },
+      {
+        "dimensions_m": [
+          0.32,
+          0.32,
+          0.38
+        ],
+        "name": "Center Ottoman",
+        "position_m": [
+          1.12,
+          0.86,
+          0.0
+        ],
+        "top_z_m": 0.38
+      },
+      {
+        "dimensions_m": [
+          0.92,
+          0.36,
+          0.46
+        ],
+        "name": "TV Console",
+        "position_m": [
+          -0.95,
+          -1.25,
+          0.0
+        ],
+        "top_z_m": 0.46
+      },
+      {
+        "dimensions_m": [
+          0.12,
+          0.72,
+          0.32
+        ],
+        "name": "Laundry Zone Backstop",
+        "position_m": [
+          1.68,
+          -0.86,
+          0.0
+        ],
+        "top_z_m": 0.32
+      }
+    ],
+    "tick": 42229,
+    "wheel_guard": {
+      "ok": true,
+      "peak_tilt_deg": 0.7316425912896244,
+      "peak_tilt_tick": 18055,
+      "supported_ticks": 9899,
+      "tilt_deg": 0.10622980177576892
+    }
+  },
+  "ok": true,
+  "passed": true,
+  "sim_time_s": 422.28999056108296,
+  "task_success": true,
+  "tick": 42229
+}

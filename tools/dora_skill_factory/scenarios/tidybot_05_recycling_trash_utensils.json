@@ -1,0 +1,226 @@
+{
+  "id": "tidybot_05_recycling_trash_utensils",
+  "title": "Princeton TidyBot Scenario 5: Recycling, Trash, Bags & Utensils (4-Way Place + Toss)",
+  "max_rounds": 4,
+  "timeout_s": 1500,
+  "robot_start": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "dynamic_objects": [
+    "Red Plastic Fork",
+    "Yellow Paper Napkin",
+    "Cyan Soda Can",
+    "Purple Plastic Bag"
+  ],
+  "scene": {
+    "gravity_z": -9.81,
+    "friction": 0.9,
+    "objects": [
+      {
+        "id": "coffee_table",
+        "name": "Coffee Table",
+        "position_m": [
+          0.42,
+          1.22,
+          0.0
+        ],
+        "dimensions_m": [
+          0.82,
+          0.5,
+          0.44
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#C89B6E"
+      },
+      {
+        "id": "trash_can",
+        "name": "Trash Can",
+        "position_m": [
+          -1.28,
+          0.52,
+          0.0
+        ],
+        "dimensions_m": [
+          0.4,
+          0.44,
+          0.26
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#9E9990"
+      },
+      {
+        "id": "recycling_bin",
+        "name": "Recycling Bin",
+        "position_m": [
+          -1.28,
+          -0.48,
+          0.0
+        ],
+        "dimensions_m": [
+          0.4,
+          0.44,
+          0.26
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#6D8996"
+      },
+      {
+        "id": "black_storage_box",
+        "name": "Black Storage Box",
+        "position_m": [
+          1.32,
+          -0.1,
+          0.0
+        ],
+        "dimensions_m": [
+          0.44,
+          0.46,
+          0.24
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#787D87"
+      },
+      {
+        "id": "living_sofa",
+        "name": "Living Sofa",
+        "position_m": [
+          0.0,
+          -1.55,
+          0.0
+        ],
+        "dimensions_m": [
+          1.5,
+          0.52,
+          0.44
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#A89784"
+      },
+      {
+        "id": "red_plastic_fork",
+        "name": "Red Plastic Fork",
+        "position_m": [
+          0.46,
+          0.28,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#EE221C"
+      },
+      {
+        "id": "yellow_paper_napkin",
+        "name": "Yellow Paper Napkin",
+        "position_m": [
+          -0.45,
+          0.34,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#F5D818"
+      },
+      {
+        "id": "cyan_soda_can",
+        "name": "Cyan Soda Can",
+        "position_m": [
+          -0.46,
+          -0.34,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#14C8D8"
+      },
+      {
+        "id": "purple_plastic_bag",
+        "name": "Purple Plastic Bag",
+        "position_m": [
+          0.48,
+          -0.3,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#C822C8"
+      }
+    ]
+  },
+  "instruction": "Princeton TidyBot Real-World Scenario 5 (jimmyyhwu/tidybot scenario-05.yml): Recycle drink cans, throw away trash, put away bags and utensils across 4 receptacles using ONLY onboard RGB perception and crystallized Dora 1.1.0 skills (`crate::skills::*`).\n\n### Personalized Rules:\n1) **Plastic Utensils -> Coffee Table (`Place`)** (`Coffee Table`, center [0.42, 1.22], size [0.82, 0.50], height 0.44 m, approach yaw 90 deg, front_half_depth 0.25 m): `Red Plastic Fork` (`red`, hint [0.46, 0.28]).\n2) **Paper Napkins -> Trash Can (`Place`)** (`Trash Can`, center [-1.28, 0.52], size [0.40, 0.44], height 0.26 m, approach yaw 180 deg, front_half_depth 0.20 m): `Yellow Paper Napkin` (`yellow`, hint [-0.45, 0.34]).\n3) **Soda Cans -> Recycling Bin (`Toss`)** (`Recycling Bin`, center [-1.28, -0.48], size [0.40, 0.44], height 0.26 m, approach yaw 180 deg, front_half_depth 0.20 m): `Cyan Soda Can` (`cyan`, hint [-0.46, -0.34]).\n4) **Plastic Bags -> Black Storage Box (`Place`)** (`Black Storage Box`, center [1.32, -0.10], size [0.44, 0.46], height 0.24 m, approach yaw 0 deg, front_half_depth 0.22 m): `Purple Plastic Bag` (`purple`, hint [0.48, -0.30]).\n5) Keep ZERO contacts with all static furniture and `wheel_guard` tilt < 5.0 deg.",
+  "judge_predicates": [
+    {
+      "name": "red_fork_on_coffee_table",
+      "type": "object_on_surface",
+      "object": "Red Plastic Fork",
+      "surface": "Coffee Table",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "yellow_napkin_in_trash_can",
+      "type": "object_on_surface",
+      "object": "Yellow Paper Napkin",
+      "surface": "Trash Can",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "cyan_can_tossed_in_recycling_bin",
+      "type": "object_on_surface",
+      "object": "Cyan Soda Can",
+      "surface": "Recycling Bin",
+      "min_lift_m": 0.22
+    },
+    {
+      "name": "purple_bag_in_black_box",
+      "type": "object_on_surface",
+      "object": "Purple Plastic Bag",
+      "surface": "Black Storage Box",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "zero_furniture_contacts",
+      "type": "zero_contacts",
+      "allow": []
+    },
+    {
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "max_tilt_deg": 5.0
+    }
+  ]
+}

@@ -1,0 +1,223 @@
+{
+  "checks": [
+    {
+      "detail": "'Cream Pants' on 'Seagrass Laundry Basket'=true (xyz=[-0.634,1.038,0.319], top_z=0.300), peak_lift=0.664m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6637089289724827,
+        "on_surface": true,
+        "peak_z_m": 0.6832719445228577,
+        "xyz_m": [
+          -0.6335175037384033,
+          1.0382429361343384,
+          0.3194936215877533
+        ]
+      },
+      "name": "cream_pants_in_seagrass_basket",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'White Shirt' on 'Seagrass Laundry Basket'=true (xyz=[-0.418,1.024,0.319], top_z=0.300), peak_lift=0.665m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6648718118667603,
+        "on_surface": true,
+        "peak_z_m": 0.6844651103019714,
+        "xyz_m": [
+          -0.4181837737560272,
+          1.0235955715179443,
+          0.31949499249458313
+        ]
+      },
+      "name": "white_shirt_in_seagrass_basket",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Dark Blue Jeans' on 'White Laundry Basket'=true (xyz=[0.510,1.046,0.319], top_z=0.300), peak_lift=0.660m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.660157511010766,
+        "on_surface": true,
+        "peak_z_m": 0.6797208189964294,
+        "xyz_m": [
+          0.5101004838943481,
+          1.0461297035217285,
+          0.31949254870414734
+        ]
+      },
+      "name": "dark_blue_jeans_in_white_basket",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Dark Purple Hat' on 'White Laundry Basket'=true (xyz=[0.774,1.001,0.319], top_z=0.300), peak_lift=0.662m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6618236545473337,
+        "on_surface": true,
+        "peak_z_m": 0.6813865900039673,
+        "xyz_m": [
+          0.7739676833152771,
+          1.000544786453247,
+          0.31949499249458313
+        ]
+      },
+      "name": "dark_purple_hat_in_white_basket",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "0 forbidden static obstacle contacts",
+      "measured": {
+        "all_contacts": {},
+        "forbidden_contacts": {}
+      },
+      "name": "zero_furniture_contacts",
+      "passed": true,
+      "type": "zero_contacts"
+    },
+    {
+      "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=1.40 @tick 32480 (req < 5.0)",
+      "measured": {
+        "ok": true,
+        "peak_tilt_deg": 1.4041786963917646,
+        "peak_tilt_tick": 32480,
+        "supported_ticks": 12915,
+        "tilt_deg": 0.11873397457451265
+      },
+      "name": "upright_supported",
+      "passed": true,
+      "type": "wheel_guard_ok"
+    }
+  ],
+  "command_calls": 1433,
+  "eval": {
+    "base": {
+      "xyz_m": [
+        0.8883476257324219,
+        0.33983534574508667,
+        0.03374433144927025
+      ],
+      "yaw_deg": 89.23493982585829,
+      "yaw_rad": 1.5574435077802427
+    },
+    "command_calls": 1433,
+    "contacts": {},
+    "cubes_on_table": 0,
+    "cubes_total": 4,
+    "dynamic_objects": {
+      "Cream Pants": {
+        "initial_xyz_m": [
+          -0.5199289321899414,
+          0.20000164210796356,
+          0.019563015550374985
+        ],
+        "max_z_m": 0.6832719445228577,
+        "on_table": null,
+        "xyz_m": [
+          -0.6335175037384033,
+          1.0382429361343384,
+          0.3194936215877533
+        ]
+      },
+      "Dark Blue Jeans": {
+        "initial_xyz_m": [
+          0.4800708591938019,
+          0.2200007289648056,
+          0.019563307985663414
+        ],
+        "max_z_m": 0.6797208189964294,
+        "on_table": null,
+        "xyz_m": [
+          0.5101004838943481,
+          1.0461297035217285,
+          0.31949254870414734
+        ]
+      },
+      "Dark Purple Hat": {
+        "initial_xyz_m": [
+          0.4500700831413269,
+          -0.34999698400497437,
+          0.019562935456633568
+        ],
+        "max_z_m": 0.6813865900039673,
+        "on_table": null,
+        "xyz_m": [
+          0.7739676833152771,
+          1.000544786453247,
+          0.31949499249458313
+        ]
+      },
+      "White Shirt": {
+        "initial_xyz_m": [
+          -0.3799505829811096,
+          -0.3499908447265625,
+          0.01959329843521118
+        ],
+        "max_z_m": 0.6844651103019714,
+        "on_table": null,
+        "xyz_m": [
+          -0.4181837737560272,
+          1.0235955715179443,
+          0.31949499249458313
+        ]
+      }
+    },
+    "sim_time_s": 555.4099875856191,
+    "static_objects": [
+      {
+        "dimensions_m": [
+          0.62,
+          0.46,
+          0.3
+        ],
+        "name": "Seagrass Laundry Basket",
+        "position_m": [
+          -0.55,
+          1.18,
+          0.0
+        ],
+        "top_z_m": 0.3
+      },
+      {
+        "dimensions_m": [
+          0.54,
+          0.46,
+          0.3
+        ],
+        "name": "White Laundry Basket",
+        "position_m": [
+          0.65,
+          1.18,
+          0.0
+        ],
+        "top_z_m": 0.3
+      },
+      {
+        "dimensions_m": [
+          1.6,
+          0.56,
+          0.44
+        ],
+        "name": "Living Sofa",
+        "position_m": [
+          0.0,
+          -1.55,
+          0.0
+        ],
+        "top_z_m": 0.44
+      }
+    ],
+    "tick": 55541,
+    "wheel_guard": {
+      "ok": true,
+      "peak_tilt_deg": 1.4041786963917646,
+      "peak_tilt_tick": 32480,
+      "supported_ticks": 12915,
+      "tilt_deg": 0.11873397457451265
+    }
+  },
+  "ok": true,
+  "passed": true,
+  "sim_time_s": 555.4099875856191,
+  "task_success": true,
+  "tick": 55541
+}

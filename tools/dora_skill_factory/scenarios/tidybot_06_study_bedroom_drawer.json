@@ -1,0 +1,208 @@
+{
+  "id": "tidybot_06_study_bedroom_drawer",
+  "title": "Princeton TidyBot Scenario 6: Study & Bedroom 4-Way (Markers / Clothes / Plush / Gloves)",
+  "max_rounds": 4,
+  "timeout_s": 1500,
+  "robot_start": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "dynamic_objects": [
+    "Blue Marker Pen",
+    "Yellow Rubber Gloves",
+    "Red Shirt",
+    "Purple Teddy Bear"
+  ],
+  "scene": {
+    "gravity_z": -9.81,
+    "friction": 0.9,
+    "objects": [
+      {
+        "id": "plastic_storage_box",
+        "name": "Plastic Storage Box",
+        "position_m": [
+          1.32,
+          0.42,
+          0.0
+        ],
+        "dimensions_m": [
+          0.44,
+          0.44,
+          0.22
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#C8D2DC"
+      },
+      {
+        "id": "wooden_drawer",
+        "name": "Wooden Drawer",
+        "position_m": [
+          1.32,
+          -0.52,
+          0.0
+        ],
+        "dimensions_m": [
+          0.46,
+          0.56,
+          0.36
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#C49666"
+      },
+      {
+        "id": "bedroom_chair",
+        "name": "Bedroom Chair",
+        "position_m": [
+          -1.28,
+          0.15,
+          0.0
+        ],
+        "dimensions_m": [
+          0.54,
+          0.56,
+          0.4
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#B88B5D"
+      },
+      {
+        "id": "living_sofa",
+        "name": "Living Sofa",
+        "position_m": [
+          0.0,
+          -1.38,
+          0.0
+        ],
+        "dimensions_m": [
+          1.4,
+          0.56,
+          0.38
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#A89784"
+      },
+      {
+        "id": "blue_marker_pen",
+        "name": "Blue Marker Pen",
+        "position_m": [
+          0.46,
+          0.36,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#1C56EE"
+      },
+      {
+        "id": "yellow_rubber_gloves",
+        "name": "Yellow Rubber Gloves",
+        "position_m": [
+          0.44,
+          -0.36,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#F5D818"
+      },
+      {
+        "id": "red_shirt",
+        "name": "Red Shirt",
+        "position_m": [
+          -0.46,
+          0.3,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#EE221C"
+      },
+      {
+        "id": "purple_teddy_bear",
+        "name": "Purple Teddy Bear",
+        "position_m": [
+          -0.42,
+          -0.36,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#C822C8"
+      }
+    ]
+  },
+  "instruction": "Princeton TidyBot Real-World Scenario 6 (jimmyyhwu/tidybot scenario-06.yml): Study & bedroom 4-way cleanup (Plastic Box, Drawer, Chair, Sofa) using ONLY onboard RGB perception and crystallized Dora 1.1.0 skills (`crate::skills::*`).\n\n### Personalized Rules:\n1) **Marker Pens -> Plastic Storage Box (`Toss`)** (`Plastic Storage Box`, center [1.32, 0.42], size [0.44, 0.44], height 0.22 m, approach yaw 0 deg, front_half_depth 0.22 m): `Blue Marker Pen` (`blue`, hint [0.46, 0.36]).\n2) **Rubber Gloves -> Wooden Drawer (`Place`)** (`Wooden Drawer`, center [1.32, -0.52], size [0.46, 0.56], height 0.36 m, approach yaw 0 deg, front_half_depth 0.23 m): `Yellow Rubber Gloves` (`yellow`, hint [0.44, -0.36]).\n3) **Clothes -> Bedroom Chair (`Place`)** (`Bedroom Chair`, center [-1.28, 0.15], size [0.54, 0.56], height 0.40 m, approach yaw 180 deg, front_half_depth 0.27 m): `Red Shirt` (`red`, hint [-0.46, 0.30]).\n4) **Plush Toys -> Living Sofa (`Place`)** (`Living Sofa`, center [0.0, -1.38], size [1.40, 0.56], height 0.38 m, approach yaw -90 deg, front_half_depth 0.28 m): `Purple Teddy Bear` (`purple`, hint [-0.42, -0.36]).\n5) Keep ZERO contacts with all static furniture and `wheel_guard` tilt < 5.0 deg.",
+  "judge_predicates": [
+    {
+      "name": "blue_marker_tossed_in_plastic_box",
+      "type": "object_on_surface",
+      "object": "Blue Marker Pen",
+      "surface": "Plastic Storage Box",
+      "min_lift_m": 0.22
+    },
+    {
+      "name": "yellow_gloves_in_drawer",
+      "type": "object_on_surface",
+      "object": "Yellow Rubber Gloves",
+      "surface": "Wooden Drawer",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "red_shirt_on_chair",
+      "type": "object_on_surface",
+      "object": "Red Shirt",
+      "surface": "Bedroom Chair",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "purple_teddy_on_sofa",
+      "type": "object_on_surface",
+      "object": "Purple Teddy Bear",
+      "surface": "Living Sofa",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "zero_furniture_contacts",
+      "type": "zero_contacts",
+      "allow": []
+    },
+    {
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "max_tilt_deg": 5.0
+    }
+  ]
+}

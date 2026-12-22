@@ -1,0 +1,580 @@
+{
+  "schema": "dorobot.rsi.gate_report/1",
+  "scenario_id": "tidybot_03_three_shelves",
+  "trials_requested": 5,
+  "trials_executed": 5,
+  "passed_count": 4,
+  "pass_rate": 0.8,
+  "gate_ratio": 0.8,
+  "min_required_passes": 4,
+  "gate_passed": true,
+  "early_stopped": false,
+  "perturb_xy_m": 0.02,
+  "perturb_yaw_deg": 3.0,
+  "trials": [
+    {
+      "trial": 1,
+      "seed": 17766801636070608975,
+      "perturbation": {
+        "nominal": true,
+        "robot_delta": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "objects_perturbed": 0
+      },
+      "passed": true,
+      "ticks": 41745,
+      "sim_time_s": 417.4499906692654,
+      "wall_time_s": 1471.39,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.9978830551584088,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Apple' on 'Left Shelf'=true (xyz=[-0.855,1.082,0.459], top_z=0.440), peak_lift=0.667m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.667097482830286,
+            "on_surface": true,
+            "peak_z_m": 0.6866676807403564,
+            "xyz_m": [
+              -0.8549085259437561,
+              1.0816389322280884,
+              0.4594936966896057
+            ]
+          },
+          "name": "red_apple_on_left_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Wooden Block' on 'Middle Shelf'=true (xyz=[-0.059,1.083,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6659304779022932,
+            "on_surface": true,
+            "peak_z_m": 0.6855238080024719,
+            "xyz_m": [
+              -0.05926905572414398,
+              1.0832293033599854,
+              0.4594944715499878
+            ]
+          },
+          "name": "yellow_block_on_middle_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Wrench' on 'Right Shelf'=true (xyz=[0.686,1.085,0.459], top_z=0.440), peak_lift=0.667m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6668389700353146,
+            "on_surface": true,
+            "peak_z_m": 0.6864036321640015,
+            "xyz_m": [
+              0.6857223510742188,
+              1.0852899551391602,
+              0.45949235558509827
+            ]
+          },
+          "name": "blue_wrench_on_right_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Hammer' on 'Right Shelf'=true (xyz=[0.849,1.076,0.459], top_z=0.440), peak_lift=0.665m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6645961236208677,
+            "on_surface": true,
+            "peak_z_m": 0.6841593384742737,
+            "xyz_m": [
+              0.8492361307144165,
+              1.0759530067443848,
+              0.4594927728176117
+            ]
+          },
+          "name": "green_hammer_on_right_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=1.00 @tick 36780 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.9978830551584088,
+            "peak_tilt_tick": 36780,
+            "supported_ticks": 9713,
+            "tilt_deg": 0.11674894373826836
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "09:11:21 INFO   nav_node: daemon node is ready\n09:11:21 INFO   skill_node: daemon node is ready\n09:11:21 INFO   [dora]: daemon all nodes are ready, starting dataflow\n09:35:50 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:35:50 INFO   skill_node: daemon skill_node finished successfully\n09:35:50 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:35:50 INFO   perception_node: daemon perception_node finished successfully\n09:35:50 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:35:50 INFO   manip_node: daemon manip_node finished successfully\n09:35:50 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:35:50 INFO   nav_node: daemon nav_node finished successfully\n09:35:50 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:35:50 INFO   arena_node: daemon arena_node finished successfully\n09:35:50 INFO   [dora]: daemon dataflow finished on machine `01a29996-18be-7062-ba83-f367b3ad130f`\n\u001b[2m2026-12-21T17:35:50.543231Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a29996-18be-7062-ba83-f367b3ad130f }\u001b[0m"
+    },
+    {
+      "trial": 2,
+      "seed": 10720772381684255844,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          0.015,
+          0.006,
+          0.9
+        ],
+        "objects_perturbed": 4
+      },
+      "passed": true,
+      "ticks": 41777,
+      "sim_time_s": 417.7699906621128,
+      "wall_time_s": 1468.96,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.2861293251245869,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Apple' on 'Left Shelf'=true (xyz=[-0.817,1.054,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6659633163362741,
+            "on_surface": true,
+            "peak_z_m": 0.6855259537696838,
+            "xyz_m": [
+              -0.8165737390518188,
+              1.0536460876464844,
+              0.4594941735267639
+            ]
+          },
+          "name": "red_apple_on_left_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Wooden Block' on 'Middle Shelf'=true (xyz=[-0.068,1.113,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6660370379686356,
+            "on_surface": true,
+            "peak_z_m": 0.6856108903884888,
+            "xyz_m": [
+              -0.0681944265961647,
+              1.1134854555130005,
+              0.4594918191432953
+            ]
+          },
+          "name": "yellow_block_on_middle_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Wrench' on 'Right Shelf'=true (xyz=[0.708,1.037,0.459], top_z=0.440), peak_lift=0.668m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.668265163898468,
+            "on_surface": true,
+            "peak_z_m": 0.6878290176391602,
+            "xyz_m": [
+              0.7075689435005188,
+              1.036934733390808,
+              0.4594936966896057
+            ]
+          },
+          "name": "blue_wrench_on_right_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Hammer' on 'Right Shelf'=true (xyz=[0.860,1.082,0.459], top_z=0.440), peak_lift=0.665m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6645467299968004,
+            "on_surface": true,
+            "peak_z_m": 0.6841127276420593,
+            "xyz_m": [
+              0.8599123358726501,
+              1.0823172330856323,
+              0.45949041843414307
+            ]
+          },
+          "name": "green_hammer_on_right_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=0.29 @tick 40760 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.2861293251245869,
+            "peak_tilt_tick": 40760,
+            "supported_ticks": 9712,
+            "tilt_deg": 0.11568386849063286
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "09:35:52 INFO   skill_node: daemon node is ready\n09:35:52 INFO   arena_node: daemon node is ready\n09:35:52 INFO   [dora]: daemon all nodes are ready, starting dataflow\n10:00:19 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:00:19 INFO   skill_node: daemon skill_node finished successfully\n10:00:19 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:00:19 INFO   perception_node: daemon perception_node finished successfully\n10:00:19 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:00:19 INFO   manip_node: daemon manip_node finished successfully\n10:00:19 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:00:19 INFO   nav_node: daemon nav_node finished successfully\n10:00:19 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:00:19 INFO   arena_node: daemon arena_node finished successfully\n10:00:19 INFO   [dora]: daemon dataflow finished on machine `01a299ac-8e13-7752-9449-f5d8edce5b48`\n\u001b[2m2026-12-21T18:00:19.577542Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a299ac-8e13-7752-9449-f5d8edce5b48 }\u001b[0m"
+    },
+    {
+      "trial": 3,
+      "seed": 3674743127297902713,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          0.006,
+          0.007,
+          2.2
+        ],
+        "objects_perturbed": 4
+      },
+      "passed": true,
+      "ticks": 42109,
+      "sim_time_s": 421.08999058790505,
+      "wall_time_s": 1365.55,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.1378236625590943,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Apple' on 'Left Shelf'=true (xyz=[-0.860,1.075,0.459], top_z=0.440), peak_lift=0.668m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6682095099240541,
+            "on_surface": true,
+            "peak_z_m": 0.6877759695053101,
+            "xyz_m": [
+              -0.859542965888977,
+              1.0745890140533447,
+              0.4594913423061371
+            ]
+          },
+          "name": "red_apple_on_left_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Wooden Block' on 'Middle Shelf'=true (xyz=[-0.093,1.093,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6661864072084427,
+            "on_surface": true,
+            "peak_z_m": 0.6857447028160095,
+            "xyz_m": [
+              -0.09282006323337556,
+              1.0934392213821411,
+              0.4594950377941131
+            ]
+          },
+          "name": "yellow_block_on_middle_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Wrench' on 'Right Shelf'=true (xyz=[0.702,1.095,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6663186866790056,
+            "on_surface": true,
+            "peak_z_m": 0.6858797073364258,
+            "xyz_m": [
+              0.7019252181053162,
+              1.0953872203826904,
+              0.459493488073349
+            ]
+          },
+          "name": "blue_wrench_on_right_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Hammer' on 'Right Shelf'=true (xyz=[0.847,1.032,0.459], top_z=0.440), peak_lift=0.665m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6650889087468386,
+            "on_surface": true,
+            "peak_z_m": 0.6846567988395691,
+            "xyz_m": [
+              0.8470026850700378,
+              1.0324722528457642,
+              0.4594922661781311
+            ]
+          },
+          "name": "green_hammer_on_right_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=0.14 @tick 28470 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.1378236625590943,
+            "peak_tilt_tick": 28470,
+            "supported_ticks": 9792,
+            "tilt_deg": 0.11685237377374937
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "10:00:21 INFO   nav_node: daemon node is ready\n10:00:21 INFO   skill_node: daemon node is ready\n10:00:21 INFO   [dora]: daemon all nodes are ready, starting dataflow\n10:23:05 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:23:05 INFO   skill_node: daemon skill_node finished successfully\n10:23:05 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:23:05 INFO   perception_node: daemon perception_node finished successfully\n10:23:05 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:23:05 INFO   nav_node: daemon nav_node finished successfully\n10:23:05 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:23:05 INFO   manip_node: daemon manip_node finished successfully\n10:23:05 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:23:05 INFO   arena_node: daemon arena_node finished successfully\n10:23:05 INFO   [dora]: daemon dataflow finished on machine `01a299c2-f6a6-7560-b495-49edfcddd6b8`\n\u001b[2m2026-12-21T18:23:05.142511Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a299c2-f6a6-7560-b495-49edfcddd6b8 }\u001b[0m"
+    },
+    {
+      "trial": 4,
+      "seed": 15075457946621101198,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          0.007,
+          -0.02,
+          0.9
+        ],
+        "objects_perturbed": 4
+      },
+      "passed": false,
+      "ticks": 25321,
+      "sim_time_s": 253.20999434031543,
+      "wall_time_s": 788.12,
+      "contacts_count": 0,
+      "peak_tilt_deg": 12.974919709591695,
+      "dora_rc": 1,
+      "timed_out": false,
+      "failed_checks": [
+        "blue_wrench_on_right_shelf: 'Blue Wrench' on 'Right Shelf'=false (xyz=[0.776,0.085,0.019], top_z=0.440), peak_lift=0.239m (req>=0.15)",
+        "green_hammer_on_right_shelf: 'Green Hammer' on 'Right Shelf'=false (xyz=[0.523,-0.393,0.019], top_z=0.440), peak_lift=0.000m (req>=0.15)",
+        "upright_supported: wheel_guard ok=false, tilt_deg=0.03, peak_tilt_deg=12.97 @tick 24855 (req < 5.0)"
+      ],
+      "checks": [
+        {
+          "detail": "'Red Apple' on 'Left Shelf'=true (xyz=[-0.846,1.071,0.459], top_z=0.440), peak_lift=0.670m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6704561430960894,
+            "on_surface": true,
+            "peak_z_m": 0.690018892288208,
+            "xyz_m": [
+              -0.8457332253456116,
+              1.0711737871170044,
+              0.45949143171310425
+            ]
+          },
+          "name": "red_apple_on_left_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Wooden Block' on 'Middle Shelf'=true (xyz=[-0.075,1.071,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6661994401365519,
+            "on_surface": true,
+            "peak_z_m": 0.6857593655586243,
+            "xyz_m": [
+              -0.07464741170406342,
+              1.070653200149536,
+              0.4594909548759461
+            ]
+          },
+          "name": "yellow_block_on_middle_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Wrench' on 'Right Shelf'=false (xyz=[0.776,0.085,0.019], top_z=0.440), peak_lift=0.239m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.23855346627533436,
+            "on_surface": false,
+            "peak_z_m": 0.2581416070461273,
+            "xyz_m": [
+              0.776297926902771,
+              0.08511076122522354,
+              0.01949142664670944
+            ]
+          },
+          "name": "blue_wrench_on_right_shelf",
+          "passed": false,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Hammer' on 'Right Shelf'=false (xyz=[0.523,-0.393,0.019], top_z=0.440), peak_lift=0.000m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.0,
+            "on_surface": false,
+            "peak_z_m": 0.0195651575922966,
+            "xyz_m": [
+              0.5233160257339478,
+              -0.392675906419754,
+              0.019494686275720596
+            ]
+          },
+          "name": "green_hammer_on_right_shelf",
+          "passed": false,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=false, tilt_deg=0.03, peak_tilt_deg=12.97 @tick 24855 (req < 5.0)",
+          "measured": {
+            "ok": false,
+            "peak_tilt_deg": 12.974919709591695,
+            "peak_tilt_tick": 24855,
+            "supported_ticks": 5872,
+            "tilt_deg": 0.03412553367556796
+          },
+          "name": "upright_supported",
+          "passed": false,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "10:36:13 stdout skill_node: [skill] ERROR: Wheel guard unsafe: ok=false, tilt=0.03, peak=12.97\n10:36:13 stdout skill_node: [nano_dora_node:skill-bridge] ERROR: Skill exited with exit status: 1\n\u001b[2m2026-12-21T18:36:13.252463Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[1mnode_failure\u001b[0m: \u001b[2mdora_daemon::spawn::prepared\u001b[0m\u001b[2m:\u001b[0m node exited with error: ExitCode(1) \u001b[2m\u001b[3mnode_id\u001b[0m\u001b[2m=\u001b[0mskill_node \u001b[3mdataflow_id\u001b[0m\u001b[2m=\u001b[0m01a299d7-cd12-7f0c-8fbc-a5fa1eac49b9\u001b[0m\n10:36:13 ERROR  skill_node: daemon exited with code 1 with stderr output:\n[skill] ERROR: Wheel guard unsafe: ok=false, tilt=0.03, peak=12.97\n[nano_dora_node:skill-bridge] ERROR: Skill exited with exit status: 1\n[ERROR]\n[skill] ERROR: Wheel guard unsafe: ok=false, tilt=0.03, peak=12.97\n[nano_dora_node:skill-bridge] ERROR: Skill exited with exit status: 1\n\nDataflow failed:\nNode `skill_node` failed: exited with code 1 with stderr output:\n---------------------------------------------------------------------------------\nLocation:\n    binaries/cli/src/common.rs:55:17"
+    },
+    {
+      "trial": 5,
+      "seed": 8029428692234748067,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          -0.02,
+          -0.011,
+          1.1
+        ],
+        "objects_perturbed": 4
+      },
+      "passed": true,
+      "ticks": 45987,
+      "sim_time_s": 459.8699897211045,
+      "wall_time_s": 1465.93,
+      "contacts_count": 0,
+      "peak_tilt_deg": 3.5107095464001294,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Apple' on 'Left Shelf'=true (xyz=[-0.835,1.063,0.459], top_z=0.440), peak_lift=0.674m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6738833542913198,
+            "on_surface": true,
+            "peak_z_m": 0.6934444308280945,
+            "xyz_m": [
+              -0.8351417183876038,
+              1.0633494853973389,
+              0.4594920575618744
+            ]
+          },
+          "name": "red_apple_on_left_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Wooden Block' on 'Middle Shelf'=true (xyz=[-0.056,1.084,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6656026784330606,
+            "on_surface": true,
+            "peak_z_m": 0.6851668953895569,
+            "xyz_m": [
+              -0.05620269477367401,
+              1.0837070941925049,
+              0.4594920575618744
+            ]
+          },
+          "name": "yellow_block_on_middle_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Wrench' on 'Right Shelf'=true (xyz=[0.693,1.079,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6656132098287344,
+            "on_surface": true,
+            "peak_z_m": 0.6851767301559448,
+            "xyz_m": [
+              0.6934561729431152,
+              1.0785526037216189,
+              0.4594950079917908
+            ]
+          },
+          "name": "blue_wrench_on_right_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Hammer' on 'Right Shelf'=true (xyz=[0.858,1.035,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6659934595227242,
+            "on_surface": true,
+            "peak_z_m": 0.6855593323707581,
+            "xyz_m": [
+              0.8575319051742554,
+              1.0352230072021484,
+              0.45949438214302063
+            ]
+          },
+          "name": "green_hammer_on_right_shelf",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=3.51 @tick 20183 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 3.5107095464001294,
+            "peak_tilt_tick": 20183,
+            "supported_ticks": 10690,
+            "tilt_deg": 0.12030510048891918
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "10:36:15 INFO   nav_node: daemon node is ready\n10:36:15 INFO   skill_node: daemon node is ready\n10:36:15 INFO   [dora]: daemon all nodes are ready, starting dataflow\n11:00:39 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n11:00:39 INFO   skill_node: daemon skill_node finished successfully\n11:00:39 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n11:00:39 INFO   perception_node: daemon perception_node finished successfully\n11:00:39 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n11:00:39 INFO   manip_node: daemon manip_node finished successfully\n11:00:39 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n11:00:39 INFO   nav_node: daemon nav_node finished successfully\n11:00:39 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n11:00:39 INFO   arena_node: daemon arena_node finished successfully\n11:00:39 INFO   [dora]: daemon dataflow finished on machine `01a299e3-d369-7802-a9b1-946f241d6580`\n\u001b[2m2026-12-21T19:00:39.183409Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a299e3-d369-7802-a9b1-946f241d6580 }\u001b[0m"
+    }
+  ]
+}

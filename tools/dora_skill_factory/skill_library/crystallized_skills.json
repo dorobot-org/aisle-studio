@@ -1,0 +1,349 @@
+{
+  "schema": "dorobot.rsi.crystallized_skill_library/1",
+  "generated_at_utc": "2026-12-22T01:29:17Z",
+  "source_module": "tools/dora_skill_factory/rust_skill_runner/src/skills.rs",
+  "dora_version": "1.1.0",
+  "robot": "Adora Nano",
+  "anti_cheat": {
+    "zero_python": true,
+    "onboard_rgb_only": true,
+    "zero_debug_routes": true,
+    "perturbation_xy_m": 0.02,
+    "perturbation_yaw_deg": 3.0,
+    "max_tilt_deg": 5.0,
+    "max_static_contacts": 0
+  },
+  "suite_summary": {
+    "scenarios_total": 10,
+    "scenarios_gate_passed": 10,
+    "aggregate_passed_trials": 43,
+    "aggregate_total_trials": 50,
+    "aggregate_pass_rate": 0.86
+  },
+  "skills": [
+    {
+      "id": "tidybot.nav.safe_corridor",
+      "title": "Safe A* Corridor Navigation & Lead-Compensated Heading",
+      "title_zh": "安全绕障导航与前馈航向控制",
+      "symbol": "crate::skills::{safe_nav_corridor, safe_nav_corridor_speed, face_heading}",
+      "atomic_services": [
+        "perception_node",
+        "nav_node"
+      ],
+      "description": "Collision-free A* corridor navigation with automatic clearance fallback, dynamic floor-item protection, and lead-compensated yaw alignment.",
+      "verified_scenarios": [
+        "08_tidybot_personalized_flip",
+        "tidybot_01_laundry_sort",
+        "tidybot_02_toys_table_box",
+        "tidybot_03_three_shelves",
+        "tidybot_04_clothes_bags_snacks",
+        "tidybot_05_recycling_trash_utensils",
+        "tidybot_06_study_bedroom_drawer",
+        "tidybot_07_wardrobe_5way",
+        "tidybot_08_full_5way_sort"
+      ],
+      "verified_scenario_count": 9,
+      "aggregate_passed_trials": 39,
+      "aggregate_total_trials": 45,
+      "aggregate_pass_rate": 0.8667
+    },
+    {
+      "id": "tidybot.manip.visual_servo_grasp",
+      "title": "Cardinal-Corridor Onboard-RGB Visual Servo Floor Grasp",
+      "title_zh": "正交通道视觉伺服地面抓取",
+      "symbol": "crate::skills::visual_servo_grasp",
+      "atomic_services": [
+        "perception_node",
+        "nav_node",
+        "manip_node"
+      ],
+      "description": "Stages along cardinal corridors, visually servos floor objects into Nano's left-arm sweet zone (x=[0.308,0.326], y=[0.179,0.193]) via onboard RGB, executes +13mm open-jaw descent with deep_3 rearward right-arm counterweight, and verifies carry via wrist RGB.",
+      "verified_scenarios": [
+        "08_tidybot_personalized_flip",
+        "tidybot_01_laundry_sort",
+        "tidybot_02_toys_table_box",
+        "tidybot_03_three_shelves",
+        "tidybot_04_clothes_bags_snacks",
+        "tidybot_05_recycling_trash_utensils",
+        "tidybot_06_study_bedroom_drawer",
+        "tidybot_07_wardrobe_5way",
+        "tidybot_08_full_5way_sort"
+      ],
+      "verified_scenario_count": 9,
+      "aggregate_passed_trials": 39,
+      "aggregate_total_trials": 45,
+      "aggregate_pass_rate": 0.8667
+    },
+    {
+      "id": "tidybot.manip.visual_dock_and_place",
+      "title": "Color-Agnostic Receptacle Rim Visual Dock & Cradle Place",
+      "title_zh": "无色偏边缘视觉对准与轻放",
+      "symbol": "crate::skills::visual_dock_and_place",
+      "atomic_services": [
+        "perception_node",
+        "nav_node",
+        "manip_node"
+      ],
+      "description": "Detects wood/seagrass/neutral/steel receptacle rims via onboard RGB, docks with zero furniture contacts, and gently deposits held objects onto tables, shelves, drawers, sofas, baskets, or chairs.",
+      "verified_scenarios": [
+        "08_tidybot_personalized_flip",
+        "tidybot_01_laundry_sort",
+        "tidybot_02_toys_table_box",
+        "tidybot_03_three_shelves",
+        "tidybot_04_clothes_bags_snacks",
+        "tidybot_05_recycling_trash_utensils",
+        "tidybot_06_study_bedroom_drawer",
+        "tidybot_07_wardrobe_5way",
+        "tidybot_08_full_5way_sort"
+      ],
+      "verified_scenario_count": 9,
+      "aggregate_passed_trials": 39,
+      "aggregate_total_trials": 45,
+      "aggregate_pass_rate": 0.8667
+    },
+    {
+      "id": "tidybot.manip.visual_dock_and_toss",
+      "title": "Real-Physics Ballistic Visual Dock & Toss",
+      "title_zh": "真实物理抛投入箱",
+      "symbol": "crate::skills::visual_dock_and_toss",
+      "atomic_services": [
+        "perception_node",
+        "nav_node",
+        "manip_node"
+      ],
+      "description": "Docks cleanly in front of bins, baskets, or storage boxes via onboard RGB rim localization and executes a real-physics elevated wrist-flick ballistic toss (`toss_object`) verified by Rapier3D landing dynamics.",
+      "verified_scenarios": [
+        "tidybot_02_toys_table_box",
+        "tidybot_04_clothes_bags_snacks",
+        "tidybot_05_recycling_trash_utensils",
+        "tidybot_06_study_bedroom_drawer",
+        "tidybot_07_wardrobe_5way",
+        "tidybot_08_full_5way_sort"
+      ],
+      "verified_scenario_count": 6,
+      "aggregate_passed_trials": 26,
+      "aggregate_total_trials": 30,
+      "aggregate_pass_rate": 0.8667
+    },
+    {
+      "id": "tidybot.manip.visual_align_and_push",
+      "title": "Visual-Aligned Heavy Crate & Box Push Sweep",
+      "title_zh": "大件容器视觉对准平推",
+      "symbol": "crate::skills::visual_align_and_push",
+      "atomic_services": [
+        "perception_node",
+        "nav_node",
+        "manip_node"
+      ],
+      "description": "Positions behind large movable crates/storage boxes using onboard RGB and pushes them into personalized target zones with zero static-obstacle contacts.",
+      "verified_scenarios": [
+        "08_tidybot_personalized_flip"
+      ],
+      "verified_scenario_count": 1,
+      "aggregate_passed_trials": 4,
+      "aggregate_total_trials": 5,
+      "aggregate_pass_rate": 0.8
+    },
+    {
+      "id": "tidybot.policy.personalized_sort_plan",
+      "title": "Personalized Multi-Receptacle TidyBot Sort Engine",
+      "title_zh": "个性化多容器 TidyBot 收纳编排引擎",
+      "symbol": "crate::skills::tidybot_execute_plan",
+      "atomic_services": [
+        "perception_node",
+        "nav_node",
+        "manip_node"
+      ],
+      "description": "Executes arbitrary user-personalized object->receptacle sorting rules (Place / Toss / Push) with dynamic floor-item obstacle avoidance, zero /debug access, and full Dora 1.1.0 Arrow IPC.",
+      "verified_scenarios": [
+        "08_tidybot_personalized_flip",
+        "tidybot_01_laundry_sort",
+        "tidybot_02_toys_table_box",
+        "tidybot_03_three_shelves",
+        "tidybot_04_clothes_bags_snacks",
+        "tidybot_05_recycling_trash_utensils",
+        "tidybot_06_study_bedroom_drawer",
+        "tidybot_07_wardrobe_5way",
+        "tidybot_08_full_5way_sort"
+      ],
+      "verified_scenario_count": 9,
+      "aggregate_passed_trials": 39,
+      "aggregate_total_trials": 45,
+      "aggregate_pass_rate": 0.8667
+    }
+  ],
+  "scenarios": [
+    {
+      "scenario_id": "07_tidybot_living_room_sort",
+      "gate_passed": true,
+      "passed_trials": 4,
+      "total_trials": 5,
+      "pass_rate": 0.8,
+      "passing_tilt_deg_range": [
+        0.12,
+        0.27
+      ],
+      "crystallized_skills_used": []
+    },
+    {
+      "scenario_id": "08_tidybot_personalized_flip",
+      "gate_passed": true,
+      "passed_trials": 4,
+      "total_trials": 5,
+      "pass_rate": 0.8,
+      "passing_tilt_deg_range": [
+        0.13,
+        4.25
+      ],
+      "crystallized_skills_used": [
+        "tidybot.manip.visual_align_and_push",
+        "tidybot.manip.visual_dock_and_place",
+        "tidybot.manip.visual_servo_grasp",
+        "tidybot.nav.safe_corridor",
+        "tidybot.policy.personalized_sort_plan"
+      ]
+    },
+    {
+      "scenario_id": "tidybot_01_laundry_sort",
+      "gate_passed": true,
+      "passed_trials": 5,
+      "total_trials": 5,
+      "pass_rate": 1.0,
+      "passing_tilt_deg_range": [
+        0.12,
+        4.33
+      ],
+      "crystallized_skills_used": [
+        "tidybot.manip.visual_dock_and_place",
+        "tidybot.manip.visual_servo_grasp",
+        "tidybot.nav.safe_corridor",
+        "tidybot.policy.personalized_sort_plan"
+      ]
+    },
+    {
+      "scenario_id": "tidybot_02_toys_table_box",
+      "gate_passed": true,
+      "passed_trials": 4,
+      "total_trials": 5,
+      "pass_rate": 0.8,
+      "passing_tilt_deg_range": [
+        0.13,
+        1.29
+      ],
+      "crystallized_skills_used": [
+        "tidybot.manip.visual_dock_and_place",
+        "tidybot.manip.visual_dock_and_toss",
+        "tidybot.manip.visual_servo_grasp",
+        "tidybot.nav.safe_corridor",
+        "tidybot.policy.personalized_sort_plan"
+      ]
+    },
+    {
+      "scenario_id": "tidybot_03_three_shelves",
+      "gate_passed": true,
+      "passed_trials": 4,
+      "total_trials": 5,
+      "pass_rate": 0.8,
+      "passing_tilt_deg_range": [
+        0.14,
+        3.51
+      ],
+      "crystallized_skills_used": [
+        "tidybot.manip.visual_dock_and_place",
+        "tidybot.manip.visual_servo_grasp",
+        "tidybot.nav.safe_corridor",
+        "tidybot.policy.personalized_sort_plan"
+      ]
+    },
+    {
+      "scenario_id": "tidybot_04_clothes_bags_snacks",
+      "gate_passed": true,
+      "passed_trials": 5,
+      "total_trials": 5,
+      "pass_rate": 1.0,
+      "passing_tilt_deg_range": [
+        0.59,
+        4.22
+      ],
+      "crystallized_skills_used": [
+        "tidybot.manip.visual_dock_and_place",
+        "tidybot.manip.visual_dock_and_toss",
+        "tidybot.manip.visual_servo_grasp",
+        "tidybot.nav.safe_corridor",
+        "tidybot.policy.personalized_sort_plan"
+      ]
+    },
+    {
+      "scenario_id": "tidybot_05_recycling_trash_utensils",
+      "gate_passed": true,
+      "passed_trials": 4,
+      "total_trials": 5,
+      "pass_rate": 0.8,
+      "passing_tilt_deg_range": [
+        4.23,
+        4.38
+      ],
+      "crystallized_skills_used": [
+        "tidybot.manip.visual_dock_and_place",
+        "tidybot.manip.visual_dock_and_toss",
+        "tidybot.manip.visual_servo_grasp",
+        "tidybot.nav.safe_corridor",
+        "tidybot.policy.personalized_sort_plan"
+      ]
+    },
+    {
+      "scenario_id": "tidybot_06_study_bedroom_drawer",
+      "gate_passed": true,
+      "passed_trials": 4,
+      "total_trials": 5,
+      "pass_rate": 0.8,
+      "passing_tilt_deg_range": [
+        0.71,
+        4.44
+      ],
+      "crystallized_skills_used": [
+        "tidybot.manip.visual_dock_and_place",
+        "tidybot.manip.visual_dock_and_toss",
+        "tidybot.manip.visual_servo_grasp",
+        "tidybot.nav.safe_corridor",
+        "tidybot.policy.personalized_sort_plan"
+      ]
+    },
+    {
+      "scenario_id": "tidybot_07_wardrobe_5way",
+      "gate_passed": true,
+      "passed_trials": 5,
+      "total_trials": 5,
+      "pass_rate": 1.0,
+      "passing_tilt_deg_range": [
+        0.12,
+        0.25
+      ],
+      "crystallized_skills_used": [
+        "tidybot.manip.visual_dock_and_place",
+        "tidybot.manip.visual_dock_and_toss",
+        "tidybot.manip.visual_servo_grasp",
+        "tidybot.nav.safe_corridor",
+        "tidybot.policy.personalized_sort_plan"
+      ]
+    },
+    {
+      "scenario_id": "tidybot_08_full_5way_sort",
+      "gate_passed": true,
+      "passed_trials": 4,
+      "total_trials": 5,
+      "pass_rate": 0.8,
+      "passing_tilt_deg_range": [
+        0.12,
+        3.71
+      ],
+      "crystallized_skills_used": [
+        "tidybot.manip.visual_dock_and_place",
+        "tidybot.manip.visual_dock_and_toss",
+        "tidybot.manip.visual_servo_grasp",
+        "tidybot.nav.safe_corridor",
+        "tidybot.policy.personalized_sort_plan"
+      ]
+    }
+  ]
+}

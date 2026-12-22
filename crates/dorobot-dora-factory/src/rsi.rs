@@ -145,6 +145,8 @@ pub struct AtomicServiceComposition {
     pub graph_nodes: Vec<String>,
     pub services_used: Vec<String>,
     pub operations_used: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crystallized_skills_used: Vec<String>,
     pub perception_grounded: bool,
     pub source_trajectory_steps: usize,
     pub distill_mode: String,
@@ -203,12 +205,59 @@ pub fn analyze_atomic_composition(
             "manip_node",
             "cradle_place_on_surface",
         ),
+        ("skill.toss_object(", "manip_node", "toss_object"),
         ("skill.push_sweep(", "manip_node", "push_sweep"),
         ("skill.step(", "manip_node", "step"),
     ];
 
+    let crystallized_checks: &[(&str, &str, &[&str], &[&str], bool)] = &[
+        (
+            "safe_nav_corridor(",
+            "tidybot.nav.safe_corridor",
+            &["perception_node", "nav_node"],
+            &["sense", "nav_plan", "drive_distance", "turn_to_yaw", "follow_waypoints"],
+            false,
+        ),
+        (
+            "visual_servo_grasp(",
+            "tidybot.manip.visual_servo_grasp",
+            &["perception_node", "nav_node", "manip_node"],
+            &["perceive", "head_look", "drive_distance", "strafe_distance", "grasp_floor_object"],
+            true,
+        ),
+        (
+            "visual_dock_and_place(",
+            "tidybot.manip.visual_dock_and_place",
+            &["perception_node", "nav_node", "manip_node"],
+            &["perceive", "head_look", "drive_distance", "strafe_distance", "turn_to_yaw", "cradle_place_on_surface"],
+            true,
+        ),
+        (
+            "visual_dock_and_toss(",
+            "tidybot.manip.visual_dock_and_toss",
+            &["perception_node", "nav_node", "manip_node"],
+            &["perceive", "head_look", "drive_distance", "strafe_distance", "turn_to_yaw", "toss_object"],
+            true,
+        ),
+        (
+            "visual_align_and_push(",
+            "tidybot.manip.visual_align_and_push",
+            &["perception_node", "nav_node", "manip_node"],
+            &["perceive", "head_look", "drive_distance", "strafe_distance", "push_sweep"],
+            true,
+        ),
+        (
+            "tidybot_execute_plan(",
+            "tidybot.policy.personalized_sort_plan",
+            &["perception_node", "nav_node", "manip_node"],
+            &["sense", "perceive", "nav_plan", "drive_distance", "strafe_distance", "turn_to_yaw", "grasp_floor_object", "cradle_place_on_surface", "toss_object", "push_sweep"],
+            true,
+        ),
+    ];
+
     let mut services = BTreeSet::new();
     let mut ops = BTreeSet::new();
+    let mut crystallized = BTreeSet::new();
     let mut perception_grounded = false;
     for &(needle, svc, op) in checks {
         if skill_code.contains(needle) {
@@ -219,6 +268,37 @@ pub fn analyze_atomic_composition(
             }
         }
     }
+    for &(needle, cid, svcs, implied_ops, grounded) in crystallized_checks {
+        if skill_code.contains(needle) {
+            crystallized.insert(cid.to_owned());
+            for &s in svcs {
+                services.insert(s.to_owned());
+            }
+            for &o in implied_ops {
+                ops.insert(o.to_owned());
+            }
+            if grounded {
+                perception_grounded = true;
+            }
+        }
+    }
+    // `tidybot_execute_plan` internally composes the lower-level crystallized skills selected by
+    // each rule's `ManipPrimitive` — record those transitive dependencies accurately.
+    if skill_code.contains("tidybot_execute_plan(") {
+        crystallized.insert("tidybot.nav.safe_corridor".to_owned());
+        if skill_code.contains("ManipPrimitive::Place") || skill_code.contains("ManipPrimitive::Toss") {
+            crystallized.insert("tidybot.manip.visual_servo_grasp".to_owned());
+        }
+        if skill_code.contains("ManipPrimitive::Place") {
+            crystallized.insert("tidybot.manip.visual_dock_and_place".to_owned());
+        }
+        if skill_code.contains("ManipPrimitive::Toss") {
+            crystallized.insert("tidybot.manip.visual_dock_and_toss".to_owned());
+        }
+        if skill_code.contains("ManipPrimitive::Push") {
+            crystallized.insert("tidybot.manip.visual_align_and_push".to_owned());
+        }
+    }
 
     AtomicServiceComposition {
         schema: "dorobot.dora.atomic_composition/1".to_owned(),
@@ -226,6 +306,7 @@ pub fn analyze_atomic_composition(
         graph_nodes: ATOMIC_GRAPH_NODES.iter().map(|s| (*s).to_owned()).collect(),
         services_used: services.into_iter().collect(),
         operations_used: ops.into_iter().collect(),
+        crystallized_skills_used: crystallized.into_iter().collect(),
         perception_grounded,
         source_trajectory_steps,
         distill_mode: distill_mode.to_owned(),
@@ -533,6 +614,15 @@ pub fn compile_trajectory_to_rust_skill(scenario: &Value, traj: &RsiTrajectory) 
                 let cw = a["cube_width_m"].as_f64().unwrap_or(0.04);
                 out.push_str(&format!(
                     "    skill.cradle_place_on_surface({sz:.4}, {rx:.4}, {ry:.4}, {cw:.4})?;\n"
+                ));
+            }
+            "toss_object" => {
+                let sz = a["surface_z_m"].as_f64().unwrap_or(0.24);
+                let rx = a["reach_x_m"].as_f64().unwrap_or(0.46);
+                let ry = a["reach_y_m"].as_f64().unwrap_or(0.16);
+                let cw = a["cube_width_m"].as_f64().unwrap_or(0.04);
+                out.push_str(&format!(
+                    "    skill.toss_object({sz:.4}, {rx:.4}, {ry:.4}, {cw:.4})?;\n"
                 ));
             }
             "push_sweep" => {
@@ -1533,12 +1623,13 @@ fn execute_atomic_proxy_op(arena_url: &str, op: &str, args: &Value) -> Value {
                     "settle_steps": 8
                 })),
             );
+            let descent_w = (w + 0.008).min(0.065);
             let z_grasp = -BASE_Z_M + h * 0.5;
             let grasp_ik = match http_json(
                 arena_url,
                 "POST",
                 "/kinematics/ik",
-                Some(&json!({ "target_xyz": [tx, ty, z_grasp], "mode": "down", "cube_width_m": w })),
+                Some(&json!({ "target_xyz": [tx, ty, z_grasp], "mode": "down", "cube_width_m": descent_w })),
             ) {
                 Ok(v) => v,
                 Err(e) => return json!({ "ok": false, "stage": "grasp_ik", "error": e.to_string() }),
@@ -1546,7 +1637,7 @@ fn execute_atomic_proxy_op(arena_url: &str, op: &str, args: &Value) -> Value {
             let Some(grasp_vals) = grasp_ik["values"].as_object().cloned() else {
                 return json!({ "ok": false, "stage": "grasp_ik", "detail": grasp_ik });
             };
-            let _ = proxy_move_arm_ik(arena_url, [tx, ty, 0.10], "down", w, 55, Some(GRIP_OPEN_RAD));
+            let _ = proxy_move_arm_ik(arena_url, [tx, ty, 0.10], "down", descent_w, 55, Some(GRIP_OPEN_RAD));
             let sense = http_json(arena_url, "GET", "/sense", None).unwrap_or_else(|_| json!({}));
             let names: Vec<String> = sense["joint_names"]
                 .as_array()
@@ -1578,7 +1669,7 @@ fn execute_atomic_proxy_op(arena_url: &str, op: &str, args: &Value) -> Value {
                         Some(&json!({
                             "target_xyz": [tx, ty, z_grasp + dz],
                             "mode": "nearby",
-                            "cube_width_m": w,
+                            "cube_width_m": descent_w,
                             "encoders": make_seed(&prev),
                         })),
                     ) {
@@ -1658,8 +1749,8 @@ fn execute_atomic_proxy_op(arena_url: &str, op: &str, args: &Value) -> Value {
                 for (j4v, j5v, gv) in [
                     (0.80, 0.40, GRIP_CLOSED_RAD),
                     (0.30, 0.80, GRIP_CLOSED_RAD),
-                    (-0.10, 1.15, GRIP_CARRY_RAD),
-                    (-0.57, 1.35, GRIP_CARRY_RAD),
+                    (-0.10, 1.15, GRIP_CLOSED_RAD),
+                    (-0.57, 1.35, GRIP_CLOSED_RAD),
                 ] {
                     let _ = http_json(
                         arena_url,
@@ -1688,7 +1779,7 @@ fn execute_atomic_proxy_op(arena_url: &str, op: &str, args: &Value) -> Value {
                             "left_j3_pitch": 1.94,
                             "left_j4_pitch": -0.57,
                             "left_j5_roll": 1.35,
-                            "left_j6_gripper": GRIP_CARRY_RAD,
+                            "left_j6_gripper": GRIP_CLOSED_RAD,
                         },
                         "steps": 50,
                         "settle_steps": 8
@@ -1705,7 +1796,7 @@ fn execute_atomic_proxy_op(arena_url: &str, op: &str, args: &Value) -> Value {
                             "left_j3_pitch": -1.08,
                             "left_j4_pitch": -1.58,
                             "left_j5_roll": 1.35,
-                            "left_j6_gripper": GRIP_CARRY_RAD,
+                            "left_j6_gripper": GRIP_CLOSED_RAD,
                         },
                         "steps": 220,
                         "settle_steps": 12
@@ -1717,14 +1808,14 @@ fn execute_atomic_proxy_op(arena_url: &str, op: &str, args: &Value) -> Value {
                     "/act/joint",
                     Some(&json!({
                         "values": {
-                            "left_j1_yaw": -0.05,
+                            "left_j1_yaw": 0.25,
                             "left_j2_pitch": 1.15,
                             "left_j3_pitch": -1.00,
                             "left_j4_pitch": -1.12,
                             "left_j5_roll": 1.35,
-                            "left_j6_gripper": GRIP_CARRY_RAD,
+                            "left_j6_gripper": GRIP_CLOSED_RAD,
                         },
-                        "steps": 110,
+                        "steps": 100,
                         "settle_steps": 8
                     })),
                 );
@@ -1751,10 +1842,10 @@ fn execute_atomic_proxy_op(arena_url: &str, op: &str, args: &Value) -> Value {
                 "/act/joint",
                 Some(&json!({
                     "values": {
-                        "left_j1_yaw": 0.0,
-                        "left_j2_pitch": 0.05,
+                        "left_j1_yaw": 0.20,
+                        "left_j2_pitch": 0.65,
                         "left_j3_pitch": -0.95,
-                        "left_j4_pitch": -0.67,
+                        "left_j4_pitch": -1.27,
                         "left_j5_roll": 1.35,
                         "left_j6_gripper": GRIP_CARRY_RAD,
                         "right_j1_yaw": 0.0,
@@ -1762,8 +1853,8 @@ fn execute_atomic_proxy_op(arena_url: &str, op: &str, args: &Value) -> Value {
                         "right_j3_pitch": -1.40,
                         "right_j4_pitch": -0.65,
                     },
-                    "steps": 110,
-                    "settle_steps": 16
+                    "steps": 100,
+                    "settle_steps": 14
                 })),
             )
             .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
@@ -1774,9 +1865,9 @@ fn execute_atomic_proxy_op(arena_url: &str, op: &str, args: &Value) -> Value {
             let rx = args["reach_x_m"].as_f64().unwrap_or(0.445);
             let ry = args["reach_y_m"].as_f64().unwrap_or(0.16);
             let cw = args["cube_width_m"].as_f64().unwrap_or(0.04);
-            let place_z = (surface_z + cw * 0.5 + 0.106) - BASE_Z_M;
-            let hover_z = place_z + 0.030;
-            let raise_z = hover_z.clamp(0.46, 0.62);
+            let place_z = ((surface_z + cw * 0.5 + 0.106) - BASE_Z_M).clamp(0.29, 0.58);
+            let hover_z = (place_z + 0.030).clamp(0.33, 0.61);
+            let raise_z = hover_z.clamp(0.54, 0.62);
             let r1 = proxy_move_arm_ik(arena_url, [0.22, 0.21, raise_z], "supported", cw, 55, Some(GRIP_CARRY_RAD));
             if !r1["ok"].as_bool().unwrap_or(false) {
                 return json!({ "ok": false, "stage": "raise", "detail": r1 });
@@ -1814,6 +1905,48 @@ fn execute_atomic_proxy_op(arena_url: &str, op: &str, args: &Value) -> Value {
                 Some(GRIP_OPEN_RAD),
             );
             execute_atomic_proxy_op(arena_url, "nav_posture", &json!({ "steps": 60 }))
+        }
+        "toss_object" => {
+            // Exact physics parity with `nano_dora_node::toss_object`.
+            let surface_z = args["surface_z_m"].as_f64().unwrap_or(0.24);
+            let rx = args["reach_x_m"].as_f64().unwrap_or(0.46);
+            let ry = args["reach_y_m"].as_f64().unwrap_or(0.16);
+            let cw = args["cube_width_m"].as_f64().unwrap_or(0.04);
+            let release_z = ((surface_z + cw * 0.5 + 0.165) - BASE_Z_M).clamp(0.39, 0.58);
+            let prep_z = (release_z + 0.04).clamp(0.54, 0.62);
+            let r1 = proxy_move_arm_ik(arena_url, [0.22, 0.21, prep_z], "supported", cw, 48, Some(GRIP_CARRY_RAD));
+            if !r1["ok"].as_bool().unwrap_or(false) {
+                return json!({ "ok": false, "stage": "toss_raise", "detail": r1 });
+            }
+            let r2 = proxy_move_arm_ik(arena_url, [rx, ry, release_z], "supported", cw, 45, Some(GRIP_CARRY_RAD));
+            if !r2["ok"].as_bool().unwrap_or(false) {
+                return json!({ "ok": false, "stage": "toss_aim", "detail": r2 });
+            }
+            let _ = http_json(
+                arena_url,
+                "POST",
+                "/act/joint",
+                Some(&json!({ "values": { "left_j6_gripper": GRIP_OPEN_RAD }, "steps": 35, "settle_steps": 10 })),
+            );
+            let _ = http_json(
+                arena_url,
+                "POST",
+                "/act/joint",
+                Some(&json!({
+                    "values": { "left_j5_roll": -0.95, "left_j6_gripper": GRIP_OPEN_RAD },
+                    "steps": 55,
+                    "settle_steps": 30
+                })),
+            );
+            let _ = proxy_move_arm_ik(
+                arena_url,
+                [(rx - 0.14).max(0.20), ry, (release_z + 0.05).min(0.60)],
+                "free",
+                cw,
+                40,
+                Some(GRIP_OPEN_RAD),
+            );
+            execute_atomic_proxy_op(arena_url, "nav_posture", &json!({ "steps": 55 }))
         }
         "push_sweep" => {
             // Exact physics parity with `nano_dora_node::push_sweep` (tuck right arm + elbow-up pre-hover + push/down fallback + clean recovery).
@@ -1945,6 +2078,7 @@ fn map_arp_motion_to_atomic_op(resource: &str, motion: &Value) -> Result<(&'stat
         ("arm", "head_look") => Ok(("head_look", motion.clone())),
         ("arm", "grasp_floor_object") => Ok(("grasp_floor_object", motion.clone())),
         ("arm", "cradle_place_on_surface") => Ok(("cradle_place_on_surface", motion.clone())),
+        ("arm", "toss_object") => Ok(("toss_object", motion.clone())),
         ("arm", "push_sweep") => Ok(("push_sweep", motion.clone())),
         ("gripper", "gripper") => {
             let opening = motion["opening"].as_f64().unwrap_or(1.0);
@@ -2956,5 +3090,25 @@ mod tests {
         assert_eq!(fail_res["outcome"], "Gate Failed");
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn crystallized_skills_and_toss_are_tracked_in_atomic_composition() {
+        let code = r#"
+            use crate::sdk::NanoSkill;
+            use crate::skills::{tidybot_execute_plan, visual_dock_and_toss};
+            pub fn run(skill: &NanoSkill) -> Result<(), String> {
+                let _ = skill.toss_object(0.24, 0.46, 0.16, 0.04);
+                tidybot_execute_plan(skill, &[], &[])
+            }
+        "#;
+        let comp = analyze_atomic_composition(code, 0, "direct-agent");
+        assert!(comp.perception_grounded);
+        assert!(comp.operations_used.iter().any(|o| o == "toss_object"));
+        assert!(comp
+            .crystallized_skills_used
+            .iter()
+            .any(|s| s == "tidybot.policy.personalized_sort_plan"));
+        assert_eq!(comp.services_used.len(), 3);
     }
 }

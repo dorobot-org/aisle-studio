@@ -37,6 +37,7 @@ pub struct FrozenDoraSkill {
     pub gate_ratio: Option<f64>,
     pub gate_pass_rate: Option<f64>,
     pub atomic_services: Vec<String>,
+    pub crystallized_skills: Vec<String>,
     pub tilt_deg: Option<f64>,
     pub contacts_count: usize,
     pub checks: Vec<JudgeCheckSummary>,
@@ -247,6 +248,13 @@ pub(crate) fn load_frozen_skill_in(base_dir: &Path, skill_id: &str) -> Option<Fr
         .flatten()
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
+    let crystallized_skills: Vec<String> = comp_json["crystallized_skills_used"]
+        .as_array()
+        .or_else(|| skill_json["crystallized_skills_used"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
     let verification_tier = skill_json["verification_tier"]
         .as_str()
         .map(str::to_owned)
@@ -334,6 +342,7 @@ pub(crate) fn load_frozen_skill_in(base_dir: &Path, skill_id: &str) -> Option<Fr
         gate_ratio,
         gate_pass_rate,
         atomic_services,
+        crystallized_skills,
         tilt_deg,
         contacts_count,
         checks,

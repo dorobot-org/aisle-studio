@@ -1,0 +1,281 @@
+{
+  "checks": [
+    {
+      "detail": "'Cyan Coke Can' on 'Recycling Bin'=true (xyz=[-0.605,1.137,0.279], top_z=0.260), peak_lift=0.665m (req>=0.22)",
+      "measured": {
+        "lift_m": 0.6650745272636414,
+        "on_surface": true,
+        "peak_z_m": 0.6846373677253723,
+        "xyz_m": [
+          -0.6045386791229248,
+          1.1372573375701904,
+          0.27949216961860657
+        ]
+      },
+      "name": "cyan_can_tossed_in_recycling_bin",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Yellow Snack Bar' on 'Plastic Storage Box'=true (xyz=[0.528,1.135,0.239], top_z=0.220), peak_lift=0.661m (req>=0.22)",
+      "measured": {
+        "lift_m": 0.6613197773694992,
+        "on_surface": true,
+        "peak_z_m": 0.6808839440345764,
+        "xyz_m": [
+          0.5277897715568542,
+          1.1354373693466187,
+          0.23949113488197327
+        ]
+      },
+      "name": "yellow_snack_tossed_in_plastic_box",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Green Apple' on 'Black Storage Box'=true (xyz=[-1.144,-0.090,0.259], top_z=0.240), peak_lift=0.661m (req>=0.22)",
+      "measured": {
+        "lift_m": 0.6609446313232183,
+        "on_surface": true,
+        "peak_z_m": 0.6805077791213989,
+        "xyz_m": [
+          -1.1439987421035767,
+          -0.09033007174730301,
+          0.2594913840293884
+        ]
+      },
+      "name": "green_apple_tossed_in_black_box",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Red Wooden Block' on 'Wooden Drawer'=true (xyz=[1.245,0.001,0.379], top_z=0.360), peak_lift=0.663m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6629279628396034,
+        "on_surface": true,
+        "peak_z_m": 0.682510256767273,
+        "xyz_m": [
+          1.2446889877319336,
+          0.0013725473545491695,
+          0.3794921934604645
+        ]
+      },
+      "name": "red_block_in_drawer",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Blue Shorts' on 'Living Sofa'=true (xyz=[0.054,-1.190,0.399], top_z=0.380), peak_lift=0.662m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6619861852377653,
+        "on_surface": true,
+        "peak_z_m": 0.6815494894981384,
+        "xyz_m": [
+          0.05367690324783325,
+          -1.1899200677871704,
+          0.39949503540992737
+        ]
+      },
+      "name": "blue_shorts_on_sofa",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "0 forbidden static obstacle contacts",
+      "measured": {
+        "all_contacts": {},
+        "forbidden_contacts": {}
+      },
+      "name": "zero_furniture_contacts",
+      "passed": true,
+      "type": "zero_contacts"
+    },
+    {
+      "detail": "wheel_guard ok=true, tilt_deg=0.11, peak_tilt_deg=3.71 @tick 15130 (req < 5.0)",
+      "measured": {
+        "ok": true,
+        "peak_tilt_deg": 3.7083776280593246,
+        "peak_tilt_tick": 15130,
+        "supported_ticks": 10612,
+        "tilt_deg": 0.11412678375790224
+      },
+      "name": "upright_supported",
+      "passed": true,
+      "type": "wheel_guard_ok"
+    }
+  ],
+  "command_calls": 1097,
+  "eval": {
+    "base": {
+      "xyz_m": [
+        -0.08667689561843872,
+        -0.4920881390571594,
+        0.03375184163451195
+      ],
+      "yaw_deg": -89.57645698958733,
+      "yaw_rad": -1.563404106739387
+    },
+    "command_calls": 1097,
+    "contacts": {},
+    "cubes_on_table": 0,
+    "cubes_total": 5,
+    "dynamic_objects": {
+      "Blue Shorts": {
+        "initial_xyz_m": [
+          0.0528297983109951,
+          -0.5265018343925476,
+          0.019563304260373116
+        ],
+        "max_z_m": 0.6815494894981384,
+        "on_table": null,
+        "xyz_m": [
+          0.05367690324783325,
+          -1.1899200677871704,
+          0.39949503540992737
+        ]
+      },
+      "Cyan Coke Can": {
+        "initial_xyz_m": [
+          -0.44814157485961914,
+          0.4052111804485321,
+          0.019562840461730957
+        ],
+        "max_z_m": 0.6846373677253723,
+        "on_table": null,
+        "xyz_m": [
+          -0.6045386791229248,
+          1.1372573375701904,
+          0.27949216961860657
+        ]
+      },
+      "Green Apple": {
+        "initial_xyz_m": [
+          -0.508611261844635,
+          -0.17107373476028442,
+          0.01956314779818058
+        ],
+        "max_z_m": 0.6805077791213989,
+        "on_table": null,
+        "xyz_m": [
+          -1.1439987421035767,
+          -0.09033007174730301,
+          0.2594913840293884
+        ]
+      },
+      "Red Wooden Block": {
+        "initial_xyz_m": [
+          0.5875533819198608,
+          -0.06857511401176453,
+          0.019582293927669525
+        ],
+        "max_z_m": 0.682510256767273,
+        "on_table": null,
+        "xyz_m": [
+          1.2446889877319336,
+          0.0013725473545491695,
+          0.3794921934604645
+        ]
+      },
+      "Yellow Snack Bar": {
+        "initial_xyz_m": [
+          0.365106463432312,
+          0.40411168336868286,
+          0.01956416666507721
+        ],
+        "max_z_m": 0.6808839440345764,
+        "on_table": null,
+        "xyz_m": [
+          0.5277897715568542,
+          1.1354373693466187,
+          0.23949113488197327
+        ]
+      }
+    },
+    "sim_time_s": 463.1299896482378,
+    "static_objects": [
+      {
+        "dimensions_m": [
+          0.44,
+          0.42,
+          0.26
+        ],
+        "name": "Recycling Bin",
+        "position_m": [
+          -0.66,
+          1.24,
+          0.0
+        ],
+        "top_z_m": 0.26
+      },
+      {
+        "dimensions_m": [
+          0.46,
+          0.42,
+          0.22
+        ],
+        "name": "Plastic Storage Box",
+        "position_m": [
+          0.56,
+          1.24,
+          0.0
+        ],
+        "top_z_m": 0.22
+      },
+      {
+        "dimensions_m": [
+          0.46,
+          0.48,
+          0.24
+        ],
+        "name": "Black Storage Box",
+        "position_m": [
+          -1.32,
+          -0.1,
+          0.0
+        ],
+        "top_z_m": 0.24
+      },
+      {
+        "dimensions_m": [
+          0.46,
+          0.62,
+          0.36
+        ],
+        "name": "Wooden Drawer",
+        "position_m": [
+          1.34,
+          0.05,
+          0.0
+        ],
+        "top_z_m": 0.36
+      },
+      {
+        "dimensions_m": [
+          1.4,
+          0.56,
+          0.38
+        ],
+        "name": "Living Sofa",
+        "position_m": [
+          0.05,
+          -1.4,
+          0.0
+        ],
+        "top_z_m": 0.38
+      }
+    ],
+    "tick": 46313,
+    "wheel_guard": {
+      "ok": true,
+      "peak_tilt_deg": 3.7083776280593246,
+      "peak_tilt_tick": 15130,
+      "supported_ticks": 10612,
+      "tilt_deg": 0.11412678375790224
+    }
+  },
+  "ok": true,
+  "passed": true,
+  "sim_time_s": 463.1299896482378,
+  "task_success": true,
+  "tick": 46313
+}

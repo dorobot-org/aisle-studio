@@ -1,0 +1,252 @@
+{
+  "id": "tidybot_07_wardrobe_5way",
+  "title": "Princeton TidyBot Scenario 7: 5-Way Wardrobe & Bedroom Cleanup (Drawer / Baskets / Box / Sofa)",
+  "max_rounds": 4,
+  "timeout_s": 1800,
+  "robot_start": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "dynamic_objects": [
+    "Red Baseball Cap",
+    "Cyan Dress Sock",
+    "Blue Running Shoe",
+    "Green Cotton Shirt",
+    "Purple Plush Dog"
+  ],
+  "scene": {
+    "gravity_z": -9.81,
+    "friction": 0.9,
+    "objects": [
+      {
+        "id": "wooden_drawer",
+        "name": "Wooden Drawer",
+        "position_m": [
+          1.34,
+          0.05,
+          0.0
+        ],
+        "dimensions_m": [
+          0.46,
+          0.62,
+          0.36
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#C49666"
+      },
+      {
+        "id": "black_storage_box",
+        "name": "Black Storage Box",
+        "position_m": [
+          -0.65,
+          1.24,
+          0.0
+        ],
+        "dimensions_m": [
+          0.46,
+          0.44,
+          0.24
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#787D87"
+      },
+      {
+        "id": "white_laundry_basket",
+        "name": "White Laundry Basket",
+        "position_m": [
+          0.55,
+          1.24,
+          0.0
+        ],
+        "dimensions_m": [
+          0.48,
+          0.46,
+          0.3
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#E4E6EC"
+      },
+      {
+        "id": "seagrass_laundry_basket",
+        "name": "Seagrass Laundry Basket",
+        "position_m": [
+          -1.32,
+          -0.15,
+          0.0
+        ],
+        "dimensions_m": [
+          0.48,
+          0.56,
+          0.3
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#CCA370"
+      },
+      {
+        "id": "living_sofa",
+        "name": "Living Sofa",
+        "position_m": [
+          0.05,
+          -1.4,
+          0.0
+        ],
+        "dimensions_m": [
+          1.4,
+          0.56,
+          0.38
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#A89784"
+      },
+      {
+        "id": "red_baseball_cap",
+        "name": "Red Baseball Cap",
+        "position_m": [
+          0.58,
+          -0.08,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#EE221C"
+      },
+      {
+        "id": "cyan_dress_sock",
+        "name": "Cyan Dress Sock",
+        "position_m": [
+          0.38,
+          0.42,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#14C8D8"
+      },
+      {
+        "id": "blue_running_shoe",
+        "name": "Blue Running Shoe",
+        "position_m": [
+          -0.44,
+          0.42,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#1C56EE"
+      },
+      {
+        "id": "green_cotton_shirt",
+        "name": "Green Cotton Shirt",
+        "position_m": [
+          -0.5,
+          -0.18,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#1CC844"
+      },
+      {
+        "id": "purple_plush_dog",
+        "name": "Purple Plush Dog",
+        "position_m": [
+          0.06,
+          -0.54,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#C822C8"
+      }
+    ]
+  },
+  "instruction": "Princeton TidyBot Real-World Scenario 7 (jimmyyhwu/tidybot scenario-07.yml): 5-receptacle wardrobe & bedroom cleanup (Hats, Socks, Clothes, Shoes, Plush Toys) using ONLY onboard RGB perception and crystallized Dora 1.1.0 skills (`crate::skills::*`).\n\n### Personalized Rules:\n1) **Hats -> Wooden Drawer (`Place`)** (`Wooden Drawer`, center [1.34, 0.05], size [0.46, 0.62], height 0.36 m, approach yaw 0 deg, front_half_depth 0.23 m): `Red Baseball Cap` (`red`, hint [0.58, -0.08]).\n2) **Socks -> White Laundry Basket (`Toss`)** (`White Laundry Basket`, center [0.55, 1.24], size [0.48, 0.46], height 0.30 m, approach yaw 90 deg, front_half_depth 0.23 m): `Cyan Dress Sock` (`cyan`, hint [0.38, 0.42]).\n3) **Shoes -> Black Storage Box (`Place`)** (`Black Storage Box`, center [-0.65, 1.24], size [0.46, 0.44], height 0.24 m, approach yaw 90 deg, front_half_depth 0.22 m): `Blue Running Shoe` (`blue`, hint [-0.44, 0.42]).\n4) **Other Clothes -> Seagrass Laundry Basket (`Place`)** (`Seagrass Laundry Basket`, center [-1.32, -0.15], size [0.48, 0.56], height 0.30 m, approach yaw 180 deg, front_half_depth 0.24 m): `Green Cotton Shirt` (`green`, hint [-0.50, -0.18]).\n5) **Plush Toys -> Living Sofa (`Place`)** (`Living Sofa`, center [0.05, -1.40], size [1.40, 0.56], height 0.38 m, approach yaw -90 deg, front_half_depth 0.28 m): `Purple Plush Dog` (`purple`, hint [0.06, -0.54]).\n6) Keep ZERO contacts with all 5 static receptacles and `wheel_guard` tilt < 5.0 deg.",
+  "judge_predicates": [
+    {
+      "name": "red_cap_in_drawer",
+      "type": "object_on_surface",
+      "object": "Red Baseball Cap",
+      "surface": "Wooden Drawer",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "cyan_sock_tossed_in_white_basket",
+      "type": "object_on_surface",
+      "object": "Cyan Dress Sock",
+      "surface": "White Laundry Basket",
+      "min_lift_m": 0.22
+    },
+    {
+      "name": "blue_shoe_in_black_box",
+      "type": "object_on_surface",
+      "object": "Blue Running Shoe",
+      "surface": "Black Storage Box",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "green_shirt_in_seagrass_basket",
+      "type": "object_on_surface",
+      "object": "Green Cotton Shirt",
+      "surface": "Seagrass Laundry Basket",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "purple_plush_on_sofa",
+      "type": "object_on_surface",
+      "object": "Purple Plush Dog",
+      "surface": "Living Sofa",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "zero_furniture_contacts",
+      "type": "zero_contacts",
+      "allow": []
+    },
+    {
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "max_tilt_deg": 5.0
+    }
+  ]
+}

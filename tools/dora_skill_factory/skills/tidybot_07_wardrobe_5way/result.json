@@ -1,0 +1,281 @@
+{
+  "checks": [
+    {
+      "detail": "'Red Baseball Cap' on 'Wooden Drawer'=true (xyz=[1.217,0.069,0.379], top_z=0.360), peak_lift=0.663m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6632354892790318,
+        "on_surface": true,
+        "peak_z_m": 0.6828051209449768,
+        "xyz_m": [
+          1.2167587280273438,
+          0.06865395605564117,
+          0.37949422001838684
+        ]
+      },
+      "name": "red_cap_in_drawer",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Cyan Dress Sock' on 'White Laundry Basket'=true (xyz=[0.534,1.106,0.319], top_z=0.300), peak_lift=0.659m (req>=0.22)",
+      "measured": {
+        "lift_m": 0.6588446293026209,
+        "on_surface": true,
+        "peak_z_m": 0.6784622669219971,
+        "xyz_m": [
+          0.5339547991752625,
+          1.105538249015808,
+          0.3194930851459503
+        ]
+      },
+      "name": "cyan_sock_tossed_in_white_basket",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Blue Running Shoe' on 'Black Storage Box'=true (xyz=[-0.661,1.121,0.259], top_z=0.240), peak_lift=0.665m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6651811227202415,
+        "on_surface": true,
+        "peak_z_m": 0.6847448945045471,
+        "xyz_m": [
+          -0.6607341766357422,
+          1.1213266849517822,
+          0.25948959589004517
+        ]
+      },
+      "name": "blue_shoe_in_black_box",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Green Cotton Shirt' on 'Seagrass Laundry Basket'=true (xyz=[-1.191,-0.150,0.319], top_z=0.300), peak_lift=0.664m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.66361472196877,
+        "on_surface": true,
+        "peak_z_m": 0.6831780076026917,
+        "xyz_m": [
+          -1.1909592151641846,
+          -0.15009504556655884,
+          0.3194946348667145
+        ]
+      },
+      "name": "green_shirt_in_seagrass_basket",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Purple Plush Dog' on 'Living Sofa'=true (xyz=[0.041,-1.222,0.399], top_z=0.380), peak_lift=0.662m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6621355377137661,
+        "on_surface": true,
+        "peak_z_m": 0.6817001104354858,
+        "xyz_m": [
+          0.04050886631011963,
+          -1.2219719886779785,
+          0.39949217438697815
+        ]
+      },
+      "name": "purple_plush_on_sofa",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "0 forbidden static obstacle contacts",
+      "measured": {
+        "all_contacts": {},
+        "forbidden_contacts": {}
+      },
+      "name": "zero_furniture_contacts",
+      "passed": true,
+      "type": "zero_contacts"
+    },
+    {
+      "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=0.25 @tick 3455 (req < 5.0)",
+      "measured": {
+        "ok": true,
+        "peak_tilt_deg": 0.2502183297902663,
+        "peak_tilt_tick": 3455,
+        "supported_ticks": 7986,
+        "tilt_deg": 0.11734187306067187
+      },
+      "name": "upright_supported",
+      "passed": true,
+      "type": "wheel_guard_ok"
+    }
+  ],
+  "command_calls": 837,
+  "eval": {
+    "base": {
+      "xyz_m": [
+        -0.13025905191898346,
+        -0.5075881481170654,
+        0.033742956817150116
+      ],
+      "yaw_deg": -89.82742004295179,
+      "yaw_rad": -1.5677842383214549
+    },
+    "command_calls": 837,
+    "contacts": {},
+    "cubes_on_table": 0,
+    "cubes_total": 5,
+    "dynamic_objects": {
+      "Blue Running Shoe": {
+        "initial_xyz_m": [
+          -0.43992871046066284,
+          0.4200018644332886,
+          0.019563771784305573
+        ],
+        "max_z_m": 0.6847448945045471,
+        "on_table": null,
+        "xyz_m": [
+          -0.6607341766357422,
+          1.1213266849517822,
+          0.25948959589004517
+        ]
+      },
+      "Cyan Dress Sock": {
+        "initial_xyz_m": [
+          0.38003695011138916,
+          0.420021653175354,
+          0.019617637619376183
+        ],
+        "max_z_m": 0.6784622669219971,
+        "on_table": null,
+        "xyz_m": [
+          0.5339547991752625,
+          1.105538249015808,
+          0.3194930851459503
+        ]
+      },
+      "Green Cotton Shirt": {
+        "initial_xyz_m": [
+          -0.49992939829826355,
+          -0.17999835312366486,
+          0.019563285633921623
+        ],
+        "max_z_m": 0.6831780076026917,
+        "on_table": null,
+        "xyz_m": [
+          -1.1909592151641846,
+          -0.15009504556655884,
+          0.3194946348667145
+        ]
+      },
+      "Purple Plush Dog": {
+        "initial_xyz_m": [
+          0.06006818264722824,
+          -0.5399968028068542,
+          0.019564572721719742
+        ],
+        "max_z_m": 0.6817001104354858,
+        "on_table": null,
+        "xyz_m": [
+          0.04050886631011963,
+          -1.2219719886779785,
+          0.39949217438697815
+        ]
+      },
+      "Red Baseball Cap": {
+        "initial_xyz_m": [
+          0.5800673365592957,
+          -0.0799948200583458,
+          0.019569631665945053
+        ],
+        "max_z_m": 0.6828051209449768,
+        "on_table": null,
+        "xyz_m": [
+          1.2167587280273438,
+          0.06865395605564117,
+          0.37949422001838684
+        ]
+      }
+    },
+    "sim_time_s": 347.53999223187566,
+    "static_objects": [
+      {
+        "dimensions_m": [
+          0.46,
+          0.62,
+          0.36
+        ],
+        "name": "Wooden Drawer",
+        "position_m": [
+          1.34,
+          0.05,
+          0.0
+        ],
+        "top_z_m": 0.36
+      },
+      {
+        "dimensions_m": [
+          0.46,
+          0.44,
+          0.24
+        ],
+        "name": "Black Storage Box",
+        "position_m": [
+          -0.65,
+          1.24,
+          0.0
+        ],
+        "top_z_m": 0.24
+      },
+      {
+        "dimensions_m": [
+          0.48,
+          0.46,
+          0.3
+        ],
+        "name": "White Laundry Basket",
+        "position_m": [
+          0.55,
+          1.24,
+          0.0
+        ],
+        "top_z_m": 0.3
+      },
+      {
+        "dimensions_m": [
+          0.48,
+          0.56,
+          0.3
+        ],
+        "name": "Seagrass Laundry Basket",
+        "position_m": [
+          -1.32,
+          -0.15,
+          0.0
+        ],
+        "top_z_m": 0.3
+      },
+      {
+        "dimensions_m": [
+          1.4,
+          0.56,
+          0.38
+        ],
+        "name": "Living Sofa",
+        "position_m": [
+          0.05,
+          -1.4,
+          0.0
+        ],
+        "top_z_m": 0.38
+      }
+    ],
+    "tick": 34754,
+    "wheel_guard": {
+      "ok": true,
+      "peak_tilt_deg": 0.2502183297902663,
+      "peak_tilt_tick": 3455,
+      "supported_ticks": 7986,
+      "tilt_deg": 0.11734187306067187
+    }
+  },
+  "ok": true,
+  "passed": true,
+  "sim_time_s": 347.53999223187566,
+  "task_success": true,
+  "tick": 34754
+}

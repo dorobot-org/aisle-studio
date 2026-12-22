@@ -1,0 +1,166 @@
+{
+  "id": "08_tidybot_personalized_flip",
+  "title": "Princeton TidyBot User B Personalization: Flipped Receptacle Rules + Pet Toy Tidying",
+  "outer_agent": "codex",
+  "runtime": "rustc-native+dora1.1.0-atomic",
+  "dora_version": "1.1.0",
+  "language": "rust",
+  "verification_tier": "gate-verified",
+  "passed": true,
+  "solved_on_round": 3,
+  "ticks": 42229,
+  "sim_time_s": 422.28999056108296,
+  "wall_time_s": 1438.63,
+  "video_frames": 4220,
+  "gate": {
+    "trials_requested": 5,
+    "trials_executed": 5,
+    "passed_count": 4,
+    "pass_rate": 0.8,
+    "gate_ratio": 0.8,
+    "min_required_passes": 4,
+    "gate_passed": true,
+    "perturb_xy_m": 0.02,
+    "perturb_yaw_deg": 3.0
+  },
+  "atomic_services": [
+    "manip_node",
+    "nav_node",
+    "perception_node"
+  ],
+  "atomic_graph_nodes": [
+    "arena_node",
+    "perception_node",
+    "nav_node",
+    "manip_node",
+    "skill_node"
+  ],
+  "crystallized_skills_used": [
+    "tidybot.manip.visual_align_and_push",
+    "tidybot.manip.visual_dock_and_place",
+    "tidybot.manip.visual_servo_grasp",
+    "tidybot.nav.safe_corridor",
+    "tidybot.policy.personalized_sort_plan"
+  ],
+  "perception_grounded": true,
+  "checks": [
+    {
+      "detail": "'Green Snack Tin' on 'Coffee Table'=true (xyz=[0.237,1.092,0.459], top_z=0.440), peak_lift=0.670m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6699181739240885,
+        "on_surface": true,
+        "peak_z_m": 0.6894874572753906,
+        "xyz_m": [
+          0.2372564673423767,
+          1.091594696044922,
+          0.45949265360832214
+        ]
+      },
+      "name": "green_snack_on_coffee_table",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Purple Pet Toy' on 'Coffee Table'=true (xyz=[-0.037,1.027,0.459], top_z=0.440), peak_lift=0.669m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6687170155346394,
+        "on_surface": true,
+        "peak_z_m": 0.6882790327072144,
+        "xyz_m": [
+          -0.036764346063137054,
+          1.0273984670639038,
+          0.4594921469688415
+        ]
+      },
+      "name": "purple_pet_toy_on_coffee_table",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Red Toy Block' on 'Kitchen Sideboard'=true (xyz=[1.368,0.288,0.459], top_z=0.440), peak_lift=0.672m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6719371806830168,
+        "on_surface": true,
+        "peak_z_m": 0.6915019154548645,
+        "xyz_m": [
+          1.3682053089141846,
+          0.2876100540161133,
+          0.4594932794570923
+        ]
+      },
+      "name": "red_toy_on_sideboard",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Yellow Laundry Crate' moved dist=0.486m (dx=+0.467, dy=+0.132; req dist>=0.30)",
+      "measured": {
+        "distance_m": 0.4855018601885085,
+        "dx_m": 0.46726709604263306,
+        "dy_m": 0.13180863857269287,
+        "final_xyz": [
+          0.8472710847854614,
+          -0.6481931209564209,
+          0.049491800367832184
+        ],
+        "initial_xyz": [
+          0.3800039887428284,
+          -0.7800017595291138,
+          0.04962741956114769
+        ]
+      },
+      "name": "yellow_crate_pushed_east",
+      "passed": true,
+      "type": "object_moved_by"
+    },
+    {
+      "detail": "'Yellow Laundry Crate' xyz=[0.847,-0.648,0.049] in x=[0.72,1.58], y=[-1.25,-0.48]",
+      "measured": {
+        "xyz_m": [
+          0.8472710847854614,
+          -0.6481931209564209,
+          0.049491800367832184
+        ]
+      },
+      "name": "yellow_crate_in_laundry_zone",
+      "passed": true,
+      "type": "object_in_zone"
+    },
+    {
+      "detail": "'Blue Toy Block' xyz=[-0.450,0.260,0.019] in x=[-0.53,-0.37], y=[0.18,0.34]",
+      "measured": {
+        "xyz_m": [
+          -0.4497283101081848,
+          0.2600950598716736,
+          0.01949475519359112
+        ]
+      },
+      "name": "blue_toy_untouched",
+      "passed": true,
+      "type": "object_in_zone"
+    },
+    {
+      "detail": "0 forbidden static obstacle contacts",
+      "measured": {
+        "all_contacts": {},
+        "forbidden_contacts": {}
+      },
+      "name": "zero_furniture_contacts",
+      "passed": true,
+      "type": "zero_contacts"
+    },
+    {
+      "detail": "wheel_guard ok=true, tilt_deg=0.11, peak_tilt_deg=0.73 @tick 18055 (req < 5.0)",
+      "measured": {
+        "ok": true,
+        "peak_tilt_deg": 0.7316425912896244,
+        "peak_tilt_tick": 18055,
+        "supported_ticks": 9899,
+        "tilt_deg": 0.10622980177576892
+      },
+      "name": "upright_supported",
+      "passed": true,
+      "type": "wheel_guard_ok"
+    }
+  ]
+}

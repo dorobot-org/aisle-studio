@@ -1,0 +1,38 @@
+{
+  "schema": "dorobot.dora.atomic_composition/1",
+  "dora_version": "1.1.0",
+  "graph_nodes": [
+    "arena_node",
+    "perception_node",
+    "nav_node",
+    "manip_node",
+    "skill_node"
+  ],
+  "services_used": [
+    "manip_node",
+    "nav_node",
+    "perception_node"
+  ],
+  "operations_used": [
+    "cradle_place_on_surface",
+    "drive_distance",
+    "grasp_floor_object",
+    "nav_plan",
+    "perceive",
+    "push_sweep",
+    "sense",
+    "strafe_distance",
+    "toss_object",
+    "turn_to_yaw"
+  ],
+  "crystallized_skills_used": [
+    "tidybot.manip.visual_dock_and_place",
+    "tidybot.manip.visual_dock_and_toss",
+    "tidybot.manip.visual_servo_grasp",
+    "tidybot.nav.safe_corridor",
+    "tidybot.policy.personalized_sort_plan"
+  ],
+  "perception_grounded": true,
+  "source_trajectory_steps": 0,
+  "distill_mode": "direct-agent"
+}

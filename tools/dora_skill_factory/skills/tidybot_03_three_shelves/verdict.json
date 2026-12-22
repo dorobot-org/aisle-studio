@@ -1,0 +1,237 @@
+{
+  "checks": [
+    {
+      "detail": "'Red Apple' on 'Left Shelf'=true (xyz=[-0.855,1.082,0.459], top_z=0.440), peak_lift=0.667m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.667097482830286,
+        "on_surface": true,
+        "peak_z_m": 0.6866676807403564,
+        "xyz_m": [
+          -0.8549085259437561,
+          1.0816389322280884,
+          0.4594936966896057
+        ]
+      },
+      "name": "red_apple_on_left_shelf",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Yellow Wooden Block' on 'Middle Shelf'=true (xyz=[-0.059,1.083,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6659304779022932,
+        "on_surface": true,
+        "peak_z_m": 0.6855238080024719,
+        "xyz_m": [
+          -0.05926905572414398,
+          1.0832293033599854,
+          0.4594944715499878
+        ]
+      },
+      "name": "yellow_block_on_middle_shelf",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Blue Wrench' on 'Right Shelf'=true (xyz=[0.686,1.085,0.459], top_z=0.440), peak_lift=0.667m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6668389700353146,
+        "on_surface": true,
+        "peak_z_m": 0.6864036321640015,
+        "xyz_m": [
+          0.6857223510742188,
+          1.0852899551391602,
+          0.45949235558509827
+        ]
+      },
+      "name": "blue_wrench_on_right_shelf",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Green Hammer' on 'Right Shelf'=true (xyz=[0.849,1.076,0.459], top_z=0.440), peak_lift=0.665m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6645961236208677,
+        "on_surface": true,
+        "peak_z_m": 0.6841593384742737,
+        "xyz_m": [
+          0.8492361307144165,
+          1.0759530067443848,
+          0.4594927728176117
+        ]
+      },
+      "name": "green_hammer_on_right_shelf",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "0 forbidden static obstacle contacts",
+      "measured": {
+        "all_contacts": {},
+        "forbidden_contacts": {}
+      },
+      "name": "zero_furniture_contacts",
+      "passed": true,
+      "type": "zero_contacts"
+    },
+    {
+      "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=1.00 @tick 36780 (req < 5.0)",
+      "measured": {
+        "ok": true,
+        "peak_tilt_deg": 0.9978830551584088,
+        "peak_tilt_tick": 36780,
+        "supported_ticks": 9713,
+        "tilt_deg": 0.11674894373826836
+      },
+      "name": "upright_supported",
+      "passed": true,
+      "type": "wheel_guard_ok"
+    }
+  ],
+  "command_calls": 1101,
+  "eval": {
+    "base": {
+      "xyz_m": [
+        1.0570110082626343,
+        0.36053770780563354,
+        0.033750347793102264
+      ],
+      "yaw_deg": 90.67056557823643,
+      "yaw_rad": 1.582499903985662
+    },
+    "command_calls": 1101,
+    "contacts": {},
+    "cubes_on_table": 0,
+    "cubes_total": 4,
+    "dynamic_objects": {
+      "Blue Wrench": {
+        "initial_xyz_m": [
+          0.5600716471672058,
+          0.18000276386737823,
+          0.019564662128686905
+        ],
+        "max_z_m": 0.6864036321640015,
+        "on_table": null,
+        "xyz_m": [
+          0.6857223510742188,
+          1.0852899551391602,
+          0.45949235558509827
+        ]
+      },
+      "Green Hammer": {
+        "initial_xyz_m": [
+          0.5200702548027039,
+          -0.3799982964992523,
+          0.019563214853405952
+        ],
+        "max_z_m": 0.6841593384742737,
+        "on_table": null,
+        "xyz_m": [
+          0.8492361307144165,
+          1.0759530067443848,
+          0.4594927728176117
+        ]
+      },
+      "Red Apple": {
+        "initial_xyz_m": [
+          -0.5999348163604736,
+          0.1600015014410019,
+          0.01957019791007042
+        ],
+        "max_z_m": 0.6866676807403564,
+        "on_table": null,
+        "xyz_m": [
+          -0.8549085259437561,
+          1.0816389322280884,
+          0.4594936966896057
+        ]
+      },
+      "Yellow Wooden Block": {
+        "initial_xyz_m": [
+          0.0000515963947691489,
+          -0.44999080896377563,
+          0.01959333010017872
+        ],
+        "max_z_m": 0.6855238080024719,
+        "on_table": null,
+        "xyz_m": [
+          -0.05926905572414398,
+          1.0832293033599854,
+          0.4594944715499878
+        ]
+      }
+    },
+    "sim_time_s": 417.4499906692654,
+    "static_objects": [
+      {
+        "dimensions_m": [
+          0.52,
+          0.42,
+          0.44
+        ],
+        "name": "Left Shelf",
+        "position_m": [
+          -0.84,
+          1.18,
+          0.0
+        ],
+        "top_z_m": 0.44
+      },
+      {
+        "dimensions_m": [
+          0.52,
+          0.42,
+          0.44
+        ],
+        "name": "Middle Shelf",
+        "position_m": [
+          0.0,
+          1.18,
+          0.0
+        ],
+        "top_z_m": 0.44
+      },
+      {
+        "dimensions_m": [
+          0.52,
+          0.42,
+          0.44
+        ],
+        "name": "Right Shelf",
+        "position_m": [
+          0.84,
+          1.18,
+          0.0
+        ],
+        "top_z_m": 0.44
+      },
+      {
+        "dimensions_m": [
+          1.6,
+          0.56,
+          0.44
+        ],
+        "name": "Living Sofa",
+        "position_m": [
+          0.0,
+          -1.55,
+          0.0
+        ],
+        "top_z_m": 0.44
+      }
+    ],
+    "tick": 41745,
+    "wheel_guard": {
+      "ok": true,
+      "peak_tilt_deg": 0.9978830551584088,
+      "peak_tilt_tick": 36780,
+      "supported_ticks": 9713,
+      "tilt_deg": 0.11674894373826836
+    }
+  },
+  "ok": true,
+  "passed": true,
+  "sim_time_s": 417.4499906692654,
+  "task_success": true,
+  "tick": 41745
+}

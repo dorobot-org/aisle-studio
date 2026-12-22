@@ -1,0 +1,46 @@
+{
+  "name": "dora-skill-tidybot_02_toys_table_box",
+  "version": "1.1.0",
+  "description": "Frozen Dora 1.1.0 atomic skill (gate-verified 4/5=80%): Princeton TidyBot Scenario 2: Rubik's Cubes (Place) vs Toys (Toss)",
+  "timeout_secs": 1500,
+  "requires_network": false,
+  "dora": {
+    "version": "1.1.0",
+    "scenario_id": "tidybot_02_toys_table_box",
+    "runtime": "rustc-native+dora1.1.0-atomic",
+    "outer_agent": "codex",
+    "verification_tier": "gate-verified",
+    "atomic_services": [
+      "manip_node",
+      "nav_node",
+      "perception_node"
+    ],
+    "crystallized_skills_used": [
+      "tidybot.manip.visual_dock_and_place",
+      "tidybot.manip.visual_dock_and_toss",
+      "tidybot.manip.visual_servo_grasp",
+      "tidybot.nav.safe_corridor",
+      "tidybot.policy.personalized_sort_plan"
+    ],
+    "gate_passed_count": 4,
+    "gate_trials": 5,
+    "gate_ratio": 0.8,
+    "gate_pass_rate": 0.8
+  },
+  "aisle": {
+    "verb": "vendor.dorobot.dora.skill.tidybot_02_toys_table_box",
+    "profiles": {
+      "Nano": {
+        "sensors": [
+          "joint_encoders",
+          "onboard_rgb"
+        ],
+        "action_units": [
+          "rad",
+          "m/s",
+          "rad/s"
+        ]
+      }
+    }
+  }
+}

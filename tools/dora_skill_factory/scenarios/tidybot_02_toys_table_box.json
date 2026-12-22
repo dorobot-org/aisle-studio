@@ -1,0 +1,190 @@
+{
+  "id": "tidybot_02_toys_table_box",
+  "title": "Princeton TidyBot Scenario 2: Rubik's Cubes (Place) vs Toys (Toss)",
+  "max_rounds": 4,
+  "timeout_s": 1500,
+  "robot_start": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "dynamic_objects": [
+    "Red Rubiks Cube",
+    "Blue Rubiks Cube",
+    "Green Toy Car",
+    "Yellow Toy Block"
+  ],
+  "scene": {
+    "gravity_z": -9.81,
+    "friction": 0.9,
+    "objects": [
+      {
+        "id": "coffee_table",
+        "name": "Coffee Table",
+        "position_m": [
+          0.55,
+          1.18,
+          0.0
+        ],
+        "dimensions_m": [
+          0.84,
+          0.52,
+          0.44
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#C89B6E"
+      },
+      {
+        "id": "plastic_storage_box",
+        "name": "Plastic Storage Box",
+        "position_m": [
+          -0.68,
+          1.12,
+          0.0
+        ],
+        "dimensions_m": [
+          0.46,
+          0.4,
+          0.22
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#C8D2DC"
+      },
+      {
+        "id": "living_sofa",
+        "name": "Living Sofa",
+        "position_m": [
+          0.0,
+          -1.55,
+          0.0
+        ],
+        "dimensions_m": [
+          1.6,
+          0.56,
+          0.44
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#A89784"
+      },
+      {
+        "id": "red_rubiks_cube",
+        "name": "Red Rubiks Cube",
+        "position_m": [
+          0.48,
+          0.22,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#EE221C"
+      },
+      {
+        "id": "blue_rubiks_cube",
+        "name": "Blue Rubiks Cube",
+        "position_m": [
+          0.44,
+          -0.34,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#1C56EE"
+      },
+      {
+        "id": "green_toy_car",
+        "name": "Green Toy Car",
+        "position_m": [
+          -0.5,
+          0.2,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#1CC844"
+      },
+      {
+        "id": "yellow_toy_block",
+        "name": "Yellow Toy Block",
+        "position_m": [
+          -0.46,
+          -0.36,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#F5D818"
+      }
+    ]
+  },
+  "instruction": "Princeton TidyBot Real-World Scenario 2 (jimmyyhwu/tidybot scenario-02.yml): Hybrid pick-and-place vs pick-and-toss toy sorting using ONLY onboard RGB perception and crystallized Dora 1.1.0 skills (`crate::skills::*`).\n\n### Personalized Rules:\n1) **Rubik's Cubes -> Coffee Table (`Place`)** (`Coffee Table`, center [0.55, 1.18], size [0.84, 0.52], height 0.44 m, approach yaw 90 deg, front_half_depth 0.26 m):\n   - Pick and **place** `Red Rubiks Cube` (`red`, hint [0.48, 0.22]) at slot_offset +0.15 m.\n   - Pick and **place** `Blue Rubiks Cube` (`blue`, hint [0.44, -0.34]) at slot_offset -0.15 m.\n2) **Other Toys -> Plastic Storage Box (`Toss`)** (`Plastic Storage Box`, center [-0.68, 1.12], size [0.46, 0.40], height 0.22 m, approach yaw 90 deg, front_half_depth 0.20 m):\n   - Pick and **toss** `Green Toy Car` (`green`, hint [-0.50, 0.20]) at slot_offset +0.08 m.\n   - Pick and **toss** `Yellow Toy Block` (`yellow`, hint [-0.46, -0.36]) at slot_offset -0.08 m.\n3) Keep ZERO contacts with all static furniture and `wheel_guard` tilt < 5.0 deg.",
+  "judge_predicates": [
+    {
+      "name": "red_rubiks_on_coffee_table",
+      "type": "object_on_surface",
+      "object": "Red Rubiks Cube",
+      "surface": "Coffee Table",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "blue_rubiks_on_coffee_table",
+      "type": "object_on_surface",
+      "object": "Blue Rubiks Cube",
+      "surface": "Coffee Table",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "green_toy_car_tossed_in_box",
+      "type": "object_on_surface",
+      "object": "Green Toy Car",
+      "surface": "Plastic Storage Box",
+      "min_lift_m": 0.22
+    },
+    {
+      "name": "yellow_toy_block_tossed_in_box",
+      "type": "object_on_surface",
+      "object": "Yellow Toy Block",
+      "surface": "Plastic Storage Box",
+      "min_lift_m": 0.22
+    },
+    {
+      "name": "zero_furniture_contacts",
+      "type": "zero_contacts",
+      "allow": []
+    },
+    {
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "max_tilt_deg": 5.0
+    }
+  ]
+}

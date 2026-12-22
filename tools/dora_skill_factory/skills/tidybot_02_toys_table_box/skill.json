@@ -1,0 +1,135 @@
+{
+  "id": "tidybot_02_toys_table_box",
+  "title": "Princeton TidyBot Scenario 2: Rubik's Cubes (Place) vs Toys (Toss)",
+  "outer_agent": "codex",
+  "runtime": "rustc-native+dora1.1.0-atomic",
+  "dora_version": "1.1.0",
+  "language": "rust",
+  "verification_tier": "gate-verified",
+  "passed": true,
+  "solved_on_round": 2,
+  "ticks": 31245,
+  "sim_time_s": 312.4499930161983,
+  "wall_time_s": 1068.85,
+  "video_frames": 3121,
+  "gate": {
+    "trials_requested": 5,
+    "trials_executed": 5,
+    "passed_count": 4,
+    "pass_rate": 0.8,
+    "gate_ratio": 0.8,
+    "min_required_passes": 4,
+    "gate_passed": true,
+    "perturb_xy_m": 0.02,
+    "perturb_yaw_deg": 3.0
+  },
+  "atomic_services": [
+    "manip_node",
+    "nav_node",
+    "perception_node"
+  ],
+  "atomic_graph_nodes": [
+    "arena_node",
+    "perception_node",
+    "nav_node",
+    "manip_node",
+    "skill_node"
+  ],
+  "crystallized_skills_used": [
+    "tidybot.manip.visual_dock_and_place",
+    "tidybot.manip.visual_dock_and_toss",
+    "tidybot.manip.visual_servo_grasp",
+    "tidybot.nav.safe_corridor",
+    "tidybot.policy.personalized_sort_plan"
+  ],
+  "perception_grounded": true,
+  "checks": [
+    {
+      "detail": "'Red Rubiks Cube' on 'Coffee Table'=true (xyz=[0.358,1.035,0.459], top_z=0.440), peak_lift=0.664m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.663895258679986,
+        "on_surface": true,
+        "peak_z_m": 0.6834585666656494,
+        "xyz_m": [
+          0.358334481716156,
+          1.035213828086853,
+          0.4594949185848236
+        ]
+      },
+      "name": "red_rubiks_on_coffee_table",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Blue Rubiks Cube' on 'Coffee Table'=true (xyz=[0.636,1.023,0.459], top_z=0.440), peak_lift=0.679m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6792183723300695,
+        "on_surface": true,
+        "peak_z_m": 0.6987820267677307,
+        "xyz_m": [
+          0.6364186406135559,
+          1.022874355316162,
+          0.45949217677116394
+        ]
+      },
+      "name": "blue_rubiks_on_coffee_table",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Green Toy Car' on 'Plastic Storage Box'=true (xyz=[-0.708,1.022,0.239], top_z=0.220), peak_lift=0.663m (req>=0.22)",
+      "measured": {
+        "lift_m": 0.662954542785883,
+        "on_surface": true,
+        "peak_z_m": 0.682529866695404,
+        "xyz_m": [
+          -0.7084836959838867,
+          1.0215373039245603,
+          0.23949255049228668
+        ]
+      },
+      "name": "green_toy_car_tossed_in_box",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Yellow Toy Block' on 'Plastic Storage Box'=true (xyz=[-0.554,1.027,0.239], top_z=0.220), peak_lift=0.667m (req>=0.22)",
+      "measured": {
+        "lift_m": 0.66728350892663,
+        "on_surface": true,
+        "peak_z_m": 0.6868744492530823,
+        "xyz_m": [
+          -0.5541742444038391,
+          1.0272454023361206,
+          0.2394913136959076
+        ]
+      },
+      "name": "yellow_toy_block_tossed_in_box",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "0 forbidden static obstacle contacts",
+      "measured": {
+        "all_contacts": {},
+        "forbidden_contacts": {}
+      },
+      "name": "zero_furniture_contacts",
+      "passed": true,
+      "type": "zero_contacts"
+    },
+    {
+      "detail": "wheel_guard ok=true, tilt_deg=0.05, peak_tilt_deg=0.13 @tick 27400 (req < 5.0)",
+      "measured": {
+        "ok": true,
+        "peak_tilt_deg": 0.12659830470756978,
+        "peak_tilt_tick": 27400,
+        "supported_ticks": 7243,
+        "tilt_deg": 0.045824706248654416
+      },
+      "name": "upright_supported",
+      "passed": true,
+      "type": "wheel_guard_ok"
+    }
+  ]
+}

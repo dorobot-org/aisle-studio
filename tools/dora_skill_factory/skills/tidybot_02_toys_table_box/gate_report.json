@@ -1,0 +1,578 @@
+{
+  "schema": "dorobot.rsi.gate_report/1",
+  "scenario_id": "tidybot_02_toys_table_box",
+  "trials_requested": 5,
+  "trials_executed": 5,
+  "passed_count": 4,
+  "pass_rate": 0.8,
+  "gate_ratio": 0.8,
+  "min_required_passes": 4,
+  "gate_passed": true,
+  "early_stopped": false,
+  "perturb_xy_m": 0.02,
+  "perturb_yaw_deg": 3.0,
+  "trials": [
+    {
+      "trial": 1,
+      "seed": 10257590628805657895,
+      "perturbation": {
+        "nominal": true,
+        "robot_delta": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "objects_perturbed": 0
+      },
+      "passed": true,
+      "ticks": 31245,
+      "sim_time_s": 312.4499930161983,
+      "wall_time_s": 1068.85,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.12659830470756978,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Rubiks Cube' on 'Coffee Table'=true (xyz=[0.358,1.035,0.459], top_z=0.440), peak_lift=0.664m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.663895258679986,
+            "on_surface": true,
+            "peak_z_m": 0.6834585666656494,
+            "xyz_m": [
+              0.358334481716156,
+              1.035213828086853,
+              0.4594949185848236
+            ]
+          },
+          "name": "red_rubiks_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Rubiks Cube' on 'Coffee Table'=true (xyz=[0.636,1.023,0.459], top_z=0.440), peak_lift=0.679m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6792183723300695,
+            "on_surface": true,
+            "peak_z_m": 0.6987820267677307,
+            "xyz_m": [
+              0.6364186406135559,
+              1.022874355316162,
+              0.45949217677116394
+            ]
+          },
+          "name": "blue_rubiks_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Toy Car' on 'Plastic Storage Box'=true (xyz=[-0.708,1.022,0.239], top_z=0.220), peak_lift=0.663m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.662954542785883,
+            "on_surface": true,
+            "peak_z_m": 0.682529866695404,
+            "xyz_m": [
+              -0.7084836959838867,
+              1.0215373039245603,
+              0.23949255049228668
+            ]
+          },
+          "name": "green_toy_car_tossed_in_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Toy Block' on 'Plastic Storage Box'=true (xyz=[-0.554,1.027,0.239], top_z=0.220), peak_lift=0.667m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.66728350892663,
+            "on_surface": true,
+            "peak_z_m": 0.6868744492530823,
+            "xyz_m": [
+              -0.5541742444038391,
+              1.0272454023361206,
+              0.2394913136959076
+            ]
+          },
+          "name": "yellow_toy_block_tossed_in_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.05, peak_tilt_deg=0.13 @tick 27400 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.12659830470756978,
+            "peak_tilt_tick": 27400,
+            "supported_ticks": 7243,
+            "tilt_deg": 0.045824706248654416
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "12:15:28 INFO   nav_node: daemon node is ready\n12:15:28 INFO   manip_node: daemon node is ready\n12:15:28 INFO   [dora]: daemon all nodes are ready, starting dataflow\n12:33:15 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n12:33:15 INFO   skill_node: daemon skill_node finished successfully\n12:33:15 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n12:33:15 INFO   nav_node: daemon nav_node finished successfully\n12:33:15 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n12:33:15 INFO   perception_node: daemon perception_node finished successfully\n12:33:15 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n12:33:15 INFO   manip_node: daemon manip_node finished successfully\n12:33:15 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n12:33:15 INFO   arena_node: daemon arena_node finished successfully\n12:33:15 INFO   [dora]: daemon dataflow finished on machine `01a29a3e-ac4a-79a3-8c5d-69afd8aea039`\n\u001b[2m2026-12-21T20:33:15.857974Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a29a3e-ac4a-79a3-8c5d-69afd8aea039 }\u001b[0m"
+    },
+    {
+      "trial": 2,
+      "seed": 3211561374419304764,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          -0.02,
+          -0.005,
+          1.5
+        ],
+        "objects_perturbed": 4
+      },
+      "passed": false,
+      "ticks": 38799,
+      "sim_time_s": 387.9899913277477,
+      "wall_time_s": 1258.89,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.12624167739180345,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [
+        "red_rubiks_on_coffee_table: 'Red Rubiks Cube' on 'Coffee Table'=false (xyz=[-0.396,1.076,0.019], top_z=0.440), peak_lift=0.666m (req>=0.15)"
+      ],
+      "checks": [
+        {
+          "detail": "'Red Rubiks Cube' on 'Coffee Table'=false (xyz=[-0.396,1.076,0.019], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6660679168999195,
+            "on_surface": false,
+            "peak_z_m": 0.6856324076652527,
+            "xyz_m": [
+              -0.3960546553134918,
+              1.0763003826141355,
+              0.019493820145726204
+            ]
+          },
+          "name": "red_rubiks_on_coffee_table",
+          "passed": false,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Rubiks Cube' on 'Coffee Table'=true (xyz=[0.634,1.023,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6659476142376661,
+            "on_surface": true,
+            "peak_z_m": 0.6855087280273438,
+            "xyz_m": [
+              0.6336401104927063,
+              1.0225917100906372,
+              0.4594918489456177
+            ]
+          },
+          "name": "blue_rubiks_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Toy Car' on 'Plastic Storage Box'=true (xyz=[-0.805,0.993,0.239], top_z=0.220), peak_lift=0.663m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6629805192351341,
+            "on_surface": true,
+            "peak_z_m": 0.6825443506240845,
+            "xyz_m": [
+              -0.8049632906913757,
+              0.9933099746704102,
+              0.23949548602104187
+            ]
+          },
+          "name": "green_toy_car_tossed_in_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Toy Block' on 'Plastic Storage Box'=true (xyz=[-0.642,1.007,0.239], top_z=0.220), peak_lift=0.660m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6601677760481834,
+            "on_surface": true,
+            "peak_z_m": 0.6797465682029724,
+            "xyz_m": [
+              -0.6423400640487671,
+              1.0070862770080566,
+              0.2394917905330658
+            ]
+          },
+          "name": "yellow_toy_block_tossed_in_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.05, peak_tilt_deg=0.13 @tick 27580 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.12624167739180345,
+            "peak_tilt_tick": 27580,
+            "supported_ticks": 8963,
+            "tilt_deg": 0.046638368867739505
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "12:33:17 INFO   perception_node: daemon node is ready\n12:33:18 INFO   manip_node: daemon node is ready\n12:33:18 INFO   [dora]: daemon all nodes are ready, starting dataflow\n12:54:14 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n12:54:14 INFO   skill_node: daemon skill_node finished successfully\n12:54:14 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n12:54:14 INFO   nav_node: daemon nav_node finished successfully\n12:54:14 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n12:54:14 INFO   manip_node: daemon manip_node finished successfully\n12:54:14 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n12:54:14 INFO   perception_node: daemon perception_node finished successfully\n12:54:14 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n12:54:14 INFO   arena_node: daemon arena_node finished successfully\n12:54:14 INFO   [dora]: daemon dataflow finished on machine `01a29a4e-fb65-7403-9c63-99418d94faf0`\n\u001b[2m2026-12-21T20:54:14.782841Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a29a4e-fb65-7403-9c63-99418d94faf0 }\u001b[0m"
+    },
+    {
+      "trial": 3,
+      "seed": 14612276193742503249,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          -0.005,
+          -0.011,
+          -2.9
+        ],
+        "objects_perturbed": 4
+      },
+      "passed": true,
+      "ticks": 32581,
+      "sim_time_s": 325.809992717579,
+      "wall_time_s": 1116.68,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.18808886054699095,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Rubiks Cube' on 'Coffee Table'=true (xyz=[0.351,1.037,0.459], top_z=0.440), peak_lift=0.669m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6691345069557428,
+            "on_surface": true,
+            "peak_z_m": 0.6887025237083435,
+            "xyz_m": [
+              0.3506801724433899,
+              1.0366525650024414,
+              0.4594927728176117
+            ]
+          },
+          "name": "red_rubiks_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Rubiks Cube' on 'Coffee Table'=true (xyz=[0.630,1.074,0.459], top_z=0.440), peak_lift=0.667m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6667417958378792,
+            "on_surface": true,
+            "peak_z_m": 0.686302900314331,
+            "xyz_m": [
+              0.6302328705787659,
+              1.073503017425537,
+              0.45949387550354
+            ]
+          },
+          "name": "blue_rubiks_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Toy Car' on 'Plastic Storage Box'=true (xyz=[-0.750,1.045,0.239], top_z=0.220), peak_lift=0.661m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6610801164060831,
+            "on_surface": true,
+            "peak_z_m": 0.6806424856185913,
+            "xyz_m": [
+              -0.7497650980949402,
+              1.0449273586273191,
+              0.2394915223121643
+            ]
+          },
+          "name": "green_toy_car_tossed_in_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Toy Block' on 'Plastic Storage Box'=true (xyz=[-0.574,1.019,0.239], top_z=0.220), peak_lift=0.662m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6621460467576981,
+            "on_surface": true,
+            "peak_z_m": 0.6817335486412048,
+            "xyz_m": [
+              -0.5741440057754517,
+              1.0192912817001345,
+              0.2394925355911255
+            ]
+          },
+          "name": "yellow_toy_block_tossed_in_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=0.19 @tick 10860 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.18808886054699095,
+            "peak_tilt_tick": 10860,
+            "supported_ticks": 7550,
+            "tilt_deg": 0.11950442141229976
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "12:54:16 INFO   perception_node: daemon node is ready\n12:54:17 INFO   nav_node: daemon node is ready\n12:54:17 INFO   [dora]: daemon all nodes are ready, starting dataflow\n13:12:51 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:12:51 INFO   skill_node: daemon skill_node finished successfully\n13:12:51 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:12:51 INFO   nav_node: daemon nav_node finished successfully\n13:12:51 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:12:51 INFO   manip_node: daemon manip_node finished successfully\n13:12:51 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:12:51 INFO   perception_node: daemon perception_node finished successfully\n13:12:51 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:12:51 INFO   arena_node: daemon arena_node finished successfully\n13:12:51 INFO   [dora]: daemon dataflow finished on machine `01a29a62-312e-7b61-902b-7d8f9c929145`\n\u001b[2m2026-12-21T21:12:51.536949Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a29a62-312e-7b61-902b-7d8f9c929145 }\u001b[0m"
+    },
+    {
+      "trial": 4,
+      "seed": 7566246939356150118,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          -0.011,
+          0.006,
+          -0.8
+        ],
+        "objects_perturbed": 4
+      },
+      "passed": true,
+      "ticks": 31863,
+      "sim_time_s": 318.6299928780645,
+      "wall_time_s": 1088.84,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.12612759534286033,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Rubiks Cube' on 'Coffee Table'=true (xyz=[0.341,1.036,0.459], top_z=0.440), peak_lift=0.667m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.666834395378828,
+            "on_surface": true,
+            "peak_z_m": 0.686398446559906,
+            "xyz_m": [
+              0.341287225484848,
+              1.03558349609375,
+              0.4594956934452057
+            ]
+          },
+          "name": "red_rubiks_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Rubiks Cube' on 'Coffee Table'=true (xyz=[0.625,1.028,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6658268850296736,
+            "on_surface": true,
+            "peak_z_m": 0.6853862404823303,
+            "xyz_m": [
+              0.6246820092201233,
+              1.0283704996109009,
+              0.45949438214302063
+            ]
+          },
+          "name": "blue_rubiks_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Toy Car' on 'Plastic Storage Box'=true (xyz=[-0.741,1.044,0.239], top_z=0.220), peak_lift=0.662m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6620591431856155,
+            "on_surface": true,
+            "peak_z_m": 0.6816237568855286,
+            "xyz_m": [
+              -0.7406023740768433,
+              1.0442631244659424,
+              0.23949261009693143
+            ]
+          },
+          "name": "green_toy_car_tossed_in_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Toy Block' on 'Plastic Storage Box'=true (xyz=[-0.566,1.047,0.239], top_z=0.220), peak_lift=0.663m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6627802159637213,
+            "on_surface": true,
+            "peak_z_m": 0.6823673844337463,
+            "xyz_m": [
+              -0.5664293169975281,
+              1.046611189842224,
+              0.23949238657951355
+            ]
+          },
+          "name": "yellow_toy_block_tossed_in_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.06, peak_tilt_deg=0.13 @tick 27860 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.12612759534286033,
+            "peak_tilt_tick": 27860,
+            "supported_ticks": 7368,
+            "tilt_deg": 0.06340171454614375
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "13:12:53 INFO   nav_node: daemon node is ready\n13:12:53 INFO   skill_node: daemon node is ready\n13:12:53 INFO   [dora]: daemon all nodes are ready, starting dataflow\n13:31:00 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:31:00 INFO   skill_node: daemon skill_node finished successfully\n13:31:00 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:31:00 INFO   perception_node: daemon perception_node finished successfully\n13:31:00 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:31:00 INFO   nav_node: daemon nav_node finished successfully\n13:31:00 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:31:00 INFO   manip_node: daemon manip_node finished successfully\n13:31:00 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:31:00 INFO   arena_node: daemon arena_node finished successfully\n13:31:00 INFO   [dora]: daemon dataflow finished on machine `01a29a73-3b43-7241-81fa-7d484015733d`\n\u001b[2m2026-12-21T21:31:00.374994Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a29a73-3b43-7241-81fa-7d484015733d }\u001b[0m"
+    },
+    {
+      "trial": 5,
+      "seed": 520217684969796987,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          0.006,
+          0.012,
+          -1.6
+        ],
+        "objects_perturbed": 4
+      },
+      "passed": true,
+      "ticks": 31299,
+      "sim_time_s": 312.98999300412834,
+      "wall_time_s": 1076.62,
+      "contacts_count": 0,
+      "peak_tilt_deg": 1.2881176265243977,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Rubiks Cube' on 'Coffee Table'=true (xyz=[0.347,1.032,0.459], top_z=0.440), peak_lift=0.669m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.669481610879302,
+            "on_surface": true,
+            "peak_z_m": 0.6890456080436707,
+            "xyz_m": [
+              0.34724661707878113,
+              1.0316416025161743,
+              0.4594956934452057
+            ]
+          },
+          "name": "red_rubiks_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Rubiks Cube' on 'Coffee Table'=true (xyz=[0.630,1.033,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6657701283693314,
+            "on_surface": true,
+            "peak_z_m": 0.6853362917900085,
+            "xyz_m": [
+              0.6300491094589233,
+              1.0329656600952148,
+              0.4594910144805908
+            ]
+          },
+          "name": "blue_rubiks_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Toy Car' on 'Plastic Storage Box'=true (xyz=[-0.770,1.061,0.239], top_z=0.220), peak_lift=0.664m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6640424728393555,
+            "on_surface": true,
+            "peak_z_m": 0.6836081147193909,
+            "xyz_m": [
+              -0.7697558403015137,
+              1.0611932277679443,
+              0.2394925057888031
+            ]
+          },
+          "name": "green_toy_car_tossed_in_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Toy Block' on 'Plastic Storage Box'=true (xyz=[-0.570,1.011,0.239], top_z=0.220), peak_lift=0.664m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6642656698822975,
+            "on_surface": true,
+            "peak_z_m": 0.6838255524635315,
+            "xyz_m": [
+              -0.5703195333480835,
+              1.01109516620636,
+              0.23949234187602997
+            ]
+          },
+          "name": "yellow_toy_block_tossed_in_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=1.29 @tick 9040 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 1.2881176265243977,
+            "peak_tilt_tick": 9040,
+            "supported_ticks": 7240,
+            "tilt_deg": 0.11612023783332384
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "13:31:02 INFO   perception_node: daemon node is ready\n13:31:02 INFO   manip_node: daemon node is ready\n13:31:02 INFO   [dora]: daemon all nodes are ready, starting dataflow\n13:48:56 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:48:56 INFO   skill_node: daemon skill_node finished successfully\n13:48:56 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:48:56 INFO   manip_node: daemon manip_node finished successfully\n13:48:56 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:48:56 INFO   perception_node: daemon perception_node finished successfully\n13:48:56 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:48:56 INFO   nav_node: daemon nav_node finished successfully\n13:48:56 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n13:48:56 INFO   arena_node: daemon arena_node finished successfully\n13:48:56 INFO   [dora]: daemon dataflow finished on machine `01a29a83-d8b5-7b51-829f-32eec914758a`\n\u001b[2m2026-12-21T21:48:56.969263Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a29a83-d8b5-7b51-829f-32eec914758a }\u001b[0m"
+    }
+  ]
+}

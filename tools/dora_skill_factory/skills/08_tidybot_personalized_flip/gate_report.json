@@ -1,0 +1,738 @@
+{
+  "schema": "dorobot.rsi.gate_report/1",
+  "scenario_id": "08_tidybot_personalized_flip",
+  "trials_requested": 5,
+  "trials_executed": 5,
+  "passed_count": 4,
+  "pass_rate": 0.8,
+  "gate_ratio": 0.8,
+  "min_required_passes": 4,
+  "gate_passed": true,
+  "early_stopped": false,
+  "perturb_xy_m": 0.02,
+  "perturb_yaw_deg": 3.0,
+  "trials": [
+    {
+      "trial": 1,
+      "seed": 2450329085058792905,
+      "perturbation": {
+        "nominal": true,
+        "robot_delta": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "objects_perturbed": 0
+      },
+      "passed": true,
+      "ticks": 42229,
+      "sim_time_s": 422.28999056108296,
+      "wall_time_s": 1438.63,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.7316425912896244,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Green Snack Tin' on 'Coffee Table'=true (xyz=[0.237,1.092,0.459], top_z=0.440), peak_lift=0.670m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6699181739240885,
+            "on_surface": true,
+            "peak_z_m": 0.6894874572753906,
+            "xyz_m": [
+              0.2372564673423767,
+              1.091594696044922,
+              0.45949265360832214
+            ]
+          },
+          "name": "green_snack_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Pet Toy' on 'Coffee Table'=true (xyz=[-0.037,1.027,0.459], top_z=0.440), peak_lift=0.669m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6687170155346394,
+            "on_surface": true,
+            "peak_z_m": 0.6882790327072144,
+            "xyz_m": [
+              -0.036764346063137054,
+              1.0273984670639038,
+              0.4594921469688415
+            ]
+          },
+          "name": "purple_pet_toy_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Red Toy Block' on 'Kitchen Sideboard'=true (xyz=[1.368,0.288,0.459], top_z=0.440), peak_lift=0.672m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6719371806830168,
+            "on_surface": true,
+            "peak_z_m": 0.6915019154548645,
+            "xyz_m": [
+              1.3682053089141846,
+              0.2876100540161133,
+              0.4594932794570923
+            ]
+          },
+          "name": "red_toy_on_sideboard",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Laundry Crate' moved dist=0.486m (dx=+0.467, dy=+0.132; req dist>=0.30)",
+          "measured": {
+            "distance_m": 0.4855018601885085,
+            "dx_m": 0.46726709604263306,
+            "dy_m": 0.13180863857269287,
+            "final_xyz": [
+              0.8472710847854614,
+              -0.6481931209564209,
+              0.049491800367832184
+            ],
+            "initial_xyz": [
+              0.3800039887428284,
+              -0.7800017595291138,
+              0.04962741956114769
+            ]
+          },
+          "name": "yellow_crate_pushed_east",
+          "passed": true,
+          "type": "object_moved_by"
+        },
+        {
+          "detail": "'Yellow Laundry Crate' xyz=[0.847,-0.648,0.049] in x=[0.72,1.58], y=[-1.25,-0.48]",
+          "measured": {
+            "xyz_m": [
+              0.8472710847854614,
+              -0.6481931209564209,
+              0.049491800367832184
+            ]
+          },
+          "name": "yellow_crate_in_laundry_zone",
+          "passed": true,
+          "type": "object_in_zone"
+        },
+        {
+          "detail": "'Blue Toy Block' xyz=[-0.450,0.260,0.019] in x=[-0.53,-0.37], y=[0.18,0.34]",
+          "measured": {
+            "xyz_m": [
+              -0.4497283101081848,
+              0.2600950598716736,
+              0.01949475519359112
+            ]
+          },
+          "name": "blue_toy_untouched",
+          "passed": true,
+          "type": "object_in_zone"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.11, peak_tilt_deg=0.73 @tick 18055 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.7316425912896244,
+            "peak_tilt_tick": 18055,
+            "supported_ticks": 9899,
+            "tilt_deg": 0.10622980177576892
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "09:14:55 INFO   nav_node: daemon node is ready\n09:14:55 INFO   skill_node: daemon node is ready\n09:14:55 INFO   [dora]: daemon all nodes are ready, starting dataflow\n09:38:52 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:38:52 INFO   skill_node: daemon skill_node finished successfully\n09:38:52 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:38:52 INFO   perception_node: daemon perception_node finished successfully\n09:38:52 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:38:52 INFO   nav_node: daemon nav_node finished successfully\n09:38:52 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:38:52 INFO   manip_node: daemon manip_node finished successfully\n09:38:52 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:38:52 INFO   arena_node: daemon arena_node finished successfully\n09:38:52 INFO   [dora]: daemon dataflow finished on machine `01a29999-5f86-7b03-8ee0-40fe388c659a`\n\u001b[2m2026-12-21T17:38:52.538667Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a29999-5f86-7b03-8ee0-40fe388c659a }\u001b[0m"
+    },
+    {
+      "trial": 2,
+      "seed": 13851043904381991390,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          -0.004,
+          -0.015,
+          -1.6
+        ],
+        "objects_perturbed": 5
+      },
+      "passed": true,
+      "ticks": 35340,
+      "sim_time_s": 353.39999210089445,
+      "wall_time_s": 1177.67,
+      "contacts_count": 0,
+      "peak_tilt_deg": 1.5660470842372614,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Green Snack Tin' on 'Coffee Table'=true (xyz=[0.241,1.069,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6661969386041164,
+            "on_surface": true,
+            "peak_z_m": 0.6857654452323914,
+            "xyz_m": [
+              0.24136532843112943,
+              1.0690269470214844,
+              0.4594917595386505
+            ]
+          },
+          "name": "green_snack_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Pet Toy' on 'Coffee Table'=true (xyz=[-0.026,1.020,0.459], top_z=0.440), peak_lift=0.670m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6701075192540884,
+            "on_surface": true,
+            "peak_z_m": 0.6896713972091675,
+            "xyz_m": [
+              -0.026319952681660652,
+              1.0203957557678225,
+              0.4594941735267639
+            ]
+          },
+          "name": "purple_pet_toy_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Red Toy Block' on 'Kitchen Sideboard'=true (xyz=[1.324,0.288,0.459], top_z=0.440), peak_lift=0.673m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6728074327111244,
+            "on_surface": true,
+            "peak_z_m": 0.6923714876174927,
+            "xyz_m": [
+              1.3238494396209717,
+              0.2880350649356842,
+              0.45949336886405945
+            ]
+          },
+          "name": "red_toy_on_sideboard",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Laundry Crate' moved dist=0.541m (dx=+0.541, dy=-0.007; req dist>=0.30)",
+          "measured": {
+            "distance_m": 0.541004961314744,
+            "dx_m": 0.5409649610519409,
+            "dy_m": -0.006578683853149414,
+            "final_xyz": [
+              0.9098628759384156,
+              -0.7936556339263916,
+              0.049491800367832184
+            ],
+            "initial_xyz": [
+              0.3688979148864746,
+              -0.7870769500732422,
+              0.04962827265262604
+            ]
+          },
+          "name": "yellow_crate_pushed_east",
+          "passed": true,
+          "type": "object_moved_by"
+        },
+        {
+          "detail": "'Yellow Laundry Crate' xyz=[0.910,-0.794,0.049] in x=[0.72,1.58], y=[-1.25,-0.48]",
+          "measured": {
+            "xyz_m": [
+              0.9098628759384156,
+              -0.7936556339263916,
+              0.049491800367832184
+            ]
+          },
+          "name": "yellow_crate_in_laundry_zone",
+          "passed": true,
+          "type": "object_in_zone"
+        },
+        {
+          "detail": "'Blue Toy Block' xyz=[-0.436,0.279,0.019] in x=[-0.53,-0.37], y=[0.18,0.34]",
+          "measured": {
+            "xyz_m": [
+              -0.43640413880348206,
+              0.2794722616672516,
+              0.01949533075094223
+            ]
+          },
+          "name": "blue_toy_untouched",
+          "passed": true,
+          "type": "object_in_zone"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.11, peak_tilt_deg=1.57 @tick 13950 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 1.5660470842372614,
+            "peak_tilt_tick": 13950,
+            "supported_ticks": 8277,
+            "tilt_deg": 0.10626798176017914
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "09:38:54 INFO   nav_node: daemon node is ready\n09:38:54 INFO   skill_node: daemon node is ready\n09:38:54 INFO   [dora]: daemon all nodes are ready, starting dataflow\n09:58:30 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:58:30 INFO   skill_node: daemon skill_node finished successfully\n09:58:30 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:58:30 INFO   perception_node: daemon perception_node finished successfully\n09:58:30 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:58:30 INFO   nav_node: daemon nav_node finished successfully\n09:58:30 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:58:30 INFO   manip_node: daemon manip_node finished successfully\n09:58:30 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n09:58:30 INFO   arena_node: daemon arena_node finished successfully\n09:58:30 INFO   [dora]: daemon dataflow finished on machine `01a299af-5401-7aa0-be71-c30f393ff080`\n\u001b[2m2026-12-21T17:58:30.323135Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a299af-5401-7aa0-be71-c30f393ff080 }\u001b[0m"
+    },
+    {
+      "trial": 3,
+      "seed": 6805014649995638259,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          -0.015,
+          -0.016,
+          -0.6
+        ],
+        "objects_perturbed": 5
+      },
+      "passed": true,
+      "ticks": 35049,
+      "sim_time_s": 350.489992165938,
+      "wall_time_s": 1096.17,
+      "contacts_count": 0,
+      "peak_tilt_deg": 4.249546748231835,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Green Snack Tin' on 'Coffee Table'=true (xyz=[0.191,1.024,0.459], top_z=0.440), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.665877390652895,
+            "on_surface": true,
+            "peak_z_m": 0.6854443550109863,
+            "xyz_m": [
+              0.19128553569316864,
+              1.0239121913909912,
+              0.45949530601501465
+            ]
+          },
+          "name": "green_snack_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Pet Toy' on 'Coffee Table'=true (xyz=[-0.017,1.060,0.459], top_z=0.440), peak_lift=0.668m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6684984248131514,
+            "on_surface": true,
+            "peak_z_m": 0.6880607604980469,
+            "xyz_m": [
+              -0.016793914139270782,
+              1.0595203638076782,
+              0.45949533581733704
+            ]
+          },
+          "name": "purple_pet_toy_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Red Toy Block' on 'Kitchen Sideboard'=true (xyz=[1.325,0.263,0.459], top_z=0.440), peak_lift=0.668m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6675337702035904,
+            "on_surface": true,
+            "peak_z_m": 0.6870957612991333,
+            "xyz_m": [
+              1.3251264095306396,
+              0.2632177174091339,
+              0.4594922363758087
+            ]
+          },
+          "name": "red_toy_on_sideboard",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Laundry Crate' moved dist=0.464m (dx=+0.456, dy=+0.087; req dist>=0.30)",
+          "measured": {
+            "distance_m": 0.4638140491414888,
+            "dx_m": 0.4555553197860718,
+            "dy_m": 0.08713680505752563,
+            "final_xyz": [
+              0.8284832835197449,
+              -0.6950035691261292,
+              0.04949177801609039
+            ],
+            "initial_xyz": [
+              0.3729279637336731,
+              -0.7821403741836548,
+              0.04962782934308052
+            ]
+          },
+          "name": "yellow_crate_pushed_east",
+          "passed": true,
+          "type": "object_moved_by"
+        },
+        {
+          "detail": "'Yellow Laundry Crate' xyz=[0.828,-0.695,0.049] in x=[0.72,1.58], y=[-1.25,-0.48]",
+          "measured": {
+            "xyz_m": [
+              0.8284832835197449,
+              -0.6950035691261292,
+              0.04949177801609039
+            ]
+          },
+          "name": "yellow_crate_in_laundry_zone",
+          "passed": true,
+          "type": "object_in_zone"
+        },
+        {
+          "detail": "'Blue Toy Block' xyz=[-0.430,0.240,0.019] in x=[-0.53,-0.37], y=[0.18,0.34]",
+          "measured": {
+            "xyz_m": [
+              -0.430388867855072,
+              0.24018698930740356,
+              0.019494587555527687
+            ]
+          },
+          "name": "blue_toy_untouched",
+          "passed": true,
+          "type": "object_in_zone"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.09, peak_tilt_deg=4.25 @tick 15070 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 4.249546748231835,
+            "peak_tilt_tick": 15070,
+            "supported_ticks": 8203,
+            "tilt_deg": 0.08875230743444246
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "09:58:32 INFO   manip_node: daemon node is ready\n09:58:32 INFO   skill_node: daemon node is ready\n09:58:32 INFO   [dora]: daemon all nodes are ready, starting dataflow\n10:16:46 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:16:46 INFO   skill_node: daemon skill_node finished successfully\n10:16:46 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:16:46 INFO   nav_node: daemon nav_node finished successfully\n10:16:46 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:16:46 INFO   manip_node: daemon manip_node finished successfully\n10:16:46 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:16:46 INFO   perception_node: daemon perception_node finished successfully\n10:16:46 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:16:46 INFO   arena_node: daemon arena_node finished successfully\n10:16:46 INFO   [dora]: daemon dataflow finished on machine `01a299c1-4ba0-7062-80fb-2627a8e57c03`\n\u001b[2m2026-12-21T18:16:46.492668Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a299c1-4ba0-7062-80fb-2627a8e57c03 }\u001b[0m"
+    },
+    {
+      "trial": 4,
+      "seed": 18205729469318836744,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          -0.016,
+          0.015,
+          -2.3
+        ],
+        "objects_perturbed": 5
+      },
+      "passed": false,
+      "ticks": 4285,
+      "sim_time_s": 42.849999042227864,
+      "wall_time_s": 127.17,
+      "contacts_count": 0,
+      "peak_tilt_deg": 7.895853222786041,
+      "dora_rc": 1,
+      "timed_out": false,
+      "failed_checks": [
+        "green_snack_on_coffee_table: 'Green Snack Tin' on 'Coffee Table'=false (xyz=[0.529,-0.227,0.019], top_z=0.440), peak_lift=0.000m (req>=0.15)",
+        "purple_pet_toy_on_coffee_table: 'Purple Pet Toy' on 'Coffee Table'=false (xyz=[-0.579,-0.419,0.019], top_z=0.440), peak_lift=0.000m (req>=0.15)",
+        "red_toy_on_sideboard: 'Red Toy Block' on 'Kitchen Sideboard'=false (xyz=[0.311,0.303,0.666], top_z=0.440), peak_lift=0.647m (req>=0.15)",
+        "yellow_crate_pushed_east: 'Yellow Laundry Crate' moved dist=0.000m (dx=-0.000, dy=+0.000; req dist>=0.30)",
+        "yellow_crate_in_laundry_zone: 'Yellow Laundry Crate' xyz=[0.378,-0.788,0.049] in x=[0.72,1.58], y=[-1.25,-0.48]",
+        "upright_supported: wheel_guard ok=false, tilt_deg=0.12, peak_tilt_deg=7.90 @tick 3731 (req < 5.0)"
+      ],
+      "checks": [
+        {
+          "detail": "'Green Snack Tin' on 'Coffee Table'=false (xyz=[0.529,-0.227,0.019], top_z=0.440), peak_lift=0.000m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.0,
+            "on_surface": false,
+            "peak_z_m": 0.019565539434552193,
+            "xyz_m": [
+              0.5288487672805786,
+              -0.22701704502105713,
+              0.019495613873004913
+            ]
+          },
+          "name": "green_snack_on_coffee_table",
+          "passed": false,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Pet Toy' on 'Coffee Table'=false (xyz=[-0.579,-0.419,0.019], top_z=0.440), peak_lift=0.000m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.0,
+            "on_surface": false,
+            "peak_z_m": 0.01956375315785408,
+            "xyz_m": [
+              -0.5791969895362854,
+              -0.41858845949172974,
+              0.01949293166399002
+            ]
+          },
+          "name": "purple_pet_toy_on_coffee_table",
+          "passed": false,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Red Toy Block' on 'Kitchen Sideboard'=false (xyz=[0.311,0.303,0.666], top_z=0.440), peak_lift=0.647m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6465766280889511,
+            "on_surface": false,
+            "peak_z_m": 0.6661398410797119,
+            "xyz_m": [
+              0.31088316440582275,
+              0.3033740520477295,
+              0.6655921339988708
+            ]
+          },
+          "name": "red_toy_on_sideboard",
+          "passed": false,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Laundry Crate' moved dist=0.000m (dx=-0.000, dy=+0.000; req dist>=0.30)",
+          "measured": {
+            "distance_m": 0.000039250461903970624,
+            "dx_m": -0.00003659725189208984,
+            "dy_m": 0.000014185905456542969,
+            "final_xyz": [
+              0.37782663106918335,
+              -0.7880558371543884,
+              0.0494917631149292
+            ],
+            "initial_xyz": [
+              0.37786322832107544,
+              -0.788070023059845,
+              0.04962710663676262
+            ]
+          },
+          "name": "yellow_crate_pushed_east",
+          "passed": false,
+          "type": "object_moved_by"
+        },
+        {
+          "detail": "'Yellow Laundry Crate' xyz=[0.378,-0.788,0.049] in x=[0.72,1.58], y=[-1.25,-0.48]",
+          "measured": {
+            "xyz_m": [
+              0.37782663106918335,
+              -0.7880558371543884,
+              0.0494917631149292
+            ]
+          },
+          "name": "yellow_crate_in_laundry_zone",
+          "passed": false,
+          "type": "object_in_zone"
+        },
+        {
+          "detail": "'Blue Toy Block' xyz=[-0.470,0.255,0.019] in x=[-0.53,-0.37], y=[0.18,0.34]",
+          "measured": {
+            "xyz_m": [
+              -0.4699277579784394,
+              0.25531503558158875,
+              0.019493743777275085
+            ]
+          },
+          "name": "blue_toy_untouched",
+          "passed": true,
+          "type": "object_in_zone"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=false, tilt_deg=0.12, peak_tilt_deg=7.90 @tick 3731 (req < 5.0)",
+          "measured": {
+            "ok": false,
+            "peak_tilt_deg": 7.895853222786041,
+            "peak_tilt_tick": 3731,
+            "supported_ticks": 990,
+            "tilt_deg": 0.11817453980882484
+          },
+          "name": "upright_supported",
+          "passed": false,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "10:18:53 stdout skill_node: [skill] ERROR: Wheel guard unsafe: ok=false, tilt=0.12deg, peak=7.90deg\n10:18:53 stdout skill_node: [nano_dora_node:skill-bridge] ERROR: Skill exited with exit status: 1\n\u001b[2m2026-12-21T18:18:53.615591Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[1mnode_failure\u001b[0m: \u001b[2mdora_daemon::spawn::prepared\u001b[0m\u001b[2m:\u001b[0m node exited with error: ExitCode(1) \u001b[2m\u001b[3mnode_id\u001b[0m\u001b[2m=\u001b[0mskill_node \u001b[3mdataflow_id\u001b[0m\u001b[2m=\u001b[0m01a299d2-0596-783c-aa41-c0f56faa83b2\u001b[0m\n10:18:53 ERROR  skill_node: daemon exited with code 1 with stderr output:\n[skill] ERROR: Wheel guard unsafe: ok=false, tilt=0.12deg, peak=7.90deg\n[nano_dora_node:skill-bridge] ERROR: Skill exited with exit status: 1\n[ERROR]\n[skill] ERROR: Wheel guard unsafe: ok=false, tilt=0.12deg, peak=7.90deg\n[nano_dora_node:skill-bridge] ERROR: Skill exited with exit status: 1\n\nDataflow failed:\nNode `skill_node` failed: exited with code 1 with stderr output:\n---------------------------------------------------------------------------------\nLocation:\n    binaries/cli/src/common.rs:55:17"
+    },
+    {
+      "trial": 5,
+      "seed": 11159700214932483613,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          0.015,
+          0.013,
+          -2.4
+        ],
+        "objects_perturbed": 5
+      },
+      "passed": true,
+      "ticks": 35883,
+      "sim_time_s": 358.8299919795245,
+      "wall_time_s": 1122.55,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.12931513668353567,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Green Snack Tin' on 'Coffee Table'=true (xyz=[0.254,1.106,0.459], top_z=0.440), peak_lift=0.670m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6695553883910179,
+            "on_surface": true,
+            "peak_z_m": 0.6891171932220459,
+            "xyz_m": [
+              0.25403887033462524,
+              1.1062090396881104,
+              0.4594942033290863
+            ]
+          },
+          "name": "green_snack_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Pet Toy' on 'Coffee Table'=true (xyz=[-0.007,1.065,0.459], top_z=0.440), peak_lift=0.671m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6705275326967239,
+            "on_surface": true,
+            "peak_z_m": 0.6900862455368042,
+            "xyz_m": [
+              -0.006920690182596445,
+              1.0654841661453247,
+              0.45949438214302063
+            ]
+          },
+          "name": "purple_pet_toy_on_coffee_table",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Red Toy Block' on 'Kitchen Sideboard'=true (xyz=[1.339,0.257,0.459], top_z=0.440), peak_lift=0.668m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6682159826159477,
+            "on_surface": true,
+            "peak_z_m": 0.6877798438072205,
+            "xyz_m": [
+              1.338889718055725,
+              0.2565251886844635,
+              0.4594921469688415
+            ]
+          },
+          "name": "red_toy_on_sideboard",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Yellow Laundry Crate' moved dist=0.518m (dx=+0.518, dy=-0.005; req dist>=0.30)",
+          "measured": {
+            "distance_m": 0.5178694040079179,
+            "dx_m": 0.5178495943546295,
+            "dy_m": -0.004529595375061035,
+            "final_xyz": [
+              0.8897836804389954,
+              -0.783807098865509,
+              0.04949172213673592
+            ],
+            "initial_xyz": [
+              0.37193408608436584,
+              -0.779277503490448,
+              0.04962865635752678
+            ]
+          },
+          "name": "yellow_crate_pushed_east",
+          "passed": true,
+          "type": "object_moved_by"
+        },
+        {
+          "detail": "'Yellow Laundry Crate' xyz=[0.890,-0.784,0.049] in x=[0.72,1.58], y=[-1.25,-0.48]",
+          "measured": {
+            "xyz_m": [
+              0.8897836804389954,
+              -0.783807098865509,
+              0.04949172213673592
+            ]
+          },
+          "name": "yellow_crate_in_laundry_zone",
+          "passed": true,
+          "type": "object_in_zone"
+        },
+        {
+          "detail": "'Blue Toy Block' xyz=[-0.454,0.249,0.019] in x=[-0.53,-0.37], y=[0.18,0.34]",
+          "measured": {
+            "xyz_m": [
+              -0.4544406235218048,
+              0.24904242157936096,
+              0.01949496194720268
+            ]
+          },
+          "name": "blue_toy_untouched",
+          "passed": true,
+          "type": "object_in_zone"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.10, peak_tilt_deg=0.13 @tick 4165 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.12931513668353567,
+            "peak_tilt_tick": 4165,
+            "supported_ticks": 8410,
+            "tilt_deg": 0.10358927192222452
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "10:18:55 INFO   nav_node: daemon node is ready\n10:18:55 INFO   skill_node: daemon node is ready\n10:18:55 INFO   [dora]: daemon all nodes are ready, starting dataflow\n10:37:36 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:37:36 INFO   skill_node: daemon skill_node finished successfully\n10:37:36 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:37:36 INFO   perception_node: daemon perception_node finished successfully\n10:37:36 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:37:36 INFO   nav_node: daemon nav_node finished successfully\n10:37:36 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:37:36 INFO   manip_node: daemon manip_node finished successfully\n10:37:36 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n10:37:36 INFO   arena_node: daemon arena_node finished successfully\n10:37:36 INFO   [dora]: daemon dataflow finished on machine `01a299d3-f655-7fd2-98af-7018332392cf`\n\u001b[2m2026-12-21T18:37:36.199211Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a299d3-f655-7fd2-98af-7018332392cf }\u001b[0m"
+    }
+  ]
+}

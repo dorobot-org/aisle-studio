@@ -131,7 +131,31 @@ fn friendly_scene_title(scene_id: &str, raw_name: &str, zh: bool) -> String {
     let trimmed = raw_name.trim();
     if zh {
         if scene_id == "scene-tidy01" || trimmed.eq_ignore_ascii_case("Princeton TidyBot Living Room") {
-            return "TidyBot 客厅".into();
+            return "TidyBot 客厅（混合整理）".into();
+        }
+        if scene_id == "scene-tidy02" || trimmed.eq_ignore_ascii_case("TidyBot S1 Laundry Room") {
+            return "TidyBot 场景 1 · 深浅洗衣房".into();
+        }
+        if scene_id == "scene-tidy03" || trimmed.eq_ignore_ascii_case("TidyBot S2 Toys & Coffee Table") {
+            return "TidyBot 场景 2 · 玩具客厅".into();
+        }
+        if scene_id == "scene-tidy04" || trimmed.eq_ignore_ascii_case("TidyBot S3 Three-Section Shelves") {
+            return "TidyBot 场景 3 · 三联货架室".into();
+        }
+        if scene_id == "scene-tidy05" || trimmed.eq_ignore_ascii_case("TidyBot S4 Clothes Bags Snacks") {
+            return "TidyBot 场景 4 · 居家三路整理".into();
+        }
+        if scene_id == "scene-tidy06" || trimmed.eq_ignore_ascii_case("TidyBot S5 Recycling & Kitchen") {
+            return "TidyBot 场景 5 · 厨客回收四路".into();
+        }
+        if scene_id == "scene-tidy07" || trimmed.eq_ignore_ascii_case("TidyBot S6 Study & Bedroom") {
+            return "TidyBot 场景 6 · 书房卧室四路".into();
+        }
+        if scene_id == "scene-tidy08" || trimmed.eq_ignore_ascii_case("TidyBot S7 Wardrobe 5-Way") {
+            return "TidyBot 场景 7 · 衣帽间五路".into();
+        }
+        if scene_id == "scene-tidy09" || trimmed.eq_ignore_ascii_case("TidyBot S8 Full Living 5-Way") {
+            return "TidyBot 场景 8 · 客厅五路基准".into();
         }
         if trimmed.eq_ignore_ascii_case("Dining Room for Four") {
             return "四人餐厅".into();
@@ -675,14 +699,26 @@ fn map_scenario_to_scene(
     zh: bool,
 ) -> (String, String) {
     let lower = scenario_id.to_ascii_lowercase();
-    if lower.contains("tidybot") {
-        if let Some(title) = scene_titles.get("scene-tidy01") {
-            return ("scene-tidy01".into(), title.clone());
+    let mapped: Option<(&str, &str)> = match lower.as_str() {
+        "07_tidybot_living_room_sort" | "08_tidybot_personalized_flip" => {
+            Some(("scene-tidy01", "Princeton TidyBot Living Room"))
         }
-        return (
-            "scene-tidy01".into(),
-            friendly_scene_title("scene-tidy01", "Princeton TidyBot Living Room", zh),
-        );
+        "tidybot_01_laundry_sort" => Some(("scene-tidy02", "TidyBot S1 Laundry Room")),
+        "tidybot_02_toys_table_box" => Some(("scene-tidy03", "TidyBot S2 Toys & Coffee Table")),
+        "tidybot_03_three_shelves" => Some(("scene-tidy04", "TidyBot S3 Three-Section Shelves")),
+        "tidybot_04_clothes_bags_snacks" => Some(("scene-tidy05", "TidyBot S4 Clothes Bags Snacks")),
+        "tidybot_05_recycling_trash_utensils" => Some(("scene-tidy06", "TidyBot S5 Recycling & Kitchen")),
+        "tidybot_06_study_bedroom_drawer" => Some(("scene-tidy07", "TidyBot S6 Study & Bedroom")),
+        "tidybot_07_wardrobe_5way" => Some(("scene-tidy08", "TidyBot S7 Wardrobe 5-Way")),
+        "tidybot_08_full_5way_sort" => Some(("scene-tidy09", "TidyBot S8 Full Living 5-Way")),
+        _ if lower.contains("tidybot") => Some(("scene-tidy01", "Princeton TidyBot Living Room")),
+        _ => None,
+    };
+    if let Some((sid, raw)) = mapped {
+        if let Some(title) = scene_titles.get(sid) {
+            return (sid.into(), title.clone());
+        }
+        return (sid.into(), friendly_scene_title(sid, raw, zh));
     }
     let sid = format!("dora-scene:{scenario_id}");
     let title = friendly_scenario_title(scenario_id, "", zh);

@@ -2,6 +2,8 @@
 mod json;
 #[allow(dead_code)]
 mod sdk;
+#[allow(dead_code)]
+mod skills;
 mod skill_node;
 
 fn main() {

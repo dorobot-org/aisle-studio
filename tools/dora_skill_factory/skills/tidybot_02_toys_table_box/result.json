@@ -1,0 +1,223 @@
+{
+  "checks": [
+    {
+      "detail": "'Red Rubiks Cube' on 'Coffee Table'=true (xyz=[0.358,1.035,0.459], top_z=0.440), peak_lift=0.664m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.663895258679986,
+        "on_surface": true,
+        "peak_z_m": 0.6834585666656494,
+        "xyz_m": [
+          0.358334481716156,
+          1.035213828086853,
+          0.4594949185848236
+        ]
+      },
+      "name": "red_rubiks_on_coffee_table",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Blue Rubiks Cube' on 'Coffee Table'=true (xyz=[0.636,1.023,0.459], top_z=0.440), peak_lift=0.679m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6792183723300695,
+        "on_surface": true,
+        "peak_z_m": 0.6987820267677307,
+        "xyz_m": [
+          0.6364186406135559,
+          1.022874355316162,
+          0.45949217677116394
+        ]
+      },
+      "name": "blue_rubiks_on_coffee_table",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Green Toy Car' on 'Plastic Storage Box'=true (xyz=[-0.708,1.022,0.239], top_z=0.220), peak_lift=0.663m (req>=0.22)",
+      "measured": {
+        "lift_m": 0.662954542785883,
+        "on_surface": true,
+        "peak_z_m": 0.682529866695404,
+        "xyz_m": [
+          -0.7084836959838867,
+          1.0215373039245605,
+          0.23949255049228668
+        ]
+      },
+      "name": "green_toy_car_tossed_in_box",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Yellow Toy Block' on 'Plastic Storage Box'=true (xyz=[-0.554,1.027,0.239], top_z=0.220), peak_lift=0.667m (req>=0.22)",
+      "measured": {
+        "lift_m": 0.66728350892663,
+        "on_surface": true,
+        "peak_z_m": 0.6868744492530823,
+        "xyz_m": [
+          -0.5541742444038391,
+          1.0272454023361206,
+          0.2394913136959076
+        ]
+      },
+      "name": "yellow_toy_block_tossed_in_box",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "0 forbidden static obstacle contacts",
+      "measured": {
+        "all_contacts": {},
+        "forbidden_contacts": {}
+      },
+      "name": "zero_furniture_contacts",
+      "passed": true,
+      "type": "zero_contacts"
+    },
+    {
+      "detail": "wheel_guard ok=true, tilt_deg=0.05, peak_tilt_deg=0.13 @tick 27400 (req < 5.0)",
+      "measured": {
+        "ok": true,
+        "peak_tilt_deg": 0.12659830470756978,
+        "peak_tilt_tick": 27400,
+        "supported_ticks": 7243,
+        "tilt_deg": 0.045824706248654416
+      },
+      "name": "upright_supported",
+      "passed": true,
+      "type": "wheel_guard_ok"
+    }
+  ],
+  "command_calls": 803,
+  "eval": {
+    "base": {
+      "xyz_m": [
+        -0.3638058304786682,
+        0.31139424443244934,
+        0.033671990036964417
+      ],
+      "yaw_deg": 90.90021275373701,
+      "yaw_rad": 1.5865080033160524
+    },
+    "command_calls": 803,
+    "contacts": {},
+    "cubes_on_table": 2,
+    "cubes_total": 4,
+    "dynamic_objects": {
+      "Blue Rubiks Cube": {
+        "initial_xyz_m": [
+          0.44006964564323425,
+          -0.33999869227409363,
+          0.01956365443766117
+        ],
+        "max_z_m": 0.6987820267677307,
+        "on_table": "Coffee Table",
+        "xyz_m": [
+          0.6364186406135559,
+          1.022874355316162,
+          0.45949217677116394
+        ]
+      },
+      "Green Toy Car": {
+        "initial_xyz_m": [
+          -0.4999347925186157,
+          0.20000874996185303,
+          0.019575323909521103
+        ],
+        "max_z_m": 0.682529866695404,
+        "on_table": null,
+        "xyz_m": [
+          -0.7084836959838867,
+          1.0215373039245605,
+          0.23949255049228668
+        ]
+      },
+      "Red Rubiks Cube": {
+        "initial_xyz_m": [
+          0.4800708591938019,
+          0.2200007289648056,
+          0.019563307985663414
+        ],
+        "max_z_m": 0.6834585666656494,
+        "on_table": "Coffee Table",
+        "xyz_m": [
+          0.358334481716156,
+          1.035213828086853,
+          0.4594949185848236
+        ]
+      },
+      "Yellow Toy Block": {
+        "initial_xyz_m": [
+          -0.4599500298500061,
+          -0.3599894046783447,
+          0.019590940326452255
+        ],
+        "max_z_m": 0.6868744492530823,
+        "on_table": null,
+        "xyz_m": [
+          -0.5541742444038391,
+          1.0272454023361206,
+          0.2394913136959076
+        ]
+      }
+    },
+    "sim_time_s": 312.4499930161983,
+    "static_objects": [
+      {
+        "dimensions_m": [
+          0.84,
+          0.52,
+          0.44
+        ],
+        "name": "Coffee Table",
+        "position_m": [
+          0.55,
+          1.18,
+          0.0
+        ],
+        "top_z_m": 0.44
+      },
+      {
+        "dimensions_m": [
+          0.46,
+          0.4,
+          0.22
+        ],
+        "name": "Plastic Storage Box",
+        "position_m": [
+          -0.68,
+          1.12,
+          0.0
+        ],
+        "top_z_m": 0.22
+      },
+      {
+        "dimensions_m": [
+          1.6,
+          0.56,
+          0.44
+        ],
+        "name": "Living Sofa",
+        "position_m": [
+          0.0,
+          -1.55,
+          0.0
+        ],
+        "top_z_m": 0.44
+      }
+    ],
+    "tick": 31245,
+    "wheel_guard": {
+      "ok": true,
+      "peak_tilt_deg": 0.12659830470756978,
+      "peak_tilt_tick": 27400,
+      "supported_ticks": 7243,
+      "tilt_deg": 0.045824706248654416
+    }
+  },
+  "ok": true,
+  "passed": true,
+  "sim_time_s": 312.4499930161983,
+  "task_success": true,
+  "tick": 31245
+}

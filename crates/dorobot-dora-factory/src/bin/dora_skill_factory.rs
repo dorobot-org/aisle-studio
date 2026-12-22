@@ -80,8 +80,44 @@ Every method below travels over the real 5-node Dora 1.1.0 Arrow IPC atomic serv
    - `skill.grasp_floor_object(target_xy: [f64; 2], obj_w: f64, obj_h: f64) -> Result<f64, String>` (best target base_xy: `x in [0.292, 0.328], y in [0.152, 0.188]`)
    - `skill.cradle_carry_lift(cube_width_m: f64) -> Result<(), String>`
    - `skill.cradle_place_on_surface(surface_z_m: f64, reach_x_m: f64, reach_y_m: f64, cube_width_m: f64) -> Result<(), String>` (dock perpendicular to `table_edge.normal` at `distance_m ~ 0.365 m`, NEVER `< 0.33 m`!)
+   - `skill.toss_object(surface_z_m: f64, reach_x_m: f64, reach_y_m: f64, cube_width_m: f64) -> Result<(), String>` (real-physics ballistic pick-and-toss into open bins, laundry baskets, recycling bins, or storage boxes)
    - `skill.push_sweep(approach_xyz: [f64; 3], push_distance_m: f64, push_speed_m_s: f64, retreat_m: f64) -> Result<(), String>`
    - `skill.step(steps: usize) -> Result<(), String>`
+
+4. **Crystallized Reusable RSI Skill Library (`crate::skills`)** — Gate-verified mid-level skills distilled from prior RSI runs (100% onboard RGB + Dora 1.1.0 Arrow IPC, ZERO `/debug/*`):
+```rust
+use crate::skills::{
+    safe_nav_corridor, face_heading, visual_servo_grasp, visual_dock_and_place,
+    visual_dock_and_toss, visual_align_and_push, tidybot_execute_plan,
+    ManipPrimitive, ReceptacleSpec, SortRule,
+};
+
+pub enum ManipPrimitive { Place, Toss, Push }
+pub struct ReceptacleSpec<'a> {
+    pub name: &'a str,
+    pub center_xy: [f64; 2],
+    pub size_xy: [f64; 2],
+    pub height_m: f64,
+    pub approach_yaw_deg: f64,      // 0.0=+X, 90.0=+Y, 180.0=-X, -90.0=-Y
+    pub front_half_depth_m: f64,    // half-extent along approach axis
+    pub dock_standoff_m: f64,       // e.g. 0.365
+    pub reach_x_m: f64,             // e.g. 0.455 (Place) or 0.460 (Toss)
+}
+pub struct SortRule<'a> {
+    pub color: &'a str,             // "red"|"green"|"blue"|"yellow"|"cyan"|"purple"
+    pub primitive: ManipPrimitive,
+    pub search_hint_xy: [f64; 2],   // nominal floor hint only; grasp uses live RGB perceive!
+    pub obj_width_m: f64,           // e.g. 0.04 for graspable items, 0.11 for push crates
+    pub obj_height_m: f64,          // e.g. 0.04 for graspable items, 0.10 for push crates
+    pub receptacle: Option<ReceptacleSpec<'a>>,
+    pub slot_offset_m: f64,         // lateral offset along receptacle.left() for multi-item spacing
+    pub push_params: Option<(f64, f64, f64)>, // (push_yaw_deg, push_dist_m, target_min_along_m)
+}
+// For untouched floor items, include an Obstacle { name, center, half: [0.07, 0.07], yaw_deg: 0.0 }
+// in `OBSTACLES` so `safe_nav_corridor` automatically routes around them without touching!
+```
+   - `tidybot_execute_plan(skill, OBSTACLES, &RULES) -> Result<(), String>` composes `safe_nav_corridor`, `visual_servo_grasp`, `visual_dock_and_place`, `visual_dock_and_toss`, `visual_align_and_push`, and automatic dropped-item recovery end-to-end!
+   STRONGLY PREFER composing `tidybot_execute_plan(skill, OBSTACLES, &RULES)` (or calling `crate::skills::*` directly) for TidyBot & multi-object household tasks instead of re-implementing low-level loops from scratch!
 
 STRICT PROHIBITION: NEVER use `std::net`, `TcpStream`, `std::fs`, `std::process`, `unsafe`, or `/debug/*`. Use ONLY `NanoSkill`!
 "#;
@@ -901,7 +937,7 @@ fn run_phase1_explore_trajectory(
              5. `POST {proxy_url}/kinematics/fk` & `/kinematics/ik` -> direct forward/inverse kinematics for custom arm trajectories\n\
              6. `POST {proxy_url}/arp/v2/submit_motion` (`{{\"session_id\":\"...\",\"resource\":\"base|arm|gripper\",\"motion\":{{...}}}}`):\n\
                 - `base`: `{{\"kind\":\"move_to\",\"x_m\":..,\"y_m\":..,\"speed_m_s\":0.15}}`, `{{\"kind\":\"follow_waypoints\",\"waypoints\":[[x,y],...]}}`, `{{\"kind\":\"drive_distance\",\"distance_m\":..,\"speed_m_s\":0.11}}`, `{{\"kind\":\"strafe_distance\",\"distance_m\":..,\"speed_m_s\":0.08}}`, `{{\"kind\":\"turn_to_yaw\",\"target_yaw_deg\":..,\"turn_rate\":0.40}}`, `{{\"kind\":\"turn_by\",\"angle_deg\":..,\"turn_rate\":0.40}}`\n\
-                - `arm`: `{{\"kind\":\"arm_named\",\"pose\":\"nav|observe|carry|home\"}}`, `{{\"kind\":\"head_look\",\"pan_rad\":0.0,\"tilt_rad\":0.14}}` (use tilt `0.60` for floor cubes, `0.14` for `detect_table=true`), `{{\"kind\":\"arm_pose\",\"xyz_m\":[x,y,z],\"mode\":\"down|supported|push|free\"}}`, `{{\"kind\":\"arm_relative\",\"delta_xyz\":[dx,dy,dz]}}`, `{{\"kind\":\"arm_joints\",\"values\":{{...}}}}`, `{{\"kind\":\"grasp_floor_object\",\"target_xy\":[cx,cy],\"object_width_m\":0.04,\"object_height_m\":0.04}}` (sweet grasp zone `cx in [0.292,0.328], cy in [0.152,0.188]`), `{{\"kind\":\"cradle_place_on_surface\",\"surface_z_m\":0.44,\"reach_x_m\":0.455,\"reach_y_m\":0.16,\"cube_width_m\":0.04}}` (dock at `table_edge.distance_m ~ 0.365 m`), `{{\"kind\":\"push_sweep\",\"approach_xyz\":[0.42,0.18,0.05],\"push_distance_m\":0.52,\"push_speed_m_s\":0.09,\"retreat_m\":0.14}}` (align crate at `base_xy ~ [0.50, 0.18]` directly ahead of left arm)\n\
+                - `arm`: `{{\"kind\":\"arm_named\",\"pose\":\"nav|observe|carry|home\"}}`, `{{\"kind\":\"head_look\",\"pan_rad\":0.0,\"tilt_rad\":0.14}}` (use tilt `0.60` for floor cubes, `0.14` for `detect_table=true`), `{{\"kind\":\"arm_pose\",\"xyz_m\":[x,y,z],\"mode\":\"down|supported|push|free\"}}`, `{{\"kind\":\"arm_relative\",\"delta_xyz\":[dx,dy,dz]}}`, `{{\"kind\":\"arm_joints\",\"values\":{{...}}}}`, `{{\"kind\":\"grasp_floor_object\",\"target_xy\":[cx,cy],\"object_width_m\":0.04,\"object_height_m\":0.04}}` (sweet grasp zone `cx in [0.292,0.328], cy in [0.152,0.188]`), `{{\"kind\":\"cradle_place_on_surface\",\"surface_z_m\":0.44,\"reach_x_m\":0.455,\"reach_y_m\":0.16,\"cube_width_m\":0.04}}` (dock at `table_edge.distance_m ~ 0.365 m`), `{{\"kind\":\"toss_object\",\"surface_z_m\":0.24,\"reach_x_m\":0.46,\"reach_y_m\":0.16,\"cube_width_m\":0.04}}` (ballistic pick-and-toss into open bin/basket/storage box), `{{\"kind\":\"push_sweep\",\"approach_xyz\":[0.42,0.18,0.05],\"push_distance_m\":0.52,\"push_speed_m_s\":0.09,\"retreat_m\":0.14}}` (align crate at `base_xy ~ [0.50, 0.18]` directly ahead of left arm)\n\
                 - `gripper`: `{{\"kind\":\"gripper\",\"opening\":1.0}}` (open) or `{{\"kind\":\"gripper\",\"opening\":0.0}}` / `width_m`\n\
              7. `POST {proxy_url}/arp/v2/stop` -> fail-closed stop when done (`POST /arp/v2/rearm` with `expected_epoch` if resuming)\n\n\
              EFFICIENCY & DIRECT MANIPULATION TIP: Write and run a concise, reusable Python closed-loop controller script against ONLY `{proxy_url}` (instead of 50 tiny shell turns!) so you complete all sub-tasks well within the timeout. Feel free to use direct manipulation (`arm_pose`, `arm_relative`, `arm_joints`, `gripper` + `/kinematics/{{fk,ik}}`) as well as atomic primitives (`grasp_floor_object`, `cradle_place_on_surface`, `push_sweep`). When two items go on the same table, offset their lateral placement so they don't collide! Call `POST {proxy_url}/arp/v2/stop` when done and summarize your trajectory.",
@@ -996,20 +1032,29 @@ fn prompt_outer_agent_rust(
     out_rs_path: &Path,
 ) -> Result<String, String> {
     let mut obstacle_lines = String::new();
+    let mut movable_lines = String::new();
     if let Some(objs) = scenario["scene"]["objects"].as_array() {
         for obj in objs {
+            let name = obj["name"].as_str().unwrap_or("obstacle");
+            let p = &obj["position_m"];
+            let d = &obj["dimensions_m"];
+            let cx = p[0].as_f64().unwrap_or(0.0);
+            let cy = p[1].as_f64().unwrap_or(0.0);
+            let dx = d[0].as_f64().unwrap_or(0.04);
+            let dy = d[1].as_f64().unwrap_or(0.04);
+            let hz = d[2].as_f64().unwrap_or(0.04);
+            let yaw = obj["yaw_deg"].as_f64().unwrap_or(0.0);
             if !obj["movable"].as_bool().unwrap_or(false) {
-                let name = obj["name"].as_str().unwrap_or("obstacle");
-                let p = &obj["position_m"];
-                let d = &obj["dimensions_m"];
-                let cx = p[0].as_f64().unwrap_or(0.0);
-                let cy = p[1].as_f64().unwrap_or(0.0);
-                let hx = d[0].as_f64().unwrap_or(0.2) * 0.5;
-                let hy = d[1].as_f64().unwrap_or(0.2) * 0.5;
-                let hz = d[2].as_f64().unwrap_or(0.4);
-                let yaw = obj["yaw_deg"].as_f64().unwrap_or(0.0);
                 obstacle_lines.push_str(&format!(
-                    "    Obstacle {{ name: \"{name}\", center: [{cx:.3}, {cy:.3}], half: [{hx:.3}, {hy:.3}], yaw_deg: {yaw:.1} }}, // height={hz:.2}m\n"
+                    "    Obstacle {{ name: \"{name}\", center: [{cx:.3}, {cy:.3}], half: [{:.3}, {:.3}], yaw_deg: {yaw:.1} }}, // size=[{dx:.2},{dy:.2},{hz:.2}]m\n",
+                    dx * 0.5,
+                    dy * 0.5
+                ));
+            } else {
+                let col = obj["color"].as_str().unwrap_or("");
+                movable_lines.push_str(&format!(
+                    "- `{name}`: size=[{dx:.3}, {dy:.3}, {hz:.3}]m, color={col}, nominal_hint=[{cx:.3}, {cy:.3}] (perturbed ±{:.3}m in Gate; localize via RGB!)\n",
+                    gate_cfg.perturb_xy_m
                 ));
             }
         }
@@ -1024,12 +1069,14 @@ fn prompt_outer_agent_rust(
          and MUST pass a multi-trial Gate of {trials} trials (pass rate >= {pct:.0}%, with ±{pxy:.3} m / ±{pyaw:.1} deg perturbations on trials 2..={trials}).\n\n\
          ### Scenario: {} — {}\n\
          ### Static Furniture Obstacles (exact `Obstacle` literals for `skill.nav_plan`):\n```rust\nconst OBSTACLES: &[Obstacle<'static>] = &[\n{}];\n```\n\
+         ### Movable Objects (exact dimensions; ALWAYS visually localize via onboard RGB):\n{}\n\
          ### Task Instruction:\n{}\n\n\
          ### Physical Judge Criteria (for awareness; NEVER access /debug/*):\n{}\n\n\
          {}\n",
         scenario["id"].as_str().unwrap_or(""),
         scenario["title"].as_str().unwrap_or(""),
         obstacle_lines,
+        movable_lines,
         scenario["instruction"].as_str().unwrap_or(""),
         serde_json::to_string_pretty(&scenario["judge_predicates"]).unwrap_or_default(),
         RUST_SDK_REFERENCE,
@@ -1486,6 +1533,7 @@ fn freeze_skill_package(
         },
         "atomic_services": composition.services_used,
         "atomic_graph_nodes": ATOMIC_GRAPH_NODES,
+        "crystallized_skills_used": composition.crystallized_skills_used,
         "perception_grounded": composition.perception_grounded,
         "checks": verdict["checks"],
     });
@@ -1517,6 +1565,7 @@ fn freeze_skill_package(
             "outer_agent": outer_agent,
             "verification_tier": verification_tier,
             "atomic_services": composition.services_used,
+            "crystallized_skills_used": composition.crystallized_skills_used,
             "gate_passed_count": gate_report.passed_count,
             "gate_trials": gate_report.trials_requested,
             "gate_ratio": gate_report.gate_ratio,
@@ -1576,7 +1625,7 @@ fn sync_runner_sdk_files(builtin_runner: &Path, dst_runner: &Path) {
         return;
     }
     let _ = fs::create_dir_all(dst_runner.join("src"));
-    for rel in ["Cargo.toml", "src/sdk.rs", "src/json.rs", "src/main.rs"] {
+    for rel in ["Cargo.toml", "src/sdk.rs", "src/skills.rs", "src/json.rs", "src/main.rs"] {
         let src = builtin_runner.join(rel);
         let dst = dst_runner.join(rel);
         if src.is_file() {

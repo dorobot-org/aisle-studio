@@ -1,0 +1,190 @@
+{
+  "id": "tidybot_04_clothes_bags_snacks",
+  "title": "Princeton TidyBot Scenario 4: Clothes, Bags & Snacks (3-Way Place + Toss)",
+  "max_rounds": 4,
+  "timeout_s": 1500,
+  "robot_start": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "dynamic_objects": [
+    "Blue Shirt",
+    "Purple Tote Bag",
+    "Green Chips",
+    "Yellow Snack Bar"
+  ],
+  "scene": {
+    "gravity_z": -9.81,
+    "friction": 0.9,
+    "objects": [
+      {
+        "id": "white_laundry_basket",
+        "name": "White Laundry Basket",
+        "position_m": [
+          -0.55,
+          1.18,
+          0.0
+        ],
+        "dimensions_m": [
+          0.52,
+          0.44,
+          0.3
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#E4E6EC"
+      },
+      {
+        "id": "black_storage_box",
+        "name": "Black Storage Box",
+        "position_m": [
+          0.65,
+          1.18,
+          0.0
+        ],
+        "dimensions_m": [
+          0.48,
+          0.42,
+          0.24
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#787D87"
+      },
+      {
+        "id": "living_sofa",
+        "name": "Living Sofa",
+        "position_m": [
+          0.0,
+          -1.35,
+          0.0
+        ],
+        "dimensions_m": [
+          1.4,
+          0.56,
+          0.38
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#A89784"
+      },
+      {
+        "id": "blue_shirt",
+        "name": "Blue Shirt",
+        "position_m": [
+          -0.52,
+          0.24,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#1C56EE"
+      },
+      {
+        "id": "purple_tote_bag",
+        "name": "Purple Tote Bag",
+        "position_m": [
+          -0.38,
+          -0.34,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#C822C8"
+      },
+      {
+        "id": "green_chips",
+        "name": "Green Chips",
+        "position_m": [
+          0.52,
+          0.24,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#1CC844"
+      },
+      {
+        "id": "yellow_snack_bar",
+        "name": "Yellow Snack Bar",
+        "position_m": [
+          0.46,
+          -0.32,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#F5D818"
+      }
+    ]
+  },
+  "instruction": "Princeton TidyBot Real-World Scenario 4 (jimmyyhwu/tidybot scenario-04.yml): Multi-directional 3-way sorting (Clothes, Bags, Snacks) combining pick-and-place with pick-and-toss using ONLY onboard RGB perception and crystallized Dora 1.1.0 skills (`crate::skills::*`).\n\n### Personalized Rules:\n1) **Clothes -> White Laundry Basket (`Place`)** (`White Laundry Basket`, center [-0.55, 1.18], size [0.52, 0.44], height 0.30 m, approach yaw 90 deg, front_half_depth 0.22 m):\n   - Pick and **place** `Blue Shirt` (`blue`, hint [-0.52, 0.24]) at slot_offset 0.0 m.\n2) **Bags -> Living Sofa (`Place`)** (`Living Sofa`, center [0.0, -1.35], size [1.40, 0.56], height 0.38 m, approach yaw -90 deg, front_half_depth 0.28 m):\n   - Pick and **place** `Purple Tote Bag` (`purple`, hint [-0.38, -0.34]) at slot_offset 0.0 m.\n3) **Snacks -> Black Storage Box (`Toss`)** (`Black Storage Box`, center [0.65, 1.18], size [0.48, 0.42], height 0.24 m, approach yaw 90 deg, front_half_depth 0.21 m):\n   - Pick and **toss** `Green Chips` (`green`, hint [0.52, 0.24]) at slot_offset +0.08 m.\n   - Pick and **toss** `Yellow Snack Bar` (`yellow`, hint [0.46, -0.32]) at slot_offset -0.08 m.\n4) Keep ZERO contacts with all static furniture and `wheel_guard` tilt < 5.0 deg.",
+  "judge_predicates": [
+    {
+      "name": "blue_shirt_in_white_basket",
+      "type": "object_on_surface",
+      "object": "Blue Shirt",
+      "surface": "White Laundry Basket",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "purple_bag_on_sofa",
+      "type": "object_on_surface",
+      "object": "Purple Tote Bag",
+      "surface": "Living Sofa",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "green_chips_tossed_in_black_box",
+      "type": "object_on_surface",
+      "object": "Green Chips",
+      "surface": "Black Storage Box",
+      "min_lift_m": 0.22
+    },
+    {
+      "name": "yellow_snack_tossed_in_black_box",
+      "type": "object_on_surface",
+      "object": "Yellow Snack Bar",
+      "surface": "Black Storage Box",
+      "min_lift_m": 0.22
+    },
+    {
+      "name": "zero_furniture_contacts",
+      "type": "zero_contacts",
+      "allow": []
+    },
+    {
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "max_tilt_deg": 5.0
+    }
+  ]
+}

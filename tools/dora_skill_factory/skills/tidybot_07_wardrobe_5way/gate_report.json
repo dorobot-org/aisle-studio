@@ -1,0 +1,656 @@
+{
+  "schema": "dorobot.rsi.gate_report/1",
+  "scenario_id": "tidybot_07_wardrobe_5way",
+  "trials_requested": 5,
+  "trials_executed": 5,
+  "passed_count": 5,
+  "pass_rate": 1.0,
+  "gate_ratio": 0.8,
+  "min_required_passes": 4,
+  "gate_passed": true,
+  "early_stopped": false,
+  "perturb_xy_m": 0.02,
+  "perturb_yaw_deg": 3.0,
+  "trials": [
+    {
+      "trial": 1,
+      "seed": 8886152029949587015,
+      "perturbation": {
+        "nominal": true,
+        "robot_delta": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "objects_perturbed": 0
+      },
+      "passed": true,
+      "ticks": 34754,
+      "sim_time_s": 347.53999223187566,
+      "wall_time_s": 1222.37,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.2502183297902663,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Baseball Cap' on 'Wooden Drawer'=true (xyz=[1.217,0.069,0.379], top_z=0.360), peak_lift=0.663m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6632354892790318,
+            "on_surface": true,
+            "peak_z_m": 0.6828051209449768,
+            "xyz_m": [
+              1.2167587280273438,
+              0.06865395605564117,
+              0.3794942200183869
+            ]
+          },
+          "name": "red_cap_in_drawer",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Cyan Dress Sock' on 'White Laundry Basket'=true (xyz=[0.534,1.106,0.319], top_z=0.300), peak_lift=0.659m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6588446293026209,
+            "on_surface": true,
+            "peak_z_m": 0.6784622669219971,
+            "xyz_m": [
+              0.5339547991752625,
+              1.105538249015808,
+              0.3194930851459503
+            ]
+          },
+          "name": "cyan_sock_tossed_in_white_basket",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Running Shoe' on 'Black Storage Box'=true (xyz=[-0.661,1.121,0.259], top_z=0.240), peak_lift=0.665m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6651811227202415,
+            "on_surface": true,
+            "peak_z_m": 0.6847448945045471,
+            "xyz_m": [
+              -0.6607341766357422,
+              1.1213266849517822,
+              0.25948959589004517
+            ]
+          },
+          "name": "blue_shoe_in_black_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Cotton Shirt' on 'Seagrass Laundry Basket'=true (xyz=[-1.191,-0.150,0.319], top_z=0.300), peak_lift=0.664m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.66361472196877,
+            "on_surface": true,
+            "peak_z_m": 0.6831780076026917,
+            "xyz_m": [
+              -1.1909592151641846,
+              -0.15009504556655884,
+              0.3194946348667145
+            ]
+          },
+          "name": "green_shirt_in_seagrass_basket",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Plush Dog' on 'Living Sofa'=true (xyz=[0.041,-1.222,0.399], top_z=0.380), peak_lift=0.662m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6621355377137661,
+            "on_surface": true,
+            "peak_z_m": 0.6817001104354858,
+            "xyz_m": [
+              0.04050886631011963,
+              -1.2219719886779783,
+              0.39949217438697815
+            ]
+          },
+          "name": "purple_plush_on_sofa",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=0.25 @tick 3455 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.2502183297902663,
+            "peak_tilt_tick": 3455,
+            "supported_ticks": 7986,
+            "tilt_deg": 0.11734187306067188
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "15:41:53 INFO   nav_node: daemon node is ready\n15:41:53 INFO   skill_node: daemon node is ready\n15:41:53 INFO   [dora]: daemon all nodes are ready, starting dataflow\n16:02:14 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:02:14 INFO   skill_node: daemon skill_node finished successfully\n16:02:14 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:02:14 INFO   nav_node: daemon nav_node finished successfully\n16:02:14 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:02:14 INFO   manip_node: daemon manip_node finished successfully\n16:02:14 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:02:14 INFO   perception_node: daemon perception_node finished successfully\n16:02:14 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:02:14 INFO   arena_node: daemon arena_node finished successfully\n16:02:14 INFO   [dora]: daemon dataflow finished on machine `01a29afb-a735-7f83-9abe-533636050a05`\n\u001b[2m2026-12-22T00:02:14.340381Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a29afb-a735-7f83-9abe-533636050a05 }\u001b[0m"
+    },
+    {
+      "trial": 2,
+      "seed": 1840122775563233884,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          -0.01,
+          0.012,
+          -0.8
+        ],
+        "objects_perturbed": 5
+      },
+      "passed": true,
+      "ticks": 45499,
+      "sim_time_s": 454.989989830181,
+      "wall_time_s": 1535.64,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.1481068021750434,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Baseball Cap' on 'Wooden Drawer'=true (xyz=[1.192,0.050,0.379], top_z=0.360), peak_lift=0.667m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6674292404204607,
+            "on_surface": true,
+            "peak_z_m": 0.6870026588439941,
+            "xyz_m": [
+              1.1920331716537476,
+              0.05010535195469856,
+              0.3794947564601898
+            ]
+          },
+          "name": "red_cap_in_drawer",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Cyan Dress Sock' on 'White Laundry Basket'=true (xyz=[0.530,1.095,0.319], top_z=0.300), peak_lift=0.660m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6595591716468334,
+            "on_surface": true,
+            "peak_z_m": 0.6791207790374756,
+            "xyz_m": [
+              0.5298161506652832,
+              1.0953553915023804,
+              0.31949368119239807
+            ]
+          },
+          "name": "cyan_sock_tossed_in_white_basket",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Running Shoe' on 'Black Storage Box'=true (xyz=[-0.685,1.094,0.259], top_z=0.240), peak_lift=0.660m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6600290182977915,
+            "on_surface": true,
+            "peak_z_m": 0.6795952320098877,
+            "xyz_m": [
+              -0.6854528784751892,
+              1.0943636894226074,
+              0.2594923973083496
+            ]
+          },
+          "name": "blue_shoe_in_black_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Cotton Shirt' on 'Seagrass Laundry Basket'=true (xyz=[-1.176,-0.159,0.319], top_z=0.300), peak_lift=0.659m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6593632735311985,
+            "on_surface": true,
+            "peak_z_m": 0.6789286732673645,
+            "xyz_m": [
+              -1.1762412786483765,
+              -0.15882308781147003,
+              0.3194947838783264
+            ]
+          },
+          "name": "green_shirt_in_seagrass_basket",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Plush Dog' on 'Living Sofa'=true (xyz=[0.134,-1.238,0.399], top_z=0.380), peak_lift=0.662m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6624160185456276,
+            "on_surface": true,
+            "peak_z_m": 0.6819756627082825,
+            "xyz_m": [
+              0.1342269778251648,
+              -1.2380427122116089,
+              0.39949479699134827
+            ]
+          },
+          "name": "purple_plush_on_sofa",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=0.15 @tick 23170 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.1481068021750434,
+            "peak_tilt_tick": 23170,
+            "supported_ticks": 10436,
+            "tilt_deg": 0.12300745125356088
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "16:02:16 INFO   manip_node: daemon node is ready\n16:02:16 INFO   skill_node: daemon node is ready\n16:02:16 INFO   [dora]: daemon all nodes are ready, starting dataflow\n16:27:49 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:27:49 INFO   skill_node: daemon skill_node finished successfully\n16:27:49 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:27:49 INFO   nav_node: daemon nav_node finished successfully\n16:27:49 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:27:49 INFO   manip_node: daemon manip_node finished successfully\n16:27:49 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:27:49 INFO   perception_node: daemon perception_node finished successfully\n16:27:49 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:27:49 INFO   arena_node: daemon arena_node finished successfully\n16:27:49 INFO   [dora]: daemon dataflow finished on machine `01a29b0e-4dfd-7cf0-a449-c8431c9f5132`\n\u001b[2m2026-12-22T00:27:49.990564Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a29b0e-4dfd-7cf0-a449-c8431c9f5132 }\u001b[0m"
+    },
+    {
+      "trial": 3,
+      "seed": 13240837594886432369,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          0.012,
+          -0.005,
+          -1.5
+        ],
+        "objects_perturbed": 5
+      },
+      "passed": true,
+      "ticks": 34458,
+      "sim_time_s": 344.5799922980368,
+      "wall_time_s": 1205.58,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.18645822733672016,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Baseball Cap' on 'Wooden Drawer'=true (xyz=[1.207,0.071,0.379], top_z=0.360), peak_lift=0.662m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6620224341750145,
+            "on_surface": true,
+            "peak_z_m": 0.6815880537033081,
+            "xyz_m": [
+              1.206965446472168,
+              0.07112731039524078,
+              0.3794938921928406
+            ]
+          },
+          "name": "red_cap_in_drawer",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Cyan Dress Sock' on 'White Laundry Basket'=true (xyz=[0.498,1.141,0.319], top_z=0.300), peak_lift=0.659m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6592357195913792,
+            "on_surface": true,
+            "peak_z_m": 0.6788195967674255,
+            "xyz_m": [
+              0.4983580708503723,
+              1.1407500505447388,
+              0.3194921910762787
+            ]
+          },
+          "name": "cyan_sock_tossed_in_white_basket",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Running Shoe' on 'Black Storage Box'=true (xyz=[-0.654,1.124,0.259], top_z=0.240), peak_lift=0.669m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6687474697828293,
+            "on_surface": true,
+            "peak_z_m": 0.688310980796814,
+            "xyz_m": [
+              -0.6541142463684082,
+              1.12402606010437,
+              0.2594926059246063
+            ]
+          },
+          "name": "blue_shoe_in_black_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Cotton Shirt' on 'Seagrass Laundry Basket'=true (xyz=[-1.171,-0.066,0.319], top_z=0.300), peak_lift=0.663m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6634725667536259,
+            "on_surface": true,
+            "peak_z_m": 0.6830374002456665,
+            "xyz_m": [
+              -1.1714822053909302,
+              -0.06579159945249557,
+              0.3194926679134369
+            ]
+          },
+          "name": "green_shirt_in_seagrass_basket",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Plush Dog' on 'Living Sofa'=true (xyz=[0.068,-1.217,0.399], top_z=0.380), peak_lift=0.670m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6703517306596041,
+            "on_surface": true,
+            "peak_z_m": 0.68992018699646,
+            "xyz_m": [
+              0.06814775615930557,
+              -1.2166236639022827,
+              0.3994912505149842
+            ]
+          },
+          "name": "purple_plush_on_sofa",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=0.19 @tick 33730 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.18645822733672016,
+            "peak_tilt_tick": 33730,
+            "supported_ticks": 7912,
+            "tilt_deg": 0.11649684920702937
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "16:27:51 INFO   nav_node: daemon node is ready\n16:27:51 INFO   skill_node: daemon node is ready\n16:27:51 INFO   [dora]: daemon all nodes are ready, starting dataflow\n16:47:55 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:47:55 INFO   skill_node: daemon skill_node finished successfully\n16:47:55 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:47:55 INFO   perception_node: daemon perception_node finished successfully\n16:47:55 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:47:55 INFO   nav_node: daemon nav_node finished successfully\n16:47:55 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:47:55 INFO   manip_node: daemon manip_node finished successfully\n16:47:55 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n16:47:55 INFO   arena_node: daemon arena_node finished successfully\n16:47:55 INFO   [dora]: daemon dataflow finished on machine `01a29b25-bccb-74f0-bc57-bc74eca18d42`\n\u001b[2m2026-12-22T00:47:55.609502Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a29b25-bccb-74f0-bc57-bc74eca18d42 }\u001b[0m"
+    },
+    {
+      "trial": 4,
+      "seed": 6194808340500079238,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          -0.005,
+          -0.006,
+          1.8
+        ],
+        "objects_perturbed": 5
+      },
+      "passed": true,
+      "ticks": 34593,
+      "sim_time_s": 345.92999226786196,
+      "wall_time_s": 1194.54,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.23184449423574763,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Baseball Cap' on 'Wooden Drawer'=true (xyz=[1.228,0.102,0.379], top_z=0.360), peak_lift=0.663m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6627949550747871,
+            "on_surface": true,
+            "peak_z_m": 0.68235844373703,
+            "xyz_m": [
+              1.227839708328247,
+              0.1020565703511238,
+              0.3794925808906555
+            ]
+          },
+          "name": "red_cap_in_drawer",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Cyan Dress Sock' on 'White Laundry Basket'=true (xyz=[0.518,1.127,0.319], top_z=0.300), peak_lift=0.659m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6591728217899799,
+            "on_surface": true,
+            "peak_z_m": 0.6787437796592712,
+            "xyz_m": [
+              0.5179045796394348,
+              1.127133011817932,
+              0.31949183344841003
+            ]
+          },
+          "name": "cyan_sock_tossed_in_white_basket",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Running Shoe' on 'Black Storage Box'=true (xyz=[-0.639,1.158,0.259], top_z=0.240), peak_lift=0.666m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6658744607120752,
+            "on_surface": true,
+            "peak_z_m": 0.6854979991912842,
+            "xyz_m": [
+              -0.6386353969573975,
+              1.1575652360916138,
+              0.25949224829673767
+            ]
+          },
+          "name": "blue_shoe_in_black_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Cotton Shirt' on 'Seagrass Laundry Basket'=true (xyz=[-1.185,-0.174,0.319], top_z=0.300), peak_lift=0.663m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6630308758467436,
+            "on_surface": true,
+            "peak_z_m": 0.6825938820838928,
+            "xyz_m": [
+              -1.1852935552597046,
+              -0.17394335567951202,
+              0.3194942772388458
+            ]
+          },
+          "name": "green_shirt_in_seagrass_basket",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Plush Dog' on 'Living Sofa'=true (xyz=[0.423,-1.393,0.399], top_z=0.380), peak_lift=0.669m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6690208595246077,
+            "on_surface": true,
+            "peak_z_m": 0.6885830760002136,
+            "xyz_m": [
+              0.4227948784828186,
+              -1.392727971076965,
+              0.3994893729686737
+            ]
+          },
+          "name": "purple_plush_on_sofa",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=0.23 @tick 23945 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.23184449423574763,
+            "peak_tilt_tick": 23945,
+            "supported_ticks": 7946,
+            "tilt_deg": 0.12123393342148114
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "16:47:57 INFO   nav_node: daemon node is ready\n16:47:57 INFO   skill_node: daemon node is ready\n16:47:57 INFO   [dora]: daemon all nodes are ready, starting dataflow\n17:07:50 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:07:50 INFO   skill_node: daemon skill_node finished successfully\n17:07:50 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:07:50 INFO   perception_node: daemon perception_node finished successfully\n17:07:50 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:07:50 INFO   nav_node: daemon nav_node finished successfully\n17:07:50 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:07:50 INFO   manip_node: daemon manip_node finished successfully\n17:07:50 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:07:50 INFO   arena_node: daemon arena_node finished successfully\n17:07:50 INFO   [dora]: daemon dataflow finished on machine `01a29b38-2233-7df0-a065-99ab1f568e0e`\n\u001b[2m2026-12-22T01:07:50.125206Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a29b38-2233-7df0-a065-99ab1f568e0e }\u001b[0m"
+    },
+    {
+      "trial": 5,
+      "seed": 17595523159823277723,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          -0.006,
+          0.007,
+          -0.8
+        ],
+        "objects_perturbed": 5
+      },
+      "passed": true,
+      "ticks": 35033,
+      "sim_time_s": 350.3299921695143,
+      "wall_time_s": 1223.28,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.12497711736991704,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "'Red Baseball Cap' on 'Wooden Drawer'=true (xyz=[1.183,0.048,0.379], top_z=0.360), peak_lift=0.663m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6630450673401356,
+            "on_surface": true,
+            "peak_z_m": 0.68260657787323,
+            "xyz_m": [
+              1.1833840608596802,
+              0.048340532928705215,
+              0.3794949948787689
+            ]
+          },
+          "name": "red_cap_in_drawer",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Cyan Dress Sock' on 'White Laundry Basket'=true (xyz=[0.534,1.128,0.319], top_z=0.300), peak_lift=0.661m (req>=0.22)",
+          "measured": {
+            "lift_m": 0.6607619915157557,
+            "on_surface": true,
+            "peak_z_m": 0.6803391575813293,
+            "xyz_m": [
+              0.5336419939994812,
+              1.1282974481582642,
+              0.31949225068092346
+            ]
+          },
+          "name": "cyan_sock_tossed_in_white_basket",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Blue Running Shoe' on 'Black Storage Box'=true (xyz=[-0.669,1.087,0.259], top_z=0.240), peak_lift=0.662m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6623601894825697,
+            "on_surface": true,
+            "peak_z_m": 0.68193119764328,
+            "xyz_m": [
+              -0.6693423986434937,
+              1.0870089530944824,
+              0.2594921886920929
+            ]
+          },
+          "name": "blue_shoe_in_black_box",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Green Cotton Shirt' on 'Seagrass Laundry Basket'=true (xyz=[-1.191,-0.160,0.319], top_z=0.300), peak_lift=0.663m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6625465508550406,
+            "on_surface": true,
+            "peak_z_m": 0.6821089386940002,
+            "xyz_m": [
+              -1.191082239151001,
+              -0.15997295081615448,
+              0.3194922208786011
+            ]
+          },
+          "name": "green_shirt_in_seagrass_basket",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "'Purple Plush Dog' on 'Living Sofa'=true (xyz=[0.109,-1.250,0.399], top_z=0.380), peak_lift=0.671m (req>=0.15)",
+          "measured": {
+            "lift_m": 0.6709219925105572,
+            "on_surface": true,
+            "peak_z_m": 0.6904800534248352,
+            "xyz_m": [
+              0.10895898938179016,
+              -1.2502472400665283,
+              0.3994913697242737
+            ]
+          },
+          "name": "purple_plush_on_sofa",
+          "passed": true,
+          "type": "object_on_surface"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_furniture_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=0.12 @tick 10045 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "peak_tilt_deg": 0.12497711736991704,
+            "peak_tilt_tick": 10045,
+            "supported_ticks": 8052,
+            "tilt_deg": 0.12013974468616186
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "log_tail": "17:07:51 INFO   skill_node: daemon node is ready\n17:07:52 INFO   manip_node: daemon node is ready\n17:07:52 INFO   [dora]: daemon all nodes are ready, starting dataflow\n17:28:13 DEBUG  skill_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:28:13 INFO   skill_node: daemon skill_node finished successfully\n17:28:13 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:28:13 INFO   manip_node: daemon manip_node finished successfully\n17:28:13 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:28:13 INFO   perception_node: daemon perception_node finished successfully\n17:28:13 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:28:13 INFO   nav_node: daemon nav_node finished successfully\n17:28:13 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:28:13 INFO   arena_node: daemon arena_node finished successfully\n17:28:13 INFO   [dora]: daemon dataflow finished on machine `01a29b4a-5d24-7850-aa67-285b50e82a2a`\n\u001b[2m2026-12-22T01:28:13.457243Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a29b4a-5d24-7850-aa67-285b50e82a2a }\u001b[0m"
+    }
+  ]
+}

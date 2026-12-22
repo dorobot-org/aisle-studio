@@ -1,0 +1,237 @@
+{
+  "checks": [
+    {
+      "detail": "'Blue Marker Pen' on 'Plastic Storage Box'=true (xyz=[1.145,0.395,0.239], top_z=0.220), peak_lift=0.667m (req>=0.22)",
+      "measured": {
+        "lift_m": 0.6670597698539495,
+        "on_surface": true,
+        "peak_z_m": 0.6866277456283569,
+        "xyz_m": [
+          1.1447510719299316,
+          0.3947729170322418,
+          0.23949295282363892
+        ]
+      },
+      "name": "blue_marker_tossed_in_plastic_box",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Yellow Rubber Gloves' on 'Wooden Drawer'=true (xyz=[1.177,-0.427,0.379], top_z=0.360), peak_lift=0.663m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6626250259578228,
+        "on_surface": true,
+        "peak_z_m": 0.6821865439414978,
+        "xyz_m": [
+          1.1768854856491089,
+          -0.42722734808921814,
+          0.37949278950691223
+        ]
+      },
+      "name": "yellow_gloves_in_drawer",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Red Shirt' on 'Bedroom Chair'=true (xyz=[-1.120,0.154,0.419], top_z=0.400), peak_lift=0.658m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6582099217921495,
+        "on_surface": true,
+        "peak_z_m": 0.6777724623680115,
+        "xyz_m": [
+          -1.1202008724212646,
+          0.15366749465465546,
+          0.41949406266212463
+        ]
+      },
+      "name": "red_shirt_on_chair",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Purple Teddy Bear' on 'Living Sofa'=true (xyz=[0.031,-1.157,0.399], top_z=0.380), peak_lift=0.667m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.6665940005332232,
+        "on_surface": true,
+        "peak_z_m": 0.6861982941627502,
+        "xyz_m": [
+          0.03080867975950241,
+          -1.1569726467132568,
+          0.399491548538208
+        ]
+      },
+      "name": "purple_teddy_on_sofa",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "0 forbidden static obstacle contacts",
+      "measured": {
+        "all_contacts": {},
+        "forbidden_contacts": {}
+      },
+      "name": "zero_furniture_contacts",
+      "passed": true,
+      "type": "zero_contacts"
+    },
+    {
+      "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=4.44 @tick 8810 (req < 5.0)",
+      "measured": {
+        "ok": true,
+        "peak_tilt_deg": 4.444394383304609,
+        "peak_tilt_tick": 8810,
+        "supported_ticks": 7561,
+        "tilt_deg": 0.12033615066945189
+      },
+      "name": "upright_supported",
+      "passed": true,
+      "type": "wheel_guard_ok"
+    }
+  ],
+  "command_calls": 830,
+  "eval": {
+    "base": {
+      "xyz_m": [
+        -0.1371484249830246,
+        -0.48316341638565063,
+        0.03375403583049774
+      ],
+      "yaw_deg": -89.98838662439343,
+      "yaw_rad": -1.5705936351532912
+    },
+    "command_calls": 830,
+    "contacts": {},
+    "cubes_on_table": 0,
+    "cubes_total": 4,
+    "dynamic_objects": {
+      "Blue Marker Pen": {
+        "initial_xyz_m": [
+          0.4600697159767151,
+          0.3600073456764221,
+          0.019567975774407387
+        ],
+        "max_z_m": 0.6866277456283569,
+        "on_table": null,
+        "xyz_m": [
+          1.1447510719299316,
+          0.3947729170322418,
+          0.23949295282363892
+        ]
+      },
+      "Purple Teddy Bear": {
+        "initial_xyz_m": [
+          -0.41995272040367126,
+          -0.3599773943424225,
+          0.019604293629527092
+        ],
+        "max_z_m": 0.6861982941627502,
+        "on_table": null,
+        "xyz_m": [
+          0.03080867975950241,
+          -1.1569726467132568,
+          0.399491548538208
+        ]
+      },
+      "Red Shirt": {
+        "initial_xyz_m": [
+          -0.4599289894104004,
+          0.3000015616416931,
+          0.01956254057586193
+        ],
+        "max_z_m": 0.6777724623680115,
+        "on_table": null,
+        "xyz_m": [
+          -1.1202008724212646,
+          0.15366749465465546,
+          0.41949406266212463
+        ]
+      },
+      "Yellow Rubber Gloves": {
+        "initial_xyz_m": [
+          0.4400688409805298,
+          -0.3599988520145416,
+          0.019561517983675003
+        ],
+        "max_z_m": 0.6821865439414978,
+        "on_table": null,
+        "xyz_m": [
+          1.1768854856491089,
+          -0.42722734808921814,
+          0.37949278950691223
+        ]
+      }
+    },
+    "sim_time_s": 327.239992685616,
+    "static_objects": [
+      {
+        "dimensions_m": [
+          0.44,
+          0.44,
+          0.22
+        ],
+        "name": "Plastic Storage Box",
+        "position_m": [
+          1.32,
+          0.42,
+          0.0
+        ],
+        "top_z_m": 0.22
+      },
+      {
+        "dimensions_m": [
+          0.46,
+          0.56,
+          0.36
+        ],
+        "name": "Wooden Drawer",
+        "position_m": [
+          1.32,
+          -0.52,
+          0.0
+        ],
+        "top_z_m": 0.36
+      },
+      {
+        "dimensions_m": [
+          0.54,
+          0.56,
+          0.4
+        ],
+        "name": "Bedroom Chair",
+        "position_m": [
+          -1.28,
+          0.15,
+          0.0
+        ],
+        "top_z_m": 0.4
+      },
+      {
+        "dimensions_m": [
+          1.4,
+          0.56,
+          0.38
+        ],
+        "name": "Living Sofa",
+        "position_m": [
+          0.0,
+          -1.38,
+          0.0
+        ],
+        "top_z_m": 0.38
+      }
+    ],
+    "tick": 32724,
+    "wheel_guard": {
+      "ok": true,
+      "peak_tilt_deg": 4.444394383304609,
+      "peak_tilt_tick": 8810,
+      "supported_ticks": 7561,
+      "tilt_deg": 0.12033615066945189
+    }
+  },
+  "ok": true,
+  "passed": true,
+  "sim_time_s": 327.239992685616,
+  "task_success": true,
+  "tick": 32724
+}

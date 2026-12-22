@@ -1,0 +1,251 @@
+{
+  "checks": [
+    {
+      "detail": "'Red Plastic Fork' on 'Coffee Table'=true (xyz=[0.365,1.075,0.459], top_z=0.440), peak_lift=0.665m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.665220495313406,
+        "on_surface": true,
+        "peak_z_m": 0.6847834587097168,
+        "xyz_m": [
+          0.36450010538101196,
+          1.0747928619384766,
+          0.45949217677116394
+        ]
+      },
+      "name": "red_fork_on_coffee_table",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Yellow Paper Napkin' on 'Trash Can'=true (xyz=[-1.194,0.453,0.279], top_z=0.260), peak_lift=0.663m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.663041427731514,
+        "on_surface": true,
+        "peak_z_m": 0.6826436519622803,
+        "xyz_m": [
+          -1.194244623184204,
+          0.45301151275634766,
+          0.27949225902557373
+        ]
+      },
+      "name": "yellow_napkin_in_trash_can",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Cyan Soda Can' on 'Recycling Bin'=true (xyz=[-1.200,-0.437,0.279], top_z=0.260), peak_lift=0.660m (req>=0.22)",
+      "measured": {
+        "lift_m": 0.6597267743200064,
+        "on_surface": true,
+        "peak_z_m": 0.6792861223220825,
+        "xyz_m": [
+          -1.1998131275177002,
+          -0.43741148710250854,
+          0.2794952094554901
+        ]
+      },
+      "name": "cyan_can_tossed_in_recycling_bin",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "'Purple Plastic Bag' on 'Black Storage Box'=true (xyz=[1.185,-0.019,0.259], top_z=0.240), peak_lift=0.662m (req>=0.15)",
+      "measured": {
+        "lift_m": 0.66158027946949,
+        "on_surface": true,
+        "peak_z_m": 0.6811460256576538,
+        "xyz_m": [
+          1.1854411363601685,
+          -0.018992234021425247,
+          0.25949254631996155
+        ]
+      },
+      "name": "purple_bag_in_black_box",
+      "passed": true,
+      "type": "object_on_surface"
+    },
+    {
+      "detail": "0 forbidden static obstacle contacts",
+      "measured": {
+        "all_contacts": {},
+        "forbidden_contacts": {}
+      },
+      "name": "zero_furniture_contacts",
+      "passed": true,
+      "type": "zero_contacts"
+    },
+    {
+      "detail": "wheel_guard ok=true, tilt_deg=0.12, peak_tilt_deg=4.37 @tick 19285 (req < 5.0)",
+      "measured": {
+        "ok": true,
+        "peak_tilt_deg": 4.371436052717158,
+        "peak_tilt_tick": 19285,
+        "supported_ticks": 7061,
+        "tilt_deg": 0.11905082084182206
+      },
+      "name": "upright_supported",
+      "passed": true,
+      "type": "wheel_guard_ok"
+    }
+  ],
+  "command_calls": 763,
+  "eval": {
+    "base": {
+      "xyz_m": [
+        0.4873906970024109,
+        -0.2377452850341797,
+        0.033743783831596375
+      ],
+      "yaw_deg": -0.0006904573684666422,
+      "yaw_rad": -0.000012050754424398578
+    },
+    "command_calls": 763,
+    "contacts": {},
+    "cubes_on_table": 1,
+    "cubes_total": 4,
+    "dynamic_objects": {
+      "Cyan Soda Can": {
+        "initial_xyz_m": [
+          -0.46450233459472656,
+          -0.3417092263698578,
+          0.01955934800207615
+        ],
+        "max_z_m": 0.6792861223220825,
+        "on_table": null,
+        "xyz_m": [
+          -1.1998131275177002,
+          -0.43741148710250854,
+          0.2794952094554901
+        ]
+      },
+      "Purple Plastic Bag": {
+        "initial_xyz_m": [
+          0.4848954677581787,
+          -0.3123702108860016,
+          0.019565746188163757
+        ],
+        "max_z_m": 0.6811460256576538,
+        "on_table": null,
+        "xyz_m": [
+          1.1854411363601685,
+          -0.018992234021425247,
+          0.25949254631996155
+        ]
+      },
+      "Red Plastic Fork": {
+        "initial_xyz_m": [
+          0.4793902635574341,
+          0.2993389964103699,
+          0.019562963396310806
+        ],
+        "max_z_m": 0.6847834587097168,
+        "on_table": "Coffee Table",
+        "xyz_m": [
+          0.36450010538101196,
+          1.0747928619384766,
+          0.45949217677116394
+        ]
+      },
+      "Yellow Paper Napkin": {
+        "initial_xyz_m": [
+          -0.4363791048526764,
+          0.3250855803489685,
+          0.019602224230766296
+        ],
+        "max_z_m": 0.6826436519622803,
+        "on_table": null,
+        "xyz_m": [
+          -1.194244623184204,
+          0.45301151275634766,
+          0.27949225902557373
+        ]
+      }
+    },
+    "sim_time_s": 303.8899932075292,
+    "static_objects": [
+      {
+        "dimensions_m": [
+          0.82,
+          0.5,
+          0.44
+        ],
+        "name": "Coffee Table",
+        "position_m": [
+          0.42,
+          1.22,
+          0.0
+        ],
+        "top_z_m": 0.44
+      },
+      {
+        "dimensions_m": [
+          0.4,
+          0.44,
+          0.26
+        ],
+        "name": "Trash Can",
+        "position_m": [
+          -1.28,
+          0.52,
+          0.0
+        ],
+        "top_z_m": 0.26
+      },
+      {
+        "dimensions_m": [
+          0.4,
+          0.44,
+          0.26
+        ],
+        "name": "Recycling Bin",
+        "position_m": [
+          -1.28,
+          -0.48,
+          0.0
+        ],
+        "top_z_m": 0.26
+      },
+      {
+        "dimensions_m": [
+          0.44,
+          0.46,
+          0.24
+        ],
+        "name": "Black Storage Box",
+        "position_m": [
+          1.32,
+          -0.1,
+          0.0
+        ],
+        "top_z_m": 0.24
+      },
+      {
+        "dimensions_m": [
+          1.5,
+          0.52,
+          0.44
+        ],
+        "name": "Living Sofa",
+        "position_m": [
+          0.0,
+          -1.55,
+          0.0
+        ],
+        "top_z_m": 0.44
+      }
+    ],
+    "tick": 30389,
+    "wheel_guard": {
+      "ok": true,
+      "peak_tilt_deg": 4.371436052717158,
+      "peak_tilt_tick": 19285,
+      "supported_ticks": 7061,
+      "tilt_deg": 0.11905082084182206
+    }
+  },
+  "ok": true,
+  "passed": true,
+  "sim_time_s": 303.8899932075292,
+  "task_success": true,
+  "tick": 30389
+}

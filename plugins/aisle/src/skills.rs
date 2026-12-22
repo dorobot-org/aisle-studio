@@ -428,9 +428,24 @@ impl Panel {
                         }
                     }
                     if let SkillExecution::Dora {
-                        atomic_services, ..
+                        atomic_services,
+                        crystallized_skills,
+                        ..
                     } = &e.execution
                     {
+                        if !crystallized_skills.is_empty() {
+                            if zh {
+                                lines.push(format!(
+                                    "RSI 沉淀复用技能：{}",
+                                    crystallized_skills.join(" · ")
+                                ));
+                            } else {
+                                lines.push(format!(
+                                    "Crystallized RSI skills: {}",
+                                    crystallized_skills.join(" · ")
+                                ));
+                            }
+                        }
                         if !atomic_services.is_empty() {
                             if zh {
                                 lines.push(format!(
@@ -508,6 +523,37 @@ impl Panel {
                                 "Measured: offline 0-LLM · {} contacts · peak tilt {tilt} · {:.1}s sim",
                                 g.contacts_count, g.sim_time_s
                             ));
+                        }
+                    }
+                    if let SkillExecution::Dora {
+                        crystallized_skills,
+                        ..
+                    } = &e.execution
+                    {
+                        if !crystallized_skills.is_empty() {
+                            let labels: Vec<&str> = crystallized_skills
+                                .iter()
+                                .map(|id| match (id.as_str(), zh) {
+                                    ("tidybot.nav.safe_corridor", true) => "安全绕障导航",
+                                    ("tidybot.nav.safe_corridor", false) => "Safe Nav Corridor",
+                                    ("tidybot.manip.visual_servo_grasp", true) => "视觉伺服抓取",
+                                    ("tidybot.manip.visual_servo_grasp", false) => "Visual Servo Grasp",
+                                    ("tidybot.manip.visual_dock_and_place", true) => "视觉对准轻放",
+                                    ("tidybot.manip.visual_dock_and_place", false) => "Visual Dock & Place",
+                                    ("tidybot.manip.visual_dock_and_toss", true) => "物理抛投入箱",
+                                    ("tidybot.manip.visual_dock_and_toss", false) => "Ballistic Dock & Toss",
+                                    ("tidybot.manip.visual_align_and_push", true) => "大箱视觉平推",
+                                    ("tidybot.manip.visual_align_and_push", false) => "Visual Align & Push",
+                                    ("tidybot.policy.personalized_sort_plan", true) => "个性化收纳规则引擎",
+                                    ("tidybot.policy.personalized_sort_plan", false) => "Personalized Sort Plan",
+                                    (other, _) => other,
+                                })
+                                .collect();
+                            if zh {
+                                lines.push(format!("沉淀复用技能：{}", labels.join(" + ")));
+                            } else {
+                                lines.push(format!("Reused RSI skills: {}", labels.join(" + ")));
+                            }
                         }
                     }
                 }

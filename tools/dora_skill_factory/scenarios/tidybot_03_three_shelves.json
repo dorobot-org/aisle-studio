@@ -1,0 +1,208 @@
+{
+  "id": "tidybot_03_three_shelves",
+  "title": "Princeton TidyBot Scenario 3: Three-Section Shelf Sort (Fruit / Blocks / Tools)",
+  "max_rounds": 4,
+  "timeout_s": 1500,
+  "robot_start": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "dynamic_objects": [
+    "Red Apple",
+    "Yellow Wooden Block",
+    "Blue Wrench",
+    "Green Hammer"
+  ],
+  "scene": {
+    "gravity_z": -9.81,
+    "friction": 0.9,
+    "objects": [
+      {
+        "id": "left_shelf",
+        "name": "Left Shelf",
+        "position_m": [
+          -0.84,
+          1.18,
+          0.0
+        ],
+        "dimensions_m": [
+          0.52,
+          0.42,
+          0.44
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#C89B6E"
+      },
+      {
+        "id": "middle_shelf",
+        "name": "Middle Shelf",
+        "position_m": [
+          0.0,
+          1.18,
+          0.0
+        ],
+        "dimensions_m": [
+          0.52,
+          0.42,
+          0.44
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#BF9163"
+      },
+      {
+        "id": "right_shelf",
+        "name": "Right Shelf",
+        "position_m": [
+          0.84,
+          1.18,
+          0.0
+        ],
+        "dimensions_m": [
+          0.52,
+          0.42,
+          0.44
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#CE9F72"
+      },
+      {
+        "id": "living_sofa",
+        "name": "Living Sofa",
+        "position_m": [
+          0.0,
+          -1.55,
+          0.0
+        ],
+        "dimensions_m": [
+          1.6,
+          0.56,
+          0.44
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#A89784"
+      },
+      {
+        "id": "red_apple",
+        "name": "Red Apple",
+        "position_m": [
+          -0.6,
+          0.16,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#EE221C"
+      },
+      {
+        "id": "yellow_wooden_block",
+        "name": "Yellow Wooden Block",
+        "position_m": [
+          0.0,
+          -0.45,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#F5D818"
+      },
+      {
+        "id": "blue_wrench",
+        "name": "Blue Wrench",
+        "position_m": [
+          0.56,
+          0.18,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#1C56EE"
+      },
+      {
+        "id": "green_hammer",
+        "name": "Green Hammer",
+        "position_m": [
+          0.52,
+          -0.38,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#1CC844"
+      }
+    ]
+  },
+  "instruction": "Princeton TidyBot Real-World Scenario 3 (jimmyyhwu/tidybot scenario-03.yml): Precision 3-section shelf sorting using ONLY onboard RGB perception and crystallized Dora 1.1.0 skills (`crate::skills::*`).\n\n### Personalized Rules:\n1) **Fruit -> Left Shelf (`Place`)** (`Left Shelf`, center [-0.84, 1.18], size [0.52, 0.42], height 0.44 m, approach yaw 90 deg, front_half_depth 0.21 m):\n   - Pick and **place** `Red Apple` (`red`, hint [-0.60, 0.16]) at slot_offset 0.0 m.\n2) **Wooden Block -> Middle Shelf (`Place`)** (`Middle Shelf`, center [0.0, 1.18], size [0.52, 0.42], height 0.44 m, approach yaw 90 deg, front_half_depth 0.21 m):\n   - Pick and **place** `Yellow Wooden Block` (`yellow`, hint [0.0, -0.45]) at slot_offset 0.0 m.\n3) **Construction Tools -> Right Shelf (`Place`)** (`Right Shelf`, center [0.84, 1.18], size [0.52, 0.42], height 0.44 m, approach yaw 90 deg, front_half_depth 0.21 m):\n   - Pick and **place** `Blue Wrench` (`blue`, hint [0.56, 0.18]) at slot_offset +0.09 m.\n   - Pick and **place** `Green Hammer` (`green`, hint [0.52, -0.38]) at slot_offset -0.09 m.\n4) Keep ZERO contacts with all static furniture and `wheel_guard` tilt < 5.0 deg.",
+  "judge_predicates": [
+    {
+      "name": "red_apple_on_left_shelf",
+      "type": "object_on_surface",
+      "object": "Red Apple",
+      "surface": "Left Shelf",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "yellow_block_on_middle_shelf",
+      "type": "object_on_surface",
+      "object": "Yellow Wooden Block",
+      "surface": "Middle Shelf",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "blue_wrench_on_right_shelf",
+      "type": "object_on_surface",
+      "object": "Blue Wrench",
+      "surface": "Right Shelf",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "green_hammer_on_right_shelf",
+      "type": "object_on_surface",
+      "object": "Green Hammer",
+      "surface": "Right Shelf",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "zero_furniture_contacts",
+      "type": "zero_contacts",
+      "allow": []
+    },
+    {
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "max_tilt_deg": 5.0
+    }
+  ]
+}

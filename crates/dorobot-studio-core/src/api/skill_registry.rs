@@ -125,6 +125,8 @@ pub enum SkillExecution {
         dataflow_path: PathBuf,
         binary_path: Option<PathBuf>,
         atomic_services: Vec<String>,
+        #[serde(default)]
+        crystallized_skills: Vec<String>,
     },
     Spec {
         package_root: PathBuf,
@@ -187,6 +189,54 @@ pub fn friendly_scenario_title(id: &str, raw_title: &str, zh: bool) -> String {
         ("08_tidybot_personalized_flip", false) => {
             "TidyBot Personalized Flip (User B)".into()
         }
+        ("tidybot_01_laundry_sort", true) => {
+            "TidyBot 场景 1 · 深浅衣物双篮分类".into()
+        }
+        ("tidybot_01_laundry_sort", false) => {
+            "TidyBot S1 · Laundry Light vs Dark Sort".into()
+        }
+        ("tidybot_02_toys_table_box", true) => {
+            "TidyBot 场景 2 · 魔方放桌 + 玩具抛投进箱".into()
+        }
+        ("tidybot_02_toys_table_box", false) => {
+            "TidyBot S2 · Rubik's Place + Toys Toss".into()
+        }
+        ("tidybot_03_three_shelves", true) => {
+            "TidyBot 场景 3 · 三分格货架精细分类（果/木/工具）".into()
+        }
+        ("tidybot_03_three_shelves", false) => {
+            "TidyBot S3 · Three-Section Shelf Sort".into()
+        }
+        ("tidybot_04_clothes_bags_snacks", true) => {
+            "TidyBot 场景 4 · 衣物/包袋/零食三路放+抛".into()
+        }
+        ("tidybot_04_clothes_bags_snacks", false) => {
+            "TidyBot S4 · Clothes, Bags & Snacks (Place+Toss)".into()
+        }
+        ("tidybot_05_recycling_trash_utensils", true) => {
+            "TidyBot 场景 5 · 回收罐抛投 + 垃圾/餐具/袋四路整理".into()
+        }
+        ("tidybot_05_recycling_trash_utensils", false) => {
+            "TidyBot S5 · Recycling, Trash, Bags & Utensils".into()
+        }
+        ("tidybot_06_study_bedroom_drawer", true) => {
+            "TidyBot 场景 6 · 书房卧室四路收纳（画笔/衣/玩偶/手套）".into()
+        }
+        ("tidybot_06_study_bedroom_drawer", false) => {
+            "TidyBot S6 · Study & Bedroom 4-Way Sort".into()
+        }
+        ("tidybot_07_wardrobe_5way", true) => {
+            "TidyBot 场景 7 · 衣帽间五路全收纳（帽/袜抛/鞋/衣/玩偶）".into()
+        }
+        ("tidybot_07_wardrobe_5way", false) => {
+            "TidyBot S7 · 5-Way Wardrobe & Bedroom Cleanup".into()
+        }
+        ("tidybot_08_full_5way_sort", true) => {
+            "TidyBot 场景 8 · 客厅五路综合基准（3 抛投 + 2 轻放）".into()
+        }
+        ("tidybot_08_full_5way_sort", false) => {
+            "TidyBot S8 · Full 5-Way Benchmark (3x Toss + 2x Place)".into()
+        }
         ("collect_cubes_onto_table", true) => "收拾地面方块上桌".into(),
         ("collect_cubes_onto_table", false) => "Collect Cubes onto Table".into(),
         ("table-transfer", true) => "基础桌面抓放模板".into(),
@@ -220,6 +270,22 @@ pub fn friendly_scenario_summary(id: &str, zh: bool) -> Option<&'static str> {
         ("07_tidybot_living_room_sort", false) => Some("Sorts red/blue toys to Coffee Table, green tin to Sideboard, pushes yellow crate to Laundry Zone, leaving pet toy untouched."),
         ("08_tidybot_personalized_flip", true) => Some("同一间客厅切换用户 B 的个性化收纳规则（物体归属互换），检验策略泛化能力。"),
         ("08_tidybot_personalized_flip", false) => Some("Same living room with User B flipped sorting preferences to test personalized generalization."),
+        ("tidybot_01_laundry_sort", true) => Some("按浅色/深色衣物偏好分放至草编洗衣篮与白色洗衣篮，全程避开沙发。"),
+        ("tidybot_01_laundry_sort", false) => Some("Sorts light clothing to Seagrass Laundry Basket and dark clothing to White Laundry Basket."),
+        ("tidybot_02_toys_table_box", true) => Some("魔方轻放上茶几，其他玩具采用真实物理抛投（Toss）落入塑料收纳箱。"),
+        ("tidybot_02_toys_table_box", false) => Some("Places Rubik's cubes on Coffee Table and tosses other toys into Plastic Storage Box."),
+        ("tidybot_03_three_shelves", true) => Some("水果放左格、木块放中格、工具分槽放右格，验证三联货架精细横向定位。"),
+        ("tidybot_03_three_shelves", false) => Some("Places fruit on Left Shelf, wooden block on Middle Shelf, and tools on Right Shelf."),
+        ("tidybot_04_clothes_bags_snacks", true) => Some("衣物放白篮、包袋放南侧沙发、两份零食抛投入黑收纳箱，三向多高度协同。"),
+        ("tidybot_04_clothes_bags_snacks", false) => Some("Places clothes in White Basket, bag on Sofa, and tosses snacks into Black Storage Box."),
+        ("tidybot_05_recycling_trash_utensils", true) => Some("餐具放茶几、纸巾入垃圾桶、汽水罐抛投进回收箱、塑料袋入黑箱，四路分拣。"),
+        ("tidybot_05_recycling_trash_utensils", false) => Some("Places utensils on Coffee Table, napkin in Trash, bag in Black Box, and tosses can into Recycling Bin."),
+        ("tidybot_06_study_bedroom_drawer", true) => Some("画笔抛投塑料箱、橡胶手套放抽屉、衣物放座椅、玩偶放沙发，四面环绕收纳。"),
+        ("tidybot_06_study_bedroom_drawer", false) => Some("Tosses marker into Plastic Box and places gloves in Drawer, shirt on Chair, plush on Sofa."),
+        ("tidybot_07_wardrobe_5way", true) => Some("帽子入抽屉、袜子抛投白篮、鞋子入黑箱、衣物入草编篮、玩偶放沙发，五容器全闭环。"),
+        ("tidybot_07_wardrobe_5way", false) => Some("5-receptacle wardrobe sort: hat->Drawer, sock(toss)->White Basket, shoe->Black Box, shirt->Seagrass Basket, plush->Sofa."),
+        ("tidybot_08_full_5way_sort", true) => Some("普林斯顿 TidyBot 最高复杂度五路基准：汽水罐/零食/水果三路抛投 + 木块/短裤两路轻放。"),
+        ("tidybot_08_full_5way_sort", false) => Some("Full 5-way TidyBot benchmark: 3x toss (can/snack/fruit) + 2x place (block->Drawer, clothes->Sofa)."),
         ("collect_cubes_onto_table", true) => Some("从单次主流程成功轨迹自动提炼的离线草稿策略，尚未经过多轮随机扰动大考。"),
         ("collect_cubes_onto_table", false) => Some("Auto-distilled draft from a single successful run; pending multi-trial perturbation verification."),
         ("table-transfer", true) => Some("系统内置的确定性桌面抓放保底模板（用于基础演示或对照）。"),
@@ -244,9 +310,46 @@ pub fn humanize_judge_check(name: &str, detail: &str, passed: bool, zh: bool) ->
             "red_toy_on_coffee_table" => "红积木已放稳在茶几上",
             "blue_toy_on_coffee_table" => "蓝积木已放稳在茶几上",
             "green_snack_on_sideboard" => "绿零食罐已放稳在厨房边柜上",
+            "green_snack_on_coffee_table" => "绿零食罐已放稳在茶几上",
+            "purple_pet_toy_on_coffee_table" => "紫宠物玩具已放稳在茶几上",
+            "red_toy_on_sideboard" => "红积木已放稳在厨房边柜上",
             "yellow_crate_pushed_east" => "黄洗衣箱已向东平稳推行到位",
             "yellow_crate_in_laundry_zone" => "黄洗衣箱已进入东侧洗衣区",
             "purple_pet_toy_untouched" => "紫色宠物玩具保持原位未触碰",
+            "blue_toy_untouched" => "蓝色积木保持原位未触碰",
+            "cream_pants_in_seagrass_basket" => "浅色长裤已放入草编洗衣篮",
+            "white_shirt_in_seagrass_basket" => "浅色衬衫已放入草编洗衣篮",
+            "dark_blue_jeans_in_white_basket" => "深蓝牛仔裤已放入白色洗衣篮",
+            "dark_purple_hat_in_white_basket" => "深紫帽子已放入白色洗衣篮",
+            "red_rubiks_on_coffee_table" => "红色魔方已放稳在茶几上",
+            "blue_rubiks_on_coffee_table" => "蓝色魔方已放稳在茶几上",
+            "green_toy_car_tossed_in_box" => "绿色玩具车已抛投入塑料收纳箱",
+            "yellow_toy_block_tossed_in_box" => "黄色积木已抛投入塑料收纳箱",
+            "red_apple_on_left_shelf" => "红苹果已放稳在左格货架",
+            "yellow_block_on_middle_shelf" => "黄木块已放稳在中格货架",
+            "blue_wrench_on_right_shelf" => "蓝扳手已放稳在右格货架",
+            "green_hammer_on_right_shelf" => "绿铁锤已放稳在右格货架",
+            "blue_shirt_in_white_basket" => "蓝衬衫已放入白色洗衣篮",
+            "purple_bag_on_sofa" => "紫帆布包已放稳在沙发上",
+            "green_chips_tossed_in_black_box" => "绿薯片已抛投入黑色收纳箱",
+            "yellow_snack_tossed_in_black_box" => "黄零食棒已抛投入黑色收纳箱",
+            "red_fork_on_coffee_table" => "红塑料叉已放稳在茶几上",
+            "yellow_napkin_in_trash_can" => "黄纸巾已放入垃圾桶",
+            "cyan_can_tossed_in_recycling_bin" => "青汽水罐已抛投入回收箱",
+            "purple_bag_in_black_box" => "紫塑料袋已放入黑色收纳箱",
+            "blue_marker_tossed_in_plastic_box" => "蓝马克笔已抛投入塑料收纳箱",
+            "yellow_gloves_in_drawer" => "黄橡胶手套已放入木抽屉",
+            "red_shirt_on_chair" => "红衬衫已放稳在座椅上",
+            "purple_teddy_on_sofa" => "紫泰迪熊已放稳在沙发上",
+            "red_cap_in_drawer" => "红棒球帽已放入木抽屉",
+            "cyan_sock_tossed_in_white_basket" => "青袜子已抛投入白色洗衣篮",
+            "blue_shoe_in_black_box" => "蓝运动鞋已放入黑色收纳箱",
+            "green_shirt_in_seagrass_basket" => "绿衬衫已放入草编洗衣篮",
+            "purple_plush_on_sofa" => "紫玩偶狗已放稳在沙发上",
+            "yellow_snack_tossed_in_plastic_box" => "黄零食棒已抛投入塑料收纳箱",
+            "green_apple_tossed_in_black_box" => "绿苹果已抛投入黑色收纳箱",
+            "red_block_in_drawer" => "红木块已放入木抽屉",
+            "blue_shorts_on_sofa" => "蓝短裤已放稳在沙发上",
             "zero_furniture_contacts" | "zero_obstacle_contacts" => "全程 0 次家具/障碍碰撞",
             "upright_supported" => "底盘全程平稳不倾倒",
             _ if lc.contains("contact") || lc.contains("collision") => "障碍碰撞检查",
@@ -605,6 +708,7 @@ fn dora_entry_from_frozen(
             dataflow_path: frozen.dataflow_path,
             binary_path,
             atomic_services: frozen.atomic_services,
+            crystallized_skills: frozen.crystallized_skills,
         },
         legacy_spec_package: None,
     })
@@ -712,6 +816,12 @@ fn discover_dora_entries(
                 .flatten()
                 .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect();
+            let crystallized = sj["crystallized_skills_used"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
             by_id.insert(
                 sid.to_owned(),
                 SkillEntry {
@@ -737,6 +847,7 @@ fn discover_dora_entries(
                         skill_dir: path,
                         scenario_path,
                         atomic_services: services,
+                        crystallized_skills: crystallized,
                     },
                     legacy_spec_package: None,
                 },
@@ -1080,6 +1191,7 @@ pub fn lock(studio_root: &Path, aisle_root: &Path, state_dir: &Path, robot: &str
             dataflow_path,
             binary_path,
             atomic_services,
+            crystallized_skills,
         } => {
             json!({
                 "spec_skill": {
@@ -1104,6 +1216,7 @@ pub fn lock(studio_root: &Path, aisle_root: &Path, state_dir: &Path, robot: &str
                         "dataflow_path": dataflow_path.display().to_string(),
                         "binary_path": binary_path.as_ref().map(|p| p.display().to_string()),
                         "atomic_services": atomic_services,
+                        "crystallized_skills": crystallized_skills,
                         "gate": current.gate,
                     },
                     "runtime": {
@@ -1286,6 +1399,7 @@ mod tests {
                 dataflow_path: PathBuf::from("/tmp/tidy/dataflow.yml"),
                 binary_path: None,
                 atomic_services: vec!["manip_node".into()],
+                crystallized_skills: vec!["tidybot.policy.personalized_sort_plan".into()],
             },
             legacy_spec_package: None,
         };

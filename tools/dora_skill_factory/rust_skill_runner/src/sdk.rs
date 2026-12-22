@@ -485,6 +485,23 @@ impl NanoSkill {
         Ok(())
     }
 
+    pub fn toss_object(
+        &self,
+        surface_z_m: f64,
+        reach_x_m: f64,
+        reach_y_m: f64,
+        cube_width_m: f64,
+    ) -> Result<(), String> {
+        let args = format!(
+            r#"{{"surface_z_m":{surface_z_m:.4},"reach_x_m":{reach_x_m:.4},"reach_y_m":{reach_y_m:.4},"cube_width_m":{cube_width_m:.4}}}"#
+        );
+        let j = self.rpc("manip_req", "toss_object", &args)?;
+        if !j.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Err(format!("toss_object failed: {j:?}"));
+        }
+        Ok(())
+    }
+
     pub fn push_sweep(
         &self,
         approach_xyz: [f64; 3],

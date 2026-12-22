@@ -1,0 +1,252 @@
+{
+  "id": "tidybot_08_full_5way_sort",
+  "title": "Princeton TidyBot Scenario 8: Full 5-Way Benchmark (3x Toss + 2x Place)",
+  "max_rounds": 4,
+  "timeout_s": 1800,
+  "robot_start": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "dynamic_objects": [
+    "Cyan Coke Can",
+    "Yellow Snack Bar",
+    "Green Apple",
+    "Red Wooden Block",
+    "Blue Shorts"
+  ],
+  "scene": {
+    "gravity_z": -9.81,
+    "friction": 0.9,
+    "objects": [
+      {
+        "id": "recycling_bin",
+        "name": "Recycling Bin",
+        "position_m": [
+          -0.66,
+          1.24,
+          0.0
+        ],
+        "dimensions_m": [
+          0.44,
+          0.42,
+          0.26
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#6D8996"
+      },
+      {
+        "id": "plastic_storage_box",
+        "name": "Plastic Storage Box",
+        "position_m": [
+          0.56,
+          1.24,
+          0.0
+        ],
+        "dimensions_m": [
+          0.46,
+          0.42,
+          0.22
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#C8D2DC"
+      },
+      {
+        "id": "black_storage_box",
+        "name": "Black Storage Box",
+        "position_m": [
+          -1.32,
+          -0.1,
+          0.0
+        ],
+        "dimensions_m": [
+          0.46,
+          0.48,
+          0.24
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#787D87"
+      },
+      {
+        "id": "wooden_drawer",
+        "name": "Wooden Drawer",
+        "position_m": [
+          1.34,
+          0.05,
+          0.0
+        ],
+        "dimensions_m": [
+          0.46,
+          0.62,
+          0.36
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#C49666"
+      },
+      {
+        "id": "living_sofa",
+        "name": "Living Sofa",
+        "position_m": [
+          0.05,
+          -1.4,
+          0.0
+        ],
+        "dimensions_m": [
+          1.4,
+          0.56,
+          0.38
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#A89784"
+      },
+      {
+        "id": "cyan_coke_can",
+        "name": "Cyan Coke Can",
+        "position_m": [
+          -0.44,
+          0.42,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#14C8D8"
+      },
+      {
+        "id": "yellow_snack_bar",
+        "name": "Yellow Snack Bar",
+        "position_m": [
+          0.38,
+          0.42,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#F5D818"
+      },
+      {
+        "id": "green_apple",
+        "name": "Green Apple",
+        "position_m": [
+          -0.5,
+          -0.18,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#1CC844"
+      },
+      {
+        "id": "red_wooden_block",
+        "name": "Red Wooden Block",
+        "position_m": [
+          0.58,
+          -0.08,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#EE221C"
+      },
+      {
+        "id": "blue_shorts",
+        "name": "Blue Shorts",
+        "position_m": [
+          0.06,
+          -0.54,
+          0.0
+        ],
+        "dimensions_m": [
+          0.04,
+          0.04,
+          0.04
+        ],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#1C56EE"
+      }
+    ]
+  },
+  "instruction": "Princeton TidyBot Real-World Scenario 8 (jimmyyhwu/tidybot scenario-08.yml): Full 5-receptacle living room benchmark combining 3x pick-and-toss (drink cans, snacks, fruit) + 2x pick-and-place (clothes, wooden blocks) using ONLY onboard RGB perception and crystallized Dora 1.1.0 skills (`crate::skills::*`).\n\n### Personalized Rules:\n1) **Drink Cans -> Recycling Bin (`Toss`)** (`Recycling Bin`, center [-0.66, 1.24], size [0.44, 0.42], height 0.26 m, approach yaw 90 deg, front_half_depth 0.21 m): `Cyan Coke Can` (`cyan`, hint [-0.44, 0.42]).\n2) **Snacks -> Plastic Storage Box (`Toss`)** (`Plastic Storage Box`, center [0.56, 1.24], size [0.46, 0.42], height 0.22 m, approach yaw 90 deg, front_half_depth 0.21 m): `Yellow Snack Bar` (`yellow`, hint [0.38, 0.42]).\n3) **Fruit -> Black Storage Box (`Toss`)** (`Black Storage Box`, center [-1.32, -0.10], size [0.46, 0.48], height 0.24 m, approach yaw 180 deg, front_half_depth 0.23 m): `Green Apple` (`green`, hint [-0.50, -0.18]).\n4) **Wooden Blocks -> Wooden Drawer (`Place`)** (`Wooden Drawer`, center [1.34, 0.05], size [0.46, 0.62], height 0.36 m, approach yaw 0 deg, front_half_depth 0.23 m): `Red Wooden Block` (`red`, hint [0.58, -0.08]).\n5) **Clothes -> Living Sofa (`Place`)** (`Living Sofa`, center [0.05, -1.40], size [1.40, 0.56], height 0.38 m, approach yaw -90 deg, front_half_depth 0.28 m): `Blue Shorts` (`blue`, hint [0.06, -0.54]).\n6) Keep ZERO contacts with all 5 static receptacles and `wheel_guard` tilt < 5.0 deg.",
+  "judge_predicates": [
+    {
+      "name": "cyan_can_tossed_in_recycling_bin",
+      "type": "object_on_surface",
+      "object": "Cyan Coke Can",
+      "surface": "Recycling Bin",
+      "min_lift_m": 0.22
+    },
+    {
+      "name": "yellow_snack_tossed_in_plastic_box",
+      "type": "object_on_surface",
+      "object": "Yellow Snack Bar",
+      "surface": "Plastic Storage Box",
+      "min_lift_m": 0.22
+    },
+    {
+      "name": "green_apple_tossed_in_black_box",
+      "type": "object_on_surface",
+      "object": "Green Apple",
+      "surface": "Black Storage Box",
+      "min_lift_m": 0.22
+    },
+    {
+      "name": "red_block_in_drawer",
+      "type": "object_on_surface",
+      "object": "Red Wooden Block",
+      "surface": "Wooden Drawer",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "blue_shorts_on_sofa",
+      "type": "object_on_surface",
+      "object": "Blue Shorts",
+      "surface": "Living Sofa",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "zero_furniture_contacts",
+      "type": "zero_contacts",
+      "allow": []
+    },
+    {
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "max_tilt_deg": 5.0
+    }
+  ]
+}
