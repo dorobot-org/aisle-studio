@@ -294,7 +294,8 @@ pub fn exec_safe_nav_corridor(
         return Ok(());
     }
     let mut path = Vec::new();
-    for clr in [clearance_m, (clearance_m - 0.03).max(0.24), 0.23] {
+    let min_clr = 0.26_f64;
+    for clr in [clearance_m.max(min_clr), (clearance_m - 0.02).max(0.27), min_clr] {
         if let Ok(wps) = nav_plan(c, start, goal_xy, obstacles, clr) {
             if !wps.is_empty() {
                 path = wps;
@@ -314,7 +315,7 @@ pub fn exec_safe_nav_corridor(
     )?;
     let (end_p, _) = sense_pose(c)?;
     if dist2(end_p, goal_xy) > 0.09 {
-        if let Ok(wps) = nav_plan(c, end_p, goal_xy, obstacles, 0.24) {
+        if let Ok(wps) = nav_plan(c, end_p, goal_xy, obstacles, 0.27) {
             if !wps.is_empty() {
                 let _ = c.call_nav(
                     "follow_waypoints",
