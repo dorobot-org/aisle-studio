@@ -793,8 +793,25 @@ impl MotionExecutor {
     fn drive_to_xy(&mut self, tx: f64, ty: f64, speed_m_s: f64, tol_m: f64) -> Value {
         let tol = tol_m.max(0.012);
         let mut last = json!({ "ok": true });
+        let mut prev_pose: Option<(f64, f64, f64)> = None;
+        let mut stall_iters: usize = 0;
+        let mut stalled = false;
         for _ in 0..90 {
             let (x, y, yaw) = self.get_odom();
+            if let Some((px, py, pyaw)) = prev_pose {
+                let dpos = (x - px).hypot(y - py);
+                let dyaw = wrap_angle(yaw - pyaw).abs();
+                if dpos < 0.006 && dyaw < 0.04 {
+                    stall_iters += 1;
+                    if stall_iters >= 6 {
+                        stalled = true;
+                        break;
+                    }
+                } else {
+                    stall_iters = 0;
+                }
+            }
+            prev_pose = Some((x, y, yaw));
             let dx = tx - x;
             let dy = ty - y;
             let dist = dx.hypot(dy);
@@ -819,6 +836,17 @@ impl MotionExecutor {
         }
         self.act_wheel(0.0, 0.0, 10, 0.0, true);
         let (x, y, yaw) = self.get_odom();
+        if stalled {
+            return json!({
+                "ok": false,
+                "error": format!("drive_to_xy stalled at [{x:.2}, {y:.2}] targeting [{tx:.2}, {ty:.2}]"),
+                "target_xy": [tx, ty],
+                "remaining_m": (tx - x).hypot(ty - y),
+                "odometry": { "x_m": x, "y_m": y, "yaw_rad": yaw, "yaw_deg": yaw.to_degrees() },
+                "contacts": last["contacts"],
+                "tick": last["tick"],
+            });
+        }
         json!({
             "ok": true,
             "target_xy": [tx, ty],

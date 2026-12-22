@@ -294,8 +294,7 @@ pub fn exec_safe_nav_corridor(
         return Ok(());
     }
     let mut path = Vec::new();
-    let min_clr = 0.26_f64;
-    for clr in [clearance_m.max(min_clr), (clearance_m - 0.02).max(0.27), min_clr] {
+    for clr in [clearance_m.max(0.31), 0.295, 0.275] {
         if let Ok(wps) = nav_plan(c, start, goal_xy, obstacles, clr) {
             if !wps.is_empty() {
                 path = wps;
@@ -315,7 +314,7 @@ pub fn exec_safe_nav_corridor(
     )?;
     let (end_p, _) = sense_pose(c)?;
     if dist2(end_p, goal_xy) > 0.09 {
-        if let Ok(wps) = nav_plan(c, end_p, goal_xy, obstacles, 0.27) {
+        if let Ok(wps) = nav_plan(c, end_p, goal_xy, obstacles, 0.295) {
             if !wps.is_empty() {
                 let _ = c.call_nav(
                     "follow_waypoints",
@@ -614,17 +613,17 @@ pub fn exec_visual_servo_grasp(
         half: [0.005, 0.005],
         yaw_deg: 0.0,
     });
-    let use_stage_obs = nav_plan(c, cur_p, staging, &stage_obs, 0.26)
+    let use_stage_obs = nav_plan(c, cur_p, staging, &stage_obs, 0.315)
         .map(|pts| {
             let mut plen = 0.0;
             for w in pts.windows(2) {
                 plen += dist2(w[0], w[1]);
             }
-            plen <= dist2(cur_p, staging) + 1.10
+            plen <= dist2(cur_p, staging) + 1.40
         })
         .unwrap_or(false);
     if use_stage_obs {
-        exec_safe_nav_corridor(c, &stage_obs, staging, 0.26, 0.24)?;
+        exec_safe_nav_corridor(c, &stage_obs, staging, 0.315, 0.24)?;
     } else {
         stage_obs.truncate(cube_idx);
         exec_safe_nav_corridor(c, &stage_obs, staging, 0.315, 0.24)?;
