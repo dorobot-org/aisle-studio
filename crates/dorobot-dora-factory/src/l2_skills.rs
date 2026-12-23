@@ -294,11 +294,30 @@ pub fn exec_safe_nav_corridor(
         return Ok(());
     }
     let mut path = Vec::new();
-    for clr in [clearance_m.max(0.31), 0.295, 0.275] {
+    for clr in [clearance_m.max(0.31), 0.295, 0.275, 0.245] {
         if let Ok(wps) = nav_plan(c, start, goal_xy, obstacles, clr) {
             if !wps.is_empty() {
                 path = wps;
                 break;
+            }
+        }
+    }
+    if path.is_empty() {
+        // Fallback when tiny dynamic-object proxy boxes (half <= 0.01m) crowd a staging pose:
+        // keep full safety clearance around all real static furniture obstacles.
+        let static_only: Vec<L2Obstacle> = obstacles
+            .iter()
+            .filter(|o| o.half[0] > 0.02 || o.half[1] > 0.02)
+            .cloned()
+            .collect();
+        if static_only.len() < obstacles.len() {
+            for clr in [clearance_m.max(0.31), 0.295, 0.275] {
+                if let Ok(wps) = nav_plan(c, start, goal_xy, &static_only, clr) {
+                    if !wps.is_empty() {
+                        path = wps;
+                        break;
+                    }
+                }
             }
         }
     }
@@ -377,7 +396,7 @@ fn pick_approach_staging(
         });
     fallbacks.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    for margin in [0.33, 0.29, 0.25] {
+    for margin in [0.38, 0.34, 0.30, 0.26] {
         for &(_, cand, yaw) in &cardinals {
             if cand[0].abs() < 1.85
                 && cand[1].abs() < 1.85

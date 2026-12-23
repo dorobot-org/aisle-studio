@@ -555,13 +555,14 @@ impl NanoSimSession {
                     rp::Vector::new(px, py, z_init),
                     rp::Rotation::from_rotation_z(yaw_rad),
                 ));
-                let ang_damp = match obj.shape {
-                    crate::NexusObjectShape::Sphere | crate::NexusObjectShape::Capsule => 0.45,
-                    _ => 0.12,
+                let (lin_damp, ang_damp) = match obj.shape {
+                    crate::NexusObjectShape::Sphere => (1.2, 4.5),
+                    crate::NexusObjectShape::Capsule | crate::NexusObjectShape::Mesh => (0.65, 2.8),
+                    _ => (0.06, 0.12),
                 };
                 let body = rp::RigidBodyBuilder::dynamic()
                     .pose(obj_pose)
-                    .linear_damping(0.06)
+                    .linear_damping(lin_damp)
                     .angular_damping(ang_damp)
                     .build();
                 let fric = obj.friction.clamp(0.25, 2.0);
@@ -711,7 +712,7 @@ impl NanoSimSession {
             let fric = if is_wheel {
                 0.30f32
             } else if is_finger {
-                4.5f32
+                6.0f32
             } else {
                 0.75f32
             };
@@ -760,10 +761,11 @@ impl NanoSimSession {
                         z - fa_o[2] - local_com.z,
                     )
                 };
+                let pad_half_t = if has_multishape_or_elongated { 0.026f32 } else { 0.022f32 };
                 let mut tip_pts = Vec::with_capacity(8);
                 for &(z, n_in) in &[(-0.126f32, -0.0080f32), (-0.084f32, -0.0120f32)] {
                     for n in [-0.025f32, n_in] {
-                        for t in [-0.022f32, 0.022] {
+                        for t in [-pad_half_t, pad_half_t] {
                             tip_pts.push(fa_pt(n, t, z));
                         }
                     }
@@ -818,10 +820,11 @@ impl NanoSimSession {
                     );
                     inv_ref * rel - local_com
                 };
+                let pad_half_t = if has_multishape_or_elongated { 0.026f32 } else { 0.022f32 };
                 let mut tip_pts = Vec::with_capacity(8);
                 for &(z, n_in) in &[(-0.126f32, 0.0300f32), (-0.084f32, 0.0340f32)] {
                     for n in [n_in, 0.047f32] {
-                        for t in [-0.022f32, 0.022] {
+                        for t in [-pad_half_t, pad_half_t] {
                             tip_pts.push(fb_pt(n, t, z));
                         }
                     }

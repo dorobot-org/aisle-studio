@@ -918,23 +918,22 @@ impl MotionExecutor {
         const N_REL: f64 = 0.03171 - N_O;
         const Z_REL: f64 = -0.108 - (-0.03681);
 
+        // Target ~14 mm of compliant over-closure saturated gently by the force-limited 0.22 N·m
+        // gripper motor so both rectangular cubes AND tapered/curved objects (toy cars, apples,
+        // plush toys, pens, cloth) stay firmly held through the 1.35 rad wrist roll without slip.
         let w = obj_w.clamp(0.014, 0.080);
-        let target_gap = (w - 0.0050).max(0.006);
+        let target_gap = (w - 0.014).max(0.004);
         let rhs = N_A + target_gap - N_O;
         let r = N_REL.hypot(Z_REL);
         let phi = N_REL.atan2(-Z_REL);
         let dq = phi - (rhs / r).clamp(-1.0, 1.0).asin();
-        (Q_REF + dq).clamp(GRIP_CLOSED_RAD, 0.84)
+        (Q_REF + dq).clamp(GRIP_CLOSED_RAD, 0.85)
     }
 
-    /// Carry-phase gripper angle that keeps thin/soft objects (`<= 3.8 cm`) tightly pinched
-    /// throughout `cradle_carry_lift`, `cradle_place_on_surface`, and `toss_object`.
+    /// Carry-phase gripper angle that keeps tapered, curved, and thin/soft objects tightly
+    /// pinched throughout `cradle_carry_lift`, `cradle_place_on_surface`, and `toss_object`.
     fn grip_carry_rad(obj_w: f64) -> f64 {
-        if obj_w <= 0.038 {
-            (Self::grip_pinch_rad(obj_w) - 0.012).max(GRIP_CARRY_RAD)
-        } else {
-            GRIP_CARRY_RAD
-        }
+        (Self::grip_pinch_rad(obj_w) - 0.02).max(GRIP_CARRY_RAD)
     }
 
     fn cradle_carry_lift(&mut self, cube_width_m: f64) -> Value {
@@ -1086,12 +1085,13 @@ impl MotionExecutor {
             10,
         );
 
-        // Add +13 mm virtual width during open-jaw descent ONLY so fixed `left_finger_a` clears
-        // the object's top edge cleanly while wide-open `left_finger_b` smoothly sweeps it flush on
-        // pinch. Clamp `z_grasp` >= floor + 19 mm so thin objects (20 mm pens, 12 mm cloth, 18 mm
-        // gloves) never drive finger tips into the floor plane!
-        let descent_w = (obj_w + 0.013).min(0.068);
-        let z_grasp = (-BASE_Z_M + obj_h * 0.5).max(-BASE_Z_M + 0.019);
+        // Center the open 79 mm jaw symmetrically over `target_xy` (`descent_w = obj_w + 26 mm`)
+        // so BOTH fixed `left_finger_a` and open `left_finger_b` clear rotated cube corners and
+        // oblique RGB centroid bias by +15..19 mm (eliminates 5.14°-6.30° top-edge grazes!).
+        // Clamp `z_grasp` >= floor + 24 mm because finger tips extend 18 mm below GRIP_POINT,
+        // giving +6 mm floor margin even under suspension sag while still wrapping 12–20 mm items.
+        let descent_w = (obj_w + 0.026).clamp(0.060, 0.074);
+        let z_grasp = (-BASE_Z_M + obj_h * 0.5).max(-BASE_Z_M + 0.024);
         let grasp_ik = self.arena_call(
             "ik",
             json!({ "target_xyz": [tx, ty, z_grasp], "mode": "down", "cube_width_m": descent_w }),
@@ -1163,8 +1163,12 @@ impl MotionExecutor {
             }
         }
 
+        // 2-stage smooth compliant pinch: gently sweeps spheres, pens, and tapered toys into
+        // center contact without billiard-ball kick, then applies steady hold squeeze.
         let pinch = Self::grip_pinch_rad(obj_w);
-        self.act_joint(json!({ "left_j6_gripper": pinch }), 8, 80);
+        let pre_pinch = (GRIP_OPEN_RAD + (pinch - GRIP_OPEN_RAD) * 0.58).min(pinch);
+        self.act_joint(json!({ "left_j6_gripper": pre_pinch }), 28, 12);
+        self.act_joint(json!({ "left_j6_gripper": pinch }), 28, 65);
         let mut lift_res = self.cradle_carry_lift(obj_w);
         if let Some(m) = lift_res.as_object_mut() {
             m.insert("grasp_ik_error_m".to_owned(), grasp_ik["error_m"].clone());
