@@ -109,6 +109,7 @@ Optional Online-Evolvable Policies (omit or set `null` on Round 1 unless needed;
 
 Constraints:
 - `primitive` is `"place"`, `"toss"`, or `"push"` (for `"push"`, omit `receptacle` and provide `"push_params": [push_yaw_deg, push_dist_m, target_min_along_m]`).
+- For pure navigation/inspection tasks with no pick/place/push objects (e.g. beacon inspection), set `"rules": []` and provide `"steps"` using `{"skill": "safe-nav", "goal_xy": [x, y], "clearance_m": 0.30, "speed_m_s": 0.24}` and `{"skill": "face-heading", "target_yaw_deg": deg, "max_rate": 0.60}`.
 - Add untouched floor items (e.g. Pet Toy) to `obstacles` with `"half": [0.07, 0.07]`.
 - `slot_offset_m`: set `0.0` when placing a single object onto a receptacle; spread laterally (e.g. `-0.12`, `+0.12`) only when placing 2+ objects onto the same receptacle.
 - `dock_standoff_m` and `reach_x_m` default automatically in `l2_graph` (`0.365 m` standoff, `0.455 m` place / `0.460 m` toss); if overridden, keep `dock_standoff_m` in `[0.355, 0.435]`.
