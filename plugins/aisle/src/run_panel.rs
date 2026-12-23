@@ -453,13 +453,6 @@ impl Panel {
         let is_mujoco = self.sim_engine == run_gpu::SimPhysicsEngine::MuJoCo;
         frame::sync_nav_button(cx, &self.root.widget(cx, ids!(engine_nexus_btn)), !is_mujoco, light);
         frame::sync_nav_button(cx, &self.root.widget(cx, ids!(engine_mujoco_btn)), is_mujoco, light);
-        self.root
-            .widget(cx, ids!(mujoco_fold_demo_btn))
-            .set_visible(cx, is_mujoco);
-        self.root.button(cx, ids!(mujoco_fold_demo_btn)).set_text(
-            cx,
-            if zh { "▶ 叠衣演示" } else { "▶ Fold Cloth" },
-        );
 
         let is_active_studio_task = selected_sc.as_ref().is_none_or(|s| {
             s.source == dorobot_studio_core::api::dora_factory::ScenarioSource::ActiveStudioTask

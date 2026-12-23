@@ -554,44 +554,6 @@ pub(crate) fn ensure_mujoco_server_running(arena_url: &str) {
         });
 }
 
-/// Triggers the live MuJoCo 3.11 bimanual `flexcomp` cloth folding demo asynchronously.
-pub(crate) fn trigger_mujoco_cloth_fold_demo(arena_url: &str, loops: u32) {
-    let url = arena_url.to_owned();
-    let _ = std::thread::Builder::new()
-        .name("aisle-mujoco-fold-trigger".into())
-        .spawn(move || {
-            let host_port = url
-                .trim()
-                .trim_start_matches("http://")
-                .trim_start_matches("https://")
-                .trim_end_matches('/')
-                .split('/')
-                .next()
-                .unwrap_or("127.0.0.1:8767")
-                .to_owned();
-            // Wait briefly if server just spawned
-            for _ in 0..25 {
-                if http_health_ok(&url) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(160));
-            }
-            let Some(addr) = host_port.to_socket_addrs().ok().and_then(|mut it| it.next()) else {
-                return;
-            };
-            if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(600)) {
-                let body = format!("{{\"loops\":{loops},\"realtime\":true}}");
-                let req = format!(
-                    "POST /demo/cloth_fold HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(req.as_bytes());
-                let mut sink = [0u8; 256];
-                let _ = stream.read(&mut sink);
-            }
-        });
-}
-
 #[derive(Default)]
 pub(crate) struct LiveGpuState {
     loaded_robot: Option<Robot>,

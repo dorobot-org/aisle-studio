@@ -26,55 +26,7 @@ import mujoco
 import numpy as np
 
 BASE_SPAWN_Z = 0.036
-DEFAULT_CLOTH_SCENE = {
-    "gravity_z": -9.81,
-    "friction": 1.6,
-    "objects": [
-        {
-            "id": "folding_table",
-            "name": "Folding Table",
-            "position_m": [0.46, 0.0, 0.0],
-            "dimensions_m": [0.38, 0.68, 0.22],
-            "yaw_deg": 0.0,
-            "movable": False,
-            "friction": 1.8,
-            "color": "#C89B6E",
-            "colliders": [
-                {"name": "top", "center_m": [0.0, 0.0, 0.20], "size_m": [0.38, 0.68, 0.04]},
-                {"name": "leg-fl", "center_m": [0.15, 0.30, 0.09], "size_m": [0.04, 0.04, 0.18]},
-                {"name": "leg-fr", "center_m": [0.15, -0.30, 0.09], "size_m": [0.04, 0.04, 0.18]},
-                {"name": "leg-bl", "center_m": [-0.15, 0.30, 0.09], "size_m": [0.04, 0.04, 0.18]},
-                {"name": "leg-br", "center_m": [-0.15, -0.30, 0.09], "size_m": [0.04, 0.04, 0.18]},
-            ],
-        },
-        {
-            "id": "seagrass_basket",
-            "name": "Seagrass Laundry Basket",
-            "shape": "hollow_bin",
-            "asset_id": "laundry_basket",
-            "position_m": [0.22, 0.72, 0.0],
-            "dimensions_m": [0.46, 0.36, 0.26],
-            "yaw_deg": -15.0,
-            "movable": False,
-            "friction": 0.9,
-            "color": "#CCA370",
-        },
-        {
-            "id": "cotton_towel",
-            "name": "Sky Cotton Towel",
-            "shape": "soft_cloth",
-            "asset_id": "towel_cloth",
-            "cloth_grid": [11, 11],
-            "position_m": [0.41, 0.0, 0.230],
-            "dimensions_m": [0.20, 0.24, 0.010],
-            "yaw_deg": 0.0,
-            "movable": True,
-            "friction": 1.8,
-            "mass_kg": 0.09,
-            "color": "#38A0EA",
-        },
-    ],
-}
+DEFAULT_EMPTY_SCENE = {"gravity_z": -9.81, "friction": 0.9, "objects": []}
 
 
 def quat_mul(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
@@ -200,21 +152,19 @@ def hollow_bin_boxes(dims: list[float], wall_t: float = 0.022) -> list[tuple[str
 
 
 class MuJoCoNanoSession:
-    def __init__(self, urdf_path: str):
+    def __init__(self, urdf_path: str, initial_scene_path: str | None = None):
         self.urdf_path = os.path.abspath(urdf_path)
         self.fixed_links = parse_urdf_fixed_links(self.urdf_path)
         self.sim_lock = threading.Lock()
         self.snap_lock = threading.Lock()
-        self.demo_stop = threading.Event()
-        self.demo_thread: threading.Thread | None = None
 
         self.env_id = 1
         self.env_dict: dict = {}
         self.env_json_bytes: bytes = b"{}"
-        self.scenario_id = "tidybot_10_cloth_folding_demo"
-        self.scenario_title = "Adora Nano MuJoCo 3.11 Bimanual SoftCloth Folding"
-        self.task_summary = "MuJoCo 3.11 flexcomp 11x11 inextensible cotton cloth with BVH self-collision"
-        self.run_source = f"MuJoCo {mujoco.__version__} · flexcomp"
+        self.scenario_id = ""
+        self.scenario_title = "MuJoCo 3.11 Physics Arena"
+        self.task_summary = ""
+        self.run_source = f"MuJoCo {mujoco.__version__}"
         self.hud_note = f"MUJOCO {mujoco.__version__} READY"
 
         self.tick = 0
@@ -241,14 +191,18 @@ class MuJoCoNanoSession:
         self.snap_with_env: bytes = b"{}"
         self.health_bytes: bytes = b'{"ok":true}'
 
-        self.reset(
-            DEFAULT_CLOTH_SCENE,
-            robot_start=[0.0, 0.0, 0.0],
-            dynamic_objects=["Sky Cotton Towel"],
-            scenario_id="tidybot_10_cloth_folding_demo",
-            scenario_title="Adora Nano MuJoCo 3.11 Bimanual SoftCloth Folding",
-            run_source=f"MuJoCo {mujoco.__version__} · flexcomp",
-        )
+        if initial_scene_path and os.path.isfile(initial_scene_path):
+            doc = json.load(open(initial_scene_path))
+            self.reset(
+                doc.get("scene", doc),
+                robot_start=doc.get("robot_start"),
+                dynamic_objects=doc.get("dynamic_objects"),
+                scenario_id=doc.get("id", ""),
+                scenario_title=doc.get("title", ""),
+                run_source=f"MuJoCo {mujoco.__version__}",
+            )
+        else:
+            self.reset(DEFAULT_EMPTY_SCENE, run_source=f"MuJoCo {mujoco.__version__}")
 
     def _build_nano_spec(self) -> mujoco.MjSpec:
         nano_spec = mujoco.MjSpec.from_file(self.urdf_path)
@@ -326,8 +280,6 @@ class MuJoCoNanoSession:
         task_summary: str | None = None,
         run_source: str | None = None,
     ):
-        if threading.current_thread() is not self.demo_thread:
-            self.stop_demo()
         with self.sim_lock:
             self.robot_start = list(robot_start) if robot_start and len(robot_start) >= 3 else [0.0, 0.0, 0.0]
             if scenario_id is not None:
@@ -884,68 +836,6 @@ class MuJoCoNanoSession:
                 "base_pos": [self.robot_start[0], self.robot_start[1], BASE_SPAWN_Z],
             }
 
-    def stop_demo(self):
-        self.demo_stop.set()
-        if (
-            self.demo_thread is not None
-            and self.demo_thread.is_alive()
-            and threading.current_thread() is not self.demo_thread
-        ):
-            self.demo_thread.join(timeout=1.5)
-        if threading.current_thread() is not self.demo_thread:
-            self.demo_thread = None
-
-    def start_cloth_fold_demo(self, loops: int = 1, realtime: bool = True):
-        self.stop_demo()
-        self.demo_stop.clear()
-
-        def worker():
-            for lp in range(max(1, loops)):
-                if self.demo_stop.is_set():
-                    break
-                self.reset(
-                    DEFAULT_CLOTH_SCENE,
-                    robot_start=[0.0, 0.0, 0.0],
-                    dynamic_objects=["Sky Cotton Towel"],
-                    scenario_id="tidybot_10_cloth_folding_demo",
-                    scenario_title="Adora Nano MuJoCo 3.11 Bimanual SoftCloth Folding",
-                    run_source=f"MuJoCo {mujoco.__version__} · Bimanual Fold ({lp + 1}/{loops})",
-                )
-                if realtime:
-                    time.sleep(0.5)
-                with self.sim_lock:
-                    assert self.d is not None
-                    cm = self.cloth_specs[0]
-                    nx, ny = cm["nx"], cm["ny"]
-                    v = self.d.flexvert_xpos[cm["vert_offset"] : cm["vert_offset"] + nx * ny].reshape(nx, ny, 3)
-                    fl, fr = v[0, ny - 1].copy(), v[0, 0].copy()
-                    far_fl, far_fr = v[nx - 1, ny - 1].copy(), v[nx - 1, 0].copy()
-
-                def step_bi(pl, pr, grip, steps, settle=4, note=""):
-                    if self.demo_stop.is_set():
-                        return
-                    if note:
-                        self.hud_note = note
-                    ql, _ = self.solve_ik_arm(pl, "left")
-                    qr, _ = self.solve_ik_arm(pr, "right")
-                    cmd = {**ql, **qr, "left_j6_gripper": grip, "right_j6_gripper": grip, "head_tilt_joint": 0.50}
-                    self.act_joint(cmd, steps=steps, settle_steps=settle, realtime=realtime)
-
-                step_bi([fl[0], fl[1], 0.34], [fr[0], fr[1], 0.34], -0.28, 42, 4, "MUJOCO: HOVER CORNERS")
-                step_bi([fl[0], fl[1], fl[2] + 0.008], [fr[0], fr[1], fr[2] + 0.008], -0.28, 42, 4, "MUJOCO: DESCEND")
-                step_bi([fl[0], fl[1], fl[2] + 0.008], [fr[0], fr[1], fr[2] + 0.008], 0.65, 28, 8, "MUJOCO: BIMANUAL PINCH")
-                step_bi([fl[0] + 0.03, fl[1], 0.355], [fr[0] + 0.03, fr[1], 0.355], 0.65, 62, 6, "MUJOCO: LIFT & CATENARY DRAPE")
-                step_bi([0.415, fl[1], 0.365], [0.415, fr[1], 0.365], 0.65, 58, 5, "MUJOCO: FOLD ARC")
-                step_bi([far_fl[0] - 0.015, fl[1], 0.252], [far_fr[0] - 0.015, fr[1], 0.252], 0.65, 62, 8, "MUJOCO: 2-LAYER LAYDOWN")
-                step_bi([far_fl[0] - 0.015, fl[1], 0.258], [far_fr[0] - 0.015, fr[1], 0.258], -0.28, 28, 8, "MUJOCO: RELEASE")
-                step_bi([0.36, 0.16, 0.39], [0.36, -0.16, 0.39], -0.28, 48, 25, "MUJOCO: HALF-FOLDED COMPLETE")
-                if realtime and lp + 1 < loops:
-                    time.sleep(1.5)
-
-        self.demo_thread = threading.Thread(target=worker, name="mujoco-cloth-demo", daemon=True)
-        self.demo_thread.start()
-        return {"ok": True, "started": True, "engine": "mujoco", "loops": loops}
-
 
 def make_handler(session: MuJoCoNanoSession):
     class Handler(BaseHTTPRequestHandler):
@@ -1002,7 +892,7 @@ def make_handler(session: MuJoCoNanoSession):
                             doc = json.load(open(sp))
                             scene = doc.get("scene", doc)
                         else:
-                            scene = DEFAULT_CLOTH_SCENE
+                            scene = DEFAULT_EMPTY_SCENE
                     session.reset(
                         scene,
                         robot_start=body.get("robot_start"),
@@ -1010,7 +900,7 @@ def make_handler(session: MuJoCoNanoSession):
                         scenario_id=body.get("scenario_id"),
                         scenario_title=body.get("scenario_title"),
                         task_summary=body.get("task_summary"),
-                        run_source=body.get("run_source") or f"MuJoCo {mujoco.__version__} · flexcomp",
+                        run_source=body.get("run_source") or f"MuJoCo {mujoco.__version__}",
                     )
                     self._send(200, "application/json", json.dumps({"ok": True, "tick": session.tick, "env_id": session.env_id}).encode())
                 elif p == "/kinematics/ik":
@@ -1031,14 +921,7 @@ def make_handler(session: MuJoCoNanoSession):
                     res = session.act_step(int(body.get("steps", 20)), realtime=bool(body.get("realtime", False)))
                     self._send(200, "application/json", json.dumps(res).encode())
                 elif p == "/act/stop":
-                    session.stop_demo()
                     self._send(200, "application/json", b'{"ok":true}')
-                elif p == "/demo/cloth_fold":
-                    res = session.start_cloth_fold_demo(
-                        loops=int(body.get("loops", 1)),
-                        realtime=bool(body.get("realtime", True)),
-                    )
-                    self._send(200, "application/json", json.dumps(res).encode())
                 else:
                     self._send(404, "application/json", b'{"ok":false,"error":"Not Found"}')
             except Exception as e:
@@ -1051,7 +934,7 @@ def main():
     ap = argparse.ArgumentParser(description="MuJoCo 3.11 AISLE Studio Physics Server")
     ap.add_argument("--bind", default="127.0.0.1:8767")
     ap.add_argument("--urdf", default="data/adora_nano/adora_nano.urdf")
-    ap.add_argument("--auto-fold-demo", action="store_true")
+    ap.add_argument("--scene", default="", help="Optional initial TidyBot scenario JSON path")
     args = ap.parse_args()
     host, port_s = args.bind.rsplit(":", 1)
     urdf = args.urdf
@@ -1059,10 +942,16 @@ def main():
         cand = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../data/adora_nano/adora_nano.urdf")
         if os.path.isfile(cand):
             urdf = cand
-    session = MuJoCoNanoSession(urdf)
-    print(f"mujoco_sim_server listening on http://{host}:{port_s} (MuJoCo {mujoco.__version__}, urdf={urdf})", flush=True)
-    if args.auto_fold_demo:
-        session.start_cloth_fold_demo(loops=1, realtime=True)
+    scene_path = args.scene
+    if not scene_path:
+        cand_sc = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "../dora_skill_factory/scenarios/tidybot_01_laundry_sort.json",
+        )
+        if os.path.isfile(cand_sc):
+            scene_path = cand_sc
+    session = MuJoCoNanoSession(urdf, initial_scene_path=scene_path or None)
+    print(f"mujoco_sim_server listening on http://{host}:{port_s} (MuJoCo {mujoco.__version__}, urdf={urdf}, scene={scene_path})", flush=True)
     srv = ThreadingHTTPServer((host, int(port_s)), make_handler(session))
     srv.serve_forever()
 
