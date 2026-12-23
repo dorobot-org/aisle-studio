@@ -1323,8 +1323,7 @@ impl Panel {
             .set_visible(cx, use_skill_bar);
         if use_skill_bar {
             let has_frozen_skill = selected_sc.as_ref().is_some_and(|s| s.frozen.is_some());
-            let external_arena_busy =
-                using_arena_live && arena_advancing && !dora_running && !w.busy();
+            let external_arena_busy = arena_advancing && !dora_running && !w.busy();
             self.root
                 .widget(cx, ids!(run_live_skill_btn))
                 .set_visible(cx, has_frozen_skill);

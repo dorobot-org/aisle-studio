@@ -777,8 +777,13 @@ impl GateReport {
     }
 
     pub fn summarize_failure_feedback(&self) -> String {
+        let status_hdr = if self.gate_passed {
+            "GATE PASSED"
+        } else {
+            "GATE FAILED"
+        };
         let mut out = format!(
-            "GATE FAILED: passed {}/{} trials ({:.1}%, required >= {}/{} = {:.0}%){}.\n",
+            "{status_hdr}: passed {}/{} trials ({:.1}%, required >= {}/{} = {:.0}%){}.\n",
             self.passed_count,
             self.trials_requested,
             self.pass_rate * 100.0,
