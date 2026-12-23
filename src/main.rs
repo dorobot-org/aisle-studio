@@ -943,7 +943,6 @@ impl App {
             "aisle_scene.project_survey.file_label",
             "aisle_robot.robot_menu",
             "aisle_task.task_menu",
-            "aisle_run.run_menu",
             "aisle_run.stage_sidebar_toggle",
             "aisle_evidence.ev_menu",
             "aisle_scene.next_task",
@@ -6333,7 +6332,6 @@ impl App {
                         "aisle_scene.conditions_mode",
                         "aisle_robot.robot_menu",
             "aisle_task.task_menu",
-            "aisle_run.run_menu",
             "aisle_run.stage_sidebar_toggle",
             "aisle_evidence.ev_menu",
             "aisle_scene.next_task",
@@ -6442,7 +6440,6 @@ impl App {
                         "aisle_run.experiment_pane.exp_feedback",
                         "aisle_robot.robot_menu",
             "aisle_task.task_menu",
-            "aisle_run.run_menu",
             "aisle_run.stage_sidebar_toggle",
             "aisle_evidence.ev_menu",
             "aisle_scene.next_task",
@@ -8149,8 +8146,7 @@ impl App {
                     "aisle_run" => {
                         candidates.extend([
                             // Unified Scene + Task Navigator & Run Ribbon
-                            (ids!(aisle_run.run_menu) as &[LiveId], "仿真运行菜单：切换仿真管理、启动/停止、刷新历史、导出数据集", "Run menu: switch Sim Manager, start/stop, refresh history, export", TooltipPosition::Bottom),
-                            (ids!(aisle_run.stage_sidebar_toggle), "展开左侧「场景与任务」边栏 (⌘\\)", "Show Scene & Task Navigator (⌘\\)", TooltipPosition::Bottom),
+                            (ids!(aisle_run.stage_sidebar_toggle) as &[LiveId], "展开左侧「场景与任务」边栏 (⌘\\)", "Show Scene & Task Navigator (⌘\\)", TooltipPosition::Bottom),
                             (ids!(aisle_run.scene_browser.stb_collapse), "收起「场景与任务」边栏，全宽显示仿真画面 (⌘\\)", "Collapse Scene & Task Navigator (⌘\\)", TooltipPosition::Bottom),
                             (ids!(aisle_run.scene_browser.stb_refresh), "刷新场景任务库、技能状态与物理引擎连接", "Refresh scene/task list, skills & physics arena", TooltipPosition::Bottom),
                             (ids!(aisle_run.scene_browser.stb_import_btn), "打开/导入本地场景、任务或 Scenario JSON 文件", "Open/Load a saved Scene, Task, or Scenario JSON file", TooltipPosition::Bottom),

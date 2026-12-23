@@ -191,36 +191,7 @@ impl Panel {
         let zh = zh_nav;
         let light_nav = frame::light_mode();
         let light = light_nav;
-        let lang_rev_nav = dorobot_studio_core::i18n::language_revision();
-        let lang_rev = lang_rev_nav;
-        if self.ribbon_menu_lang_rev != lang_rev_nav {
-            self.ribbon_menu_lang_rev = lang_rev_nav;
-            let items = if zh_nav {
-                vec![
-                    "运行".into(),
-                    "切换到仿真管理".into(),
-                    "开始新的本地仿真".into(),
-                    "停止当前仿真".into(),
-                    "刷新历史运行列表".into(),
-                    "打开当前运行目录".into(),
-                    "导出 LeRobot 数据集".into(),
-                ]
-            } else {
-                vec![
-                    "Run".into(),
-                    "Switch to Sim Manager".into(),
-                    "Start local simulation".into(),
-                    "Stop simulation".into(),
-                    "Refresh run history".into(),
-                    "Open selected run folder".into(),
-                    "Export LeRobot episode".into(),
-                ]
-            };
-            let dd = self.root.drop_down(cx, ids!(run_menu));
-            dd.set_labels(cx, items);
-            dd.set_selected_item(cx, 0);
-        }
-        controls::sync_ribbon_menu(cx, &self.root.widget(cx, ids!(run_menu)), light_nav);
+        let lang_rev = dorobot_studio_core::i18n::language_revision();
 
         // One-shot cached ProjectTree load (scenes -> tasks -> runs), always fresh across all 3
         // Run sub-modes so the unified Scene+Task Browser shows accurate local + Dora run counts.

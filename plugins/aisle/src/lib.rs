@@ -649,8 +649,6 @@ script_mod! {
     }
     mod.widgets.AisleRun=Page{
         sub_bar := RibbonBar{
-            run_menu := RibbonMenu{labels:["Run" "Switch to Sim Manager" "Start local simulation" "Stop simulation" "Refresh run history" "Open selected run folder" "Export LeRobot episode"]}
-            RibbonSep{}
             ModeBar{
                 local_run := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"Sim Manager"}
                 dora_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/loop.svg") text:"RSI Experiments"}
@@ -1927,53 +1925,6 @@ impl PluginPanel for Panel {
                 b.dispatch(Intent::Aisle(Action::RefreshHistory {
                     select_newest: true,
                 }));
-            }
-            if let Some(idx) = self.root.drop_down(cx, ids!(run_menu)).selected(actions) {
-                self.root.drop_down(cx, ids!(run_menu)).set_selected_item(cx, 0);
-                match idx {
-                    1 => {
-                        self.experiment_open = false;
-                        self.dora_factory_open = false;
-                        self.run_live_mode = true;
-                        self.user_pinned_replay = false;
-                        self.root.redraw(cx);
-                        return true;
-                    }
-                    2 => {
-                        self.experiment_open = false;
-                        self.dora_factory_open = false;
-                        self.run_live_mode = true;
-                        self.user_pinned_replay = false;
-                        self.live_session_result_dir = None;
-                        b.dispatch(Intent::Aisle(Action::Run));
-                        return true;
-                    }
-                    3 => {
-                        self.root
-                            .dora_factory_pane(cx, ids!(dora_factory_pane))
-                            .stop_active_job();
-                        b.dispatch(Intent::Aisle(Action::Stop));
-                        return true;
-                    }
-                    4 => {
-                        self.root
-                            .scene_task_browser(cx, ids!(scene_browser))
-                            .refresh_catalog(cx, None);
-                        b.dispatch(Intent::Aisle(Action::RefreshHistory {
-                            select_newest: false,
-                        }));
-                        return true;
-                    }
-                    5 => {
-                        b.dispatch(Intent::Aisle(Action::Open));
-                        return true;
-                    }
-                    6 => {
-                        b.dispatch(Intent::Aisle(Action::Export));
-                        return true;
-                    }
-                    _ => {}
-                }
             }
             if self.root.button(cx, ids!(stage_sidebar_toggle)).clicked(actions) {
                 self.root
