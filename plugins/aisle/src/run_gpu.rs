@@ -558,7 +558,7 @@ pub(crate) fn ensure_mujoco_server_running(arena_url: &str) {
 pub(crate) struct LiveGpuState {
     loaded_robot: Option<Robot>,
     uploaded_env_id: Option<u64>,
-    mesh_keys: HashMap<String, u64>,
+    mesh_parts: HashMap<String, Vec<(u64, [u8; 3])>>,
     last_frame_key: Option<(u64, u64)>,
     last_cloth_key: Option<(u64, u64, usize)>,
     last_camera_key: Option<(u64, SimViewWindow)>,
@@ -736,9 +736,14 @@ fn unit_box_mesh() -> (Vec<f32>, Vec<f32>, Vec<u32>) {
     (positions, normals, indices)
 }
 
-fn build_normalized_env_mesh(mesh: &NexusEnvMesh) -> Option<(Vec<f32>, Vec<f32>, Vec<u32>)> {
+/// Splits a `NexusEnvMesh` into per-color normalized `[-0.5, +0.5]^3` GPU sub-meshes so
+/// multi-material procedural and `.glb`/`.gltf` assets (hardcover books with cream pages & gold
+/// foil, plush toys with cream muzzles & glossy eyes, sneakers, cans) render with true per-part colors.
+fn build_normalized_env_mesh_parts(
+    mesh: &NexusEnvMesh,
+) -> Vec<([u8; 3], Vec<f32>, Vec<f32>, Vec<u32>)> {
     if mesh.vertices.is_empty() || mesh.triangles.is_empty() {
-        return None;
+        return Vec::new();
     }
     let mut lo = [f32::INFINITY; 3];
     let mut hi = [f32::NEG_INFINITY; 3];
@@ -749,7 +754,7 @@ fn build_normalized_env_mesh(mesh: &NexusEnvMesh) -> Option<(Vec<f32>, Vec<f32>,
         }
     }
     if !lo.iter().all(|v| v.is_finite()) || !hi.iter().all(|v| v.is_finite()) {
-        return None;
+        return Vec::new();
     }
     let mid_x = (lo[0] + hi[0]) * 0.5;
     let mid_y = (lo[1] + hi[1]) * 0.5;
@@ -766,18 +771,34 @@ fn build_normalized_env_mesh(mesh: &NexusEnvMesh) -> Option<(Vec<f32>, Vec<f32>,
         ]
     };
 
-    // High-poly meshes get smooth area-weighted vertex normals; low-poly faceted shapes get crisp flat faces.
-    if mesh.triangles.len() > 200 {
-        let n = mesh.vertices.len();
-        let mut positions = Vec::with_capacity(n * 3);
-        let mut accum = vec![[0.0f32; 3]; n];
-        let mut indices = Vec::with_capacity(mesh.triangles.len() * 3);
-        for v in &mesh.vertices {
-            positions.extend_from_slice(&norm_v(*v));
-        }
-        for &[i0, i1, i2] in &mesh.triangles {
+    // Group triangles by exact RGB color while preserving order of appearance.
+    let mut groups: Vec<([u8; 3], Vec<[u32; 3]>)> = Vec::new();
+    let mut group_idx: HashMap<[u8; 3], usize> = HashMap::new();
+    for (ti, &tri) in mesh.triangles.iter().enumerate() {
+        let col = mesh.colors.get(ti).copied().unwrap_or([200, 204, 212]);
+        let gi = match group_idx.get(&col) {
+            Some(&i) => i,
+            None => {
+                let i = groups.len();
+                groups.push((col, Vec::new()));
+                group_idx.insert(col, i);
+                i
+            }
+        };
+        groups[gi].1.push(tri);
+    }
+
+    let n_src = mesh.vertices.len();
+    let mut parts = Vec::with_capacity(groups.len());
+    for (col, tris) in groups {
+        let mut remap: HashMap<u32, u32> = HashMap::new();
+        let mut positions: Vec<f32> = Vec::new();
+        let mut accum: Vec<[f32; 3]> = Vec::new();
+        let mut indices: Vec<u32> = Vec::with_capacity(tris.len() * 3);
+
+        for [i0, i1, i2] in tris {
             let (u0, u1, u2) = (i0 as usize, i1 as usize, i2 as usize);
-            if u0 >= n || u1 >= n || u2 >= n {
+            if u0 >= n_src || u1 >= n_src || u2 >= n_src {
                 continue;
             }
             let p0 = norm_v(mesh.vertices[u0]);
@@ -790,14 +811,29 @@ fn build_normalized_env_mesh(mesh: &NexusEnvMesh) -> Option<(Vec<f32>, Vec<f32>,
                 e1[2] * e2[0] - e1[0] * e2[2],
                 e1[0] * e2[1] - e1[1] * e2[0],
             ];
-            for idx in [u0, u1, u2] {
-                accum[idx][0] += cr[0];
-                accum[idx][1] += cr[1];
-                accum[idx][2] += cr[2];
+            let mut local_tri = [0u32; 3];
+            for (slot, (src_i, p)) in [(i0, p0), (i1, p1), (i2, p2)].into_iter().enumerate() {
+                let li = match remap.get(&src_i) {
+                    Some(&v) => v,
+                    None => {
+                        let v = (positions.len() / 3) as u32;
+                        positions.extend_from_slice(&p);
+                        accum.push([0.0, 0.0, 0.0]);
+                        remap.insert(src_i, v);
+                        v
+                    }
+                };
+                accum[li as usize][0] += cr[0];
+                accum[li as usize][1] += cr[1];
+                accum[li as usize][2] += cr[2];
+                local_tri[slot] = li;
             }
-            indices.extend_from_slice(&[i0, i1, i2]);
+            indices.extend_from_slice(&local_tri);
         }
-        let mut normals = Vec::with_capacity(n * 3);
+        if indices.is_empty() {
+            continue;
+        }
+        let mut normals = Vec::with_capacity(accum.len() * 3);
         for a in accum {
             let len = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
             if len > 1e-6 {
@@ -806,46 +842,9 @@ fn build_normalized_env_mesh(mesh: &NexusEnvMesh) -> Option<(Vec<f32>, Vec<f32>,
                 normals.extend_from_slice(&[0.0, 0.0, 1.0]);
             }
         }
-        Some((positions, normals, indices))
-    } else {
-        let mut positions = Vec::with_capacity(mesh.triangles.len() * 9);
-        let mut normals = Vec::with_capacity(mesh.triangles.len() * 9);
-        let mut indices = Vec::with_capacity(mesh.triangles.len() * 3);
-        for &[i0, i1, i2] in &mesh.triangles {
-            let (Some(&v0), Some(&v1), Some(&v2)) = (
-                mesh.vertices.get(i0 as usize),
-                mesh.vertices.get(i1 as usize),
-                mesh.vertices.get(i2 as usize),
-            ) else {
-                continue;
-            };
-            let p0 = norm_v(v0);
-            let p1 = norm_v(v1);
-            let p2 = norm_v(v2);
-            let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
-            let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
-            let cr = [
-                e1[1] * e2[2] - e1[2] * e2[1],
-                e1[2] * e2[0] - e1[0] * e2[2],
-                e1[0] * e2[1] - e1[1] * e2[0],
-            ];
-            let len = (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt();
-            let nrm = if len > 1e-6 {
-                [cr[0] / len, cr[1] / len, cr[2] / len]
-            } else {
-                [0.0, 0.0, 1.0]
-            };
-            let base = (positions.len() / 3) as u32;
-            positions.extend_from_slice(&p0);
-            positions.extend_from_slice(&p1);
-            positions.extend_from_slice(&p2);
-            normals.extend_from_slice(&nrm);
-            normals.extend_from_slice(&nrm);
-            normals.extend_from_slice(&nrm);
-            indices.extend_from_slice(&[base, base + 1, base + 2]);
-        }
-        Some((positions, normals, indices))
+        parts.push((col, positions, normals, indices));
     }
+    parts
 }
 
 fn rgb_u8_to_f4(c: [u8; 3]) -> [f32; 4] {
@@ -977,16 +976,21 @@ fn preset_eye_and_target(frame: &LiveSceneFrame, win: SimViewWindow) -> ([f32; 3
     }
 }
 
-fn resolve_obj_mesh_key(
+fn resolve_obj_mesh_parts<'a>(
     obj: &NexusEnvObject,
-    mesh_keys: &HashMap<String, u64>,
-) -> Option<u64> {
+    mesh_parts: &'a HashMap<String, Vec<(u64, [u8; 3])>>,
+) -> Option<&'a [(u64, [u8; 3])]> {
     if !obj.id.is_empty() {
-        if let Some(&k) = mesh_keys.get(&obj.id) {
-            return Some(k);
+        if let Some(parts) = mesh_parts.get(&obj.id) {
+            if !parts.is_empty() {
+                return Some(parts.as_slice());
+            }
         }
     }
-    mesh_keys.get(&obj.name).copied()
+    mesh_parts
+        .get(&obj.name)
+        .filter(|p| !p.is_empty())
+        .map(Vec::as_slice)
 }
 
 fn build_external_items(
@@ -994,7 +998,7 @@ fn build_external_items(
     win: SimViewWindow,
     eye_z_up: [f32; 3],
     target_z_up: [f32; 3],
-    mesh_keys: &HashMap<String, u64>,
+    mesh_parts: &HashMap<String, Vec<(u64, [u8; 3])>>,
 ) -> Vec<ExternalItem> {
     let is_g1 = frame.robot.eq_ignore_ascii_case("G1");
     let dyn_map: HashMap<&str, ([f32; 3], [f32; 4])> = frame
@@ -1016,7 +1020,8 @@ fn build_external_items(
         if is_floor_support_object(obj, frame.floor_z) {
             has_floor = true;
             let col = parse_env_color(obj.color.as_deref());
-            let mesh_key = resolve_obj_mesh_key(obj, mesh_keys);
+            let floor_parts = resolve_obj_mesh_parts(obj, mesh_parts);
+            let mesh_key = floor_parts.and_then(|p| p.first().map(|(k, _)| *k));
             let dz = obj.dimensions_m[2].max(0.01) as f32;
             let center = [
                 obj.position_m[0] as f32,
@@ -1093,12 +1098,12 @@ fn build_external_items(
             parse_env_color(obj.color.as_deref())
         };
         let live_pose = dyn_map.get(obj.name.as_str()).copied();
-        let mesh_key = resolve_obj_mesh_key(obj, mesh_keys);
+        let obj_parts = resolve_obj_mesh_parts(obj, mesh_parts);
         let static_hollow = obj.shape == NexusObjectShape::HollowBin
             && live_pose.is_none()
             && !obj.colliders.is_empty();
 
-        if live_pose.is_none() && (mesh_key.is_none() || static_hollow) && !obj.colliders.is_empty()
+        if live_pose.is_none() && (obj_parts.is_none() || static_hollow) && !obj.colliders.is_empty()
         {
             let cx = obj.position_m[0] as f32;
             let cy = obj.position_m[1] as f32;
@@ -1182,7 +1187,7 @@ fn build_external_items(
         };
         let final_col = if is_hit && obj.name != "disturbance_block" {
             base_col
-        } else if mesh_key.is_some() && obj.color.is_none() {
+        } else if obj_parts.is_some() && obj.color.is_none() {
             frame
                 .env
                 .meshes
@@ -1208,6 +1213,8 @@ fn build_external_items(
                 "water_bottle" | "ceramic_mug" | "bowl" | "apple" | "pet_ball"
             ) {
                 (0.22, 0.06, true, 0.0)
+            } else if matches!(asset_lower.as_str(), "teddy_bear" | "plush_dog") {
+                (0.92, 0.01, true, 4.0)
             } else if matches!(
                 asset_lower.as_str(),
                 "rolled_sock" | "sneaker" | "hardcover_book"
@@ -1236,20 +1243,77 @@ fn build_external_items(
             } else {
                 (0.62, 0.04, true, 0.0)
             };
-        items.push(ExternalItem {
-            mesh_key: mesh_key.unwrap_or(UNIT_BOX_KEY),
-            transform: mat4_from_pos_quat(center, q),
-            scale: [
-                obj.dimensions_m[0].max(0.005) as f32,
-                obj.dimensions_m[1].max(0.005) as f32,
-                obj.dimensions_m[2].max(0.005) as f32,
-            ],
-            color: rgb_u8_to_f4(final_col),
-            roughness,
-            metallic,
-            cast_shadow,
-            surface_style,
-        });
+        let xform = mat4_from_pos_quat(center, q);
+        let obj_scale = [
+            obj.dimensions_m[0].max(0.005) as f32,
+            obj.dimensions_m[1].max(0.005) as f32,
+            obj.dimensions_m[2].max(0.005) as f32,
+        ];
+        if let Some(parts) = obj_parts {
+            for &(sub_key, sub_col) in parts {
+                let part_col = if is_hit && obj.name != "disturbance_block" {
+                    [236, 68, 62]
+                } else {
+                    sub_col
+                };
+                let (part_rough, part_metal, part_style) = if matches!(
+                    asset_lower.as_str(),
+                    "teddy_bear" | "plush_dog"
+                ) {
+                    if sub_col[0] < 45 && sub_col[1] < 45 && sub_col[2] < 45 {
+                        // Glossy dark button eyes & nose
+                        (0.14, 0.12, 0.0)
+                    } else if sub_col[0] > 195 && sub_col[1] < 70 {
+                        // Satin bow tie / collar
+                        (0.34, 0.10, 0.0)
+                    } else if sub_col[0] > 210 && sub_col[1] > 170 && sub_col[2] < 95 {
+                        // Brass collar charm
+                        (0.24, 0.78, 0.0)
+                    } else {
+                        (0.92, 0.01, 4.0)
+                    }
+                } else if asset_lower == "hardcover_book" {
+                    if sub_col[0] > 200 && sub_col[1] > 160 && sub_col[2] < 100 {
+                        // Gold foil title / spine stamping
+                        (0.24, 0.74, 0.0)
+                    } else if sub_col[0] > 210 && sub_col[1] > 200 && sub_col[2] > 175 {
+                        // Matte cream pages
+                        (0.90, 0.0, 0.0)
+                    } else {
+                        (0.76, 0.02, 4.0)
+                    }
+                } else if matches!(asset_lower.as_str(), "soda_can" | "snack_tin")
+                    && sub_col[0] > 170
+                    && sub_col[1] > 175
+                    && sub_col[2] > 180
+                {
+                    (0.20, 0.82, 0.0)
+                } else {
+                    (roughness, metallic, surface_style)
+                };
+                items.push(ExternalItem {
+                    mesh_key: sub_key,
+                    transform: xform,
+                    scale: obj_scale,
+                    color: rgb_u8_to_f4(part_col),
+                    roughness: part_rough,
+                    metallic: part_metal,
+                    cast_shadow,
+                    surface_style: part_style,
+                });
+            }
+        } else {
+            items.push(ExternalItem {
+                mesh_key: UNIT_BOX_KEY,
+                transform: xform,
+                scale: obj_scale,
+                color: rgb_u8_to_f4(final_col),
+                roughness,
+                metallic,
+                cast_shadow,
+                surface_style,
+            });
+        }
     }
 
     // Live articulated deformable SoftCloth garments skinned in world space
@@ -1291,15 +1355,20 @@ fn ensure_env_meshes_uploaded(
         return;
     }
     viewer.clear_external(cx);
-    state.mesh_keys.clear();
+    state.mesh_parts.clear();
     let (pos, nrm, idx) = unit_box_mesh();
     viewer.upsert_external_mesh(cx, UNIT_BOX_KEY, &pos, &nrm, &idx);
     let mut next_key = CUSTOM_MESH_BASE_KEY;
     for (name, mesh) in &frame.env.meshes {
-        if let Some((m_pos, m_nrm, m_idx)) = build_normalized_env_mesh(mesh) {
-            viewer.upsert_external_mesh(cx, next_key, &m_pos, &m_nrm, &m_idx);
-            state.mesh_keys.insert(name.clone(), next_key);
-            next_key += 1;
+        let built = build_normalized_env_mesh_parts(mesh);
+        if !built.is_empty() {
+            let mut uploaded = Vec::with_capacity(built.len());
+            for (part_col, m_pos, m_nrm, m_idx) in built {
+                viewer.upsert_external_mesh(cx, next_key, &m_pos, &m_nrm, &m_idx);
+                uploaded.push((next_key, part_col));
+                next_key += 1;
+            }
+            state.mesh_parts.insert(name.clone(), uploaded);
         }
     }
     state.uploaded_env_id = Some(frame.env_id);
@@ -1410,7 +1479,7 @@ pub(crate) fn apply_live_scene_frame(
     }
 
     if tick_changed || cam_preset_changed || eye_changed || cloth_changed {
-        let items = build_external_items(frame, win, eye_now, target_now, &state.mesh_keys);
+        let items = build_external_items(frame, win, eye_now, target_now, &state.mesh_parts);
         viewer.set_external_items(cx, items);
         state.last_eye_key = Some(eye_key);
     }

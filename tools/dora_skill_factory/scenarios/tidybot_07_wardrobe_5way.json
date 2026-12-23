@@ -40,6 +40,8 @@
       {
         "id": "black_storage_box",
         "name": "Black Storage Box",
+        "shape": "hollow_bin",
+        "asset_id": "storage_crate",
         "position_m": [
           -0.65,
           1.24,
@@ -58,6 +60,8 @@
       {
         "id": "white_laundry_basket",
         "name": "White Laundry Basket",
+        "shape": "hollow_bin",
+        "asset_id": "laundry_basket",
         "position_m": [
           0.55,
           1.24,
@@ -76,6 +80,8 @@
       {
         "id": "seagrass_laundry_basket",
         "name": "Seagrass Laundry Basket",
+        "shape": "hollow_bin",
+        "asset_id": "laundry_basket",
         "position_m": [
           -1.32,
           -0.15,
@@ -130,35 +136,39 @@
       {
         "id": "cyan_dress_sock",
         "name": "Cyan Dress Sock",
+        "shape": "capsule",
+        "asset_id": "rolled_sock",
         "position_m": [
           0.38,
           0.42,
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.11,
+          0.056,
+          0.056
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": 24.0,
         "movable": true,
-        "friction": 0.9,
+        "friction": 0.95,
         "color": "#14C8D8"
       },
       {
         "id": "blue_running_shoe",
         "name": "Blue Running Shoe",
+        "shape": "mesh",
+        "asset_id": "sneaker",
         "position_m": [
           -0.44,
           0.42,
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.22,
+          0.095,
+          0.092
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": -18.0,
         "movable": true,
         "friction": 0.9,
         "color": "#1C56EE"
@@ -166,17 +176,23 @@
       {
         "id": "green_cotton_shirt",
         "name": "Green Cotton Shirt",
+        "shape": "soft_cloth",
+        "asset_id": "tshirt_cloth",
+        "cloth_grid": [
+          3,
+          3
+        ],
         "position_m": [
           -0.5,
           -0.18,
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.28,
+          0.26,
+          0.012
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": -12.0,
         "movable": true,
         "friction": 0.9,
         "color": "#1CC844"
@@ -184,20 +200,22 @@
       {
         "id": "purple_plush_dog",
         "name": "Purple Plush Dog",
+        "shape": "mesh",
+        "asset_id": "plush_dog",
         "position_m": [
           0.06,
           -0.54,
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.22,
+          0.14,
+          0.16
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": -25.0,
         "movable": true,
-        "friction": 0.9,
-        "color": "#C822C8"
+        "friction": 0.95,
+        "color": "#9E46C8"
       }
     ]
   },

@@ -21,6 +21,8 @@
       {
         "id": "plastic_storage_box",
         "name": "Plastic Storage Box",
+        "shape": "hollow_bin",
+        "asset_id": "storage_crate",
         "position_m": [
           1.32,
           0.42,
@@ -129,17 +131,23 @@
       {
         "id": "red_shirt",
         "name": "Red Shirt",
+        "shape": "soft_cloth",
+        "asset_id": "tshirt_cloth",
+        "cloth_grid": [
+          3,
+          3
+        ],
         "position_m": [
           -0.46,
           0.3,
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.28,
+          0.26,
+          0.012
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": 12.0,
         "movable": true,
         "friction": 0.9,
         "color": "#EE221C"
@@ -147,20 +155,22 @@
       {
         "id": "purple_teddy_bear",
         "name": "Purple Teddy Bear",
+        "shape": "mesh",
+        "asset_id": "teddy_bear",
         "position_m": [
           -0.42,
           -0.36,
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.16,
+          0.15,
+          0.21
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": 35.0,
         "movable": true,
-        "friction": 0.9,
-        "color": "#C822C8"
+        "friction": 0.95,
+        "color": "#A444C8"
       }
     ]
   },

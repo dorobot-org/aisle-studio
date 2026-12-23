@@ -333,8 +333,8 @@ class MuJoCoNanoSession:
                     # Use crisp contact radius (6.5mm) + stiff solref (0.004) so NO cloth vertex
                     # ever sinks into the table top (zero Z-fighting or discontinuous patches!).
                     g_raw = obj.get("cloth_grid") or [11, 11]
-                    nx = max(7, min(15, int(g_raw[0])))
-                    ny = max(7, min(15, int(g_raw[1])))
+                    nx = max(9, min(15, int(g_raw[0])))
+                    ny = max(9, min(15, int(g_raw[1])))
                     sx = dx / max(nx - 1, 1)
                     sy = dy / max(ny - 1, 1)
                     rad = min(0.0065, min(sx, sy) * 0.34)

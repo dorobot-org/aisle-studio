@@ -253,6 +253,34 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         cloth_grid: None,
     },
     ObjectLibraryPreset {
+        id: "teddy_bear",
+        label: "Plush Teddy Bear",
+        label_zh: "毛绒泰迪熊",
+        category: "toys",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.16, 0.15, 0.21],
+        default_color: "#A86B3E",
+        mass_kg: 0.14,
+        friction: 1.15,
+        movable: true,
+        grasp_width_m: 0.068,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "plush_dog",
+        label: "Plush Puppy Toy",
+        label_zh: "毛绒小狗",
+        category: "toys",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.22, 0.14, 0.16],
+        default_color: "#C4864E",
+        mass_kg: 0.15,
+        friction: 1.15,
+        movable: true,
+        grasp_width_m: 0.068,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
         id: "tshirt_cloth",
         label: "Soft T-Shirt (Cloth)",
         label_zh: "柔软 T 恤（布料）",
@@ -421,6 +449,16 @@ fn shade(c: [u8; 3], factor: f32) -> [u8; 3] {
     ]
 }
 
+fn blend_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let u = 1.0 - t;
+    [
+        (a[0] as f32 * u + b[0] as f32 * t).clamp(0.0, 255.0) as u8,
+        (a[1] as f32 * u + b[1] as f32 * t).clamp(0.0, 255.0) as u8,
+        (a[2] as f32 * u + b[2] as f32 * t).clamp(0.0, 255.0) as u8,
+    ]
+}
+
 fn push_box_to_mesh(
     out: &mut NexusEnvMesh,
     center: [f32; 3],
@@ -441,8 +479,7 @@ fn push_box_to_mesh(
         [cx + hx, cy + hy, cz + hz],
         [cx - hx, cy + hy, cz + hz],
     ];
-    let base = out.vertices.len() as u32;
-    out.vertices.extend_from_slice(&corners);
+    // Push dedicated per-face vertices so sharp box edges stay crisp even inside smooth meshes.
     let faces = [
         [4, 5, 6, 7], // +Z
         [0, 3, 2, 1], // -Z
@@ -452,10 +489,113 @@ fn push_box_to_mesh(
         [0, 1, 5, 4], // -Y
     ];
     for [a, b, c, d] in faces {
-        out.triangles.push([base + a, base + b, base + c]);
+        let base = out.vertices.len() as u32;
+        out.vertices.push(corners[a]);
+        out.vertices.push(corners[b]);
+        out.vertices.push(corners[c]);
+        out.vertices.push(corners[d]);
+        out.triangles.push([base, base + 1, base + 2]);
         out.colors.push(color);
-        out.triangles.push([base + a, base + c, base + d]);
+        out.triangles.push([base, base + 2, base + 3]);
         out.colors.push(color);
+    }
+}
+
+fn push_rot_ellipsoid_to_mesh(
+    out: &mut NexusEnvMesh,
+    center: [f32; 3],
+    radii: [f32; 3],
+    roll_rad: f32,
+    pitch_rad: f32,
+    yaw_rad: f32,
+    rings: usize,
+    sectors: usize,
+    col: [u8; 3],
+) {
+    let rings = rings.max(6);
+    let sectors = sectors.max(10);
+    let [cx, cy, cz] = center;
+    let [rx, ry, rz] = radii;
+    let (sr, cr) = roll_rad.sin_cos();
+    let (sp_r, cp_r) = pitch_rad.sin_cos();
+    let (sy, cy_r) = yaw_rad.sin_cos();
+    let base = out.vertices.len() as u32;
+    for r in 0..=rings {
+        let phi = std::f32::consts::PI * (r as f32) / (rings as f32);
+        let (sp, cp) = phi.sin_cos();
+        for s in 0..sectors {
+            let th = TAU * (s as f32) / (sectors as f32);
+            let (st, ct) = th.sin_cos();
+            let lx = rx * sp * ct;
+            let ly = ry * sp * st;
+            let lz = rz * cp;
+            // Roll (X) -> Pitch (Y) -> Yaw (Z)
+            let y1 = ly * cr - lz * sr;
+            let z1 = ly * sr + lz * cr;
+            let x2 = lx * cp_r + z1 * sp_r;
+            let z2 = -lx * sp_r + z1 * cp_r;
+            let x3 = x2 * cy_r - y1 * sy;
+            let y3 = x2 * sy + y1 * cy_r;
+            out.vertices.push([cx + x3, cy + y3, cz + z2]);
+        }
+    }
+    for r in 0..rings {
+        for s in 0..sectors {
+            let s1 = (s + 1) % sectors;
+            let a = base + (r * sectors + s) as u32;
+            let b = base + (r * sectors + s1) as u32;
+            let c = base + ((r + 1) * sectors + s) as u32;
+            let d = base + ((r + 1) * sectors + s1) as u32;
+            if r > 0 {
+                out.triangles.push([a, c, b]);
+                out.colors.push(col);
+            }
+            if r + 1 < rings {
+                out.triangles.push([b, c, d]);
+                out.colors.push(col);
+            }
+        }
+    }
+}
+
+fn push_cylinder_y_to_mesh(
+    out: &mut NexusEnvMesh,
+    center: [f32; 3],
+    radius: f32,
+    length_y: f32,
+    segs: usize,
+    side_col: [u8; 3],
+    cap_col: [u8; 3],
+) {
+    let segs = segs.max(10);
+    let [cx, cy, cz] = center;
+    let y0 = cy - length_y * 0.5;
+    let y1 = cy + length_y * 0.5;
+    let base = out.vertices.len() as u32;
+    for i in 0..segs {
+        let ang = TAU * (i as f32) / (segs as f32);
+        let (s, c) = ang.sin_cos();
+        out.vertices.push([cx + radius * c, y0, cz + radius * s]);
+        out.vertices.push([cx + radius * c, y1, cz + radius * s]);
+    }
+    let bot_c = out.vertices.len() as u32;
+    out.vertices.push([cx, y0, cz]);
+    let top_c = out.vertices.len() as u32;
+    out.vertices.push([cx, y1, cz]);
+    for i in 0..segs {
+        let j = (i + 1) % segs;
+        let b0 = base + (2 * i) as u32;
+        let t0 = b0 + 1;
+        let b1 = base + (2 * j) as u32;
+        let t1 = b1 + 1;
+        out.triangles.push([b0, t1, b1]);
+        out.colors.push(side_col);
+        out.triangles.push([b0, t0, t1]);
+        out.colors.push(side_col);
+        out.triangles.push([top_c, t1, t0]);
+        out.colors.push(cap_col);
+        out.triangles.push([bot_c, b0, b1]);
+        out.colors.push(shade(cap_col, 0.88));
     }
 }
 
@@ -694,15 +834,408 @@ pub fn generate_procedural_mesh(
             return Some(mesh);
         }
         "hardcover_book" => {
-            let cov = (dz * 0.16).max(0.003);
-            let page_h = (dz - 2.0 * cov).max(0.004);
-            // Bottom & top hardcover
-            push_box_to_mesh(&mut mesh, [0.0, 0.0, -dz * 0.5 + cov * 0.5], [dx, dy, cov], col);
-            push_box_to_mesh(&mut mesh, [0.0, 0.0, dz * 0.5 - cov * 0.5], [dx, dy, cov], col);
-            // Spine along -X
-            push_box_to_mesh(&mut mesh, [-dx * 0.5 + cov * 0.5, 0.0, 0.0], [cov, dy, dz], shade(col, 0.82));
-            // Cream pages inside
-            push_box_to_mesh(&mut mesh, [cov * 0.3, 0.0, 0.0], [dx - cov * 1.2, dy * 0.92, page_h], [242, 236, 220]);
+            let cov = (dz * 0.14).clamp(0.0028, 0.007);
+            let page_h = (dz - 2.0 * cov).max(0.005);
+            let spine_col = shade(col, 0.76);
+            let inset_col = shade(col, 0.88);
+            let gold_col = [222, 184, 76];
+            let page_col = [245, 238, 220];
+            let page_groove = [224, 214, 192];
+            let ribbon_col = [198, 36, 48];
+            let spine_r = dz * 0.49;
+            let body_x = (dx - spine_r).max(dx * 0.65);
+            let body_cx = spine_r * 0.5;
+            // Bottom & top overhanging hardcover boards
+            push_box_to_mesh(&mut mesh, [body_cx, 0.0, -dz * 0.5 + cov * 0.5], [body_x, dy, cov], col);
+            push_box_to_mesh(&mut mesh, [body_cx, 0.0, dz * 0.5 - cov * 0.5], [body_x, dy, cov], col);
+            // Rounded spine along -X
+            push_cylinder_y_to_mesh(
+                &mut mesh,
+                [-dx * 0.5 + spine_r, 0.0, 0.0],
+                spine_r,
+                dy,
+                16,
+                spine_col,
+                spine_col,
+            );
+            // Raised horizontal spine ribs & gold foil spine title bands
+            for &ry in &[-0.34f32, 0.0, 0.34] {
+                push_cylinder_y_to_mesh(
+                    &mut mesh,
+                    [-dx * 0.5 + spine_r, ry * dy, 0.0],
+                    spine_r * 1.07,
+                    dy * 0.032,
+                    14,
+                    gold_col,
+                    gold_col,
+                );
+            }
+            // Recessed warm cream paper page block with subtle horizontal page-edge band
+            let page_w = (body_x - cov * 1.1).max(0.01);
+            let page_d = dy * 0.93;
+            let page_cx = body_cx - cov * 0.25;
+            push_box_to_mesh(&mut mesh, [page_cx, 0.0, 0.0], [page_w, page_d, page_h], page_col);
+            push_box_to_mesh(
+                &mut mesh,
+                [page_cx + 0.0005, 0.0, 0.0],
+                [page_w + 0.0006, page_d + 0.0006, page_h * 0.14],
+                page_groove,
+            );
+            // Embossed front-cover inset frame & gold foil title badge on +Z
+            let top_z = dz * 0.5 + 0.0007;
+            push_box_to_mesh(
+                &mut mesh,
+                [body_cx + dx * 0.02, 0.0, top_z - 0.0002],
+                [body_x * 0.78, dy * 0.80, 0.0008],
+                inset_col,
+            );
+            push_box_to_mesh(
+                &mut mesh,
+                [body_cx + dx * 0.02, dy * 0.16, top_z + 0.0004],
+                [body_x * 0.54, dy * 0.16, 0.0012],
+                gold_col,
+            );
+            push_box_to_mesh(
+                &mut mesh,
+                [body_cx + dx * 0.02, -dy * 0.04, top_z + 0.0004],
+                [body_x * 0.36, dy * 0.055, 0.0012],
+                gold_col,
+            );
+            // Crimson silk bookmark ribbon peeking from bottom (-Y) page edge
+            push_box_to_mesh(
+                &mut mesh,
+                [body_cx + dx * 0.06, -dy * 0.515, -dz * 0.04],
+                [dx * 0.075, dy * 0.09, dz * 0.10],
+                ribbon_col,
+            );
+            return Some(mesh);
+        }
+        "teddy_bear" => {
+            let fur = col;
+            let cream = blend_rgb(col, [244, 224, 196], 0.68);
+            let eye_nose = [24, 20, 22];
+            let bow_col = [208, 42, 56];
+            // Seated plump torso + soft cream belly oval
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [-0.04 * dx, 0.0, -0.15 * dz],
+                [0.29 * dx, 0.31 * dy, 0.27 * dz],
+                0.0,
+                0.08,
+                0.0,
+                12,
+                20,
+                fur,
+            );
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [0.14 * dx, 0.0, -0.15 * dz],
+                [0.14 * dx, 0.20 * dy, 0.19 * dz],
+                0.0,
+                0.05,
+                0.0,
+                10,
+                16,
+                cream,
+            );
+            // Round teddy head
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [0.01 * dx, 0.0, 0.22 * dz],
+                [0.25 * dx, 0.27 * dy, 0.22 * dz],
+                0.0,
+                0.0,
+                0.0,
+                12,
+                20,
+                fur,
+            );
+            // Two rounded plush ears + cream inner ear pads
+            for &side in &[-1.0f32, 1.0] {
+                push_rot_ellipsoid_to_mesh(
+                    &mut mesh,
+                    [-0.01 * dx, side * 0.21 * dy, 0.40 * dz],
+                    [0.085 * dx, 0.105 * dy, 0.095 * dz],
+                    0.0,
+                    0.0,
+                    0.0,
+                    9,
+                    14,
+                    fur,
+                );
+                push_rot_ellipsoid_to_mesh(
+                    &mut mesh,
+                    [0.045 * dx, side * 0.21 * dy, 0.40 * dz],
+                    [0.048 * dx, 0.064 * dy, 0.058 * dz],
+                    0.0,
+                    0.0,
+                    0.0,
+                    8,
+                    12,
+                    cream,
+                );
+            }
+            // Cream muzzle + glossy dark button nose + glossy dark bead eyes
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [0.22 * dx, 0.0, 0.18 * dz],
+                [0.105 * dx, 0.115 * dy, 0.086 * dz],
+                0.0,
+                0.0,
+                0.0,
+                10,
+                16,
+                cream,
+            );
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [0.31 * dx, 0.0, 0.21 * dz],
+                [0.036 * dx, 0.046 * dy, 0.032 * dz],
+                0.0,
+                0.0,
+                0.0,
+                8,
+                12,
+                eye_nose,
+            );
+            for &side in &[-1.0f32, 1.0] {
+                push_rot_ellipsoid_to_mesh(
+                    &mut mesh,
+                    [0.21 * dx, side * 0.105 * dy, 0.275 * dz],
+                    [0.032 * dx, 0.033 * dy, 0.033 * dz],
+                    0.0,
+                    0.0,
+                    0.0,
+                    8,
+                    12,
+                    eye_nose,
+                );
+            }
+            // Outstretched stubby plush arms
+            for &side in &[-1.0f32, 1.0] {
+                push_rot_ellipsoid_to_mesh(
+                    &mut mesh,
+                    [0.05 * dx, side * 0.34 * dy, -0.04 * dz],
+                    [0.11 * dx, 0.19 * dy, 0.105 * dz],
+                    side * -0.35,
+                    0.12,
+                    side * -0.28,
+                    9,
+                    14,
+                    fur,
+                );
+            }
+            // Seated forward plush legs + cream paw pads
+            for &side in &[-1.0f32, 1.0] {
+                push_rot_ellipsoid_to_mesh(
+                    &mut mesh,
+                    [0.21 * dx, side * 0.21 * dy, -0.36 * dz],
+                    [0.22 * dx, 0.13 * dy, 0.125 * dz],
+                    0.0,
+                    0.0,
+                    side * 0.24,
+                    10,
+                    16,
+                    fur,
+                );
+                push_rot_ellipsoid_to_mesh(
+                    &mut mesh,
+                    [0.40 * dx, side * 0.25 * dy, -0.36 * dz],
+                    [0.048 * dx, 0.095 * dy, 0.095 * dz],
+                    0.0,
+                    0.0,
+                    side * 0.24,
+                    8,
+                    14,
+                    cream,
+                );
+            }
+            // Crimson satin bow tie at neck
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [0.18 * dx, 0.0, 0.03 * dz],
+                [0.042 * dx, 0.044 * dy, 0.036 * dz],
+                0.0,
+                0.0,
+                0.0,
+                7,
+                10,
+                bow_col,
+            );
+            for &side in &[-1.0f32, 1.0] {
+                push_rot_ellipsoid_to_mesh(
+                    &mut mesh,
+                    [0.17 * dx, side * 0.095 * dy, 0.03 * dz],
+                    [0.032 * dx, 0.075 * dy, 0.052 * dz],
+                    side * 0.22,
+                    0.0,
+                    side * -0.25,
+                    7,
+                    10,
+                    bow_col,
+                );
+            }
+            return Some(mesh);
+        }
+        "plush_dog" => {
+            let fur = col;
+            let cream = blend_rgb(col, [246, 232, 208], 0.65);
+            let ear_col = shade(col, 0.72);
+            let eye_nose = [24, 20, 22];
+            let collar_col = [218, 52, 52];
+            let tag_col = [232, 192, 68];
+            // Elongated lying/sitting plush body + lighter chest
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [-0.08 * dx, 0.0, -0.15 * dz],
+                [0.30 * dx, 0.29 * dy, 0.24 * dz],
+                0.0,
+                0.0,
+                0.0,
+                12,
+                20,
+                fur,
+            );
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [0.11 * dx, 0.0, -0.18 * dz],
+                [0.16 * dx, 0.21 * dy, 0.18 * dz],
+                0.0,
+                0.0,
+                0.0,
+                10,
+                16,
+                cream,
+            );
+            // Puppy head + cream snout + glossy nose & eyes
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [0.20 * dx, 0.0, 0.21 * dz],
+                [0.20 * dx, 0.27 * dy, 0.24 * dz],
+                0.0,
+                0.0,
+                0.0,
+                12,
+                20,
+                fur,
+            );
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [0.37 * dx, 0.0, 0.15 * dz],
+                [0.12 * dx, 0.15 * dy, 0.11 * dz],
+                0.0,
+                0.0,
+                0.0,
+                10,
+                16,
+                cream,
+            );
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [0.47 * dx, 0.0, 0.19 * dz],
+                [0.036 * dx, 0.056 * dy, 0.042 * dz],
+                0.0,
+                0.0,
+                0.0,
+                8,
+                12,
+                eye_nose,
+            );
+            for &side in &[-1.0f32, 1.0] {
+                push_rot_ellipsoid_to_mesh(
+                    &mut mesh,
+                    [0.34 * dx, side * 0.125 * dy, 0.285 * dz],
+                    [0.028 * dx, 0.036 * dy, 0.036 * dz],
+                    0.0,
+                    0.0,
+                    0.0,
+                    8,
+                    12,
+                    eye_nose,
+                );
+                // Long floppy drooping puppy ears
+                push_rot_ellipsoid_to_mesh(
+                    &mut mesh,
+                    [0.16 * dx, side * 0.29 * dy, 0.14 * dz],
+                    [0.088 * dx, 0.078 * dy, 0.22 * dz],
+                    side * 0.22,
+                    0.18,
+                    0.0,
+                    10,
+                    14,
+                    ear_col,
+                );
+                // Front stretched plush paws + cream tips
+                push_rot_ellipsoid_to_mesh(
+                    &mut mesh,
+                    [0.24 * dx, side * 0.21 * dy, -0.37 * dz],
+                    [0.15 * dx, 0.115 * dy, 0.105 * dz],
+                    0.0,
+                    0.0,
+                    side * 0.12,
+                    9,
+                    14,
+                    fur,
+                );
+                push_rot_ellipsoid_to_mesh(
+                    &mut mesh,
+                    [0.35 * dx, side * 0.22 * dy, -0.39 * dz],
+                    [0.065 * dx, 0.092 * dy, 0.085 * dz],
+                    0.0,
+                    0.0,
+                    side * 0.12,
+                    8,
+                    12,
+                    cream,
+                );
+                // Back tucked haunches
+                push_rot_ellipsoid_to_mesh(
+                    &mut mesh,
+                    [-0.27 * dx, side * 0.24 * dy, -0.35 * dz],
+                    [0.135 * dx, 0.125 * dy, 0.125 * dz],
+                    0.0,
+                    0.0,
+                    side * -0.15,
+                    9,
+                    14,
+                    fur,
+                );
+            }
+            // Perky upturned plush tail
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [-0.38 * dx, 0.0, 0.03 * dz],
+                [0.068 * dx, 0.082 * dy, 0.175 * dz],
+                0.0,
+                -0.68,
+                0.0,
+                8,
+                12,
+                ear_col,
+            );
+            // Red collar + tiny gold charm tag
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [0.14 * dx, 0.0, 0.01 * dz],
+                [0.105 * dx, 0.22 * dy, 0.055 * dz],
+                0.0,
+                0.28,
+                0.0,
+                8,
+                16,
+                collar_col,
+            );
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [0.24 * dx, 0.0, -0.05 * dz],
+                [0.025 * dx, 0.045 * dy, 0.045 * dz],
+                0.0,
+                0.0,
+                0.0,
+                7,
+                10,
+                tag_col,
+            );
             return Some(mesh);
         }
         "sneaker" => {
@@ -996,7 +1529,14 @@ pub fn synthesize_initial_cloth_states(env: &NexusEnvironment) -> Vec<LiveClothS
 }
 
 /// Evaluates bilinear interpolation of a `cols x rows` world-space cloth node grid at `(u, v) in [0,1]^2`.
-fn sample_cloth_grid(cols: usize, rows: usize, nodes: &[[f32; 3]], u: f32, v: f32) -> [f32; 3] {
+fn sample_cloth_grid(
+    cols: usize,
+    rows: usize,
+    nodes: &[[f32; 3]],
+    u: f32,
+    v: f32,
+    smooth_coarse: bool,
+) -> [f32; 3] {
     let gx = (u.clamp(0.0, 1.0) * (cols.saturating_sub(1) as f32)).min((cols - 1) as f32);
     let gy = (v.clamp(0.0, 1.0) * (rows.saturating_sub(1) as f32)).min((rows - 1) as f32);
     let c0 = (gx.floor() as usize).min(cols - 1);
@@ -1005,9 +1545,13 @@ fn sample_cloth_grid(cols: usize, rows: usize, nodes: &[[f32; 3]], u: f32, v: f3
     let r1 = (r0 + 1).min(rows - 1);
     let tx = gx - c0 as f32;
     let ty = gy - r0 as f32;
-    // Smoothstep blend softens creases at interior grid nodes for organic fabric drape.
-    let sx = tx * tx * (3.0 - 2.0 * tx);
-    let sy = ty * ty * (3.0 - 2.0 * ty);
+    // Smoothstep softens coarse 3x3 Nexus grids; dense MuJoCo FEM grids use exact linear
+    // interpolation so crisp simulated fabric creases remain faithful.
+    let (sx, sy) = if smooth_coarse {
+        (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty))
+    } else {
+        (tx, ty)
+    };
     let p00 = nodes[r0 * cols + c0];
     let p10 = nodes[r0 * cols + c1];
     let p01 = nodes[r1 * cols + c0];
@@ -1021,9 +1565,110 @@ fn sample_cloth_grid(cols: usize, rows: usize, nodes: &[[f32; 3]], u: f32, v: f3
     out
 }
 
-/// Skins a live `LiveClothState` (`3×3` Nexus articulated cloth or dense `11×11` MuJoCo FEM
-/// `flexcomp` cloth vertices) into a smooth double-sided world-space triangle mesh
-/// `(positions_xyz, normals_xyz, indices)` ready for Metal GPU upload or software camera rendering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GarmentSilhouette {
+    TShirt,
+    Pants,
+    Shorts,
+    Towel,
+}
+
+fn infer_garment_silhouette(name: &str) -> GarmentSilhouette {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("short") {
+        GarmentSilhouette::Shorts
+    } else if lower.contains("pant") || lower.contains("jean") || lower.contains("trouser") {
+        GarmentSilhouette::Pants
+    } else if lower.contains("shirt")
+        || lower.contains("tee")
+        || lower.contains("sweater")
+        || lower.contains("hoodie")
+        || lower.contains("jacket")
+        || lower.contains("top")
+    {
+        GarmentSilhouette::TShirt
+    } else {
+        GarmentSilhouette::Towel
+    }
+}
+
+/// Evaluates whether normalized garment UV `(u, v) in [0, 1]^2` lies inside the garment silhouette,
+/// plus returns a subtle raised hem/collar/waistband relief offset in meters.
+fn garment_uv_mask_and_relief(kind: GarmentSilhouette, u: f32, v: f32) -> (bool, f32) {
+    match kind {
+        GarmentSilhouette::TShirt => {
+            // Curved crew-neck collar cutout at top center (v near 1.0, u near 0.5)
+            let du_n = (u - 0.5) / 0.135;
+            let dv_n = (1.0 - v) / 0.135;
+            let neck_r2 = du_n * du_n + dv_n * dv_n;
+            if neck_r2 < 1.0 {
+                return (false, 0.0);
+            }
+            // Angled short sleeves at upper sides (v in [0.56, 0.96]), clean torso below
+            let in_torso = (0.21..=0.79).contains(&u) && (0.02..=0.98).contains(&v);
+            let dist_x = (u - 0.5).abs();
+            // Shoulder slopes slightly down toward sleeve cuff; underarm rises toward sleeve cuff
+            let sleeve_top = 0.98 - (dist_x - 0.21).max(0.0) * 0.32;
+            let sleeve_bot = 0.58 + (dist_x - 0.21).max(0.0) * 0.20;
+            let in_sleeve = dist_x <= 0.49 && v >= sleeve_bot && v <= sleeve_top;
+            if !(in_torso || in_sleeve) {
+                return (false, 0.0);
+            }
+            // Ribbed crew-neck collar rim + subtle bottom/cuff hem thickening
+            let relief = if neck_r2 < 1.65 {
+                0.0042
+            } else if v < 0.07 || dist_x > 0.44 {
+                0.0020
+            } else {
+                0.0
+            };
+            (true, relief)
+        }
+        GarmentSilhouette::Pants => {
+            if !(0.14..=0.86).contains(&u) || !(0.02..=0.98).contains(&v) {
+                return (false, 0.0);
+            }
+            // Waistband at top (v >= 0.72), two distinct trouser legs below with tapered V-crotch
+            if v < 0.72 {
+                let leg_gap_half = 0.028 + (0.72 - v) * 0.075;
+                if (u - 0.5).abs() < leg_gap_half {
+                    return (false, 0.0);
+                }
+            }
+            let relief = if v > 0.88 {
+                0.0040
+            } else if v < 0.07 {
+                0.0020
+            } else {
+                0.0
+            };
+            (true, relief)
+        }
+        GarmentSilhouette::Shorts => {
+            if !(0.12..=0.88).contains(&u) || !(0.18..=0.96).contains(&v) {
+                return (false, 0.0);
+            }
+            if v < 0.64 {
+                let leg_gap_half = 0.032 + (0.64 - v) * 0.085;
+                if (u - 0.5).abs() < leg_gap_half {
+                    return (false, 0.0);
+                }
+            }
+            let relief = if v > 0.86 { 0.0038 } else { 0.0 };
+            (true, relief)
+        }
+        GarmentSilhouette::Towel => {
+            // Full terrycloth rectangle with woven accent border bands near ends
+            let band = ((v - 0.14).abs() < 0.025) || ((v - 0.86).abs() < 0.025);
+            (true, if band { 0.0026 } else { 0.0 })
+        }
+    }
+}
+
+/// Skins a live `LiveClothState` (`3×3` Nexus articulated cloth or dense `9×9`/`11×11` MuJoCo FEM
+/// `flexcomp` cloth vertices) into a smooth double-sided garment-shaped world-space triangle mesh
+/// `(positions_xyz, normals_xyz, indices)` with closed hem/sleeve/collar edges ready for Metal GPU
+/// upload or software camera rendering.
 pub fn skin_draped_cloth_mesh(
     cloth: &LiveClothState,
     subdiv: usize,
@@ -1033,25 +1678,44 @@ pub fn skin_draped_cloth_mesh(
     if cloth.nodes.len() < cols * rows {
         return None;
     }
-    // Dense FEM cloth grids (e.g. MuJoCo 11x11 flexcomp) render exact simulated vertices directly
-    // to preserve crisp real fabric creases; coarse grids (3x3/4x4) use smoothstep subdivision.
-    let (nx, ny, grid_pts) = if cols >= 8 || rows >= 8 {
-        (cols, rows, cloth.nodes[..cols * rows].to_vec())
+    let kind = infer_garment_silhouette(&cloth.name);
+    let smooth_coarse = cols < 7 && rows < 7;
+    // Shaped garments (T-shirt, pants, shorts) sample at 25x25 so sleeves, crew-neck collar,
+    // and trouser legs render crisply while following every real MuJoCo/Nexus fabric fold!
+    let (nx, ny) = if kind != GarmentSilhouette::Towel {
+        (25usize, 25usize)
+    } else if cols >= 8 || rows >= 8 {
+        (cols, rows)
     } else {
         let sub = subdiv.max(2);
-        let nx = ((cols - 1) * sub) + 1;
-        let ny = ((rows - 1) * sub) + 1;
-        let mut pts = vec![[0.0f32; 3]; nx * ny];
+        (((cols - 1) * sub) + 1, ((rows - 1) * sub) + 1)
+    };
+
+    let mut grid_pts = vec![[0.0f32; 3]; nx * ny];
+    let mut grid_relief = vec![0.0f32; nx * ny];
+    if nx == cols && ny == rows && kind == GarmentSilhouette::Towel {
         for j in 0..ny {
             let v = j as f32 / (ny - 1) as f32;
             for i in 0..nx {
                 let u = i as f32 / (nx - 1) as f32;
-                pts[j * nx + i] = sample_cloth_grid(cols, rows, &cloth.nodes, u, v);
+                let k = j * nx + i;
+                grid_pts[k] = cloth.nodes[k];
+                grid_relief[k] = garment_uv_mask_and_relief(kind, u, v).1;
             }
         }
-        (nx, ny, pts)
-    };
-    // Compute smooth per-vertex normals on the subdivided sheet
+    } else {
+        for j in 0..ny {
+            let v = j as f32 / (ny - 1) as f32;
+            for i in 0..nx {
+                let u = i as f32 / (nx - 1) as f32;
+                let k = j * nx + i;
+                grid_pts[k] = sample_cloth_grid(cols, rows, &cloth.nodes, u, v, smooth_coarse);
+                grid_relief[k] = garment_uv_mask_and_relief(kind, u, v).1;
+            }
+        }
+    }
+
+    // Compute smooth per-vertex normals on the cloth surface
     let mut grid_nrm = vec![[0.0f32, 0.0, 1.0]; nx * ny];
     for j in 0..ny {
         for i in 0..nx {
@@ -1077,15 +1741,16 @@ pub fn skin_draped_cloth_mesh(
         }
     }
 
-    let half_t = (cloth.thickness_m * 0.5).clamp(0.002, 0.010);
+    let half_t = (cloth.thickness_m * 0.5).clamp(0.0025, 0.010);
     let n_verts = nx * ny;
     let mut pos = Vec::with_capacity(n_verts * 2 * 3);
     let mut nrm = Vec::with_capacity(n_verts * 2 * 3);
-    // Top sheet
+    // Top sheet (with subtle collar/hem relief)
     for k in 0..n_verts {
         let p = grid_pts[k];
         let n = grid_nrm[k];
-        pos.extend_from_slice(&[p[0] + n[0] * half_t, p[1] + n[1] * half_t, p[2] + n[2] * half_t]);
+        let ht = half_t + grid_relief[k];
+        pos.extend_from_slice(&[p[0] + n[0] * ht, p[1] + n[1] * ht, p[2] + n[2] * ht]);
         nrm.extend_from_slice(&n);
     }
     // Bottom sheet (reversed normal so cloth is solid double-sided from any camera angle)
@@ -1095,9 +1760,25 @@ pub fn skin_draped_cloth_mesh(
         pos.extend_from_slice(&[p[0] - n[0] * half_t, p[1] - n[1] * half_t, p[2] - n[2] * half_t]);
         nrm.extend_from_slice(&[-n[0], -n[1], -n[2]]);
     }
-    let mut idx = Vec::with_capacity((nx - 1) * (ny - 1) * 12);
-    for j in 0..(ny - 1) {
-        for i in 0..(nx - 1) {
+
+    let cx_cells = nx - 1;
+    let cy_cells = ny - 1;
+    let mut active = vec![false; cx_cells * cy_cells];
+    for j in 0..cy_cells {
+        let vc = (j as f32 + 0.5) / cy_cells as f32;
+        for i in 0..cx_cells {
+            let uc = (i as f32 + 0.5) / cx_cells as f32;
+            active[j * cx_cells + i] = garment_uv_mask_and_relief(kind, uc, vc).0;
+        }
+    }
+
+    let off = n_verts as u32;
+    let mut idx = Vec::with_capacity(cx_cells * cy_cells * 12);
+    for j in 0..cy_cells {
+        for i in 0..cx_cells {
+            if !active[j * cx_cells + i] {
+                continue;
+            }
             let a = (j * nx + i) as u32;
             let b = (j * nx + i + 1) as u32;
             let c = ((j + 1) * nx + i) as u32;
@@ -1105,9 +1786,24 @@ pub fn skin_draped_cloth_mesh(
             // Top
             idx.extend_from_slice(&[a, b, d, a, d, c]);
             // Bottom (flipped winding)
-            let off = n_verts as u32;
             idx.extend_from_slice(&[off + a, off + d, off + b, off + a, off + c, off + d]);
+            // Close exposed garment contour edges (hem, sleeves, collar, trouser legs)
+            if j == 0 || !active[(j - 1) * cx_cells + i] {
+                idx.extend_from_slice(&[a, off + a, off + b, a, off + b, b]);
+            }
+            if j + 1 == cy_cells || !active[(j + 1) * cx_cells + i] {
+                idx.extend_from_slice(&[d, off + d, off + c, d, off + c, c]);
+            }
+            if i == 0 || !active[j * cx_cells + (i - 1)] {
+                idx.extend_from_slice(&[c, off + c, off + a, c, off + a, a]);
+            }
+            if i + 1 == cx_cells || !active[j * cx_cells + (i + 1)] {
+                idx.extend_from_slice(&[b, off + b, off + d, b, off + d, d]);
+            }
         }
+    }
+    if idx.is_empty() {
+        return None;
     }
     Some((pos, nrm, idx))
 }
@@ -1131,7 +1827,10 @@ mod tests {
                     | NexusObjectShape::Sphere
                     | NexusObjectShape::Capsule
                     | NexusObjectShape::HollowBin
-            ) || matches!(preset.id, "hardcover_book" | "bowl" | "sneaker")
+            ) || matches!(
+                preset.id,
+                "hardcover_book" | "bowl" | "sneaker" | "teddy_bear" | "plush_dog"
+            )
             {
                 let mesh = m.unwrap_or_else(|| panic!("preset {} should generate mesh", preset.id));
                 assert!(!mesh.vertices.is_empty(), "{}", preset.id);
