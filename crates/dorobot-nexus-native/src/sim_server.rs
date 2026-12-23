@@ -432,6 +432,7 @@ impl NanoSimSession {
             Vec::new();
         let mut fixed_env_handles: Vec<(String, rp::RigidBodyHandle)> = Vec::new();
         let mut max_cube_w = 0.04f64;
+        let mut has_multishape_or_elongated = false;
 
         for obj in &env.objects {
             if is_floor_support_object(obj, 0.0) {
@@ -447,6 +448,7 @@ impl NanoSimSession {
             let is_dyn = dynamic_set.contains(&obj.name)
                 || obj.shape == crate::NexusObjectShape::SoftCloth;
             if is_dyn && obj.shape == crate::NexusObjectShape::SoftCloth {
+                has_multishape_or_elongated = true;
                 // Articulated deformable cloth: cols x rows light thin patches connected by
                 // compliant spherical joints (real 2-way gripper <-> fabric contact & gravity drape).
                 let grid = obj.cloth_grid.unwrap_or([3, 3]);
@@ -537,6 +539,16 @@ impl NanoSimSession {
                 let obj_w = obj.dimensions_m[0].max(obj.dimensions_m[1]);
                 if obj_w <= crate::kinematics::NANO_MAX_JAW_OPENING_M {
                     max_cube_w = max_cube_w.max(obj_w);
+                }
+                if obj_w > 0.056
+                    || matches!(
+                        obj.shape,
+                        crate::NexusObjectShape::Sphere
+                            | crate::NexusObjectShape::Capsule
+                            | crate::NexusObjectShape::Mesh
+                    )
+                {
+                    has_multishape_or_elongated = true;
                 }
                 let z_init = pz.max(0.0) + dz * 0.5 + 0.002;
                 let obj_pose = pose_z2y(rp::Pose::from_parts(
@@ -763,25 +775,30 @@ impl NanoSimSession {
                     .set_shape(rp::SharedShape::convex_hull(&tip_pts).expect("fa tip hull"));
                 tip_uc.collider.set_position(com_pose);
                 ul.colliders.push(tip_uc);
-                for side in [-1.0f32, 1.0] {
-                    let mut cheek_pts = Vec::with_capacity(12);
-                    for &(n, t_in) in &[
-                        (-0.022f32, cheek_in),
-                        (0.008, cheek_in),
-                        (0.018, cheek_in + 0.0040),
-                    ] {
-                        for t in [side * t_in, side * (cheek_in + 0.0055)] {
-                            for z in [-0.124f32, -0.088] {
-                                cheek_pts.push(fa_pt(n, t, z));
+                // Only attach narrow rigid side-cheek guards for classic compact cube-only scenes;
+                // elongated tools/plush/toy-cars (`>56 mm`), spheres, capsules, and soft cloth
+                // pinch cleanly on the high-friction parallel finger pads without jamming on cheeks.
+                if !has_multishape_or_elongated {
+                    for side in [-1.0f32, 1.0] {
+                        let mut cheek_pts = Vec::with_capacity(12);
+                        for &(n, t_in) in &[
+                            (-0.022f32, cheek_in),
+                            (0.008, cheek_in),
+                            (0.018, cheek_in + 0.0040),
+                        ] {
+                            for t in [side * t_in, side * (cheek_in + 0.0055)] {
+                                for z in [-0.124f32, -0.088] {
+                                    cheek_pts.push(fa_pt(n, t, z));
+                                }
                             }
                         }
+                        let mut cheek_uc = template.clone();
+                        cheek_uc
+                            .collider
+                            .set_shape(rp::SharedShape::convex_hull(&cheek_pts).expect("fa cheek hull"));
+                        cheek_uc.collider.set_position(com_pose);
+                        ul.colliders.push(cheek_uc);
                     }
-                    let mut cheek_uc = template.clone();
-                    cheek_uc
-                        .collider
-                        .set_shape(rp::SharedShape::convex_hull(&cheek_pts).expect("fa cheek hull"));
-                    cheek_uc.collider.set_position(com_pose);
-                    ul.colliders.push(cheek_uc);
                 }
             } else if (link.name == "left_finger_b" || link.name == "right_finger_b")
                 && !ul.colliders.is_empty()

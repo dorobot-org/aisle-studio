@@ -632,14 +632,27 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
     },
 ];
 
+/// Normalizes an `asset_id` (including Survey IDs like `"tidybot-teddy-bear"` or hyphenated
+/// slugs like `"wooden-drawer"`) into the canonical snake_case key in `BUILTIN_OBJECT_LIBRARY`.
+pub fn canonical_preset_id(asset_id: &str) -> String {
+    let mut s = asset_id.trim().to_ascii_lowercase().replace('-', "_");
+    for prefix in ["asset_tidybot_", "tidybot_"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_owned();
+            break;
+        }
+    }
+    s
+}
+
 pub fn lookup_preset(asset_id: &str) -> Option<&'static ObjectLibraryPreset> {
-    let key = asset_id.trim();
+    let key = canonical_preset_id(asset_id);
     if key.is_empty() {
         return None;
     }
     BUILTIN_OBJECT_LIBRARY
         .iter()
-        .find(|p| p.id.eq_ignore_ascii_case(key))
+        .find(|p| p.id.eq_ignore_ascii_case(&key))
 }
 
 /// Builds the 5 thin-wall sub-colliders (bottom floor + 4 perimeter walls) for an open-top
@@ -687,7 +700,8 @@ pub fn furniture_colliders(asset_id: &str, dims_m: [f64; 3]) -> Vec<NexusBoxColl
     let dx = dims_m[0].max(0.16);
     let dy = dims_m[1].max(0.16);
     let dz = dims_m[2].max(0.16);
-    match asset_id.trim().to_ascii_lowercase().as_str() {
+    let key = canonical_preset_id(asset_id);
+    match key.as_str() {
         "coffee_table" => {
             let top_t = (dz * 0.10).clamp(0.025, 0.05);
             let leg_h = (dz - top_t).max(0.05);
@@ -1327,7 +1341,7 @@ pub fn generate_procedural_mesh(
     let dz = dims_m[2].max(0.01) as f32;
     let col = parse_rgb_hex(color_hex);
     let mut mesh = NexusEnvMesh::default();
-    let aid = asset_id.unwrap_or("").to_ascii_lowercase();
+    let aid = canonical_preset_id(asset_id.unwrap_or(""));
 
     match aid.as_str() {
         "water_bottle" => {
@@ -1864,55 +1878,61 @@ pub fn generate_procedural_mesh(
         "rubiks_cube" => {
             let core_col = [24, 26, 30];
             push_box_to_mesh(&mut mesh, [0.0, 0.0, 0.0], [dx * 0.94, dy * 0.94, dz * 0.94], core_col);
-            let face_cols = [
-                col,             // +Z top (matches requested red/blue color!)
-                [244, 246, 250], // -Z bottom white
-                col,             // +X front
-                [244, 212, 36],  // -X back yellow
-                [34, 182, 74],   // +Y green
-                [242, 126, 28],  // -Y orange
+            // Keep 7 of 9 tiles per face in the primary target color (`col`) with crisp iconic
+            // Rubik's accent tiles at the center & corner so overhead RGB color tracking stays
+            // locked regardless of which face lands upright after tumbling or lifting!
+            let accent_cols = [
+                [244, 246, 250], // +Z accent white
+                [244, 212, 36],  // -Z accent yellow
+                [244, 246, 250], // +X accent white
+                [244, 212, 36],  // -X accent yellow
+                [34, 182, 74],   // +Y accent green
+                [242, 126, 28],  // -Y accent orange
             ];
             let step_x = dx * 0.295;
             let step_y = dy * 0.295;
             let step_z = dz * 0.295;
-            let tw_x = dx * 0.245;
-            let tw_y = dy * 0.245;
-            let tw_z = dz * 0.245;
+            let tw_x = dx * 0.252;
+            let tw_y = dy * 0.252;
+            let tw_z = dz * 0.252;
             let thick = dx.min(dy).min(dz) * 0.045;
             for i in -1..=1 {
                 for j in -1..=1 {
                     let fi = i as f32;
                     let fj = j as f32;
+                    let is_accent = i == 0 && j == 0;
+                    let tile_col = |face_idx: usize| -> [u8; 3] {
+                        if is_accent { accent_cols[face_idx] } else { col }
+                    };
                     // +Z / -Z
-                    push_box_to_mesh(&mut mesh, [fi * step_x, fj * step_y, dz * 0.48], [tw_x, tw_y, thick], face_cols[0]);
-                    push_box_to_mesh(&mut mesh, [fi * step_x, fj * step_y, -dz * 0.48], [tw_x, tw_y, thick], face_cols[1]);
+                    push_box_to_mesh(&mut mesh, [fi * step_x, fj * step_y, dz * 0.48], [tw_x, tw_y, thick], tile_col(0));
+                    push_box_to_mesh(&mut mesh, [fi * step_x, fj * step_y, -dz * 0.48], [tw_x, tw_y, thick], tile_col(1));
                     // +X / -X
-                    push_box_to_mesh(&mut mesh, [dx * 0.48, fi * step_y, fj * step_z], [thick, tw_y, tw_z], face_cols[2]);
-                    push_box_to_mesh(&mut mesh, [-dx * 0.48, fi * step_y, fj * step_z], [thick, tw_y, tw_z], face_cols[3]);
+                    push_box_to_mesh(&mut mesh, [dx * 0.48, fi * step_y, fj * step_z], [thick, tw_y, tw_z], tile_col(2));
+                    push_box_to_mesh(&mut mesh, [-dx * 0.48, fi * step_y, fj * step_z], [thick, tw_y, tw_z], tile_col(3));
                     // +Y / -Y
-                    push_box_to_mesh(&mut mesh, [fi * step_x, dy * 0.48, fj * step_z], [tw_x, thick, tw_z], face_cols[4]);
-                    push_box_to_mesh(&mut mesh, [fi * step_x, -dy * 0.48, fj * step_z], [tw_x, thick, tw_z], face_cols[5]);
+                    push_box_to_mesh(&mut mesh, [fi * step_x, dy * 0.48, fj * step_z], [tw_x, thick, tw_z], tile_col(4));
+                    push_box_to_mesh(&mut mesh, [fi * step_x, -dy * 0.48, fj * step_z], [tw_x, thick, tw_z], tile_col(5));
                 }
             }
             return Some(mesh);
         }
         "toy_car" => {
-            let roof_col = shade(col, 1.08);
             let glass_col = [156, 206, 236];
             let tire_col = [26, 28, 32];
             let hub_col = [208, 214, 224];
             let head_col = [248, 230, 120];
             let tail_col = [218, 42, 46];
-            let wheel_r = (dz * 0.30).min(dx * 0.16);
-            let wheel_w = dy * 0.18;
+            let wheel_r = (dz * 0.28).min(dx * 0.15);
+            let wheel_w = dy * 0.16;
             let body_z = -dz * 0.5 + wheel_r * 0.85 + dz * 0.24;
-            // Lower sculpted chassis + hood
-            push_box_to_mesh(&mut mesh, [0.0, 0.0, body_z], [dx * 0.96, dy * 0.86, dz * 0.38], col);
-            // Cabin roof
-            push_box_to_mesh(&mut mesh, [-dx * 0.05, 0.0, body_z + dz * 0.34], [dx * 0.52, dy * 0.76, dz * 0.32], roof_col);
-            // Front/rear windshields & side window bands
-            push_box_to_mesh(&mut mesh, [-dx * 0.05, 0.0, body_z + dz * 0.31], [dx * 0.56, dy * 0.68, dz * 0.22], glass_col);
-            push_box_to_mesh(&mut mesh, [-dx * 0.05, 0.0, body_z + dz * 0.31], [dx * 0.42, dy * 0.79, dz * 0.20], glass_col);
+            // Lower sculpted chassis + hood (vivid primary body color)
+            push_box_to_mesh(&mut mesh, [0.0, 0.0, body_z], [dx * 0.96, dy * 0.90, dz * 0.38], col);
+            // Solid primary-color cabin roof cap so overhead RGB camera always locks cleanly!
+            push_box_to_mesh(&mut mesh, [-dx * 0.04, 0.0, body_z + dz * 0.33], [dx * 0.54, dy * 0.80, dz * 0.32], col);
+            // Slim recessed side & front/rear window bands below roof cap (never obscuring top roof)
+            push_box_to_mesh(&mut mesh, [-dx * 0.04, 0.0, body_z + dz * 0.27], [dx * 0.555, dy * 0.62, dz * 0.14], glass_col);
+            push_box_to_mesh(&mut mesh, [-dx * 0.04, 0.0, body_z + dz * 0.27], [dx * 0.38, dy * 0.815, dz * 0.13], glass_col);
             // Bumpers
             push_box_to_mesh(&mut mesh, [dx * 0.48, 0.0, body_z - dz * 0.10], [dx * 0.05, dy * 0.88, dz * 0.12], [60, 64, 72]);
             push_box_to_mesh(&mut mesh, [-dx * 0.48, 0.0, body_z - dz * 0.10], [dx * 0.05, dy * 0.88, dz * 0.12], [60, 64, 72]);
@@ -3026,5 +3046,13 @@ mod tests {
         let (pos, nrm, idx) = skin_draped_cloth_mesh(&cloth, 3).expect("skinned cloth");
         assert_eq!(pos.len(), nrm.len());
         assert!(idx.len() >= 36 * 12);
+    }
+
+    #[test]
+    fn survey_prefixed_ids_resolve_presets_and_furniture_colliders() {
+        assert_eq!(canonical_preset_id("tidybot-wooden-drawer"), "wooden_drawer");
+        assert_eq!(lookup_preset("tidybot-teddy-bear").map(|p| p.id), Some("teddy_bear"));
+        assert_eq!(lookup_preset("tidybot-tshirt-cloth").map(|p| p.id), Some("tshirt_cloth"));
+        assert!(furniture_colliders("tidybot-wooden-drawer", [0.46, 0.34, 0.38]).len() >= 4);
     }
 }

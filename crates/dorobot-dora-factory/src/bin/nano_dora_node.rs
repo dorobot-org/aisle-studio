@@ -907,7 +907,39 @@ impl MotionExecutor {
         })
     }
 
+    /// Exact `left_j6_gripper` closed joint angle (rad) to firmly pinch an object of width `obj_w`
+    /// (matching Adora Nano's finger-pad pivot kinematics in `dorobot-nexus-native::kinematics`).
+    /// Keeps the proven `GRIP_CLOSED_RAD` (0.44 rad) baseline for `>= 4 cm` objects while closing
+    /// snugly onto thin tools, marker pens, plush limbs, and soft garments (`1.5–3.6 cm`, up to 0.84 rad).
+    fn grip_pinch_rad(obj_w: f64) -> f64 {
+        const Q_REF: f64 = 0.36;
+        const N_A: f64 = -0.00971;
+        const N_O: f64 = 0.01253;
+        const N_REL: f64 = 0.03171 - N_O;
+        const Z_REL: f64 = -0.108 - (-0.03681);
+
+        let w = obj_w.clamp(0.014, 0.080);
+        let target_gap = (w - 0.0050).max(0.006);
+        let rhs = N_A + target_gap - N_O;
+        let r = N_REL.hypot(Z_REL);
+        let phi = N_REL.atan2(-Z_REL);
+        let dq = phi - (rhs / r).clamp(-1.0, 1.0).asin();
+        (Q_REF + dq).clamp(GRIP_CLOSED_RAD, 0.84)
+    }
+
+    /// Carry-phase gripper angle that keeps thin/soft objects (`<= 3.8 cm`) tightly pinched
+    /// throughout `cradle_carry_lift`, `cradle_place_on_surface`, and `toss_object`.
+    fn grip_carry_rad(obj_w: f64) -> f64 {
+        if obj_w <= 0.038 {
+            (Self::grip_pinch_rad(obj_w) - 0.012).max(GRIP_CARRY_RAD)
+        } else {
+            GRIP_CARRY_RAD
+        }
+    }
+
     fn cradle_carry_lift(&mut self, cube_width_m: f64) -> Value {
+        let hold_rad = Self::grip_pinch_rad(cube_width_m);
+        let carry_rad = Self::grip_carry_rad(cube_width_m);
         let fk = self.arena_call("fk", json!({}));
         let gp = &fk["left_grip_xyz_base"];
         let gx = gp[0].as_f64().unwrap_or(0.31);
@@ -920,7 +952,7 @@ impl MotionExecutor {
             cube_width_m,
             40,
             8,
-            Some(GRIP_CLOSED_RAD),
+            Some(hold_rad),
         );
 
         let sense = self.arena_call("sense", json!({}));
@@ -931,25 +963,21 @@ impl MotionExecutor {
         // 1) Swing shoulder outward to `j1 = -0.11` before curling so wrist/cube clears wheel & chassis.
         // 2) Smooth 4-stage wrist curl+roll into `j4_curl` clamped to `[-0.62, 0.20]` prevents
         //    single-step 120° PD torque spikes that tilt the floating base.
-        // 3) Relax grip slightly (`GRIP_CARRY_RAD = 0.42`) once cradled on the lower finger for
-        //    zero-tilt outward-arc recovery (`wp1 -> wp2 -> carry`).
+        // 3) Keep calibrated `hold_rad` / `carry_rad` so thin/soft items never slip out on curl/lift.
         if j2 < -0.5 {
             let _ = self.act_joint(
                 json!({
                     "left_j1_yaw": -0.11,
-                    "left_j6_gripper": GRIP_CLOSED_RAD,
+                    "left_j6_gripper": hold_rad,
                 }),
                 40,
                 6,
             );
-            // Smooth 4-stage wrist curl+roll: keep firm GRIP_CLOSED_RAD (0.44) through
-            // `wp1 -> wp2 -> wp2_mid` (verified 6/6 = 100% held @ 0.07 deg tilt in live benchmark;
-            // 0.425 drops off-center cubes) and relax gently to GRIP_CARRY_RAD (0.42) in carry_D.
             for (j4v, j5v, gv) in [
-                (0.80, 0.40, GRIP_CLOSED_RAD),
-                (0.30, 0.80, GRIP_CLOSED_RAD),
-                (-0.10, 1.15, GRIP_CLOSED_RAD),
-                (-0.57, 1.35, GRIP_CLOSED_RAD),
+                (0.80, 0.40, hold_rad),
+                (0.30, 0.80, hold_rad),
+                (-0.10, 1.15, hold_rad),
+                (-0.57, 1.35, hold_rad),
             ] {
                 let _ = self.act_joint(
                     json!({
@@ -969,7 +997,7 @@ impl MotionExecutor {
                     "left_j3_pitch": 1.94,
                     "left_j4_pitch": -0.57,
                     "left_j5_roll": 1.35,
-                    "left_j6_gripper": GRIP_CLOSED_RAD,
+                    "left_j6_gripper": hold_rad,
                 }),
                 50,
                 8,
@@ -981,7 +1009,7 @@ impl MotionExecutor {
                     "left_j3_pitch": -1.08,
                     "left_j4_pitch": -1.58,
                     "left_j5_roll": 1.35,
-                    "left_j6_gripper": GRIP_CLOSED_RAD,
+                    "left_j6_gripper": hold_rad,
                 }),
                 220,
                 12,
@@ -995,7 +1023,7 @@ impl MotionExecutor {
                     "left_j3_pitch": -1.00,
                     "left_j4_pitch": -1.12,
                     "left_j5_roll": 1.35,
-                    "left_j6_gripper": GRIP_CLOSED_RAD,
+                    "left_j6_gripper": hold_rad,
                 }),
                 180,
                 10,
@@ -1006,7 +1034,7 @@ impl MotionExecutor {
                 json!({
                     "left_j4_pitch": j4_curl,
                     "left_j5_roll": 1.35,
-                    "left_j6_gripper": GRIP_CLOSED_RAD,
+                    "left_j6_gripper": hold_rad,
                 }),
                 220,
                 10,
@@ -1023,7 +1051,7 @@ impl MotionExecutor {
                 "left_j3_pitch": -0.95,
                 "left_j4_pitch": -1.27,
                 "left_j5_roll": 1.35,
-                "left_j6_gripper": GRIP_CARRY_RAD,
+                "left_j6_gripper": carry_rad,
                 "right_j1_yaw": -2.55,
                 "right_j2_pitch": 1.80,
                 "right_j3_pitch": -1.55,
@@ -1059,11 +1087,11 @@ impl MotionExecutor {
         );
 
         // Add +13 mm virtual width during open-jaw descent ONLY so fixed `left_finger_a` clears
-        // the cube's top edge by +10.2 mm (vs 3.7 mm) while wide-open `left_finger_b` still has
-        // +19.5 mm clearance and smoothly sweeps the cube flush on pinch (eliminates 5.01-5.36 deg
-        // top-edge grazes under vision noise).
+        // the object's top edge cleanly while wide-open `left_finger_b` smoothly sweeps it flush on
+        // pinch. Clamp `z_grasp` >= floor + 19 mm so thin objects (20 mm pens, 12 mm cloth, 18 mm
+        // gloves) never drive finger tips into the floor plane!
         let descent_w = (obj_w + 0.013).min(0.068);
-        let z_grasp = -BASE_Z_M + obj_h * 0.5;
+        let z_grasp = (-BASE_Z_M + obj_h * 0.5).max(-BASE_Z_M + 0.019);
         let grasp_ik = self.arena_call(
             "ik",
             json!({ "target_xyz": [tx, ty, z_grasp], "mode": "down", "cube_width_m": descent_w }),
@@ -1135,8 +1163,8 @@ impl MotionExecutor {
             }
         }
 
-        let pinch = if obj_w <= 0.036 { 0.72 } else { GRIP_CLOSED_RAD };
-        self.act_joint(json!({ "left_j6_gripper": pinch }), 5, 80);
+        let pinch = Self::grip_pinch_rad(obj_w);
+        self.act_joint(json!({ "left_j6_gripper": pinch }), 8, 80);
         let mut lift_res = self.cradle_carry_lift(obj_w);
         if let Some(m) = lift_res.as_object_mut() {
             m.insert("grasp_ik_error_m".to_owned(), grasp_ik["error_m"].clone());
@@ -1151,21 +1179,22 @@ impl MotionExecutor {
         reach_y_m: f64,
         cube_width_m: f64,
     ) -> Value {
+        let carry_rad = Self::grip_carry_rad(cube_width_m);
         let place_z = clamp((surface_z_m + cube_width_m * 0.5 + 0.106) - BASE_Z_M, 0.29, 0.58);
         let hover_z = clamp(place_z + 0.030, 0.33, 0.61);
         let raise_z = clamp(hover_z, 0.54, 0.62);
 
-        let r1 = self.move_arm_ik([0.22, 0.21, raise_z], "supported", cube_width_m, 55, 8, Some(GRIP_CARRY_RAD));
+        let r1 = self.move_arm_ik([0.22, 0.21, raise_z], "supported", cube_width_m, 55, 8, Some(carry_rad));
         if !r1["ok"].as_bool().unwrap_or(false) {
             return json!({ "ok": false, "stage": "raise", "detail": r1 });
         }
         let mid_z = clamp(0.5 * (raise_z + hover_z), 0.44, 0.60);
-        let _ = self.move_arm_ik([0.34, 0.5 * (0.21 + reach_y_m), mid_z], "supported", cube_width_m, 40, 4, Some(GRIP_CARRY_RAD));
-        let r2 = self.move_arm_ik([reach_x_m, reach_y_m, hover_z], "supported", cube_width_m, 50, 8, Some(GRIP_CARRY_RAD));
+        let _ = self.move_arm_ik([0.34, 0.5 * (0.21 + reach_y_m), mid_z], "supported", cube_width_m, 40, 4, Some(carry_rad));
+        let r2 = self.move_arm_ik([reach_x_m, reach_y_m, hover_z], "supported", cube_width_m, 50, 8, Some(carry_rad));
         if !r2["ok"].as_bool().unwrap_or(false) {
             return json!({ "ok": false, "stage": "hover", "detail": r2 });
         }
-        let r3 = self.move_arm_ik([reach_x_m, reach_y_m, place_z], "supported", cube_width_m, 40, 10, Some(GRIP_CARRY_RAD));
+        let r3 = self.move_arm_ik([reach_x_m, reach_y_m, place_z], "supported", cube_width_m, 40, 10, Some(carry_rad));
         if !r3["ok"].as_bool().unwrap_or(false) {
             return json!({ "ok": false, "stage": "place", "detail": r3 });
         }
@@ -1202,6 +1231,7 @@ impl MotionExecutor {
         reach_y_m: f64,
         cube_width_m: f64,
     ) -> Value {
+        let carry_rad = Self::grip_carry_rad(cube_width_m);
         let release_z = clamp((surface_z_m + cube_width_m * 0.5 + 0.165) - BASE_Z_M, 0.39, 0.58);
         let prep_z = clamp(release_z + 0.04, 0.54, 0.62);
 
@@ -1211,7 +1241,7 @@ impl MotionExecutor {
             cube_width_m,
             48,
             6,
-            Some(GRIP_CARRY_RAD),
+            Some(carry_rad),
         );
         if !r1["ok"].as_bool().unwrap_or(false) {
             return json!({ "ok": false, "stage": "toss_raise", "detail": r1 });
@@ -1223,7 +1253,7 @@ impl MotionExecutor {
             cube_width_m,
             38,
             4,
-            Some(GRIP_CARRY_RAD),
+            Some(carry_rad),
         );
         let r2 = self.move_arm_ik(
             [reach_x_m, reach_y_m, release_z],
@@ -1231,7 +1261,7 @@ impl MotionExecutor {
             cube_width_m,
             45,
             8,
-            Some(GRIP_CARRY_RAD),
+            Some(carry_rad),
         );
         if !r2["ok"].as_bool().unwrap_or(false) {
             return json!({ "ok": false, "stage": "toss_aim", "detail": r2 });

@@ -1261,7 +1261,7 @@ fn bound_scene_objects_with_meshes(
             v.clone()
         }
     };
-    // Build lookup from asset (id, revision) -> (dimensions_m, appearance, friction, movable, colliders, shape)
+    // Build lookup from asset (id, revision) -> (dimensions_m, appearance, friction, movable, colliders, shape, mass_kg)
     let mut asset_dims: std::collections::HashMap<
         (String, u64),
         (
@@ -1271,6 +1271,7 @@ fn bound_scene_objects_with_meshes(
             bool,
             Vec<NexusBoxCollider>,
             object_library::NexusObjectShape,
+            Option<f32>,
         ),
     > = std::collections::HashMap::new();
     let mut asset_meshes: std::collections::HashMap<(String, u64), NexusEnvMesh> =
@@ -1349,9 +1350,13 @@ fn bound_scene_objects_with_meshes(
                 .as_str()
                 .and_then(object_library::NexusObjectShape::from_str_loose)
                 .unwrap_or_default();
+            let asset_mass_kg = prop(&a["physics"]["mass_kg"])
+                .as_f64()
+                .filter(|v| v.is_finite() && *v > 0.005)
+                .map(|v| v as f32);
             asset_dims.insert(
                 (id.clone(), rev),
-                (dims, col, friction, movable, colliders, asset_shape),
+                (dims, col, friction, movable, colliders, asset_shape, asset_mass_kg),
             );
             if let Some(m) = a.get("mesh").and_then(parse_asset_env_mesh) {
                 asset_meshes.insert((id, rev), m);
@@ -1381,7 +1386,7 @@ fn bound_scene_objects_with_meshes(
             .unwrap_or_else(|| format!("Object {}", idx + 1));
         let aid = inst["asset"]["id"].as_str().unwrap_or("").to_owned();
         let arev = inst["asset"]["revision"].as_u64().unwrap_or(1);
-        let (dims, color, friction, movable, colliders, asset_shape) =
+        let (dims, color, friction, movable, colliders, asset_shape, asset_mass_kg) =
             if let Some(d) = inst.get("dimensions_m").and_then(Value::as_array) {
                 (
                     [
@@ -1394,6 +1399,7 @@ fn bound_scene_objects_with_meshes(
                     false,
                     Vec::new(),
                     object_library::NexusObjectShape::Box,
+                    None,
                 )
             } else if let Some(found) = asset_dims.get(&(aid.clone(), arev)) {
                 found.clone()
@@ -1405,6 +1411,7 @@ fn bound_scene_objects_with_meshes(
                     false,
                     Vec::new(),
                     object_library::NexusObjectShape::Box,
+                    None,
                 )
             };
         // A sampled trial layout may set the friction of one instance (`materials`).
@@ -1418,16 +1425,22 @@ fn bound_scene_objects_with_meshes(
         } else {
             name.clone()
         };
-        if let Some(m) = asset_meshes.get(&(aid, arev)) {
+        if let Some(m) = asset_meshes.get(&(aid.clone(), arev)) {
             meshes.insert(mesh_key, m.clone());
         }
         let shape = inst["shape"]
             .as_str()
             .and_then(object_library::NexusObjectShape::from_str_loose)
             .unwrap_or(asset_shape);
-        let asset_id = inst["asset_id"].as_str().map(str::to_owned);
+        let asset_id = inst["asset_id"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| object_library::lookup_preset(&aid).map(|p| p.id.to_owned()));
         let mesh_path = inst["mesh_path"].as_str().map(str::to_owned);
-        let mass_kg = inst["mass_kg"].as_f64().map(|v| v as f32);
+        let mass_kg = inst["mass_kg"]
+            .as_f64()
+            .map(|v| v as f32)
+            .or(asset_mass_kg);
         objects.push(NexusEnvObject {
             id: obj_id,
             name,

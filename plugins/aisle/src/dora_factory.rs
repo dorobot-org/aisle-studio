@@ -1493,9 +1493,11 @@ impl DoraFactoryPane {
                 },
             );
         }
+        let has_any_running = self.worker_pool.is_any_running()
+            || !self.snapshot.external_active_workers.is_empty();
         self.view
             .widget(cx, ids!(rsi_stop_all_btn))
-            .set_visible(cx, self.worker_pool.is_any_running());
+            .set_visible(cx, has_any_running);
         self.view.button(cx, ids!(rsi_refresh_btn)).set_text(
             cx,
             if zh { "↻ 刷新" } else { "↻ Refresh" },
@@ -1614,7 +1616,7 @@ impl DoraFactoryPane {
             let port_tone = if busy { 1.0 } else { 0.0 };
             script_apply_eval!(cx, pl, { draw_text +: { light: #(light) tone: #(port_tone) } });
             card.label(cx, ids!(slot_port)).set_text(cx, &port_txt);
-            card.widget(cx, ids!(slot_stop)).set_visible(cx, local_busy);
+            card.widget(cx, ids!(slot_stop)).set_visible(cx, busy);
 
             if let Some(job) = &slot.active {
                 let phase_txt = if job.phase == "gate" && job.gate_trials > 0 {
@@ -2301,7 +2303,15 @@ impl DoraFactoryPane {
         };
 
         let running_slot = self.worker_pool.slot_for_experiment(&exp.id);
-        let is_running = running_slot.is_some();
+        let ext_running_worker = self
+            .snapshot
+            .external_active_workers
+            .iter()
+            .find(|w| w.experiment_id == exp.id)
+            .cloned();
+        let is_running = running_slot.is_some()
+            || ext_running_worker.is_some()
+            || exp.status == RsiExperimentStatus::Running;
 
         self.view.label(cx, ids!(det_title)).set_text(cx, &exp.name);
         let (st_txt, st_tone) = match exp.status {
@@ -2334,6 +2344,9 @@ impl DoraFactoryPane {
         self.view
             .widget(cx, ids!(det_run_btn))
             .set_visible(cx, !is_running);
+        self.view
+            .button(cx, ids!(det_retest_btn))
+            .set_enabled(cx, !is_running);
 
         // 5-Stage RSI Pipeline Bar
         let cur_step = phase_step_index(&exp.latest_phase);
@@ -2463,6 +2476,62 @@ impl DoraFactoryPane {
                         format!("Live W{} :{}", slot_idx + 1, slot.port),
                         slot.log_lines.join("\n"),
                     )
+                } else if let Some(ext) = &ext_running_worker {
+                    let active_cnt = self
+                        .snapshot
+                        .external_active_workers
+                        .iter()
+                        .filter(|w| w.experiment_id == exp.id)
+                        .count();
+                    let mut live_summary = format!(
+                        "● 外部并发 RSI 正在运行（{} 个活跃 Worker）\n当前场景：{} ({})\n阶段：{} · 轮次 R{}/{} · 试验 T{}/{} · 已通过 {}/{}\n架构：{} · Agent：{}\n",
+                        active_cnt,
+                        ext.scenario_title,
+                        ext.scenario_id,
+                        ext.phase,
+                        ext.round,
+                        ext.max_rounds,
+                        ext.trial,
+                        ext.gate_trials,
+                        ext.gate_passed_so_far,
+                        ext.gate_trials,
+                        ext.arch_tag,
+                        ext.agent_tag,
+                    );
+                    if let Some((r, cell)) = selected_cell {
+                        if let Some(tail) = cell
+                            .log_path
+                            .as_deref()
+                            .and_then(|p| fs::read_to_string(p).ok())
+                        {
+                            let lines: Vec<&str> = tail.lines().collect();
+                            let start = lines.len().saturating_sub(140);
+                            live_summary.push_str(&format!(
+                                "\n--- R{}-T{} dora.log ---\n{}",
+                                r.round,
+                                cell.trial,
+                                lines[start..].join("\n")
+                            ));
+                        }
+                    } else if let Some(r) = exp.rounds.last() {
+                        if let Some(t) = r.trials.last() {
+                            if let Some(raw) = t
+                                .log_path
+                                .as_deref()
+                                .and_then(|p| fs::read_to_string(p).ok())
+                            {
+                                let lines: Vec<&str> = raw.lines().collect();
+                                let start = lines.len().saturating_sub(140);
+                                live_summary.push_str(&format!(
+                                    "\n--- R{}-T{} latest log ---\n{}",
+                                    r.round,
+                                    t.trial,
+                                    lines[start..].join("\n")
+                                ));
+                            }
+                        }
+                    }
+                    (format!("Live External ({active_cnt}w)"), live_summary)
                 } else if let Some((r, cell)) = selected_cell {
                     let body = cell
                         .log_path
@@ -2710,6 +2779,62 @@ impl DoraFactoryPane {
         self.view.redraw(cx);
     }
 
+    /// Stops externally spawned `dora_skill_factory` CLI processes and marks their live
+    /// `*_rsi_status.json` files as `"stopped"` so the RSI dashboard updates immediately.
+    fn stop_external_workers(&self, exp_id: Option<&str>, scenario_id: Option<&str>) {
+        let pattern = match (exp_id, scenario_id) {
+            (Some(eid), Some(sid)) => format!("dora_skill_factory.*{eid}.*{sid}"),
+            (Some(eid), None) => format!("dora_skill_factory.*{eid}"),
+            (None, Some(sid)) => format!("dora_skill_factory.*{sid}"),
+            (None, None) => "dora_skill_factory".to_owned(),
+        };
+        let _ = std::process::Command::new("pkill")
+            .args(["-TERM", "-f", &pattern])
+            .status();
+
+        // Mark matching live `*_rsi_status.json` files as stopped so UI immediately clears `● 进化中`.
+        let root = self.aisle_root().join("dora_skill_factory");
+        let mut status_dirs = vec![root.clone()];
+        let exps_dir = root.join("experiments");
+        if let Ok(rd) = fs::read_dir(&exps_dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    if let Some(eid) = exp_id {
+                        if p.file_name().and_then(|s| s.to_str()) != Some(eid) {
+                            continue;
+                        }
+                    }
+                    status_dirs.push(p);
+                }
+            }
+        }
+        for dir in status_dirs {
+            let Ok(rd) = fs::read_dir(&dir) else { continue };
+            for ent in rd.flatten() {
+                let p = ent.path();
+                let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if !fname.ends_with("_rsi_status.json") {
+                    continue;
+                }
+                if let Some(sid) = scenario_id {
+                    if !fname.starts_with(sid) {
+                        continue;
+                    }
+                }
+                let Ok(raw) = fs::read_to_string(&p) else { continue };
+                let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) else { continue };
+                let ph = val["phase"].as_str().unwrap_or("");
+                if !matches!(ph, "done" | "frozen" | "failed" | "stopped" | "error") {
+                    val["phase"] = serde_json::Value::String("stopped".to_owned());
+                    if let Ok(text) = serde_json::to_string_pretty(&val) {
+                        let _ = fs::write(&p, text);
+                    }
+                }
+            }
+        }
+    }
+
     fn handle_pane_actions(&mut self, cx: &mut Cx, actions: &Actions) {
         let zh = i18n::language() == i18n::Language::Chinese;
 
@@ -2729,6 +2854,7 @@ impl DoraFactoryPane {
             self.view.redraw(cx);
         } else if self.view.button(cx, ids!(rsi_stop_all_btn)).clicked(actions) {
             self.worker_pool.stop_all();
+            self.stop_external_workers(None, None);
             self.reload_snapshot();
             self.view.redraw(cx);
         } else if self.view.button(cx, ids!(rsi_new_btn)).clicked(actions) {
@@ -2753,7 +2879,11 @@ impl DoraFactoryPane {
             for (i, sid) in slot_ids.iter().enumerate() {
                 let card = self.view.view(cx, sid);
                 if card.button(cx, ids!(slot_stop)).clicked(actions) {
-                    self.worker_pool.stop_slot(i);
+                    if self.worker_pool.slots[i].is_busy() {
+                        self.worker_pool.stop_slot(i);
+                    } else if let Some(ext) = self.external_worker_for_idle_slot(i).cloned() {
+                        self.stop_external_workers(Some(&ext.experiment_id), Some(&ext.scenario_id));
+                    }
                     self.reload_snapshot();
                     self.view.redraw(cx);
                     return;
@@ -3113,12 +3243,13 @@ impl DoraFactoryPane {
                 return;
             }
             if self.view.button(cx, ids!(det_stop_btn)).clicked(actions) {
-                if let Some(exp) = self.selected_experiment() {
+                if let Some(exp) = self.selected_experiment().cloned() {
                     if let Some(idx) = self.worker_pool.slot_for_experiment(&exp.id) {
                         self.worker_pool.stop_slot(idx);
-                        self.reload_snapshot();
-                        self.view.redraw(cx);
                     }
+                    self.stop_external_workers(Some(&exp.id), None);
+                    self.reload_snapshot();
+                    self.view.redraw(cx);
                 }
                 return;
             }

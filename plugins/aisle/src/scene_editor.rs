@@ -14,6 +14,7 @@ use dorobot_studio_core::{
 use dorobot_studio_plugin::*;
 use std::collections::HashMap;
 mod agents;
+mod builtin_assets;
 mod context_menu;
 pub(crate) mod gpu;
 use gpu::ModelViewportWidgetExt;
@@ -333,12 +334,20 @@ script_mod! {
             draw_label +:{color:#(theme_rgb(0xE5E7EC, 0x1C1C1E)) color_active:#(theme_rgb(0xFFFFFF, 0x0055B8)) color_match:#(theme_rgb(0x64B5FF, 0x007AFF))}
             draw_row +:{color_active:#(theme_rgb(0x19334D, 0xE5F0FF)) color_hover:#(theme_rgb(0x2D313A, 0xF0F4FA))}
             draw_heading.color:#(theme_rgb(0xA8B2C1, 0x5B6270)) draw_meta.color:#(theme_rgb(0x98A0AD, 0x6E7480))}
-        library_bar := Row{padding:Inset{left:8 right:8 top:4 bottom:4} spacing:5 library := Choice{width:190} open_scene := Tool{text:"Open"}
-            open_scene_file := Glyph{width:28 height:26 a11y_name:"Open scene file" draw_icon.svg:crate_resource("self:resources/modeling/folder.svg")}
+        library_bar := Row{padding:Inset{left:8 right:8 top:4 bottom:4} spacing:5
+            scene_bar_lbl := Txt{text:"Scene" draw_text +:{color:#(theme_rgb(0x98A0AD, 0x5B6270)) text_style:mod.widgets.ux.FONT_MEDIUM{font_size:10.5}}}
+            library := Choice{width:230}
+            scene_name := Field{visible:false width:230 empty_text:"Scene name"}
+            rename_scene_btn := Tool{height:26 padding:Inset{left:8 right:8 top:2 bottom:2} text:"Rename" a11y_name:"Rename current scene"}
+            rename_done_btn := Primary{visible:false height:26 padding:Inset{left:9 right:9 top:2 bottom:2} text:"Done" a11y_name:"Confirm scene name"}
+            SolidView{width:1 height:16 margin:Inset{left:2 right:2} draw_bg.color:#(theme_rgb(0x363942, 0xD1D1D6))}
             new_scene := Glyph{width:28 height:26 a11y_name:"New scene" draw_icon.svg:crate_resource("self:resources/modeling/plus.svg")}
-            scene_name := Field{empty_text:"Scene name"}
-            save_scene_btn := Glyph{width:28 height:26 a11y_name:"Save scene" draw_icon.svg:crate_resource("self:resources/modeling/save.svg")}
-            save_as := Glyph{width:28 height:26 a11y_name:"Save scene as" draw_icon.svg:crate_resource("self:resources/modeling/save-as.svg")}
+            open_scene_file := Glyph{width:28 height:26 a11y_name:"Open scene file" draw_icon.svg:crate_resource("self:resources/modeling/folder.svg")}
+            SolidView{width:1 height:16 margin:Inset{left:2 right:2} draw_bg.color:#(theme_rgb(0x363942, 0xD1D1D6))}
+            save_scene_btn := Tool{height:26 padding:Inset{left:8 right:9 top:2 bottom:2} spacing:5 text:"Save" a11y_name:"Save scene"
+                icon_walk:Walk{width:13 height:13} draw_icon +:{svg:crate_resource("self:resources/modeling/save.svg") color:#(theme_rgb(0xE5E7EC, 0x232933))}}
+            save_as := Tool{height:26 padding:Inset{left:8 right:9 top:2 bottom:2} spacing:5 text:"Save As…" a11y_name:"Save scene as"
+                icon_walk:Walk{width:13 height:13} draw_icon +:{svg:crate_resource("self:resources/modeling/save-as.svg") color:#(theme_rgb(0xE5E7EC, 0x232933))}}
             delete_scene := Glyph{width:28 height:26 a11y_name:"Delete scene" draw_icon.svg:crate_resource("self:resources/modeling/delete.svg")}}
 
         room_photo_panel := Panel{visible:false width:Fill height:Fill flow:Down spacing:1 draw_bg.color:#(theme_rgb(0x18191D, 0xF2F2F7))
@@ -762,6 +771,8 @@ pub struct SceneEditorPane {
     #[rust]
     library_open: bool,
     #[rust]
+    rename_open: bool,
+    #[rust]
     scene_file_path: Option<std::path::PathBuf>,
     #[rust]
     agent_open: bool,
@@ -923,6 +934,7 @@ impl SceneEditorPane {
         self.editor.change(scene);
         self.editor.scene = snapshot.clone();
         self.baseline = snapshot.clone();
+        self.rename_open = false;
         self.refresh(cx)?;
         self.sync(cx);
         let msg = if i18n::language() == i18n::Language::Chinese {
@@ -985,11 +997,15 @@ impl SceneEditorPane {
     fn save_scene(&mut self, cx: &mut Cx, save_as: bool) -> Result<(), String> {
         let store = project();
         let mut scene = self.editor.scene.clone();
-        let typed = self.text(cx, ids!(scene_name));
-        let desired = if typed.is_empty() {
-            scene.name.trim().to_owned()
+        let desired = if self.rename_open {
+            let typed = self.text(cx, ids!(scene_name));
+            if typed.is_empty() {
+                scene.name.trim().to_owned()
+            } else {
+                typed
+            }
         } else {
-            typed
+            scene.name.trim().to_owned()
         };
         let mut auto_numbered = false;
         scene.name = if save_as {
@@ -1007,6 +1023,7 @@ impl SceneEditorPane {
                 let raw = e.to_string();
                 if raw.contains("already exists") {
                     self.library_open = true;
+                    self.rename_open = true;
                     self.sync(cx);
                     let msg = if i18n::language() == i18n::Language::Chinese {
                         format!(
@@ -1032,6 +1049,7 @@ impl SceneEditorPane {
         self.editor.change(scene);
         self.editor.scene = snapshot.clone();
         self.baseline = snapshot.clone();
+        self.rename_open = false;
         self.refresh(cx)?;
         self.sync(cx);
         if auto_numbered {
@@ -1083,6 +1101,7 @@ impl SceneEditorPane {
     }
     fn refresh(&mut self, cx: &mut Cx) -> Result<(), String> {
         let store = project();
+        builtin_assets::sync_tidybot_builtin_assets(&runtime::user_data().join("aisle").join("survey"));
         let palette = self.view.drop_down(cx, ids!(palette));
         let previous_asset = self
             .catalog
@@ -1111,10 +1130,23 @@ impl SceneEditorPane {
         }
         self.filter_assets(cx);
         let library = self.view.drop_down(cx, ids!(library));
-        let disambiguated = crate::task_binding::disambiguated_scene_labels(&self.saved);
-        library.set_labels(cx, disambiguated);
+        let mut disambiguated = crate::task_binding::disambiguated_scene_labels(&self.saved);
         if let Some(i) = self.saved.iter().position(|s| s.id == self.editor.scene.id) {
+            if self.editor.scene.name != self.saved[i].name {
+                disambiguated[i] = self.editor.scene.name.clone();
+            }
+            library.set_labels(cx, disambiguated);
             library.set_selected_item(cx, i);
+        } else {
+            let cur_name = if self.editor.scene.name.trim().is_empty() {
+                i18n::tr("Untitled scene")
+            } else {
+                self.editor.scene.name.clone()
+            };
+            disambiguated.push(cur_name);
+            let idx = disambiguated.len() - 1;
+            library.set_labels(cx, disambiguated);
+            library.set_selected_item(cx, idx);
         }
         dorobot_studio_core::ui::frame::set_button_enabled(
             cx,
@@ -1257,6 +1289,7 @@ impl SceneEditorPane {
     }
     fn open(&mut self, cx: &mut Cx, scene: Scene) {
         self.scene_file_path = None;
+        self.rename_open = false;
         self.scene_camera = None;
         self.workspace.local_view = None;
         self.numeric_transform = None;
@@ -1507,6 +1540,66 @@ impl SceneEditorPane {
             "Saved"
         };
         self.sync_document_menu(cx);
+        let zh = i18n::language() == i18n::Language::Chinese;
+        self.view.label(cx, ids!(scene_bar_lbl)).set_text(
+            cx,
+            if self.rename_open {
+                if zh { "名称" } else { "Name" }
+            } else if zh {
+                "场景"
+            } else {
+                "Scene"
+            },
+        );
+        self.view
+            .widget(cx, ids!(library))
+            .set_visible(cx, !self.rename_open);
+        self.view
+            .widget(cx, ids!(rename_scene_btn))
+            .set_visible(cx, !self.rename_open);
+        self.view
+            .widget(cx, ids!(scene_name))
+            .set_visible(cx, self.rename_open);
+        self.view
+            .widget(cx, ids!(rename_done_btn))
+            .set_visible(cx, self.rename_open);
+        self.view
+            .button(cx, ids!(rename_scene_btn))
+            .set_text(cx, if zh { "重命名" } else { "Rename" });
+        self.view
+            .button(cx, ids!(rename_done_btn))
+            .set_text(cx, if zh { "确定" } else { "Done" });
+        self.view
+            .button(cx, ids!(save_scene_btn))
+            .set_text(cx, if zh { "保存" } else { "Save" });
+        self.view
+            .button(cx, ids!(save_as))
+            .set_text(cx, if zh { "另存为…" } else { "Save As…" });
+        {
+            let library = self.view.drop_down(cx, ids!(library));
+            let mut disambiguated = crate::task_binding::disambiguated_scene_labels(&self.saved);
+            let dirty_prefix = if self.editor.scene != self.baseline { "• " } else { "" };
+            if let Some(i) = self.saved.iter().position(|s| s.id == self.editor.scene.id) {
+                let label = if self.editor.scene.name != self.saved[i].name {
+                    self.editor.scene.name.clone()
+                } else {
+                    disambiguated[i].clone()
+                };
+                disambiguated[i] = format!("{dirty_prefix}{label}");
+                library.set_labels(cx, disambiguated);
+                library.set_selected_item(cx, i);
+            } else {
+                let cur_name = if self.editor.scene.name.trim().is_empty() {
+                    if zh { "未命名场景".to_owned() } else { "Untitled scene".to_owned() }
+                } else {
+                    self.editor.scene.name.clone()
+                };
+                disambiguated.push(format!("{dirty_prefix}{cur_name}"));
+                let idx = disambiguated.len() - 1;
+                library.set_labels(cx, disambiguated);
+                library.set_selected_item(cx, idx);
+            }
+        }
         let count = s.instances.len();
         let noun = if count == 1 { "object" } else { "objects" };
         self.view.label(cx, ids!(header)).set_text(
@@ -1611,6 +1704,8 @@ impl SceneEditorPane {
         for id in [
             ids!(open_scene_file) as &[LiveId],
             ids!(new_scene),
+            ids!(rename_scene_btn),
+            ids!(rename_done_btn),
             ids!(save),
             ids!(save_scene_btn),
             ids!(save_as),
@@ -1625,9 +1720,6 @@ impl SceneEditorPane {
         ] {
             self.view.button(cx, id).set_enabled(cx, !pending);
         }
-        self.view
-            .button(cx, ids!(open_scene))
-            .set_enabled(cx, !pending && !self.saved.is_empty());
         self.view
             .button(cx, ids!(add))
             .set_enabled(cx, !pending && !self.catalog.is_empty());
@@ -2232,7 +2324,7 @@ impl SceneEditorPane {
             return Ok(());
         }
         if let Some(index) = self.view.drop_down(cx, ids!(library)).selected(a) {
-            if self.model.is_none() && !self.review_active() {
+            if self.model.is_none() && !self.review_active() && index < self.saved.len() {
                 self.open_saved_scene_index(cx, index)?;
             }
             return Ok(());
@@ -2269,27 +2361,50 @@ impl SceneEditorPane {
         if self.model_actions(cx, a)? {
             return Ok(());
         }
-        if !self.review_active()
-            && (self
-                .view
+        if !self.review_active() && self.view.button(cx, ids!(rename_scene_btn)).clicked(a) {
+            self.rename_open = true;
+            self.view
                 .text_input(cx, ids!(scene_name))
-                .changed(a)
-                .is_some()
+                .set_text(cx, &self.editor.scene.name);
+            self.sync(cx);
+            cx.set_key_focus(self.view.widget(cx, ids!(scene_name)).area());
+            return Ok(());
+        }
+        if !self.review_active()
+            && self.rename_open
+            && self.view.text_input(cx, ids!(scene_name)).escaped(a)
+        {
+            self.rename_open = false;
+            self.sync(cx);
+            return Ok(());
+        }
+        if !self.review_active()
+            && (self.view.button(cx, ids!(rename_done_btn)).clicked(a)
+                || self
+                    .view
+                    .text_input(cx, ids!(scene_name))
+                    .changed(a)
+                    .is_some()
                 || self
                     .view
                     .text_input(cx, ids!(scene_name))
                     .returned(a)
                     .is_some())
         {
-            let mut draft = self.editor.scene.clone();
-            draft.name = self.text(cx, ids!(scene_name));
-            self.editor.change(draft);
-            if self
-                .view
-                .text_input(cx, ids!(scene_name))
-                .returned(a)
-                .is_some()
+            let typed = self.text(cx, ids!(scene_name));
+            if !typed.is_empty() {
+                let mut draft = self.editor.scene.clone();
+                draft.name = typed;
+                self.editor.change(draft);
+            }
+            if self.view.button(cx, ids!(rename_done_btn)).clicked(a)
+                || self
+                    .view
+                    .text_input(cx, ids!(scene_name))
+                    .returned(a)
+                    .is_some()
             {
+                self.rename_open = false;
                 self.sync(cx);
             }
         }
@@ -2460,11 +2575,6 @@ impl SceneEditorPane {
                     .command
                     .is_some_and(|c| Some(&c) == id.last())
         };
-        if click(ids!(open_scene)) {
-            let index = self.view.drop_down(cx, ids!(library)).selected_item();
-            self.open_saved_scene_index(cx, index)?;
-            return Ok(());
-        }
         if click(ids!(open_scene_file)) {
             self.open_scene_file_dialog(cx);
             return Ok(());
