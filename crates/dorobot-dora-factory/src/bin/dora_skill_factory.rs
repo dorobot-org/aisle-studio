@@ -200,6 +200,9 @@ struct Cli {
     gate_perturb_xy: Option<f64>,
     gate_perturb_yaw_deg: Option<f64>,
     gate_early_stop: bool,
+    gate_curriculum: bool,
+    warm_start: bool,
+    experiment_id: Option<String>,
     // L2 Composable Skill Architecture + 3 dorobot-org Reuses
     l2_mode: bool,
     l2_plan_path: Option<PathBuf>,
@@ -233,6 +236,42 @@ impl Cli {
             early_stop_on_impossible: self.gate_early_stop,
         }
         .normalized()
+    }
+
+    /// Computes the perturbation schedule for a given round when `--gate-curriculum` is enabled.
+    /// R1 runs at 0.5x, R2 at 0.75x, R3+ (or single-round runs) at full 1.0x.
+    fn curriculum_scale_for_round(&self, rnum: usize) -> f64 {
+        if !self.gate_curriculum || self.max_rounds <= 1 {
+            return 1.0;
+        }
+        match rnum {
+            1 => 0.5,
+            2 if self.max_rounds >= 3 => 0.75,
+            _ => 1.0,
+        }
+    }
+
+    fn gate_config_for_round(&self, base: &GateConfig, rnum: usize) -> (GateConfig, f64) {
+        let scale = self.curriculum_scale_for_round(rnum);
+        let mut cfg = base.clone();
+        cfg.perturb_xy_m *= scale;
+        cfg.perturb_yaw_deg *= scale;
+        (cfg.normalized(), scale)
+    }
+
+    fn round_runs_root(&self, factory_dir: &Path) -> PathBuf {
+        if let Some(exp_id) = self
+            .experiment_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let dir = factory_dir.join("experiments").join(exp_id).join("runs");
+            let _ = fs::create_dir_all(&dir);
+            dir
+        } else {
+            factory_dir.join("runs")
+        }
     }
 }
 
@@ -325,6 +364,9 @@ fn parse_cli() -> Result<Cli, String> {
     let mut gate_perturb_xy: Option<f64> = None;
     let mut gate_perturb_yaw_deg: Option<f64> = None;
     let mut gate_early_stop = true;
+    let mut gate_curriculum = false;
+    let mut warm_start = false;
+    let mut experiment_id: Option<String> = None;
     let mut l2_mode = false;
     let mut l2_plan_path: Option<PathBuf> = None;
     let mut l2_compose_agent = false;
@@ -385,6 +427,9 @@ fn parse_cli() -> Result<Cli, String> {
             "--gate-perturb-xy" => { gate_perturb_xy = Some(next(i)?.parse().map_err(|_| "bad --gate-perturb-xy")?); i += 2; }
             "--gate-perturb-yaw-deg" => { gate_perturb_yaw_deg = Some(next(i)?.parse().map_err(|_| "bad --gate-perturb-yaw-deg")?); i += 2; }
             "--no-gate-early-stop" => { gate_early_stop = false; i += 1; }
+            "--gate-curriculum" => { gate_curriculum = true; i += 1; }
+            "--warm-start" => { warm_start = true; i += 1; }
+            "--experiment-id" => { experiment_id = Some(next(i)?); i += 2; }
             "--l2" => { l2_mode = true; i += 1; }
             "--plan" | "--l2-plan" => { l2_mode = true; l2_plan_path = Some(PathBuf::from(next(i)?)); i += 2; }
             "--l2-compose-agent" => { l2_mode = true; l2_compose_agent = true; i += 1; }
@@ -436,6 +481,9 @@ fn parse_cli() -> Result<Cli, String> {
         gate_perturb_xy,
         gate_perturb_yaw_deg,
         gate_early_stop,
+        gate_curriculum,
+        warm_start,
+        experiment_id,
         l2_mode,
         l2_plan_path,
         l2_compose_agent,
@@ -799,14 +847,30 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn write_rsi_status(factory_dir: &Path, sid: &str, payload: &Value) {
-    let p = factory_dir.join("runs").join(format!("{sid}_rsi_status.json"));
-    if let Some(parent) = p.parent() {
+fn write_rsi_status(factory_dir: &Path, exp_id: Option<&str>, sid: &str, payload: &Value) {
+    let mut enriched = payload.clone();
+    if let (Some(eid), Some(obj)) = (exp_id.filter(|s| !s.trim().is_empty()), enriched.as_object_mut()) {
+        obj.entry("experiment_id".to_owned()).or_insert_with(|| json!(eid));
+    }
+    let bytes = match serde_json::to_vec_pretty(&enriched) {
+        Ok(b) => b,
+        Err(_) => return,
+    };
+    if let Some(eid) = exp_id.filter(|s| !s.trim().is_empty()) {
+        let exp_p = factory_dir
+            .join("experiments")
+            .join(eid)
+            .join(format!("{sid}_rsi_status.json"));
+        if let Some(parent) = exp_p.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(exp_p, &bytes);
+    }
+    let legacy_p = factory_dir.join("runs").join(format!("{sid}_rsi_status.json"));
+    if let Some(parent) = legacy_p.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if let Ok(bytes) = serde_json::to_vec_pretty(payload) {
-        let _ = fs::write(p, bytes);
-    }
+    let _ = fs::write(legacy_p, &bytes);
 }
 
 /// Runs an outer agent (`codex` | `agy` | `claude` | `octos`) through the unified
@@ -982,7 +1046,9 @@ fn run_phase1_explore_trajectory(
     let mut prev_explore_fb: Option<String> = None;
 
     for attempt in 1..=cli.explore_rounds {
-        let explore_dir = factory_dir.join("runs").join(format!("{sid}_explore_r{attempt}"));
+        let explore_dir = cli
+            .round_runs_root(factory_dir)
+            .join(format!("{sid}_explore_r{attempt}"));
         let cam_dir = explore_dir.join("cameras");
         let _ = fs::create_dir_all(&cam_dir);
 
@@ -993,6 +1059,7 @@ fn run_phase1_explore_trajectory(
         let _ = io::stdout().flush();
         write_rsi_status(
             factory_dir,
+            cli.experiment_id.as_deref(),
             sid,
             &json!({
                 "phase": "explore",
@@ -1542,6 +1609,7 @@ fn run_gate_verification(
 
         write_rsi_status(
             factory_dir,
+            cli.experiment_id.as_deref(),
             sid,
             &json!({
                 "phase": "gate",
@@ -1549,6 +1617,8 @@ fn run_gate_verification(
                 "gate_trials": gate_cfg.trials,
                 "gate_passed_so_far": trial_results.iter().filter(|r: &&GateTrialResult| r.passed).count(),
                 "gate_ratio": gate_cfg.gate_ratio,
+                "perturb_xy_m": gate_cfg.perturb_xy_m,
+                "perturb_yaw_deg": gate_cfg.perturb_yaw_deg,
                 "message": format!("Gate trial {t}/{} (perturb={})", gate_cfg.trials, perturb_summary),
             }),
         );
@@ -2381,13 +2451,49 @@ fn main() {
         } else {
             vec![1]
         };
-        let mut prev_plan_json: Option<String> = None;
-        let mut prev_fb: Option<String> = None;
+        let mut prev_plan_json: Option<String> = if cli.warm_start && cli.l2_compose_agent {
+            [
+                factory_dir.join("skills").join(sid).join("plan.json"),
+                builtin_factory_dir.join("skills").join(sid).join("plan.json"),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
+            .and_then(|p| fs::read_to_string(p).ok())
+        } else {
+            None
+        };
+        let mut prev_fb: Option<String> = prev_plan_json.as_ref().map(|_| {
+            "Warm-start seed from frozen skill plan.json. Preserve passing structure and improve robustness under the configured perturbations.".to_owned()
+        });
+        let runs_root = cli.round_runs_root(&factory_dir);
 
         for rnum in rounds {
-            let round_dir = factory_dir.join("runs").join(format!("{sid}_l2_r{rnum}"));
+            let round_dir = runs_root.join(format!("{sid}_l2_r{rnum}"));
             let _ = fs::create_dir_all(&round_dir);
             let plan_file = round_dir.join("plan.json");
+
+            let (round_gate_cfg, curr_scale) = cli.gate_config_for_round(&gate_cfg, rnum);
+            write_rsi_status(
+                &factory_dir,
+                cli.experiment_id.as_deref(),
+                sid,
+                &json!({
+                    "phase": if rnum == 1 { "plan" } else { "repair" },
+                    "round": rnum,
+                    "max_rounds": cli.max_rounds,
+                    "arch": "l2",
+                    "outer_agent": cli.outer_agent,
+                    "gate_trials": round_gate_cfg.trials,
+                    "gate_ratio": round_gate_cfg.gate_ratio,
+                    "curriculum_scale": curr_scale,
+                    "message": format!(
+                        "L2 {} round {rnum}/{} (perturb {:.0}%)",
+                        if rnum == 1 { "Plan" } else { "Repair" },
+                        cli.max_rounds,
+                        curr_scale * 100.0
+                    ),
+                }),
+            );
 
             let plan = if let Some(explicit) = cli.l2_plan_path.as_deref() {
                 match fs::read_to_string(explicit).and_then(|s| {
@@ -2506,11 +2612,42 @@ fn main() {
                 false,
                 None,
                 Some(&plan_file),
-                &gate_cfg,
+                &round_gate_cfg,
                 &rt_label,
                 &format!("l2 r{rnum}"),
             ) {
-                Ok((gate_report, best_dir, verdict, wall_s, frames, actual_fps)) => {
+                Ok((mut gate_report, mut best_dir, mut verdict, mut wall_s, mut frames, mut actual_fps)) => {
+                    // If a curriculum round passed below full 1.0x perturbation, immediately run a
+                    // full 1.0x confirmation gate so weak plans are never frozen prematurely.
+                    if gate_report.gate_passed && curr_scale < 0.999 {
+                        println!(
+                            "[l2 round {rnum}] Curriculum ({:.0}%) passed — running full 100% confirmation gate...",
+                            curr_scale * 100.0
+                        );
+                        if let Ok((full_rep, full_dir, full_verd, full_wall, full_frames, full_fps)) =
+                            run_gate_verification(
+                                &cli,
+                                &factory_dir,
+                                &dora_node_bin,
+                                &runner_dir,
+                                &scenario,
+                                &round_dir,
+                                false,
+                                None,
+                                Some(&plan_file),
+                                &gate_cfg,
+                                &rt_label,
+                                &format!("l2 r{rnum} full-gate"),
+                            )
+                        {
+                            gate_report = full_rep;
+                            best_dir = full_dir;
+                            verdict = full_verd;
+                            wall_s = full_wall;
+                            frames = full_frames;
+                            actual_fps = full_fps;
+                        }
+                    }
                     if let Some(ev_root) = resolve_evidence_dir(&cli, &factory_dir) {
                         let _ = publish_gate_evidence_trial(
                             &ev_root,
@@ -2545,18 +2682,66 @@ fn main() {
                                 frames,
                                 &rt_label,
                             ) {
-                                Ok(pkg) => println!(
-                                    "[l2] FROZEN L2 COMPOSABLE DORA 1.1.0 SKILL ({}/{} = {:.0}%) -> {}",
-                                    gate_report.passed_count,
-                                    gate_report.trials_requested,
-                                    gate_report.pass_rate * 100.0,
-                                    pkg.display()
-                                ),
+                                Ok(pkg) => {
+                                    println!(
+                                        "[l2] FROZEN L2 COMPOSABLE DORA 1.1.0 SKILL ({}/{} = {:.0}%) -> {}",
+                                        gate_report.passed_count,
+                                        gate_report.trials_requested,
+                                        gate_report.pass_rate * 100.0,
+                                        pkg.display()
+                                    );
+                                    write_rsi_status(
+                                        &factory_dir,
+                                        cli.experiment_id.as_deref(),
+                                        sid,
+                                        &json!({
+                                            "phase": "frozen",
+                                            "passed": true,
+                                            "round": rnum,
+                                            "max_rounds": cli.max_rounds,
+                                            "arch": "l2",
+                                            "gate_passed_count": gate_report.passed_count,
+                                            "gate_trials": gate_report.trials_requested,
+                                            "gate_pass_rate": gate_report.pass_rate,
+                                            "gate_ratio": gate_report.gate_ratio,
+                                            "skill_dir": pkg.display().to_string(),
+                                            "message": format!(
+                                                "L2 Gate passed {}/{} ({:.0}%) -> frozen",
+                                                gate_report.passed_count,
+                                                gate_report.trials_requested,
+                                                gate_report.pass_rate * 100.0
+                                            ),
+                                        }),
+                                    );
+                                }
                                 Err(e) => {
                                     eprintln!("[l2] Freeze failed: {e}");
                                     std::process::exit(1);
                                 }
                             }
+                        } else {
+                            write_rsi_status(
+                                &factory_dir,
+                                cli.experiment_id.as_deref(),
+                                sid,
+                                &json!({
+                                    "phase": "passed",
+                                    "passed": true,
+                                    "round": rnum,
+                                    "max_rounds": cli.max_rounds,
+                                    "arch": "l2",
+                                    "gate_passed_count": gate_report.passed_count,
+                                    "gate_trials": gate_report.trials_requested,
+                                    "gate_pass_rate": gate_report.pass_rate,
+                                    "gate_ratio": gate_report.gate_ratio,
+                                    "message": format!(
+                                        "L2 Gate passed {}/{} ({:.0}%) (freeze disabled)",
+                                        gate_report.passed_count,
+                                        gate_report.trials_requested,
+                                        gate_report.pass_rate * 100.0
+                                    ),
+                                }),
+                            );
                         }
                         return;
                     }
@@ -2565,6 +2750,28 @@ fn main() {
                     prev_plan_json = Some(serialized);
                     prev_fb = Some(fb);
                     if !cli.l2_compose_agent {
+                        write_rsi_status(
+                            &factory_dir,
+                            cli.experiment_id.as_deref(),
+                            sid,
+                            &json!({
+                                "phase": "gate_failed",
+                                "passed": false,
+                                "round": rnum,
+                                "arch": "l2",
+                                "gate_passed_count": gate_report.passed_count,
+                                "gate_trials": gate_report.trials_requested,
+                                "gate_pass_rate": gate_report.pass_rate,
+                                "gate_ratio": gate_report.gate_ratio,
+                                "message": format!(
+                                    "L2 Gate failed {}/{} ({:.0}% < {:.0}%)",
+                                    gate_report.passed_count,
+                                    gate_report.trials_requested,
+                                    gate_report.pass_rate * 100.0,
+                                    gate_report.gate_ratio * 100.0
+                                ),
+                            }),
+                        );
                         std::process::exit(1);
                     }
                 }
@@ -2578,6 +2785,21 @@ fn main() {
                 }
             }
         }
+        write_rsi_status(
+            &factory_dir,
+            cli.experiment_id.as_deref(),
+            sid,
+            &json!({
+                "phase": "gate_failed",
+                "passed": false,
+                "arch": "l2",
+                "message": format!(
+                    "L2 did not reach Gate {:.0}% within {} round(s)",
+                    gate_cfg.gate_ratio * 100.0,
+                    cli.max_rounds
+                ),
+            }),
+        );
         std::process::exit(1);
     }
 
@@ -2628,6 +2850,7 @@ fn main() {
                 eprintln!("[rsi] {e}");
                 write_rsi_status(
                     &factory_dir,
+                    cli.experiment_id.as_deref(),
                     sid,
                     &json!({ "phase": "failed", "passed": false, "message": e }),
                 );
@@ -2657,8 +2880,9 @@ fn main() {
     let mut prev_fb: Option<String> = None;
     let deterministic_only = cli.distill_mode.eq_ignore_ascii_case("deterministic");
 
+    let runs_root = cli.round_runs_root(&factory_dir);
     for rnum in rounds {
-        let round_dir = factory_dir.join("runs").join(format!("{sid}_r{rnum}"));
+        let round_dir = runs_root.join(format!("{sid}_r{rnum}"));
         let _ = fs::create_dir_all(&round_dir);
 
         // Phase 2 (or Phase 4 Repair): Produce atomic Dora 1.1.0 `skill_node.rs`
@@ -2668,16 +2892,20 @@ fn main() {
             cli.max_rounds, cli.outer_agent, cli.distill_mode
         );
         let _ = io::stdout().flush();
+        let (round_gate_cfg, curr_scale) = cli.gate_config_for_round(&gate_cfg, rnum);
         write_rsi_status(
             &factory_dir,
+            cli.experiment_id.as_deref(),
             sid,
             &json!({
                 "phase": if rnum == 1 { "distill" } else { "repair" },
                 "round": rnum,
                 "max_rounds": cli.max_rounds,
+                "arch": "l1",
                 "outer_agent": cli.outer_agent,
-                "gate_trials": gate_cfg.trials,
-                "gate_ratio": gate_cfg.gate_ratio,
+                "gate_trials": round_gate_cfg.trials,
+                "gate_ratio": round_gate_cfg.gate_ratio,
+                "curriculum_scale": curr_scale,
                 "message": format!("{phase_tag} round {rnum}/{}", cli.max_rounds),
             }),
         );
@@ -2802,11 +3030,36 @@ fn main() {
             use_relax_iter,
             built_opt.as_deref(),
             None,
-            &gate_cfg,
+            &round_gate_cfg,
             rt_label,
             &format!("round {rnum}"),
         ) {
-            Ok((gate_report, best_dir, verdict, wall_s, frames, actual_fps)) => {
+            Ok((mut gate_report, mut best_dir, mut verdict, mut wall_s, mut frames, mut actual_fps)) => {
+                if gate_report.gate_passed && curr_scale < 0.999 {
+                    if let Ok((full_rep, full_dir, full_verd, full_wall, full_frames, full_fps)) =
+                        run_gate_verification(
+                            &cli,
+                            &factory_dir,
+                            &dora_node_bin,
+                            &runner_dir,
+                            &scenario,
+                            &round_dir,
+                            use_relax_iter,
+                            built_opt.as_deref(),
+                            None,
+                            &gate_cfg,
+                            rt_label,
+                            &format!("round {rnum} full-gate"),
+                        )
+                    {
+                        gate_report = full_rep;
+                        best_dir = full_dir;
+                        verdict = full_verd;
+                        wall_s = full_wall;
+                        frames = full_frames;
+                        actual_fps = full_fps;
+                    }
+                }
                 if let Some(ev_root) = resolve_evidence_dir(&cli, &factory_dir) {
                     match publish_gate_evidence_trial(
                         &ev_root,
@@ -2860,11 +3113,13 @@ fn main() {
                                 );
                                 write_rsi_status(
                                     &factory_dir,
+                                    cli.experiment_id.as_deref(),
                                     sid,
                                     &json!({
                                         "phase": "frozen",
                                         "passed": true,
                                         "round": rnum,
+                                        "arch": "l1",
                                         "gate_passed_count": gate_report.passed_count,
                                         "gate_trials": gate_report.trials_requested,
                                         "gate_pass_rate": gate_report.pass_rate,
@@ -2902,11 +3157,13 @@ fn main() {
                 if (cli.skill_file.is_some() && !cli.rsi_mode) || deterministic_only {
                     write_rsi_status(
                         &factory_dir,
+                        cli.experiment_id.as_deref(),
                         sid,
                         &json!({
                             "phase": "gate_failed",
                             "passed": false,
                             "round": rnum,
+                            "arch": "l1",
                             "gate_passed_count": gate_report.passed_count,
                             "gate_trials": gate_report.trials_requested,
                             "gate_pass_rate": gate_report.pass_rate,
@@ -2942,10 +3199,12 @@ fn main() {
     );
     write_rsi_status(
         &factory_dir,
+        cli.experiment_id.as_deref(),
         sid,
         &json!({
             "phase": "gate_failed",
             "passed": false,
+            "arch": "l1",
             "message": format!(
                 "Did not reach Gate {:.0}% over {} trials within {} round(s)",
                 gate_cfg.gate_ratio * 100.0,

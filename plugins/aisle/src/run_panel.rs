@@ -277,19 +277,25 @@ impl Panel {
             self.project_tree
                 .live_context_breadcrumb(w.robot.name(), &w.plan, zh);
 
-        // Unified persistent left Scene+Task Browser across Simulation, Learn & Verify, and Experiments.
+        let in_replay_mode =
+            !self.run_live_mode && !w.running_local_trial() && !w.workers_open && w.selected.is_some();
+
+        // Unified persistent left IDE foldable Scene+Task+Runs Tree across Live Sim, RSI, and Batch.
         let show_browser = !w.workers_open;
         self.root
             .widget(cx, ids!(scene_browser))
             .set_visible(cx, show_browser);
         if show_browser {
+            let active_workers = dora_pane.active_worker_count();
             self.root.scene_task_browser(cx, ids!(scene_browser)).sync(
                 cx,
                 &self.project_tree,
                 active_live_task_key.as_deref(),
                 is_on_air,
                 on_air_scenario_id.as_deref(),
-                on_air_label.as_deref(),
+                w.selected.as_deref(),
+                !in_replay_mode,
+                active_workers,
                 dora_running,
             );
         }
@@ -310,7 +316,7 @@ impl Panel {
             .is_collapsed();
         self.root.button(cx, ids!(run_ribbon_tree)).set_text(
             cx,
-            if zh_nav { "场景任务库" } else { "Browser" },
+            if zh_nav { "场景任务树" } else { "Task Tree" },
         );
         controls::sync_ribbon_btn(
             cx,
@@ -324,10 +330,10 @@ impl Panel {
             .set_text(cx, if zh_nav { "实时仿真" } else { "Simulation" });
         self.root
             .button(cx, ids!(dora_mode))
-            .set_text(cx, if zh_nav { "自动学习与验收" } else { "Learn & Verify" });
+            .set_text(cx, if zh_nav { "自进化实验" } else { "RSI Experiments" });
         self.root
             .button(cx, ids!(experiment_mode))
-            .set_text(cx, if zh_nav { "批量实验" } else { "Experiments" });
+            .set_text(cx, if zh_nav { "批量实验" } else { "Batch" });
         for (id, selected) in [
             (ids!(local_run) as &[LiveId], normal),
             (ids!(dora_mode), self.dora_factory_open),
@@ -367,9 +373,9 @@ impl Panel {
             cx,
             ids!(run_heading),
             if self.dora_factory_open {
-                if zh_nav { "自动学习与验收" } else { "Learn & Verify" }
+                if zh_nav { "自进化实验" } else { "RSI Experiments" }
             } else if self.experiment_open {
-                if zh_nav { "批量实验" } else { "Repeat experiment" }
+                if zh_nav { "批量实验" } else { "Batch Experiments" }
             } else if w.workers_open {
                 if zh_nav { "远程计算节点" } else { "Remote worker" }
             } else if zh_nav {
@@ -383,12 +389,16 @@ impl Panel {
                 cx,
                 ids!(context_label),
                 if zh_nav {
-                    "自动学习 · 多轮扰动验收"
+                    "自进化实验 · 并发数据看板"
                 } else {
-                    "Learn & Verify · Multi-trial validation"
+                    "RSI Experiments · Data Dashboard"
                 },
             );
-            dora_pane.sync_with_context(cx, selected_sc, &arena_url);
+            let all_scs = self
+                .root
+                .scene_task_browser(cx, ids!(scene_browser))
+                .all_scenarios();
+            dora_pane.sync_with_context_and_catalog(cx, selected_sc, &all_scs, &arena_url);
             return;
         }
         if self.experiment_open {
@@ -421,98 +431,6 @@ impl Panel {
         } else if self.was_running_local {
             self.was_running_local = false;
             self.live_session_result_dir = w.selected.clone();
-        }
-
-        let in_replay_mode =
-            !self.run_live_mode && !w.running_local_trial() && !w.workers_open && w.selected.is_some();
-
-        // Contextual per-scenario historical runs strip inside Live Simulation.
-        let matching_runs = selected_sc
-            .as_ref()
-            .map(|sc| {
-                self.project_tree
-                    .matching_runs_for_scenario(sc, active_live_task_key.as_deref())
-            })
-            .unwrap_or_default();
-        let show_runs_strip = !w.workers_open && (!matching_runs.is_empty() || in_replay_mode);
-        self.root
-            .widget(cx, ids!(scene_runs_bar))
-            .set_visible(cx, show_runs_strip);
-        if show_runs_strip {
-            let live_pill_txt = if is_on_air {
-                if zh { "● ON AIR 实时" } else { "● ON AIR Live" }
-            } else if zh {
-                "● 实时 3D"
-            } else {
-                "● Live 3D"
-            };
-            self.root
-                .button(cx, ids!(scene_runs_live_pill))
-                .set_text(cx, live_pill_txt);
-            frame::sync_nav_button(
-                cx,
-                &self.root.widget(cx, ids!(scene_runs_live_pill)),
-                !in_replay_mode,
-                light,
-            );
-            self.label(
-                cx,
-                ids!(scene_runs_label),
-                &if zh {
-                    format!("历史仿真 ({})", matching_runs.len())
-                } else {
-                    format!("Runs ({})", matching_runs.len())
-                },
-            );
-            let sc_id_key = selected_sc.as_ref().map(|s| s.id.clone()).unwrap_or_default();
-            let choice_key = (sc_id_key, matching_runs.len(), w.selected.clone(), lang_rev);
-            if self.scene_runs_choice_key != choice_key {
-                self.scene_runs_choice_key = choice_key;
-                self.scene_run_indices.clear();
-                let mut labels = Vec::with_capacity(matching_runs.len() + 1);
-                labels.push(if matching_runs.is_empty() {
-                    if zh {
-                        "该任务暂无历史仿真记录".into()
-                    } else {
-                        "No historical runs for this task".into()
-                    }
-                } else if zh {
-                    format!("当前为实时 3D · 下拉回放 {} 次历史记录…", matching_runs.len())
-                } else {
-                    format!("Live 3D active · pick from {} past runs…", matching_runs.len())
-                });
-                let mut selected_choice = 0usize;
-                for (i, (_, _, run)) in matching_runs.iter().enumerate() {
-                    self.scene_run_indices.push(run.history_idx);
-                    labels.push(format!(
-                        "{} #{} · {}",
-                        run.outcome.symbol(),
-                        run.run_number,
-                        run.short_meta
-                    ));
-                    if in_replay_mode && w.selected.as_deref() == Some(run.dir.as_path()) {
-                        selected_choice = i + 1;
-                    }
-                }
-                let dd = self.root.drop_down(cx, ids!(scene_runs_choice));
-                dd.set_labels(cx, labels);
-                dd.set_selected_item(cx, selected_choice);
-                dd.set_disabled(cx, matching_runs.is_empty());
-            } else {
-                let desired = if in_replay_mode {
-                    matching_runs
-                        .iter()
-                        .position(|(_, _, r)| w.selected.as_deref() == Some(r.dir.as_path()))
-                        .map(|p| p + 1)
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-                let dd = self.root.drop_down(cx, ids!(scene_runs_choice));
-                if dd.selected_item() != desired {
-                    dd.set_selected_item(cx, desired);
-                }
-            }
         }
 
         if in_replay_mode {
@@ -606,14 +524,62 @@ impl Panel {
         self.root
             .widget(cx, ids!(fleet_controls))
             .set_visible(cx, w.workers_open);
+        let quad_active = self.run_quad_mode && !w.workers_open;
         self.root
-            .widget(cx, ids!(inspector))
-            .set_visible(cx, !needs_controller && !w.workers_open);
+            .widget(cx, ids!(live_quad_aux_card))
+            .set_visible(cx, quad_active);
+        self.root
+            .widget(cx, ids!(live_quad_bottom))
+            .set_visible(cx, quad_active);
+        self.root
+            .widget(cx, ids!(live_compact_telemetry))
+            .set_visible(cx, !quad_active && !w.workers_open);
+        self.root
+            .widget(cx, ids!(live_settings_bar))
+            .set_visible(cx, self.live_settings_open && !w.workers_open);
         for id in [
-            ids!(live_mode_choice) as &[LiveId],
+            ids!(live_layout_single) as &[LiveId],
+            ids!(live_layout_quad),
             ids!(live_window_choice),
+            ids!(live_settings_btn),
         ] {
             self.root.widget(cx, id).set_visible(cx, !w.workers_open);
+        }
+        self.root.button(cx, ids!(live_layout_single)).set_text(
+            cx,
+            if zh { "单屏 3D" } else { "3D" },
+        );
+        self.root.button(cx, ids!(live_layout_quad)).set_text(
+            cx,
+            if zh { "⊞ 2×2" } else { "⊞ 2×2" },
+        );
+        self.root.button(cx, ids!(live_settings_btn)).set_text(
+            cx,
+            if zh { "刷新 ⚙" } else { "View ⚙" },
+        );
+        frame::sync_nav_button(cx, &self.root.widget(cx, ids!(live_layout_single)), !self.run_quad_mode, light);
+        frame::sync_nav_button(cx, &self.root.widget(cx, ids!(live_layout_quad)), self.run_quad_mode, light);
+        frame::sync_nav_button(cx, &self.root.widget(cx, ids!(live_settings_btn)), self.live_settings_open, light);
+        if quad_active {
+            self.label(
+                cx,
+                ids!(live_aux_title),
+                if self.run_aux_cam_head {
+                    if zh { "第二视角 · 头部相机" } else { "Secondary · Robot Head" }
+                } else if zh {
+                    "第二视角 · 俯视平面"
+                } else {
+                    "Secondary · Top-down"
+                },
+            );
+            self.root.button(cx, ids!(live_aux_cam_top)).set_text(cx, if zh { "俯视" } else { "Top-down" });
+            self.root.button(cx, ids!(live_aux_cam_head)).set_text(cx, if zh { "头部" } else { "Head" });
+            frame::sync_nav_button(cx, &self.root.widget(cx, ids!(live_aux_cam_top)), !self.run_aux_cam_head, light);
+            frame::sync_nav_button(cx, &self.root.widget(cx, ids!(live_aux_cam_head)), self.run_aux_cam_head, light);
+            self.root.button(cx, ids!(quad_open_rsi_btn)).set_text(
+                cx,
+                if zh { "✦ 自进化调优 →" } else { "✦ Tune in RSI →" },
+            );
         }
         if w.workers_open {
             self.root.widget(cx, ids!(sneak_btn)).set_visible(cx, false);
@@ -737,14 +703,19 @@ impl Panel {
             mode == LiveViewMode::Live,
         );
 
-        // Per-task Evidence video trace toggle & FPS right on the Run inspector too.
+        self.label(
+            cx,
+            ids!(live_settings_lbl),
+            if zh { "刷新策略:" } else { "Refresh:" },
+        );
+        // New-run recording toggle & FPS now sit beside top ▶ transport controls.
         self.root.button(cx, ids!(run_record_video)).set_text(
             cx,
             match (zh, w.record_video) {
-                (true, true) => "视频轨迹 · 开启",
-                (true, false) => "视频轨迹 · 关闭",
-                (false, true) => "Video trace · On",
-                (false, false) => "Video trace · Off",
+                (true, true) => "● 录轨迹",
+                (true, false) => "○ 不录轨迹",
+                (false, true) => "● Record",
+                (false, false) => "○ No trace",
             },
         );
         frame::sync_nav_button(
@@ -813,6 +784,7 @@ impl Panel {
         };
 
         let mut using_arena_live = false;
+        let mut live_frame_drawn: Option<std::sync::Arc<dorobot_nexus_native::LiveSceneFrame>> = None;
         if mode == LiveViewMode::Off {
             if self.frame.is_some() {
                 self.root.video_player(cx, ids!(camera)).clear(cx);
@@ -825,18 +797,24 @@ impl Panel {
                 cx,
                 ids!(live_off_hint),
                 if zh {
-                    "实时视图已关闭 — 物理引擎以最高速度无头运行。可随时在上方切换到“实时视图”或“抽帧偷看”并选择仿真窗口。"
+                    "实时视图已关闭 — 物理引擎以最高速度无头运行。可随时点击上方「刷新 ⚙」切换回实时视图。"
                 } else {
-                    "Live view is off — physics runs headless at maximum speed. Switch to Live view or Sneak view above to inspect any simulation window."
+                    "Live view is off — physics runs headless at maximum speed. Open View ⚙ above to re-enable."
                 },
             );
             self.camera_title(cx, &camera_title_text, false);
         } else {
             self.root.widget(cx, ids!(camera)).set_visible(cx, false);
             self.root.widget(cx, ids!(live_gpu)).set_visible(cx, true);
-            let (has_preview, arena_active) =
-                self.sync_live_gpu(cx, w, win, preview_frame.clone(), prefer_preview);
+            let aux_win = quad_active.then_some(if self.run_aux_cam_head {
+                SimViewWindow::RobotHead
+            } else {
+                SimViewWindow::TopDown
+            });
+            let (has_preview, arena_active, drawn_frame) =
+                self.sync_live_gpu(cx, w, win, aux_win, preview_frame.clone(), prefer_preview);
             using_arena_live = arena_active;
+            live_frame_drawn = drawn_frame;
             let show_sneak_hint = mode == LiveViewMode::Sneak && !has_preview;
             self.root
                 .widget(cx, ids!(live_off_hint))
@@ -1240,6 +1218,80 @@ impl Panel {
             }
         };
         self.label(cx, ids!(detail), &text);
+        let compact_line = text
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        self.label(cx, ids!(live_compact_telemetry), &compact_line);
+
+        // Update real-time telemetry Spark curve for 2×2 quad view.
+        if let Some(af) = live_frame_drawn.as_ref() {
+            let tick_key = (af.env_id, af.tick);
+            if self.live_telemetry_last_tick != Some(tick_key) {
+                if self
+                    .live_telemetry_last_tick
+                    .is_some_and(|(old_env, old_tick)| old_env != af.env_id || af.tick < old_tick)
+                {
+                    self.live_telemetry_trace.clear();
+                }
+                self.live_telemetry_last_tick = Some(tick_key);
+                let sample = if let Some(snap) = arena_live_snap.as_ref().filter(|_| using_arena_live) {
+                    snap.meta
+                        .peak_tilt_deg
+                        .unwrap_or_else(|| {
+                            ((af.base_pos[0] as f64).hypot(af.base_pos[1] as f64)).max(0.0)
+                        })
+                } else if let Some(placed) = w.progress["cubes_placed"].as_f64() {
+                    placed
+                } else if let Some(rad) = w.progress["measured_rad"].as_f64() {
+                    rad
+                } else {
+                    (af.base_pos[0] as f64).hypot(af.base_pos[1] as f64)
+                };
+                self.live_telemetry_trace.push(sample);
+                if self.live_telemetry_trace.len() > 240 {
+                    let drop_n = self.live_telemetry_trace.len() - 240;
+                    self.live_telemetry_trace.drain(0..drop_n);
+                }
+            }
+        }
+        if quad_active {
+            let (curve_title, goal_line, tone) = if using_arena_live
+                && arena_live_snap.as_ref().and_then(|s| s.meta.peak_tilt_deg).is_some()
+            {
+                (
+                    if zh { "实时底盘倾角 (° · 安全线 5°)" } else { "Live Chassis Tilt (deg · limit 5°)" },
+                    Some(5.0),
+                    2u8,
+                )
+            } else if active_local_progress && transfer {
+                (
+                    if zh { "目标表面已放稳物体数" } else { "Objects Placed on Target" },
+                    w.progress["cubes_total"].as_f64(),
+                    1u8,
+                )
+            } else {
+                (
+                    if zh { "底盘位移轨迹范数 (m)" } else { "Base Displacement Norm (m)" },
+                    None,
+                    3u8,
+                )
+            };
+            self.label(cx, ids!(live_curve_title), curve_title);
+            let stat_txt = self
+                .live_telemetry_trace
+                .last()
+                .map(|v| format!("{v:.2} ({} pts)", self.live_telemetry_trace.len()))
+                .unwrap_or_else(|| if zh { "等待采样…".into() } else { "Awaiting samples…".into() });
+            self.label(cx, ids!(live_curve_stat), &stat_txt);
+            self.label(cx, ids!(live_curve_foot), &compact_line);
+            let spark = self.root.spark(cx, ids!(run_live_spark));
+            spark.set(cx, &self.live_telemetry_trace, goal_line, tone, light as f32);
+            spark.set_cursor(cx, self.live_telemetry_trace.len().checked_sub(1));
+        }
+
         let has_live_result =
             !w.busy() && live_session_matched && w.evidence["task_success"].is_boolean();
         let use_skill_bar = dora_running || !is_active_studio_task || w.prepared.is_none();
@@ -1266,11 +1318,11 @@ impl Panel {
             self.root.button(cx, ids!(goto_learn_btn)).set_text(
                 cx,
                 if has_frozen_skill {
-                    if zh { "自动学习与验收 →" } else { "Learn & Verify →" }
+                    if zh { "自进化实验 →" } else { "RSI Experiments →" }
                 } else if zh {
-                    "✦ 自动学习此任务 →"
+                    "✦ 创建自进化实验 →"
                 } else {
-                    "✦ Learn Task →"
+                    "✦ New RSI Experiment →"
                 },
             );
             self.root
@@ -1390,7 +1442,6 @@ impl Panel {
     ) {
         self.root.widget(cx, ids!(empty_run)).set_visible(cx, false);
         self.root.widget(cx, ids!(row)).set_visible(cx, false);
-        self.root.widget(cx, ids!(inspector)).set_visible(cx, false);
         self.root.widget(cx, ids!(fleet_controls)).set_visible(cx, false);
         self.root.widget(cx, ids!(sim_control_bar)).set_visible(cx, true);
         self.root.widget(cx, ids!(live_transport)).set_visible(cx, false);
@@ -1398,6 +1449,27 @@ impl Panel {
         self.root.widget(cx, ids!(switch_to_live_btn)).set_visible(cx, true);
         self.root.widget(cx, ids!(open_evidence)).set_visible(cx, false);
         self.root.widget(cx, ids!(run_replay_wrap)).set_visible(cx, true);
+
+        self.label(
+            cx,
+            ids!(run_replay_heading),
+            if zh { "历史 3D 轨迹回放" } else { "Historical 3D Replay" },
+        );
+        self.root
+            .button(cx, ids!(replay_layout_single))
+            .set_text(cx, if zh { "单屏 3D" } else { "3D" });
+        self.root
+            .button(cx, ids!(replay_layout_quad))
+            .set_text(cx, "⊞ 2×2");
+        frame::sync_nav_button(cx, &self.root.widget(cx, ids!(replay_layout_single)), !self.run_quad_mode, light);
+        frame::sync_nav_button(cx, &self.root.widget(cx, ids!(replay_layout_quad)), self.run_quad_mode, light);
+        self.root
+            .widget(cx, ids!(run_replay_curve_card))
+            .set_visible(cx, self.run_quad_mode);
+        self.root.button(cx, ids!(run_rerun_btn)).set_text(
+            cx,
+            if zh { "▶ 重新仿真" } else { "▶ Re-run" },
+        );
 
         self.root.button(cx, ids!(switch_to_live_btn)).set_text(
             cx,
@@ -1591,6 +1663,43 @@ impl Panel {
             replay_view.sync_legacy_mode(cx, &self.run_stage_replay_cursor, &caption, true);
         } else {
             replay_view.clear(cx);
+        }
+
+        // Sync Replay 2×2 Telemetry Curve panel when quad mode is active.
+        if self.run_quad_mode {
+            let trace: Vec<f64> = w.trace.iter().map(|&x| x as f64).collect();
+            self.label(
+                cx,
+                ids!(run_replay_curve_title),
+                if zh {
+                    "历史运行遥测曲线（与 3D 进度条联动）"
+                } else {
+                    "Recorded Telemetry Curve (synced with 3D scrubber)"
+                },
+            );
+            let cursor_idx = (!trace.is_empty()).then(|| {
+                if frame_count > 1 {
+                    (self.run_stage_replay_cursor.index * (trace.len() - 1)) / (frame_count - 1)
+                } else {
+                    trace.len() - 1
+                }
+            });
+            let goal = w.evidence["requested_delta"].as_f64();
+            let spark = self.root.spark(cx, ids!(run_replay_spark));
+            spark.set(cx, &trace, goal, 3, light as f32);
+            spark.set_cursor(cx, cursor_idx);
+            let (s0, s1) = if let (Some(a), Some(b)) = (trace.first(), trace.last()) {
+                (
+                    format!("Start {a:+.3}"),
+                    format!("End {b:+.3} · {} pts", trace.len()),
+                )
+            } else if zh {
+                ("该历史运行无标量曲线数据（仅含 3D 轨迹）".into(), String::new())
+            } else {
+                ("No scalar trace stored for this run (3D frames only)".into(), String::new())
+            };
+            self.label(cx, ids!(run_replay_scale_start), &s0);
+            self.label(cx, ids!(run_replay_scale_end), &s1);
         }
     }
 }

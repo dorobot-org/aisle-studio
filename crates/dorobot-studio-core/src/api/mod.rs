@@ -27,6 +27,7 @@ pub mod nexus;
 mod observation;
 pub mod project_tree;
 pub mod qualification;
+pub mod rsi_experiments;
 pub mod scene;
 pub mod scene_composition;
 pub mod skill_registry;

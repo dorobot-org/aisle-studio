@@ -1,14 +1,21 @@
-//! Unified foldable Scene + Task Browser shared across all `4 Run` modes
-//! (`Live Simulation`, `Learn & Verify`, and `Batch Experiments`).
+//! Unified IDE-style foldable Scene + Task + Runs Browser shared across all `4 Run` modes
+//! (`Live Simulation`, `RSI Experiments`, and `Batch Experiments`).
+//!
+//! Tree structure per Scenario+Task node (`▸` / `▾`):
+//!   ▾ TidyBot Scene 7 · Wardrobe Sort        [● LIVE] / [L2 4/5]
+//!       ● Live Stage                         (Live 3D / run skill)
+//!       ★ Frozen Skill · L2 (4/5)            (when a verified/draft skill exists)
+//!       ✓ #14 · Dora L2 · 12-22 15:40        (click to replay directly in Live Sim)
+//!       ✕ #13 · Dora L2 · 12-22 14:12
 //!
 //! Keeps one persistent selected `DoraScenarioSummary`, search/filter state,
-//! native JSON `Open / Load…`, `+ New / Edit` shortcut, broadcast `ON AIR`
-//! jump pill, and pinned global physics arena status footer.
+//! native JSON `Open / Load…`, `+ New / Edit` shortcut, and pinned global physics
+//! arena pool status footer (without duplicating the primary `ON AIR` header badge).
 
 use dorobot_studio_core::{
     api::{
         dora_factory::{self, DoraScenarioSummary, ScenarioSource},
-        project_tree::ProjectTree,
+        project_tree::{ProjectTree, RunOutcome},
         skill_registry::friendly_scenario_title,
     },
     i18n, runtime,
@@ -16,11 +23,13 @@ use dorobot_studio_core::{
 };
 use dorobot_studio_plugin::*;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+const MAX_RUN_LEAVES_PER_SCENARIO: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum BrowserFilter {
@@ -36,9 +45,43 @@ pub enum SceneTaskBrowserAction {
     #[default]
     None,
     SelectedScenario(String),
+    SelectedLiveStage(String),
+    SelectedFrozenSkill(String),
+    SelectedHistoryRun {
+        scenario_id: String,
+        history_idx: usize,
+    },
     ClickOnAir,
     RequestImportDialog,
     ToggledCollapse(bool),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScenarioRunLeaf {
+    history_idx: usize,
+    run_number: usize,
+    outcome: RunOutcome,
+    short_meta: String,
+    dir: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+enum BrowserTreeRow {
+    Scenario {
+        sc_idx: usize,
+        expanded: bool,
+        run_count: usize,
+    },
+    LiveStage {
+        sc_idx: usize,
+    },
+    FrozenSkill {
+        sc_idx: usize,
+    },
+    HistoryRun {
+        sc_idx: usize,
+        leaf: ScenarioRunLeaf,
+    },
 }
 
 script_mod! {
@@ -80,13 +123,13 @@ script_mod! {
         }
     }
 
-    let BrowserCardBg = mod.widgets.nx.NxBtn {
-        width: Fill height: 56 min_height: 56
+    let ScenarioRowBg = mod.widgets.nx.NxBtn {
+        width: Fill height: 46 min_height: 46
         align: Align{x: 0.0 y: 0.0}
-        padding: Inset{left: 12 right: 12 top: 4 bottom: 4}
+        padding: Inset{left: 10 right: 10 top: 3 bottom: 3}
         draw_text +: {
             light: mod.widgets.ux.LIGHT
-            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.5}
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.3}
             max_lines: 1 text_overflow: Ellipsis
             get_color: fn() { return vec4(0.0, 0.0, 0.0, 0.0) }
         }
@@ -96,11 +139,11 @@ script_mod! {
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 sdf.box(0.5, 1.0, self.rect_size.x - 1.0, self.rect_size.y - 2.0, 5.0)
-                let idle = mix(#x1D2026, #xF7F9FC, self.light)
-                let hov = mix(#x272B35, #xEAF1FB, self.light)
-                let sel = mix(#x163454, #xD8E9FF, self.light)
+                let idle = mix(#x1D2026, #xF8FAFC, self.light)
+                let hov = mix(#x272B35, #xECF3FC, self.light)
+                let sel = mix(#x163454, #xDDEEFF, self.light)
                 let face = mix(mix(idle, hov, self.hover), sel, self.on)
-                let edge_idle = mix(#x2A2E38, #xE2E6EE, self.light)
+                let edge_idle = mix(#x2A2E38, #xE4E7EC, self.light)
                 let edge_sel = mix(#x0A84FF, #x007AFF, self.light)
                 sdf.fill_keep(face)
                 sdf.stroke(mix(edge_idle, edge_sel, self.on), mix(0.8, 1.2, self.on))
@@ -113,8 +156,64 @@ script_mod! {
                 let c_warn = mix(#xF59E0B, #xD97706, self.light)
                 let c_fail = mix(#xEF4444, #xDC2626, self.light)
                 let bar_c = mix(mix(mix(c_none, c_ok, is_ok), c_warn, is_warn), c_fail, is_fail)
-                sdf.box(2.0, 7.0, 3.0, self.rect_size.y - 14.0, 1.5)
+                sdf.box(2.0, 6.0, 3.0, self.rect_size.y - 12.0, 1.5)
                 sdf.fill(bar_c)
+                return sdf.result
+            }
+        }
+    }
+
+    let FoldChevronBtn = mod.widgets.nx.NxBtn {
+        width: 22 height: 22 min_height: 22
+        padding: 0
+        align: Align{x: 0.5 y: 0.5}
+        draw_bg +: {
+            light: mod.widgets.ux.LIGHT
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(1.0, 1.0, self.rect_size.x - 2.0, self.rect_size.y - 2.0, 4.0)
+                let hov = mix(#x303644, #xDBE6F6, self.light)
+                sdf.fill(vec4(hov.rgb, self.hover * 0.85))
+                return sdf.result
+            }
+        }
+        draw_text +: {
+            light: mod.widgets.ux.LIGHT
+            text_style: mod.widgets.ux.FONT_BOLD{font_size: 11.5}
+            get_color: fn() { return mix(#x9CA3AF, #x4B5563, self.light) }
+        }
+    }
+
+    let ChildLeafBg = mod.widgets.nx.NxBtn {
+        width: Fill height: 28 min_height: 28
+        align: Align{x: 0.0 y: 0.5}
+        padding: Inset{left: 26 right: 8 top: 0 bottom: 0}
+        draw_text +: {
+            light: mod.widgets.ux.LIGHT
+            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 10.9}
+            max_lines: 1 text_overflow: Ellipsis
+            get_color: fn() { return vec4(0.0, 0.0, 0.0, 0.0) }
+        }
+        draw_bg +: {
+            light: mod.widgets.ux.LIGHT
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                // Subtle IDE vertical tree guide line
+                let guide = mix(#x303542, #xDCE2EC, self.light)
+                sdf.rect(12.0, 0.0, 1.0, self.rect_size.y)
+                sdf.fill(guide)
+                sdf.rect(13.0, self.rect_size.y * 0.5, 7.0, 1.0)
+                sdf.fill(guide)
+
+                // Pill background for hovered / active child leaf
+                sdf.box(21.0, 1.0, self.rect_size.x - 22.0, self.rect_size.y - 2.0, 4.0)
+                let idle = vec4(0.0, 0.0, 0.0, 0.0)
+                let hov = mix(#x252A34, #xEFF4FC, self.light)
+                let sel = mix(#x193759, #xE2EFFF, self.light)
+                let face = mix(mix(idle, hov, self.hover), sel, self.on)
+                sdf.fill_keep(face)
+                let edge = mix(#x0A84FF, #x1E6DF8, self.light)
+                sdf.stroke(vec4(edge.rgb, self.on * 0.75), 1.0)
                 return sdf.result
             }
         }
@@ -125,7 +224,7 @@ script_mod! {
         draw_text +: {
             light: mod.widgets.ux.LIGHT
             on: instance(0.0)
-            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.6}
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.4}
             get_color: fn() {
                 let idle = mix(#xE5E9F0, #x1B222C, self.light)
                 let sel = mix(#xFFFFFF, #x004EA8, self.light)
@@ -134,11 +233,33 @@ script_mod! {
         }
     }
 
+    let LeafTitleLabel = Label {
+        width: Fill height: Fit padding: 0 max_lines: 1 text_overflow: Ellipsis
+        draw_text +: {
+            light: mod.widgets.ux.LIGHT
+            on: instance(0.0)
+            tone: instance(0.0)
+            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 10.8}
+            get_color: fn() {
+                let is_ok = step(0.5, self.tone) * step(self.tone, 1.5)
+                let is_warn = step(1.5, self.tone) * step(self.tone, 2.5)
+                let is_fail = step(2.5, self.tone)
+                let c_none = mix(#xC6CDD8, #x334155, self.light)
+                let c_ok = mix(#x4ADE80, #x15803D, self.light)
+                let c_warn = mix(#xFBBF24, #xB45309, self.light)
+                let c_fail = mix(#xF87171, #xDC2626, self.light)
+                let base = mix(mix(mix(c_none, c_ok, is_ok), c_warn, is_warn), c_fail, is_fail)
+                let sel = mix(#x93C5FD, #x0052CC, self.light)
+                return mix(base, sel, self.on * (1.0 - is_fail * 0.5))
+            }
+        }
+    }
+
     let CardSubLabel = Label {
         width: Fill height: Fit padding: 0 max_lines: 1 text_overflow: Ellipsis
         draw_text +: {
             light: mod.widgets.ux.LIGHT
-            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 10.2}
+            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 10.0}
             get_color: fn() { return mix(#x8B93A3, #x64748B, self.light) }
         }
     }
@@ -148,7 +269,7 @@ script_mod! {
         draw_text +: {
             light: mod.widgets.ux.LIGHT
             tone: instance(0.0)
-            text_style: mod.widgets.ux.FONT_BOLD{font_size: 10.2}
+            text_style: mod.widgets.ux.FONT_BOLD{font_size: 10.0}
             get_color: fn() {
                 let is_ok = step(0.5, self.tone) * step(self.tone, 1.5)
                 let is_warn = step(1.5, self.tone) * step(self.tone, 2.5)
@@ -168,7 +289,7 @@ script_mod! {
         align: Align{x: 0.5 y: 0.5}
         draw_text +: {
             light: mod.widgets.ux.LIGHT
-            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 10.6}
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 10.5}
             get_color: fn() {
                 let idle = mix(#xAEB6C4, #x4B5563, self.light)
                 let sel = mix(#x64B5FF, #x0066CC, self.light)
@@ -187,44 +308,6 @@ script_mod! {
                 let edge_i = mix(#x343844, #xD6DCE6, self.light)
                 let edge_s = mix(#x0A84FF, #x007AFF, self.light)
                 sdf.stroke(mix(edge_i, edge_s, self.on), 1.0)
-                return sdf.result
-            }
-        }
-    }
-
-    let OnAirBtn = mod.widgets.nx.NxBtn {
-        width: Fill height: 28 min_height: 28
-        align: Align{x: 0.5 y: 0.5}
-        padding: Inset{left: 22 right: 10 top: 0 bottom: 0}
-        draw_text +: {
-            light: mod.widgets.ux.LIGHT
-            pulse: instance(0.5)
-            text_style: mod.widgets.ux.FONT_BOLD{font_size: 11.3}
-            max_lines: 1 text_overflow: Ellipsis
-            get_color: fn() {
-                return mix(#xFFF5F5, #xFFFFFF, self.pulse)
-            }
-        }
-        draw_bg +: {
-            light: mod.widgets.ux.LIGHT
-            pulse: instance(0.5)
-            pixel: fn() {
-                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 5.0)
-                let p = 0.28 + 0.72 * self.pulse
-                let air_dark = mix(#x6E141B, #xDC2626, p)
-                let air_light = mix(#xB91C1C, #xEF4444, p)
-                let air_fill = mix(air_dark, air_light, self.light)
-                let air_edge = mix(#xF87171, #xFF6B6B, self.pulse)
-                sdf.fill_keep(air_fill)
-                sdf.stroke(air_edge, 1.3)
-
-                let cy = self.rect_size.y * 0.5
-                let cx = 13.0
-                sdf.circle(cx, cy, 6.2)
-                sdf.fill(vec4(1.0, 0.30, 0.30, 0.16 + 0.36 * self.pulse))
-                sdf.circle(cx, cy, 3.4)
-                sdf.fill(mix(vec4(1.0, 0.55, 0.55, 1.0), vec4(1.0, 1.0, 1.0, 1.0), self.pulse * 0.8))
                 return sdf.result
             }
         }
@@ -306,7 +389,7 @@ script_mod! {
         }
 
         stb_expanded := Card {
-            width: 298 height: Fill
+            width: 278 height: Fill
             padding: Inset{left: 10 right: 10 top: 10 bottom: 8}
             spacing: 6
 
@@ -316,7 +399,7 @@ script_mod! {
                     width: Fit height: Fit max_lines: 1
                     draw_text +: {
                         light: mod.widgets.ux.LIGHT
-                        text_style: mod.widgets.ux.FONT_BOLD{font_size: 12.5}
+                        text_style: mod.widgets.ux.FONT_BOLD{font_size: 12.2}
                         get_color: fn() { return mix(#xF3F4F6, #x111827, self.light) }
                     }
                     text: "Scene · Task Browser"
@@ -326,9 +409,6 @@ script_mod! {
                 stb_collapse := Tool{width: 24 height: 24 min_height: 24 padding: 0 text: "‹"}
             }
 
-            // Broadcast ON AIR live banner (hidden when idle = 0px overhead)
-            stb_on_air_btn := OnAirBtn{visible: false text: "ON AIR · Live Running"}
-
             // Open / Load saved Scene+Task from disk + Create/Edit in Task page
             Bar{spacing: 5
                 stb_import_btn := Tool{width: Fill text: "Open / Load…"}
@@ -336,7 +416,7 @@ script_mod! {
             }
 
             // Instant search
-            stb_search := Field{height: 30 text: "" empty_text: "Search scene, task, object…"}
+            stb_search := Field{height: 28 text: "" empty_text: "Search scene, task, object…"}
 
             // Filter pills
             Bar{spacing: 4
@@ -346,7 +426,7 @@ script_mod! {
                 stb_flt_pending := FilterPill{width: Fill text: "Todo"}
             }
 
-            // Scrollable Scene+Task Browser list
+            // Foldable IDE-style Scene+Task+Runs File Tree
             View{width: Fill height: Fill flow: Overlay
                 stb_empty := Body{
                     visible: false
@@ -356,18 +436,35 @@ script_mod! {
                 stb_scenario_list := PortalList{
                     width: Fill height: Fill
                     ScenarioRow := View{
-                        width: Fill height: 60 flow: Overlay
+                        width: Fill height: 50 flow: Overlay
                         padding: Inset{top: 2 bottom: 2}
-                        row_btn := BrowserCardBg{}
+                        row_btn := ScenarioRowBg{}
                         View{
-                            width: Fill height: Fill flow: Down
-                            padding: Inset{left: 13 right: 10 top: 9 bottom: 7}
-                            spacing: 4
-                            Bar{height: 18 spacing: 6 align: Align{y: 0.5}
-                                title_lbl := CardTitleLabel{text: ""}
-                                badge := CardBadgeLabel{text: ""}
+                            width: Fill height: Fill flow: Right
+                            padding: Inset{left: 6 right: 8 top: 4 bottom: 4}
+                            spacing: 4 align: Align{y: 0.5}
+                            fold_btn := FoldChevronBtn{text: "▸"}
+                            View{
+                                width: Fill height: Fill flow: Down
+                                spacing: 2 align: Align{y: 0.5}
+                                Bar{height: 17 spacing: 5 align: Align{y: 0.5}
+                                    title_lbl := CardTitleLabel{text: ""}
+                                    badge := CardBadgeLabel{text: ""}
+                                }
+                                sub := CardSubLabel{height: 14 text: ""}
                             }
-                            sub := CardSubLabel{height: 15 text: ""}
+                        }
+                    }
+                    ChildRow := View{
+                        width: Fill height: 28 flow: Overlay
+                        padding: Inset{top: 0 bottom: 0}
+                        leaf_btn := ChildLeafBg{}
+                        Bar{
+                            width: Fill height: Fill
+                            padding: Inset{left: 28 right: 8 top: 0 bottom: 0}
+                            spacing: 5 align: Align{y: 0.5}
+                            leaf_lbl := LeafTitleLabel{text: ""}
+                            leaf_badge := CardBadgeLabel{text: ""}
                         }
                     }
                 }
@@ -425,9 +522,21 @@ pub struct SceneTaskBrowser {
     #[rust]
     filtered_indices: Vec<usize>,
     #[rust]
+    expanded_scenarios: HashSet<String>,
+    #[rust]
+    tree_rows: Vec<BrowserTreeRow>,
+    #[rust]
     selected: usize,
     #[rust]
     history_run_counts: HashMap<String, usize>,
+    #[rust]
+    scenario_run_leaves: HashMap<String, Vec<ScenarioRunLeaf>>,
+    #[rust]
+    selected_history_dir: Option<PathBuf>,
+    #[rust]
+    in_live_mode: bool,
+    #[rust]
+    active_worker_count: usize,
     #[rust]
     last_catalog_sync: Option<Instant>,
     #[rust]
@@ -514,6 +623,36 @@ impl SceneTaskBrowser {
         None
     }
 
+    fn rebuild_tree_rows(&mut self) {
+        self.tree_rows.clear();
+        for &sc_idx in &self.filtered_indices {
+            let Some(sc) = self.scenarios.get(sc_idx) else {
+                continue;
+            };
+            let expanded = self.expanded_scenarios.contains(&sc.id);
+            let run_count = self.combined_runs(sc);
+            self.tree_rows.push(BrowserTreeRow::Scenario {
+                sc_idx,
+                expanded,
+                run_count,
+            });
+            if expanded {
+                self.tree_rows.push(BrowserTreeRow::LiveStage { sc_idx });
+                if sc.frozen.is_some() {
+                    self.tree_rows.push(BrowserTreeRow::FrozenSkill { sc_idx });
+                }
+                if let Some(leaves) = self.scenario_run_leaves.get(&sc.id) {
+                    for leaf in leaves.iter().take(MAX_RUN_LEAVES_PER_SCENARIO) {
+                        self.tree_rows.push(BrowserTreeRow::HistoryRun {
+                            sc_idx,
+                            leaf: leaf.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     fn rebuild_filtered_list(&mut self, zh: bool) {
         let q = self.search_query.trim().to_ascii_lowercase();
         self.filtered_indices.clear();
@@ -545,25 +684,29 @@ impl SceneTaskBrowser {
         }
         let scenarios = &self.scenarios;
         let hist_counts = &self.history_run_counts;
+        let on_air_id = self.on_air_scenario_id.as_deref();
         self.filtered_indices.sort_by_key(|&idx| {
             let sc = &scenarios[idx];
             let runs = sc
                 .training_run_count
                 .max(hist_counts.get(&sc.id).copied().unwrap_or(0));
             let has_activity = Self::is_verified(sc) || runs > 0;
-            let tier = if sc.source == ScenarioSource::ActiveStudioTask {
+            let tier = if on_air_id == Some(sc.id.as_str()) {
                 0u8
-            } else if Self::is_mine(sc) && has_activity {
+            } else if sc.source == ScenarioSource::ActiveStudioTask {
                 1u8
-            } else if Self::is_verified(sc) {
+            } else if Self::is_mine(sc) && has_activity {
                 2u8
-            } else if Self::is_mine(sc) {
+            } else if Self::is_verified(sc) {
                 3u8
-            } else {
+            } else if Self::is_mine(sc) {
                 4u8
+            } else {
+                5u8
             };
             (tier, std::cmp::Reverse(runs), idx)
         });
+        self.rebuild_tree_rows();
     }
 
     pub fn reload_catalog(&mut self, cx: &mut Cx, preferred_id: Option<&str>) {
@@ -601,6 +744,12 @@ impl SceneTaskBrowser {
         } else {
             self.selected = 0;
         }
+        // Auto-expand the initially selected scenario so the IDE tree is immediately discoverable.
+        if self.expanded_scenarios.is_empty() {
+            if let Some(sc) = self.scenarios.get(self.selected) {
+                self.expanded_scenarios.insert(sc.id.clone());
+            }
+        }
         let zh = i18n::language() == i18n::Language::Chinese;
         self.rebuild_filtered_list(zh);
         self.view.redraw(cx);
@@ -612,8 +761,10 @@ impl SceneTaskBrowser {
                 self.filter = BrowserFilter::All;
                 self.search_query.clear();
                 self.view.text_input(cx, ids!(stb_search)).set_text(cx, "");
+                self.expanded_scenarios.insert(imported_id.clone());
                 self.reload_catalog(cx, Some(&imported_id));
-                self.pending_action = Some(SceneTaskBrowserAction::SelectedScenario(imported_id.clone()));
+                self.pending_action =
+                    Some(SceneTaskBrowserAction::SelectedScenario(imported_id.clone()));
                 Ok(imported_id)
             }
             Err(e) => Err(e.to_string()),
@@ -710,6 +861,7 @@ impl SceneTaskBrowser {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn sync(
         &mut self,
         cx: &mut Cx,
@@ -717,7 +869,9 @@ impl SceneTaskBrowser {
         active_live_task_key: Option<&str>,
         is_on_air: bool,
         on_air_scenario_id: Option<&str>,
-        on_air_label: Option<&str>,
+        selected_history_dir: Option<&Path>,
+        in_live_mode: bool,
+        active_worker_count: usize,
         job_running: bool,
     ) {
         if !self.loaded {
@@ -728,6 +882,7 @@ impl SceneTaskBrowser {
         } else if let Some(pending) =
             dorobot_studio_core::studio_state::take_pending_dora_factory_scenario()
         {
+            self.expanded_scenarios.insert(pending.clone());
             self.reload_catalog(cx, Some(&pending));
         } else if !job_running {
             let active_scene_id =
@@ -747,15 +902,36 @@ impl SceneTaskBrowser {
 
         let zh = i18n::language() == i18n::Language::Chinese;
         let light = frame::light_mode();
+        let on_air_changed = self.on_air_scenario_id.as_deref() != on_air_scenario_id;
         self.on_air_scenario_id = on_air_scenario_id.map(str::to_owned);
+        self.selected_history_dir = selected_history_dir.map(Path::to_path_buf);
+        self.in_live_mode = in_live_mode;
+        self.active_worker_count = active_worker_count;
 
-        // Keep lightweight history run counts fresh from ProjectTree so Studio tasks show local run counts too.
-        let mut counts_changed = false;
+        // Refresh matching run leaves from ProjectTree (in-memory, fast) for expanded scenarios
+        // and run counts for every scenario.
+        let mut tree_dirty = on_air_changed;
         for sc in &self.scenarios {
-            let n = project_tree.run_count_for_scenario(sc, active_live_task_key);
+            let matches = project_tree.matching_runs_for_scenario(sc, active_live_task_key);
+            let n = matches.len();
             if self.history_run_counts.get(&sc.id).copied() != Some(n) {
                 self.history_run_counts.insert(sc.id.clone(), n);
-                counts_changed = true;
+                tree_dirty = true;
+            }
+            let new_leaves: Vec<ScenarioRunLeaf> = matches
+                .into_iter()
+                .take(MAX_RUN_LEAVES_PER_SCENARIO)
+                .map(|(_, _, run)| ScenarioRunLeaf {
+                    history_idx: run.history_idx,
+                    run_number: run.run_number,
+                    outcome: run.outcome,
+                    short_meta: run.short_meta.clone(),
+                    dir: run.dir.clone(),
+                })
+                .collect();
+            if self.scenario_run_leaves.get(&sc.id) != Some(&new_leaves) {
+                self.scenario_run_leaves.insert(sc.id.clone(), new_leaves);
+                tree_dirty = true;
             }
         }
 
@@ -763,7 +939,7 @@ impl SceneTaskBrowser {
         if cur_search != self.search_query {
             self.search_query = cur_search;
             self.rebuild_filtered_list(zh);
-        } else if counts_changed {
+        } else if tree_dirty {
             self.rebuild_filtered_list(zh);
         }
 
@@ -781,23 +957,24 @@ impl SceneTaskBrowser {
 
         self.view.label(cx, ids!(stb_title)).set_text(
             cx,
-            if zh { "场景 · 任务浏览器" } else { "Scene · Task Browser" },
+            if zh {
+                "场景 · 任务树"
+            } else {
+                "Scene · Task Tree"
+            },
         );
-        self.view.label(cx, ids!(stb_summary)).set_text(
-            cx,
-            &format!("{verified_n}/{total_n} ✓"),
-        );
+        self.view
+            .label(cx, ids!(stb_summary))
+            .set_text(cx, &format!("{verified_n}/{total_n} ✓"));
         self.view
             .label(cx, ids!(stb_count_mini))
             .set_text(cx, &total_n.to_string());
-        self.view.button(cx, ids!(stb_import_btn)).set_text(
-            cx,
-            if zh { "打开 / 导入…" } else { "Open / Load…" },
-        );
-        self.view.button(cx, ids!(stb_edit_task_btn)).set_text(
-            cx,
-            if zh { "+ 新建 / 编辑" } else { "+ New / Edit" },
-        );
+        self.view
+            .button(cx, ids!(stb_import_btn))
+            .set_text(cx, if zh { "打开 / 导入…" } else { "Open / Load…" });
+        self.view
+            .button(cx, ids!(stb_edit_task_btn))
+            .set_text(cx, if zh { "+ 新建 / 编辑" } else { "+ New / Edit" });
         if let Some(mut search_in) = self.view.text_input(cx, ids!(stb_search)).borrow_mut() {
             let ph = if zh {
                 "搜索场景、任务或物体…"
@@ -809,10 +986,8 @@ impl SceneTaskBrowser {
             }
         }
 
-        // Broadcast ON AIR pulsing pill (only visible when live!)
-        self.view
-            .widget(cx, ids!(stb_on_air_btn))
-            .set_visible(cx, is_on_air);
+        // Only show the collapsed mini pulsing indicator when sidebar is collapsed (eliminates
+        // duplicate red ON AIR banner alongside the right-side primary status pill).
         self.view
             .widget(cx, ids!(stb_collapsed_on_air))
             .set_visible(cx, is_on_air);
@@ -822,19 +997,6 @@ impl SceneTaskBrowser {
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0);
             let pulse = 0.5 + 0.5 * (secs * std::f64::consts::TAU * 0.9).sin();
-            let txt = if let Some(lbl) = on_air_label.filter(|s| !s.is_empty()) {
-                format!("ON AIR · {lbl}")
-            } else if zh {
-                "ON AIR · 实时运行中".to_owned()
-            } else {
-                "ON AIR · Live Running".to_owned()
-            };
-            self.view.button(cx, ids!(stb_on_air_btn)).set_text(cx, &txt);
-            let mut air = self.view.widget(cx, ids!(stb_on_air_btn));
-            script_apply_eval!(cx, air, {
-                draw_bg +: { light: #(light) pulse: #(pulse) }
-                draw_text +: { light: #(light) pulse: #(pulse) }
-            });
             let mut air_col = self.view.widget(cx, ids!(stb_collapsed_on_air));
             script_apply_eval!(cx, air_col, {
                 draw_bg +: { pulse: #(pulse) }
@@ -845,22 +1007,38 @@ impl SceneTaskBrowser {
             (
                 ids!(stb_flt_all),
                 BrowserFilter::All,
-                if zh { format!("全部 {total_n}") } else { format!("All {total_n}") },
+                if zh {
+                    format!("全部 {total_n}")
+                } else {
+                    format!("All {total_n}")
+                },
             ),
             (
                 ids!(stb_flt_mine),
                 BrowserFilter::Mine,
-                if zh { format!("我的 {mine_n}") } else { format!("Mine {mine_n}") },
+                if zh {
+                    format!("我的 {mine_n}")
+                } else {
+                    format!("Mine {mine_n}")
+                },
             ),
             (
                 ids!(stb_flt_verified),
                 BrowserFilter::Verified,
-                if zh { format!("已过 {verified_n}") } else { format!("Pass {verified_n}") },
+                if zh {
+                    format!("已过 {verified_n}")
+                } else {
+                    format!("Pass {verified_n}")
+                },
             ),
             (
                 ids!(stb_flt_pending),
                 BrowserFilter::Pending,
-                if zh { format!("待训 {pending_n}") } else { format!("Todo {pending_n}") },
+                if zh {
+                    format!("待训 {pending_n}")
+                } else {
+                    format!("Todo {pending_n}")
+                },
             ),
         ];
         for (id, kind, label) in filter_specs {
@@ -873,7 +1051,7 @@ impl SceneTaskBrowser {
             });
         }
 
-        let empty_browser = self.filtered_indices.is_empty();
+        let empty_browser = self.tree_rows.is_empty();
         self.view
             .widget(cx, ids!(stb_empty))
             .set_visible(cx, empty_browser);
@@ -891,15 +1069,26 @@ impl SceneTaskBrowser {
             );
         }
 
-        // Global Physics Engine footer
+        // Global Physics Engine / Worker Pool Footer
         self.view
             .widget(cx, ids!(stb_arena_url_row))
             .set_visible(cx, self.arena_cfg_open);
         let arena_online = self.arena_status.starts_with("Online");
         let url_now = self.arena_url(cx);
         let port = url_now.rsplit(':').next().unwrap_or("8766").to_owned();
-        let arena_lbl = if self.arena_status.is_empty() {
-            if zh { "○ 检测物理引擎…" } else { "○ Checking arena…" }.into()
+        let arena_lbl = if self.active_worker_count > 0 {
+            if zh {
+                format!("● 并发引擎池 {}/4 活跃", self.active_worker_count)
+            } else {
+                format!("● Worker pool {}/4 active", self.active_worker_count)
+            }
+        } else if self.arena_status.is_empty() {
+            if zh {
+                "○ 检测物理引擎…"
+            } else {
+                "○ Checking arena…"
+            }
+            .into()
         } else if arena_online {
             if zh {
                 format!("● 物理引擎在线 :{port}")
@@ -911,10 +1100,16 @@ impl SceneTaskBrowser {
         } else {
             "○ Arena offline (click ▶)".into()
         };
-        let online_f = if arena_online { 1.0 } else { 0.0 };
+        let online_f = if arena_online || self.active_worker_count > 0 {
+            1.0
+        } else {
+            0.0
+        };
         let mut st_w = self.view.widget(cx, ids!(stb_arena_status));
         script_apply_eval!(cx, st_w, { draw_text +: { light: #(light) online: #(online_f) } });
-        self.view.label(cx, ids!(stb_arena_status)).set_text(cx, &arena_lbl);
+        self.view
+            .label(cx, ids!(stb_arena_status))
+            .set_text(cx, &arena_lbl);
         let mut col_dot = self.view.widget(cx, ids!(stb_collapsed_arena_btn));
         script_apply_eval!(cx, col_dot, {
             draw_bg +: { light: #(light) }
@@ -922,7 +1117,7 @@ impl SceneTaskBrowser {
         });
         self.view
             .button(cx, ids!(stb_collapsed_arena_btn))
-            .set_text(cx, if arena_online { "●" } else { "○" });
+            .set_text(cx, if online_f > 0.5 { "●" } else { "○" });
         self.view
             .button(cx, ids!(stb_start_arena))
             .set_enabled(cx, !arena_online && !job_running);
@@ -939,24 +1134,36 @@ impl SceneTaskBrowser {
             self.collapsed = false;
             self.pending_action = Some(SceneTaskBrowserAction::ToggledCollapse(false));
             self.view.redraw(cx);
-        } else if self.view.button(cx, ids!(stb_collapsed_arena_btn)).clicked(actions) {
+        } else if self
+            .view
+            .button(cx, ids!(stb_collapsed_arena_btn))
+            .clicked(actions)
+        {
             self.collapsed = false;
             self.arena_cfg_open = true;
             self.pending_action = Some(SceneTaskBrowserAction::ToggledCollapse(false));
             self.view.redraw(cx);
-        } else if self.view.button(cx, ids!(stb_on_air_btn)).clicked(actions)
-            || self.view.button(cx, ids!(stb_collapsed_on_air)).clicked(actions)
+        } else if self
+            .view
+            .button(cx, ids!(stb_collapsed_on_air))
+            .clicked(actions)
         {
             if let Some(sid) = self.on_air_scenario_id.clone() {
                 if let Some(pos) = self.scenarios.iter().position(|s| s.id == sid) {
                     self.selected = pos;
+                    self.expanded_scenarios.insert(sid);
+                    self.rebuild_tree_rows();
                 }
             }
             self.pending_action = Some(SceneTaskBrowserAction::ClickOnAir);
             self.view.redraw(cx);
         }
 
-        if self.view.button(cx, ids!(stb_arena_cfg_btn)).clicked(actions) {
+        if self
+            .view
+            .button(cx, ids!(stb_arena_cfg_btn))
+            .clicked(actions)
+        {
             self.arena_cfg_open = !self.arena_cfg_open;
             self.view.redraw(cx);
         }
@@ -1000,16 +1207,80 @@ impl SceneTaskBrowser {
         if !self.collapsed {
             let list = self.view.portal_list(cx, ids!(stb_scenario_list));
             for (item_id, item) in list.items_with_actions(actions) {
-                if item.button(cx, ids!(row_btn)).clicked(actions) {
-                    if let Some(&sc_idx) = self.filtered_indices.get(item_id) {
-                        if let Some(sc) = self.scenarios.get(sc_idx) {
-                            self.selected = sc_idx;
-                            self.pending_action =
-                                Some(SceneTaskBrowserAction::SelectedScenario(sc.id.clone()));
-                            self.view.redraw(cx);
+                let Some(row) = self.tree_rows.get(item_id).cloned() else {
+                    continue;
+                };
+                match row {
+                    BrowserTreeRow::Scenario { sc_idx, .. } => {
+                        if item.button(cx, ids!(fold_btn)).clicked(actions) {
+                            if let Some(sc) = self.scenarios.get(sc_idx) {
+                                let id = sc.id.clone();
+                                if !self.expanded_scenarios.remove(&id) {
+                                    self.expanded_scenarios.insert(id);
+                                }
+                                self.rebuild_tree_rows();
+                                self.view.redraw(cx);
+                            }
+                            break;
+                        }
+                        if item.button(cx, ids!(row_btn)).clicked(actions) {
+                            if let Some(sc) = self.scenarios.get(sc_idx) {
+                                let id = sc.id.clone();
+                                let was_selected = self.selected == sc_idx;
+                                self.selected = sc_idx;
+                                if was_selected {
+                                    if !self.expanded_scenarios.remove(&id) {
+                                        self.expanded_scenarios.insert(id.clone());
+                                    }
+                                } else {
+                                    self.expanded_scenarios.insert(id.clone());
+                                }
+                                self.rebuild_tree_rows();
+                                self.pending_action =
+                                    Some(SceneTaskBrowserAction::SelectedScenario(id));
+                                self.view.redraw(cx);
+                            }
+                            break;
                         }
                     }
-                    break;
+                    BrowserTreeRow::LiveStage { sc_idx } => {
+                        if item.button(cx, ids!(leaf_btn)).clicked(actions) {
+                            if let Some(sc) = self.scenarios.get(sc_idx) {
+                                self.selected = sc_idx;
+                                self.pending_action = Some(
+                                    SceneTaskBrowserAction::SelectedLiveStage(sc.id.clone()),
+                                );
+                                self.view.redraw(cx);
+                            }
+                            break;
+                        }
+                    }
+                    BrowserTreeRow::FrozenSkill { sc_idx } => {
+                        if item.button(cx, ids!(leaf_btn)).clicked(actions) {
+                            if let Some(sc) = self.scenarios.get(sc_idx) {
+                                self.selected = sc_idx;
+                                self.pending_action = Some(
+                                    SceneTaskBrowserAction::SelectedFrozenSkill(sc.id.clone()),
+                                );
+                                self.view.redraw(cx);
+                            }
+                            break;
+                        }
+                    }
+                    BrowserTreeRow::HistoryRun { sc_idx, leaf } => {
+                        if item.button(cx, ids!(leaf_btn)).clicked(actions) {
+                            if let Some(sc) = self.scenarios.get(sc_idx) {
+                                self.selected = sc_idx;
+                                self.pending_action =
+                                    Some(SceneTaskBrowserAction::SelectedHistoryRun {
+                                        scenario_id: sc.id.clone(),
+                                        history_idx: leaf.history_idx,
+                                    });
+                                self.view.redraw(cx);
+                            }
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -1017,6 +1288,7 @@ impl SceneTaskBrowser {
 }
 
 impl SceneTaskBrowserRef {
+    #[allow(clippy::too_many_arguments)]
     pub fn sync(
         &self,
         cx: &mut Cx,
@@ -1024,7 +1296,9 @@ impl SceneTaskBrowserRef {
         active_live_task_key: Option<&str>,
         is_on_air: bool,
         on_air_scenario_id: Option<&str>,
-        on_air_label: Option<&str>,
+        selected_history_dir: Option<&Path>,
+        in_live_mode: bool,
+        active_worker_count: usize,
         job_running: bool,
     ) {
         if let Some(mut inner) = self.borrow_mut() {
@@ -1034,14 +1308,23 @@ impl SceneTaskBrowserRef {
                 active_live_task_key,
                 is_on_air,
                 on_air_scenario_id,
-                on_air_label,
+                selected_history_dir,
+                in_live_mode,
+                active_worker_count,
                 job_running,
             );
         }
     }
 
     pub fn selected_scenario(&self) -> Option<DoraScenarioSummary> {
-        self.borrow().and_then(|i| i.scenarios.get(i.selected).cloned())
+        self.borrow()
+            .and_then(|i| i.scenarios.get(i.selected).cloned())
+    }
+
+    pub fn all_scenarios(&self) -> Vec<DoraScenarioSummary> {
+        self.borrow()
+            .map(|i| i.scenarios.clone())
+            .unwrap_or_default()
     }
 
     pub fn arena_url(&self, cx: &Cx) -> String {
@@ -1068,6 +1351,8 @@ impl SceneTaskBrowserRef {
         if let Some(mut inner) = self.borrow_mut() {
             if let Some(pos) = inner.scenarios.iter().position(|s| s.id == id) {
                 inner.selected = pos;
+                inner.expanded_scenarios.insert(id.to_owned());
+                inner.rebuild_tree_rows();
                 inner.view.redraw(cx);
             }
         }
@@ -1117,82 +1402,221 @@ impl Widget for SceneTaskBrowser {
         while let Some(item) = self.view.draw_walk(cx, scope, walk).step() {
             if let Some(mut list) = item.as_portal_list().borrow_mut() {
                 if item.widget_uid()
-                    == self.view.portal_list(cx, ids!(stb_scenario_list)).widget_uid()
+                    == self
+                        .view
+                        .portal_list(cx, ids!(stb_scenario_list))
+                        .widget_uid()
                 {
-                    list.set_item_range(cx, 0, self.filtered_indices.len());
+                    list.set_item_range(cx, 0, self.tree_rows.len());
                     while let Some(item_id) = list.next_visible_item(cx) {
-                        let Some(&sc_idx) = self.filtered_indices.get(item_id) else {
+                        let Some(row) = self.tree_rows.get(item_id) else {
                             continue;
                         };
-                        let Some(sc) = self.scenarios.get(sc_idx) else {
-                            continue;
-                        };
-                        let view = list.item(cx, item_id, id!(ScenarioRow));
-                        let selected = sc_idx == self.selected;
-                        let on = if selected { 1.0 } else { 0.0 };
-                        let friendly = friendly_scenario_title(&sc.id, &sc.title, zh);
-                        let runs = self.combined_runs(sc);
-                        let is_live_sc = self.on_air_scenario_id.as_deref() == Some(sc.id.as_str());
-                        let (icon, badge, tone): (&str, String, f64) = if is_live_sc {
-                            ("●", "ON AIR".into(), 3.0)
-                        } else {
-                            match &sc.frozen {
-                                Some(f) if f.passed => {
-                                    let arch =
-                                        if f.architecture.contains("l2") { "L2" } else { "L1" };
-                                    let b = match (f.gate_passed_count, f.gate_trials) {
-                                        (Some(p), Some(n)) => format!("{arch} {p}/{n}"),
-                                        _ => format!("{arch} ✓"),
-                                    };
-                                    ("✓", b, 1.0)
-                                }
-                                Some(_) => ("◐", if zh { "草稿" } else { "Draft" }.into(), 2.0),
-                                None if runs > 0 => {
-                                    ("◐", if zh { format!("{runs} 次") } else { format!("{runs}x") }, 2.0)
-                                }
-                                None => ("○", if zh { "待训练" } else { "Todo" }.into(), 0.0),
+                        match row {
+                            BrowserTreeRow::Scenario {
+                                sc_idx,
+                                expanded,
+                                run_count,
+                            } => {
+                                let Some(sc) = self.scenarios.get(*sc_idx) else {
+                                    continue;
+                                };
+                                let view = list.item(cx, item_id, id!(ScenarioRow));
+                                let selected = *sc_idx == self.selected;
+                                let on = if selected { 1.0 } else { 0.0 };
+                                let friendly = friendly_scenario_title(&sc.id, &sc.title, zh);
+                                let runs = *run_count;
+                                let is_live_sc =
+                                    self.on_air_scenario_id.as_deref() == Some(sc.id.as_str());
+                                let (badge, tone): (String, f64) = if is_live_sc {
+                                    ("● LIVE".into(), 3.0)
+                                } else {
+                                    match &sc.frozen {
+                                        Some(f) if f.passed => {
+                                            let arch = if f.architecture.contains("l2") {
+                                                "L2"
+                                            } else {
+                                                "L1"
+                                            };
+                                            let b = match (f.gate_passed_count, f.gate_trials) {
+                                                (Some(p), Some(n)) => format!("{arch} {p}/{n}"),
+                                                _ => format!("{arch} ✓"),
+                                            };
+                                            (b, 1.0)
+                                        }
+                                        Some(_) => {
+                                            (if zh { "草稿" } else { "Draft" }.into(), 2.0)
+                                        }
+                                        None if runs > 0 => (
+                                            if zh {
+                                                format!("{runs} 次")
+                                            } else {
+                                                format!("{runs}x")
+                                            },
+                                            2.0,
+                                        ),
+                                        None => (if zh { "待训" } else { "Todo" }.into(), 0.0),
+                                    }
+                                };
+                                let origin = match (sc.source, zh) {
+                                    (ScenarioSource::ActiveStudioTask, true) => "★ 当前",
+                                    (ScenarioSource::ActiveStudioTask, false) => "★ Active",
+                                    (ScenarioSource::SavedStudioTask, true) => "我的",
+                                    (ScenarioSource::SavedStudioTask, false) => "Saved",
+                                    (ScenarioSource::CustomScenario, true) => "自定义",
+                                    (ScenarioSource::CustomScenario, false) => "Custom",
+                                    (ScenarioSource::BuiltinDemo, true) => "示例",
+                                    (ScenarioSource::BuiltinDemo, false) => "Demo",
+                                };
+                                let runs_part = if runs > 0 {
+                                    if zh {
+                                        format!(" · {runs} 次记录")
+                                    } else {
+                                        format!(" · {runs} runs")
+                                    }
+                                } else {
+                                    String::new()
+                                };
+                                let sub = if zh {
+                                    format!("{origin} · {} 物体{runs_part}", sc.object_count)
+                                } else {
+                                    format!("{origin} · {} objs{runs_part}", sc.object_count)
+                                };
+                                let chev = if *expanded { "▾" } else { "▸" };
+                                let mut fold = view.widget(cx, ids!(fold_btn));
+                                fold.set_text(cx, chev);
+                                script_apply_eval!(cx, fold, {
+                                    draw_bg +: { light: #(light) }
+                                    draw_text +: { light: #(light) }
+                                });
+                                let mut btn = view.widget(cx, ids!(row_btn));
+                                btn.set_text(cx, &friendly);
+                                script_apply_eval!(cx, btn, {
+                                    draw_bg +: { on: #(on) tone: #(tone) light: #(light) }
+                                });
+                                let mut t = view.widget(cx, ids!(title_lbl));
+                                t.set_text(cx, &friendly);
+                                script_apply_eval!(cx, t, { draw_text +: { on: #(on) light: #(light) } });
+                                let mut b = view.widget(cx, ids!(badge));
+                                b.set_text(cx, &badge);
+                                script_apply_eval!(cx, b, { draw_text +: { tone: #(tone) light: #(light) } });
+                                let mut s = view.widget(cx, ids!(sub));
+                                s.set_text(cx, &sub);
+                                script_apply_eval!(cx, s, { draw_text +: { light: #(light) } });
+                                view.draw_all(cx, scope);
                             }
-                        };
-                        let origin = match (sc.source, zh) {
-                            (ScenarioSource::ActiveStudioTask, true) => "★ 当前",
-                            (ScenarioSource::ActiveStudioTask, false) => "★ Active",
-                            (ScenarioSource::SavedStudioTask, true) => "我的",
-                            (ScenarioSource::SavedStudioTask, false) => "Saved",
-                            (ScenarioSource::CustomScenario, true) => "自定义",
-                            (ScenarioSource::CustomScenario, false) => "Custom",
-                            (ScenarioSource::BuiltinDemo, true) => "示例",
-                            (ScenarioSource::BuiltinDemo, false) => "Demo",
-                        };
-                        let runs_part = if runs > 0 {
-                            if zh {
-                                format!(" · {runs} 次记录")
-                            } else {
-                                format!(" · {runs} runs")
+                            BrowserTreeRow::LiveStage { sc_idx } => {
+                                let Some(sc) = self.scenarios.get(*sc_idx) else {
+                                    continue;
+                                };
+                                let view = list.item(cx, item_id, id!(ChildRow));
+                                let is_live_sc =
+                                    self.on_air_scenario_id.as_deref() == Some(sc.id.as_str());
+                                let active = *sc_idx == self.selected && self.in_live_mode;
+                                let on = if active { 1.0 } else { 0.0 };
+                                let tone = if is_live_sc { 3.0 } else { 1.0 };
+                                let lbl = if zh {
+                                    "● 实时运行台"
+                                } else {
+                                    "● Live Stage"
+                                };
+                                let badge = if is_live_sc { "LIVE" } else { "" };
+                                let mut btn = view.widget(cx, ids!(leaf_btn));
+                                btn.set_text(cx, lbl);
+                                script_apply_eval!(cx, btn, { draw_bg +: { on: #(on) light: #(light) } });
+                                let mut l = view.widget(cx, ids!(leaf_lbl));
+                                l.set_text(cx, lbl);
+                                script_apply_eval!(cx, l, { draw_text +: { on: #(on) tone: #(tone) light: #(light) } });
+                                let mut b = view.widget(cx, ids!(leaf_badge));
+                                b.set_text(cx, badge);
+                                script_apply_eval!(cx, b, { draw_text +: { tone: #(tone) light: #(light) } });
+                                view.draw_all(cx, scope);
                             }
-                        } else {
-                            String::new()
-                        };
-                        let sub = if zh {
-                            format!("{origin} · {} 物体{runs_part}", sc.object_count)
-                        } else {
-                            format!("{origin} · {} objs{runs_part}", sc.object_count)
-                        };
-                        let full_title = format!("{icon} {friendly}");
-                        let mut btn = view.widget(cx, ids!(row_btn));
-                        btn.set_text(cx, &full_title);
-                        script_apply_eval!(cx, btn, {
-                            draw_bg +: { on: #(on) tone: #(tone) light: #(light) }
-                        });
-                        let mut t = view.widget(cx, ids!(title_lbl));
-                        t.set_text(cx, &full_title);
-                        script_apply_eval!(cx, t, { draw_text +: { on: #(on) light: #(light) } });
-                        let mut b = view.widget(cx, ids!(badge));
-                        b.set_text(cx, &badge);
-                        script_apply_eval!(cx, b, { draw_text +: { tone: #(tone) light: #(light) } });
-                        let mut s = view.widget(cx, ids!(sub));
-                        s.set_text(cx, &sub);
-                        script_apply_eval!(cx, s, { draw_text +: { light: #(light) } });
-                        view.draw_all(cx, scope);
+                            BrowserTreeRow::FrozenSkill { sc_idx } => {
+                                let Some(sc) = self.scenarios.get(*sc_idx) else {
+                                    continue;
+                                };
+                                let view = list.item(cx, item_id, id!(ChildRow));
+                                let (lbl, badge, tone) = match &sc.frozen {
+                                    Some(f) if f.passed => {
+                                        let arch = if f.architecture.contains("l2") {
+                                            "L2"
+                                        } else {
+                                            "L1"
+                                        };
+                                        let gate = match (f.gate_passed_count, f.gate_trials) {
+                                            (Some(p), Some(n)) => format!("{p}/{n}"),
+                                            _ => "✓".into(),
+                                        };
+                                        (
+                                            if zh {
+                                                format!("★ 冻结技能 · {arch}")
+                                            } else {
+                                                format!("★ Frozen · {arch}")
+                                            },
+                                            gate,
+                                            1.0,
+                                        )
+                                    }
+                                    _ => (
+                                        if zh {
+                                            "◐ 草稿技能".into()
+                                        } else {
+                                            "◐ Draft Skill".into()
+                                        },
+                                        String::new(),
+                                        2.0,
+                                    ),
+                                };
+                                let mut btn = view.widget(cx, ids!(leaf_btn));
+                                btn.set_text(cx, &lbl);
+                                script_apply_eval!(cx, btn, { draw_bg +: { on: 0.0 light: #(light) } });
+                                let mut l = view.widget(cx, ids!(leaf_lbl));
+                                l.set_text(cx, &lbl);
+                                script_apply_eval!(cx, l, { draw_text +: { on: 0.0 tone: #(tone) light: #(light) } });
+                                let mut b = view.widget(cx, ids!(leaf_badge));
+                                b.set_text(cx, &badge);
+                                script_apply_eval!(cx, b, { draw_text +: { tone: #(tone) light: #(light) } });
+                                view.draw_all(cx, scope);
+                            }
+                            BrowserTreeRow::HistoryRun { sc_idx, leaf } => {
+                                let view = list.item(cx, item_id, id!(ChildRow));
+                                let active = !self.in_live_mode
+                                    && *sc_idx == self.selected
+                                    && self.selected_history_dir.as_deref()
+                                        == Some(leaf.dir.as_path());
+                                let on = if active { 1.0 } else { 0.0 };
+                                let tone = leaf.outcome.tone();
+                                let lbl = format!(
+                                    "{} #{} · {}",
+                                    leaf.outcome.symbol(),
+                                    leaf.run_number,
+                                    leaf.short_meta
+                                );
+                                let badge = match leaf.outcome {
+                                    RunOutcome::Passed => {
+                                        if zh { "通过" } else { "Pass" }
+                                    }
+                                    RunOutcome::Failed | RunOutcome::Error => {
+                                        if zh { "失败" } else { "Fail" }
+                                    }
+                                    RunOutcome::Stopped => {
+                                        if zh { "已停" } else { "Stop" }
+                                    }
+                                    RunOutcome::Unscored => "",
+                                };
+                                let mut btn = view.widget(cx, ids!(leaf_btn));
+                                btn.set_text(cx, &lbl);
+                                script_apply_eval!(cx, btn, { draw_bg +: { on: #(on) light: #(light) } });
+                                let mut l = view.widget(cx, ids!(leaf_lbl));
+                                l.set_text(cx, &lbl);
+                                script_apply_eval!(cx, l, { draw_text +: { on: #(on) tone: #(tone) light: #(light) } });
+                                let mut b = view.widget(cx, ids!(leaf_badge));
+                                b.set_text(cx, badge);
+                                script_apply_eval!(cx, b, { draw_text +: { tone: #(tone) light: #(light) } });
+                                view.draw_all(cx, scope);
+                            }
+                        }
                     }
                 }
             }

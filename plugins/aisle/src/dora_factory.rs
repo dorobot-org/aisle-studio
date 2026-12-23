@@ -1,263 +1,149 @@
-//! Native AISLE Studio workspace pane for the Dora 1.1.0 Atomic Skill Factory & Full-Auto Gate RSI.
+//! Data-First **RSI Experiments (`自进化实验`)** 3-View Dashboard & Concurrent Worker Control.
 //!
-//! Right contextual stage driven by the shared `SceneTaskBrowser` in `4 Run`:
-//! - Top **Selected Scene+Task Context Header & Parameter Bar** (100% scoped to the selected task,
-//!   zero redundant buttons between L2 zero-compile and L1 Rust modes).
-//! - Main **Contextual Inspector** with 4 tabs:
-//!   1. `3D View & Replay` (live ON AIR / selected training run 3D replay / frozen skill / static room preview)
-//!   2. `Training State & History (N)` (frozen summary + clickable list of every historical Gate/RSI run + per-check diagnosis + 1-click 3D replay/artifact/log jump)
-//!   3. `Skill Artifacts` (`plan.json` / `skill_node.rs` / `dataflow_l2.yml` / `gate_report.json` / 9-node L2 catalog)
-//!   4. `Run Log` (live streaming output or selected historical run's `dora.log`)
+//! 3 tightly linked views forming a complete closed loop:
+//!   1. `Overview` (`总览看板`): 4-slot live concurrent worker strip (`W1 :8766` .. `W4 :8769`),
+//!      KPI summary strip, filterable Experiment Fleet table, round-by-round convergence Spark
+//!      chart (with Gate threshold line), and global failure-cause Pareto bars.
+//!   2. `Builder` (`实验定义`): First-class persisted `experiment_spec.json` editor with built-in
+//!      and user templates, clone-from-history, multi-scenario binding, Warm-start / Curriculum /
+//!      Gate / Concurrency controls, real preflight estimator, and live JSON / CLI preview.
+//!   3. `Detail` (`实验深潜`): 5-stage RSI pipeline bar, clickable `Round × Trial` heatmap matrix
+//!      (click any cell to inspect that trial's exact `dora.log`, checks, and `gpu_frames.json`),
+//!      L2 `plan.json` structural diff / artifacts / live logs, failure diagnosis, and a compact
+//!      collapsible 3D spot-check window with 1-click jump to `Live Simulation`.
 
 use crate::metal_replay_view::{MetalReplayAction, MetalReplayViewWidgetExt};
 use crate::replay_scrubber::{ReplayCursor, ReplayScrubberAction};
+use crate::rsi_worker_pool::RsiWorkerPool;
 use crate::run_gpu;
 use dorobot_nexus_native::LiveSceneFrame;
 use dorobot_studio_core::{
-    api::dora_factory::{self, DoraScenarioSummary, ScenarioSource, ScenarioTrainingRun},
-    api::skill_registry::{friendly_scenario_summary, friendly_scenario_title, humanize_judge_check},
+    api::{
+        dora_factory::{self, DoraScenarioSummary},
+        rsi_experiments::{
+            self, FailureCategory, RsiDashboardSnapshot, RsiExperimentRecord, RsiExperimentSpec,
+            RsiExperimentStatus,
+        },
+        skill_registry::friendly_scenario_title,
+    },
     i18n, runtime,
     ui::frame::{self, Themed},
 };
 use dorobot_studio_plugin::*;
+use dorobot_ux::kit::{SparkWidgetExt, SparkWidgetRefExt};
 use std::{
-    io::{BufRead, BufReader},
-    path::{Path, PathBuf},
-    process::{Child, Command},
+    fs,
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
 
-const AGENT_CHOICES: [&str; 4] = ["codex", "agy", "claude", "octos"];
 const ARCH_CHOICES: [&str; 2] = ["l2", "l1"];
+const AGENT_CHOICES: [&str; 4] = ["codex", "agy", "claude", "octos"];
+const EFFORT_CHOICES: [&str; 5] = ["auto", "low", "medium", "high", "xhigh"];
+const DISTILL_CHOICES: [&str; 3] = ["auto", "agent", "deterministic"];
 const PERC_CHOICES: [&str; 3] = ["rust", "vlm-dryrun", "vlm"];
 const TARGET_CHOICES: [&str; 3] = ["sim", "real-nano-mock", "real-nano"];
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum RightTab {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum DoraFactoryAction {
     #[default]
-    Video,
-    History,
-    Code,
+    None,
+    JobFinished,
+    OpenLiveSimulation(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum RsiViewMode {
+    #[default]
+    Overview,
+    Builder,
+    Detail,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum ExpTableFilter {
+    #[default]
+    All,
+    Running,
+    Frozen,
+    Failed,
+    Draft,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum DetailSubTab {
+    #[default]
+    PlanDiff,
+    Artifacts,
     Log,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-enum ActiveInspectTarget {
-    /// Inspect the frozen verified skill (or static preview if unfrozen).
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum SpecPreviewMode {
     #[default]
-    Frozen,
-    /// Inspect a specific historical training run index in `self.scenario_runs`.
-    Run(usize),
+    Json,
+    Cli,
 }
 
-fn humanize_predicates_summary(preds: &[String], zh: bool) -> String {
-    if preds.is_empty() {
-        return if zh {
-            "无障碍碰撞 + 轮地稳定".to_owned()
-        } else {
-            "zero collisions + wheel stability".to_owned()
-        };
-    }
-    let mut placed_n = 0usize;
-    let mut zero_contacts = false;
-    let mut wheel_ok = false;
-    let mut other: Vec<&str> = Vec::new();
-    for p in preds {
-        let lc = p.to_ascii_lowercase();
-        if lc.ends_with("_placed") || lc.contains("on_surface") || lc.contains("placed") {
-            placed_n += 1;
-        } else if lc.contains("zero_obstacle")
-            || lc.contains("zero_contact")
-            || lc.contains("collision")
-        {
-            zero_contacts = true;
-        } else if lc.contains("upright") || lc.contains("wheel") || lc.contains("guard") {
-            wheel_ok = true;
-        } else {
-            other.push(p.as_str());
-        }
-    }
-    let mut parts = Vec::new();
-    if placed_n > 0 {
-        parts.push(if zh {
-            format!("{placed_n} 项物体放置")
-        } else {
-            format!("{placed_n} placements")
-        });
-    }
-    if zero_contacts {
-        parts.push(if zh {
-            "0 碰撞".to_owned()
-        } else {
-            "0 collisions".to_owned()
-        });
-    }
-    if wheel_ok {
-        parts.push(if zh {
-            "倾角<5°".to_owned()
-        } else {
-            "tilt<5°".to_owned()
-        });
-    }
-    for o in other.iter().take(2) {
-        parts.push((*o).to_owned());
-    }
-    if other.len() > 2 {
-        parts.push(if zh {
-            format!("等 {} 项", preds.len())
-        } else {
-            format!("+{} more", other.len() - 2)
-        });
-    }
-    parts.join(" · ")
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-enum ArtifactFilter {
-    #[default]
-    All,
-    Plan,
-    Dataflow,
-    Gate,
-    Catalog,
-}
-
-fn slice_artifact_bundle(full: &str, flt: ArtifactFilter, zh: bool) -> String {
-    if flt == ArtifactFilter::All {
-        return full.to_owned();
-    }
-    let mut sections: Vec<(&str, String)> = Vec::new();
-    let mut cur_hdr: &str = "";
-    let mut cur_buf = String::new();
-    for line in full.lines() {
-        if line.starts_with("# === ") || line.starts_with("=== ") {
-            if !cur_buf.trim().is_empty() {
-                sections.push((cur_hdr, cur_buf.clone()));
-            }
-            cur_hdr = line;
-            cur_buf.clear();
-            cur_buf.push_str(line);
-            cur_buf.push('\n');
-        } else {
-            cur_buf.push_str(line);
-            cur_buf.push('\n');
-        }
-    }
-    if !cur_buf.trim().is_empty() {
-        sections.push((cur_hdr, cur_buf));
-    }
-    let matched: Vec<String> = sections
-        .into_iter()
-        .filter(|(hdr, _)| {
-            let h = hdr.to_ascii_lowercase();
-            match flt {
-                ArtifactFilter::All => true,
-                ArtifactFilter::Plan => {
-                    h.contains("plan.json")
-                        || h.contains("skill_node.rs")
-                        || h.contains("scenario")
-                        || hdr.is_empty()
-                }
-                ArtifactFilter::Dataflow => h.contains("dataflow"),
-                ArtifactFilter::Gate => h.contains("gate") || h.contains("verdict") || h.contains("skill.json"),
-                ArtifactFilter::Catalog => h.contains("catalog") || h.contains("l2 ") || h.contains("预构建") || h.contains("pre-built"),
-            }
-        })
-        .map(|(_, body)| body)
-        .collect();
-    if matched.is_empty() {
-        if zh {
-            "当前轮次未生成该类别产物，可切换「全部」查看完整内容。".to_owned()
-        } else {
-            "No artifact section of this type in the selected run; switch to All to inspect the full bundle.".to_owned()
-        }
-    } else {
-        matched.join("\n")
+fn phase_step_index(phase: &str) -> usize {
+    match phase {
+        "starting" | "explore" => 0,
+        "plan" | "distill" => 1,
+        "gate" => 2,
+        "repair" | "gate_failed" | "failed" => 3,
+        "frozen" | "passed" => 4,
+        _ => 0,
     }
 }
 
-fn title_case_snake(s: &str) -> String {
-    s.split('_')
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let up = w.to_ascii_uppercase();
-            if matches!(
-                up.as_str(),
-                "SE" | "SW" | "NE" | "NW" | "RGB" | "IK" | "FK" | "L1" | "L2" | "VLM" | "ARP" | "URDF"
-            ) {
-                return up;
-            }
-            let mut cs = w.chars();
-            match cs.next() {
-                Some(first) => format!("{}{}", first.to_uppercase(), cs.as_str()),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn short_skill_name(raw: &str) -> &str {
-    raw.rsplit('.').next().unwrap_or(raw)
-}
-
-fn humanize_judge_check_rich(name: &str, detail: &str, passed: bool, zh: bool) -> String {
-    let base = humanize_judge_check(name, detail, passed, zh);
-    let icon = if passed { "✓" } else { "✕" };
-    // If `humanize_judge_check` returned the raw snake_case predicate name verbatim, format it nicely.
-    let raw_trimmed = base.trim_start_matches(['✓', '✕', ' ']);
-    if raw_trimmed == name && name.contains('_') {
-        if let Some((obj, dst)) = name.split_once("_tossed_in_") {
-            let o = title_case_snake(obj);
-            let d = title_case_snake(dst);
-            return if zh {
-                format!("{icon} {o} 已投入 {d}")
-            } else {
-                format!("{icon} {o} tossed into {d}")
-            };
-        }
-        if let Some((obj, dst)) = name.split_once("_on_") {
-            let o = title_case_snake(obj);
-            let d = title_case_snake(dst);
-            return if zh {
-                format!("{icon} {o} 已放至 {d}")
-            } else {
-                format!("{icon} {o} placed on {d}")
-            };
-        }
-        if let Some((obj, dst)) = name.split_once("_in_") {
-            let o = title_case_snake(obj);
-            let d = title_case_snake(dst);
-            return if zh {
-                format!("{icon} {o} 已进入 {d}")
-            } else {
-                format!("{icon} {o} inside {d}")
-            };
-        }
-        let pretty = title_case_snake(name);
-        if detail.is_empty() {
-            return format!("{icon} {pretty}");
-        }
-        return format!("{icon} {pretty} ({detail})");
+fn phase_label_short(phase: &str, zh: bool) -> &'static str {
+    match (phase, zh) {
+        ("starting", true) => "启动中",
+        ("starting", false) => "Starting",
+        ("explore", true) => "探索中",
+        ("explore", false) => "Explore",
+        ("plan", true) => "L2 编排",
+        ("plan", false) => "Plan",
+        ("distill", true) => "蒸馏中",
+        ("distill", false) => "Distill",
+        ("gate", true) => "扰动门禁",
+        ("gate", false) => "Gate",
+        ("repair", true) => "归因修复",
+        ("repair", false) => "Repair",
+        ("frozen", true) => "已冻结",
+        ("frozen", false) => "Frozen",
+        ("passed", true) => "已通过",
+        ("passed", false) => "Passed",
+        ("gate_failed" | "failed", true) => "待调参",
+        ("gate_failed" | "failed", false) => "Needs Tune",
+        ("draft", true) => "草稿",
+        ("draft", false) => "Draft",
+        _ => "—",
     }
-    base
 }
 
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
     mod.widgets.DoraFactoryPaneBase = #(DoraFactoryPane::register_widget(vm))
-    let Card = mod.widgets.ux.Card{padding:12.0 spacing:8.0 flow:Down draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:6.0}}
+
+    let Card = mod.widgets.ux.Card{padding:10.0 spacing:6.0 flow:Down draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:7.0}}
     let Bar = View{width:Fill height:Fit flow:Right spacing:6 align:Align{y:0.5}}
-    let Section = Label{width:Fit text:"" draw_text +:{light:mod.widgets.ux.LIGHT text_style:mod.widgets.ux.TEXT_META{}}}
-    let Title = Label{width:Fill text:"" draw_text +:{light:mod.widgets.ux.LIGHT text_style:mod.widgets.ux.TEXT_TITLE{}}}
+    let Section = Label{width:Fit max_lines:1 text:"" draw_text +:{light:mod.widgets.ux.LIGHT text_style:mod.widgets.ux.TEXT_META{}}}
+    let Title = Label{width:Fill max_lines:1 text_overflow:Ellipsis text:"" draw_text +:{light:mod.widgets.ux.LIGHT text_style:mod.widgets.ux.FONT_BOLD{font_size:12.6}}}
+    let SubTitle = Label{width:Fit max_lines:1 text:"" draw_text +:{light:mod.widgets.ux.LIGHT text_style:mod.widgets.ux.FONT_BOLD{font_size:11.6}}}
     let Body = Label{width:Fill max_lines:0 text:"" draw_text +:{light:mod.widgets.ux.LIGHT}}
+    let Tool = mod.widgets.ux.ToolButton{height:27 min_height:27}
+    let Primary = mod.widgets.ux.PrimaryButton{height:28 min_height:28}
+    let StopBtn = mod.widgets.ux.StopButton{height:27 min_height:27}
+    let Choice = mod.widgets.AisleChoice{height:27 draw_text +:{max_lines:1 text_overflow:Ellipsis}}
+
     let Field = TextInput{
-        width: Fill height: 28 min_height: 0 margin: 0
+        width: Fill height: 27 min_height: 0 margin: 0
         padding: Inset{left: 8 right: 8 top: 4 bottom: 4}
         draw_bg +: {
             light: uniform(mod.widgets.ux.LIGHT)
@@ -283,103 +169,44 @@ script_mod! {
             }
         }
     }
-    let Tool = mod.widgets.ux.ToolButton{height:28 min_height:28}
-    let IconBtn = mod.widgets.ux.IconButton{width:28 height:28 min_height:28}
-    let StopIconBtn = mod.widgets.ux.StopIconButton{width:30 height:30 min_height:30}
 
-    // Rich clickable 2-line Scene+Task browser card with left colored status accent bar.
-    // Visible text is rendered by non-overlapping flex labels above; button keeps a11y text transparent.
-    let BrowserCardBg = mod.widgets.nx.NxBtn {
-        width: Fill height: 56 min_height: 56
-        align: Align{x: 0.0 y: 0.0}
-        padding: Inset{left: 12 right: 12 top: 4 bottom: 4}
+    let SegBtn = mod.widgets.nx.NxBtn {
+        width: Fit height: 28 min_height: 28
+        padding: Inset{left: 11 right: 11 top: 0 bottom: 0}
+        align: Align{x: 0.5 y: 0.5}
         draw_text +: {
             light: mod.widgets.ux.LIGHT
-            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.5}
-            max_lines: 1 text_overflow: Ellipsis
-            get_color: fn() { return vec4(0.0, 0.0, 0.0, 0.0) }
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.4}
+            get_color: fn() {
+                let idle = mix(#x9CA3AF, #x4B5563, self.light)
+                let sel = mix(#x64B5FF, #x1E6DF8, self.light)
+                return mix(idle, sel, self.on)
+            }
         }
         draw_bg +: {
             light: mod.widgets.ux.LIGHT
-            // tone: 0=neutral/untrained, 1=verified/green, 2=in-progress/amber, 3=failed/red
-            tone: instance(0.0)
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                sdf.box(0.5, 1.0, self.rect_size.x - 1.0, self.rect_size.y - 2.0, 5.0)
-                let idle = mix(#x1D2026, #xF7F9FC, self.light)
-                let hov = mix(#x272B35, #xEAF1FB, self.light)
-                let sel = mix(#x163454, #xD8E9FF, self.light)
-                let face = mix(mix(idle, hov, self.hover), sel, self.on)
-                let edge_idle = mix(#x2A2E38, #xE2E6EE, self.light)
-                let edge_sel = mix(#x0A84FF, #x007AFF, self.light)
-                sdf.fill_keep(face)
-                sdf.stroke(mix(edge_idle, edge_sel, self.on), mix(0.8, 1.2, self.on))
-
-                // Left 3px status accent bar
-                let is_ok = step(0.5, self.tone) * step(self.tone, 1.5)
-                let is_warn = step(1.5, self.tone) * step(self.tone, 2.5)
-                let is_fail = step(2.5, self.tone)
-                let c_none = mix(#x4A5160, #xCBD5E1, self.light)
-                let c_ok = mix(#x22C55E, #x16A34A, self.light)
-                let c_warn = mix(#xF59E0B, #xD97706, self.light)
-                let c_fail = mix(#xEF4444, #xDC2626, self.light)
-                let bar_c = mix(mix(mix(c_none, c_ok, is_ok), c_warn, is_warn), c_fail, is_fail)
-                sdf.box(2.0, 7.0, 3.0, self.rect_size.y - 14.0, 1.5)
-                sdf.fill(bar_c)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 5.0)
+                let idle = mix(#x20232B, #xF1F3F6, self.light)
+                let hov = mix(#x2A2F3A, #xE7ECF3, self.light)
+                let sel = mix(#x173250, #xFFFFFF, self.light)
+                sdf.fill_keep(mix(mix(idle, hov, self.hover), sel, self.on))
+                let edge_i = mix(#x303542, #xE2E6EE, self.light)
+                let edge_s = mix(#x0A84FF, #x1E6DF8, self.light)
+                sdf.stroke(mix(edge_i, edge_s, self.on), mix(0.8, 1.2, self.on))
                 return sdf.result
             }
         }
     }
 
-    let CardTitleLabel = Label {
-        width: Fill height: Fit padding: 0 max_lines: 1 text_overflow: Ellipsis
-        draw_text +: {
-            light: mod.widgets.ux.LIGHT
-            on: instance(0.0)
-            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.6}
-            get_color: fn() {
-                let idle = mix(#xE5E9F0, #x1B222C, self.light)
-                let sel = mix(#xFFFFFF, #x004EA8, self.light)
-                return mix(idle, sel, self.on)
-            }
-        }
-    }
-
-    let CardSubLabel = Label {
-        width: Fill height: Fit padding: 0 max_lines: 1 text_overflow: Ellipsis
-        draw_text +: {
-            light: mod.widgets.ux.LIGHT
-            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 10.2}
-            get_color: fn() { return mix(#x8B93A3, #x64748B, self.light) }
-        }
-    }
-
-    let CardBadgeLabel = Label {
-        width: Fit height: Fit padding: 0 max_lines: 1
-        draw_text +: {
-            light: mod.widgets.ux.LIGHT
-            tone: instance(0.0)
-            text_style: mod.widgets.ux.FONT_BOLD{font_size: 10.2}
-            get_color: fn() {
-                let is_ok = step(0.5, self.tone) * step(self.tone, 1.5)
-                let is_warn = step(1.5, self.tone) * step(self.tone, 2.5)
-                let is_fail = step(2.5, self.tone)
-                let c_none = mix(#x8B93A3, #x6B7280, self.light)
-                let c_ok = mix(#x4ADE80, #x15803D, self.light)
-                let c_warn = mix(#xFBBF24, #xB45309, self.light)
-                let c_fail = mix(#xF87171, #xDC2626, self.light)
-                return mix(mix(mix(c_none, c_ok, is_ok), c_warn, is_warn), c_fail, is_fail)
-            }
-        }
-    }
-
-    let FilterPill = mod.widgets.nx.NxBtn {
+    let Pill = mod.widgets.nx.NxBtn {
         width: Fit height: 24 min_height: 24
-        padding: Inset{left: 7 right: 7 top: 0 bottom: 0}
+        padding: Inset{left: 8 right: 8 top: 0 bottom: 0}
         align: Align{x: 0.5 y: 0.5}
         draw_text +: {
             light: mod.widgets.ux.LIGHT
-            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 10.8}
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 10.6}
             get_color: fn() {
                 let idle = mix(#xAEB6C4, #x4B5563, self.light)
                 let sel = mix(#x64B5FF, #x0066CC, self.light)
@@ -403,324 +230,690 @@ script_mod! {
         }
     }
 
-    let SubBanner = View {
-        width: Fill height: Fit flow: Down spacing: 4
+    let WorkerSlotBg = mod.widgets.nx.NxBtn {
+        width: Fill height: Fill
+        align: Align{x: 0.0 y: 0.0}
+        draw_text +: { get_color: fn() { return vec4(0.0, 0.0, 0.0, 0.0) } }
+        draw_bg +: {
+            light: mod.widgets.ux.LIGHT
+            busy: instance(0.0)
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 6.0)
+                let idle_bg = mix(#x1C1F26, #xF8FAFC, self.light)
+                let busy_bg = mix(#x192534, #xFFFFFF, self.light)
+                let sel_bg = mix(#x18314E, #xEDF5FF, self.light)
+                let base = mix(idle_bg, busy_bg, self.busy)
+                let hov = mix(#x262B36, #xEEF4FC, self.light)
+                sdf.fill_keep(mix(mix(base, hov, self.hover * 0.6), sel_bg, self.on))
+                let e_idle = mix(#x303642, #xD8DEE9, self.light)
+                let e_busy = mix(#x22C55E, #x16A34A, self.light)
+                let e_sel = mix(#x0A84FF, #x1E6DF8, self.light)
+                let edge = mix(mix(e_idle, e_busy, self.busy * 0.7), e_sel, self.on)
+                sdf.stroke(edge, mix(1.0, 1.5, self.on))
+                return sdf.result
+            }
+        }
+    }
+
+    let ProgressBar = View {
+        width: Fill height: 6 show_bg: true
+        draw_bg +: {
+            light: uniform(mod.widgets.ux.LIGHT)
+            ratio: instance(0.0)
+            tone: instance(0.0)
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 3.0)
+                sdf.fill(mix(#x2A2F3A, #xE6EAF0, self.light))
+                let w = max(0.0, min(1.0, self.ratio)) * self.rect_size.x
+                if w > 1.0 {
+                    let is_ok = step(0.5, self.tone) * step(self.tone, 1.5)
+                    let is_warn = step(1.5, self.tone) * step(self.tone, 2.5)
+                    let is_fail = step(2.5, self.tone)
+                    let c_blue = mix(#x3B82F6, #x1E6DF8, self.light)
+                    let c_ok = mix(#x22C55E, #x16A34A, self.light)
+                    let c_warn = mix(#xF59E0B, #xD97706, self.light)
+                    let c_fail = mix(#xEF4444, #xDC2626, self.light)
+                    let fill_c = mix(mix(mix(c_blue, c_ok, is_ok), c_warn, is_warn), c_fail, is_fail)
+                    sdf.box(0.0, 0.0, w, self.rect_size.y, 3.0)
+                    sdf.fill(fill_c)
+                }
+                return sdf.result
+            }
+        }
+    }
+
+    let KpiNum = Label {
+        width: Fill height: Fit max_lines: 1 text_overflow: Ellipsis
+        draw_text +: {
+            light: mod.widgets.ux.LIGHT
+            tone: instance(0.0)
+            text_style: mod.widgets.ux.FONT_BOLD{font_size: 15.5}
+            get_color: fn() {
+                let is_ok = step(0.5, self.tone) * step(self.tone, 1.5)
+                let is_warn = step(1.5, self.tone) * step(self.tone, 2.5)
+                let is_fail = step(2.5, self.tone)
+                let c0 = mix(#xF3F4F6, #x111827, self.light)
+                let c1 = mix(#x4ADE80, #x15803D, self.light)
+                let c2 = mix(#xFBBF24, #xB45309, self.light)
+                let c3 = mix(#xF87171, #xDC2626, self.light)
+                return mix(mix(mix(c0, c1, is_ok), c2, is_warn), c3, is_fail)
+            }
+        }
+    }
+
+    let ToneLabel = Label {
+        width: Fit height: Fit max_lines: 1 text_overflow: Ellipsis
+        draw_text +: {
+            light: mod.widgets.ux.LIGHT
+            tone: instance(0.0)
+            text_style: mod.widgets.ux.FONT_BOLD{font_size: 10.4}
+            get_color: fn() {
+                let is_ok = step(0.5, self.tone) * step(self.tone, 1.5)
+                let is_warn = step(1.5, self.tone) * step(self.tone, 2.5)
+                let is_fail = step(2.5, self.tone)
+                let c0 = mix(#x9CA3AF, #x4B5563, self.light)
+                let c1 = mix(#x4ADE80, #x15803D, self.light)
+                let c2 = mix(#x60A5FA, #x1E6DF8, self.light)
+                let c3 = mix(#xF87171, #xDC2626, self.light)
+                return mix(mix(mix(c0, c1, is_ok), c2, is_warn), c3, is_fail)
+            }
+        }
+    }
+
+    let PipeStage = View {
+        width: Fill height: 38 flow: Down align: Align{x: 0.5 y: 0.5} spacing: 1 show_bg: true
+        draw_bg +: {
+            light: uniform(mod.widgets.ux.LIGHT)
+            state: instance(0.0) // 0=pending, 1=done, 2=active, 3=failed
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 6.0)
+                let is_done = step(0.5, self.state) * step(self.state, 1.5)
+                let is_act = step(1.5, self.state) * step(self.state, 2.5)
+                let is_fail = step(2.5, self.state)
+                let bg0 = mix(#x1E2128, #xF8FAFC, self.light)
+                let bg1 = mix(#x152B1E, #xECFDF3, self.light)
+                let bg2 = mix(#x163861, #x1E6DF8, self.light)
+                let bg3 = mix(#x3B181B, #xFEF2F2, self.light)
+                let bg = mix(mix(mix(bg0, bg1, is_done), bg2, is_act), bg3, is_fail)
+                let e0 = mix(#x303642, #xE2E6EE, self.light)
+                let e1 = mix(#x22C55E, #x86EFAC, self.light)
+                let e2 = mix(#x3B82F6, #x1D4ED8, self.light)
+                let e3 = mix(#xEF4444, #xFCA5A5, self.light)
+                let ed = mix(mix(mix(e0, e1, is_done), e2, is_act), e3, is_fail)
+                sdf.fill_keep(bg)
+                sdf.stroke(ed, 1.0)
+                return sdf.result
+            }
+        }
+        st_lbl := Label {
+            width: Fit height: Fit max_lines: 1
+            draw_text +: {
+                light: mod.widgets.ux.LIGHT
+                active: instance(0.0)
+                text_style: mod.widgets.ux.FONT_BOLD{font_size: 10.3}
+                get_color: fn() {
+                    let normal = mix(#xE5E7EB, #x1F2937, self.light)
+                    return mix(normal, #xFFFFFF, self.active)
+                }
+            }
+            text: ""
+        }
+    }
+
+    let MatrixCellBtn = mod.widgets.nx.NxBtn {
+        width: Fill height: 30 min_height: 30
+        padding: Inset{left: 2 right: 2 top: 0 bottom: 0}
+        align: Align{x: 0.5 y: 0.5}
+        draw_text +: {
+            light: mod.widgets.ux.LIGHT
+            tone: instance(0.0) // 0=empty/skip, 1=pass, 2=running, 3=fail
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 10.0}
+            max_lines: 1 text_overflow: Ellipsis
+            get_color: fn() {
+                let is_ok = step(0.5, self.tone) * step(self.tone, 1.5)
+                let is_run = step(1.5, self.tone) * step(self.tone, 2.5)
+                let is_fail = step(2.5, self.tone)
+                let c0 = mix(#x717888, #x6B7280, self.light)
+                let c1 = mix(#x86EFAC, #x15803D, self.light)
+                let c2 = mix(#x93C5FD, #x1D4ED8, self.light)
+                let c3 = mix(#xFCA5A5, #xB91C1C, self.light)
+                return mix(mix(mix(c0, c1, is_ok), c2, is_run), c3, is_fail)
+            }
+        }
+        draw_bg +: {
+            light: mod.widgets.ux.LIGHT
+            tone: instance(0.0)
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 4.0)
+                let is_ok = step(0.5, self.tone) * step(self.tone, 1.5)
+                let is_run = step(1.5, self.tone) * step(self.tone, 2.5)
+                let is_fail = step(2.5, self.tone)
+                let b0 = mix(#x20232B, #xF3F4F6, self.light)
+                let b1 = mix(#x152C1F, #xDCFCE7, self.light)
+                let b2 = mix(#x173152, #xDBEAFE, self.light)
+                let b3 = mix(#x3A191D, #xFEE2E2, self.light)
+                let bg = mix(mix(mix(b0, b1, is_ok), b2, is_run), b3, is_fail)
+                let e0 = mix(#x303642, #xE5E7EB, self.light)
+                let e_sel = mix(#x0A84FF, #x1E6DF8, self.light)
+                sdf.fill_keep(bg)
+                sdf.stroke(mix(e0, e_sel, self.on), mix(0.8, 1.8, self.on))
+                return sdf.result
+            }
+        }
+    }
+
+    let TableRowBg = mod.widgets.nx.NxBtn {
+        width: Fill height: 42 min_height: 42
+        draw_text +: { get_color: fn() { return vec4(0.0, 0.0, 0.0, 0.0) } }
+        draw_bg +: {
+            light: mod.widgets.ux.LIGHT
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.5, 1.0, self.rect_size.x - 1.0, self.rect_size.y - 2.0, 5.0)
+                let idle = mix(#x1D2026, #xFFFFFF, self.light)
+                let hov = mix(#x262B35, #xF0F6FF, self.light)
+                let sel = mix(#x173252, #xE2EFFF, self.light)
+                sdf.fill_keep(mix(mix(idle, hov, self.hover), sel, self.on))
+                let e0 = mix(#x2B303B, #xE5E9F0, self.light)
+                let e1 = mix(#x0A84FF, #x1E6DF8, self.light)
+                sdf.stroke(mix(e0, e1, self.on), mix(0.8, 1.2, self.on))
+                return sdf.result
+            }
+        }
+    }
+
+    let CodeBox = View {
+        width: Fill height: Fill flow: Down show_bg: true
         padding: Inset{left: 10 right: 10 top: 8 bottom: 8}
-        show_bg: true
         draw_bg +: {
-            light: mod.widgets.ux.LIGHT
+            light: uniform(mod.widgets.ux.LIGHT)
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 5.0)
-                sdf.fill_keep(mix(#x1B1E24, #xF4F6FA, self.light))
-                sdf.stroke(mix(#x2D313B, #xDCE1EA, self.light), 1.0)
+                sdf.fill_keep(mix(#x15181E, #xF8FAFC, self.light))
+                sdf.stroke(mix(#x2A2F3A, #xE2E6EE, self.light), 1.0)
                 return sdf.result
             }
         }
     }
 
-    let FailBanner = View {
+    let WorkerCard = View {
+        width: Fill height: 82 flow: Overlay
+        slot_btn := WorkerSlotBg{}
+        View {
+            width: Fill height: Fill flow: Down padding: Inset{left: 9 right: 8 top: 6 bottom: 6} spacing: 3
+            Bar { spacing: 4
+                slot_port := ToneLabel{width: Fit text: "● W1 :8766"}
+                View{width: Fill height: 1}
+                slot_phase := ToneLabel{width: Fit text: "Idle"}
+                slot_stop := mod.widgets.ux.ToolButton{visible: false width: 22 height: 20 min_height: 20 padding: 0 text: "■"}
+            }
+            slot_title := Label{
+                width: Fill height: Fit max_lines: 1 text_overflow: Ellipsis
+                draw_text +: {
+                    light: mod.widgets.ux.LIGHT
+                    text_style: mod.widgets.ux.FONT_BOLD{font_size: 11.1}
+                    get_color: fn() { return mix(#xF3F4F6, #x111827, self.light) }
+                }
+                text: ""
+            }
+            slot_prog := ProgressBar{height: 5}
+            slot_meta := Section{width: Fill max_lines: 1 text_overflow: Ellipsis text: ""}
+        }
+    }
+
+    let FailParetoRow = View {
         width: Fill height: Fit flow: Down spacing: 3
-        padding: Inset{left: 10 right: 10 top: 7 bottom: 7}
-        show_bg: true
-        draw_bg +: {
-            light: mod.widgets.ux.LIGHT
-            pixel: fn() {
-                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 5.0)
-                sdf.fill_keep(mix(#x2E161A, #xFEF2F2, self.light))
-                sdf.stroke(mix(#xDC2626, #xFCA5A5, self.light), 1.0)
-                return sdf.result
-            }
+        Bar { spacing: 6
+            f_name := Section{width: Fill max_lines: 1 text_overflow: Ellipsis text: ""}
+            f_val := ToneLabel{width: Fit text: "0%"}
         }
+        f_bar := ProgressBar{height: 7}
     }
 
-    mod.widgets.DoraFactoryPane = set_type_default() do mod.widgets.DoraFactoryPaneBase{
-        width:Fill height:Fill flow:Down spacing:8
+    mod.widgets.DoraFactoryPane = set_type_default() do mod.widgets.DoraFactoryPaneBase {
+        width: Fill height: Fill flow: Down spacing: 8
 
-        // ====================================================================
-        // ZONE 2 & 3: Selected Scene+Task Context Stage + Tabbed Inspector
-        // (Left Scene+Task Browser is shared across all 4-Run modes!)
-        // ====================================================================
-        df_workspace := View{width: Fill height: Fill flow: Down spacing: 8
+        // =====================================================================
+        // Top 3-View Sub-Navigation & Global Actions Bar
+        // =====================================================================
+        rsi_top_bar := Card {
+            width: Fill height: Fit flow: Right spacing: 6 align: Align{y: 0.5}
+            padding: Inset{left: 10 right: 10 top: 6 bottom: 6}
 
-            // Contextual Header + Task-Scoped Learning & Gate Controls
-            df_context_card := Card{width: Fill height: Fit padding: Inset{left: 14 right: 14 top: 10 bottom: 10} spacing: 6
-                // Row 1: Full-width identity of selected Scene+Task (never crushed by metadata)
-                Bar{spacing: 8
-                    df_ctx_chip := mod.widgets.ux.MockupChip{
-                        draw_bg +: {tone: 0.0}
-                        chip_text +: {text: "Pending" draw_text +: {tone: 0.0}}
-                    }
-                    df_ctx_title := Label{
-                        width: Fill height: Fit padding: 0 max_lines: 1 text_overflow: Ellipsis
-                        draw_text +: {
-                            light: mod.widgets.ux.LIGHT
-                            text_style: mod.widgets.ux.FONT_BOLD{font_size: 13.5}
-                            get_color: fn() { return mix(#xF3F4F6, #x111827, self.light) }
-                        }
-                        text: "Select a Scene & Task"
-                    }
-                    df_open_folder := IconBtn{width: 26 height: 26 min_height: 26 a11y_name: "Open skill or scenario folder" draw_icon.svg: crate_resource("self:resources/modeling/folder.svg")}
-                    df_mp4_bar := Bar{visible: false width: Fit spacing: 4
-                        df_mp4_btn := Tool{height: 26 min_height: 26 padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "MP4"}
-                        df_open_mp4 := Tool{visible: false height: 26 min_height: 26 padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "Play"}
-                    }
-                }
+            nav_overview := SegBtn{text: "总览看板"}
+            nav_builder := SegBtn{text: "实验定义"}
+            nav_detail := SegBtn{text: "实验深潜"}
+            View{width: Fill height: 1}
+            rsi_queue_lbl := Section{visible: false width: Fit text: ""}
+            rsi_refresh_btn := Tool{width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "↻ 刷新"}
+            rsi_stop_all_btn := StopBtn{visible: false width: Fit padding: Inset{left: 9 right: 9 top: 0 bottom: 0} text: "■ 停止全部"}
+            rsi_new_btn := Primary{width: Fit padding: Inset{left: 11 right: 11 top: 0 bottom: 0} text: "+ 新建 RSI 实验"}
+        }
 
-                // Row 1b: Scene/Task metadata subtitle + live inline status note
-                Bar{spacing: 8
-                    df_ctx_meta := CardSubLabel{width: Fit text: ""}
-                    df_status := Label{
-                        width: Fill height: Fit padding: 0 max_lines: 1 text_overflow: Ellipsis
-                        align: Align{x: 1.0 y: 0.5}
-                        draw_text +: {
-                            light: mod.widgets.ux.LIGHT
-                            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 10.8}
-                            get_color: fn() { return mix(#x93C5FD, #x1D4ED8, self.light) }
-                        }
-                        text: ""
-                    }
-                }
+        // =====================================================================
+        // VIEW 1: OVERVIEW DASHBOARD (Workers + KPIs + Fleet Table + Analytics)
+        // =====================================================================
+        view_overview := View {
+            width: Fill height: Fill flow: Down spacing: 8
 
-                // Row 2: Task-scoped training architecture, agent, perception & execution target (zero truncation!)
-                Bar{spacing: 6
-                    df_arch_lbl := Section{text: "Arch"}
-                    df_arch_choice := AisleChoice{width: 148 height: 28 draw_text +: {max_lines: 1 text_overflow: Ellipsis}}
-                    df_agent_lbl := Section{text: "AI"}
-                    df_rsi_agent := AisleChoice{width: 98 height: 28 draw_text +: {max_lines: 1 text_overflow: Ellipsis}}
-                    df_perc_choice := AisleChoice{width: 112 height: 28 draw_text +: {max_lines: 1 text_overflow: Ellipsis}}
-                    df_target_choice := AisleChoice{width: 128 height: 28 draw_text +: {max_lines: 1 text_overflow: Ellipsis}}
-                }
-
-                // Row 3: Non-redundant contextual actions + Gate thresholds (always visible, never clipped!)
-                Bar{spacing: 6
-                    df_rsi_btn := mod.widgets.ux.PrimaryButton{width: Fit height: 30 min_height: 30 padding: Inset{left: 12 right: 12 top: 0 bottom: 0} text: "Learn & Verify"}
-                    df_replay_btn := Tool{width: Fit height: 30 min_height: 30 padding: Inset{left: 10 right: 10 top: 0 bottom: 0} text: "Re-test"}
-                    df_codex_btn := Tool{visible: false width: Fit height: 30 min_height: 30 padding: Inset{left: 10 right: 10 top: 0 bottom: 0} text: "Direct Rust"}
-                    df_stop_btn := StopIconBtn{visible: false a11y_name: "Stop active learning or verification job" draw_icon.svg: crate_resource("self:resources/modeling/stop.svg")}
+            // 1. Live 4-Slot Concurrent RSI Workers Strip
+            workers_card := Card {
+                width: Fill height: Fit padding: Inset{left: 10 right: 10 top: 8 bottom: 8} spacing: 6
+                Bar {
+                    workers_heading := SubTitle{text: "并发 RSI 运行槽 (4 Worker 池)"}
                     View{width: Fill height: 1}
-                    df_trials_lbl := Section{text: "N"}
-                    df_gate_trials := Field{width: 34 height: 26 text: "5" empty_text: "5"}
-                    df_ratio_lbl := Section{text: "%"}
-                    df_gate_ratio := Field{width: 38 height: 26 text: "80" empty_text: "80"}
-                    df_perturb_lbl := Section{text: "±cm"}
-                    df_gate_perturb := Field{width: 34 height: 26 text: "2" empty_text: "2"}
+                    workers_sub := Section{text: ""}
+                }
+                Bar { spacing: 8
+                    w_slot_0 := WorkerCard{}
+                    w_slot_1 := WorkerCard{}
+                    w_slot_2 := WorkerCard{}
+                    w_slot_3 := WorkerCard{}
                 }
             }
 
-            // Tabbed Contextual Inspector
-            df_right := Card{width: Fill height: Fill padding: 12 spacing: 8
-                Bar{spacing: 6
-                    df_tab_video := Tool{text: "3D View"}
-                    df_tab_history := Tool{text: "Runs"}
-                    df_tab_code := Tool{text: "Artifacts"}
-                    df_tab_log := Tool{text: "Log"}
-                    df_right_meta := Label{
-                        width: Fill height: Fit padding: Inset{right: 6} max_lines: 1 text_overflow: Ellipsis
-                        align: Align{x: 1.0 y: 0.5}
-                        draw_text +: {
-                            light: mod.widgets.ux.LIGHT
-                            text_style: mod.widgets.ux.TEXT_META{}
-                            get_color: fn() { return mix(#x9CA3AF, #x4B5563, self.light) }
+            // 2. Compact 4-Card KPI Summary Strip
+            Bar { spacing: 8
+                kpi_card_0 := Card{width: Fill height: Fit padding: Inset{left: 11 right: 10 top: 7 bottom: 7} spacing: 2
+                    kpi_lbl_0 := Section{text: "并发进程"}
+                    kpi_val_0 := KpiNum{text: "0 / 4"}
+                    kpi_sub_0 := Section{width: Fill text_overflow: Ellipsis text: ""}
+                }
+                kpi_card_1 := Card{width: Fill height: Fit padding: Inset{left: 11 right: 10 top: 7 bottom: 7} spacing: 2
+                    kpi_lbl_1 := Section{text: "已冻结技能"}
+                    kpi_val_1 := KpiNum{text: "0 / 0"}
+                    kpi_sub_1 := Section{width: Fill text_overflow: Ellipsis text: ""}
+                }
+                kpi_card_2 := Card{width: Fill height: Fit padding: Inset{left: 11 right: 10 top: 7 bottom: 7} spacing: 2
+                    kpi_lbl_2 := Section{text: "门禁综合通过率"}
+                    kpi_val_2 := KpiNum{text: "--%"}
+                    kpi_sub_2 := Section{width: Fill text_overflow: Ellipsis text: ""}
+                }
+                kpi_card_3 := Card{width: Fill height: Fit padding: Inset{left: 11 right: 10 top: 7 bottom: 7} spacing: 2
+                    kpi_lbl_3 := Section{text: "首要失败瓶颈"}
+                    kpi_val_3 := KpiNum{text: "—"}
+                    kpi_sub_3 := Section{width: Fill text_overflow: Ellipsis text: ""}
+                }
+            }
+
+            // 3. Main Data Split: Experiment Fleet Table | Convergence & Failure Analytics
+            View { width: Fill height: Fill flow: Right spacing: 8
+                fleet_table_card := Card {
+                    width: Fill height: Fill spacing: 5 padding: 10
+                    Bar { spacing: 6
+                        fleet_title := SubTitle{text: "RSI 实验队列与历史记录"}
+                        View{width: Fill height: 1}
+                    }
+                    Bar { spacing: 4
+                        flt_all := Pill{text: "全部"}
+                        flt_run := Pill{text: "进行中"}
+                        flt_frozen := Pill{text: "已冻结"}
+                        flt_fail := Pill{text: "失败待调"}
+                        flt_draft := Pill{text: "草稿"}
+                        View{width: Fill height: 1}
+                    }
+                    // Table column header
+                    Bar { padding: Inset{left: 8 right: 8 top: 0 bottom: 2} spacing: 6
+                        hdr_name := Section{width: Fill text: "实验 / 策略 / 轮次"}
+                        hdr_rate := Section{width: 62 text: "通过率"}
+                        hdr_status := Section{width: 62 text: "状态"}
+                        hdr_act := Section{width: 80 text: "操作"}
+                    }
+                    View { width: Fill height: Fill flow: Overlay
+                        exp_table_empty := Body{visible: false margin: Inset{top: 24 left: 8 right: 8} text: ""}
+                        exp_table_list := PortalList {
+                            width: Fill height: Fill
+                            ExpRow := View {
+                                width: Fill height: 44 flow: Overlay
+                                row_bg := TableRowBg{}
+                                Bar { width: Fill height: Fill padding: Inset{left: 8 right: 8 top: 0 bottom: 0} spacing: 6 align: Align{y: 0.5}
+                                    View { width: Fill height: Fit flow: Down spacing: 1
+                                        e_name := Label{
+                                            width: Fill max_lines: 1 text_overflow: Ellipsis
+                                            draw_text +: { light: mod.widgets.ux.LIGHT text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.3} get_color: fn(){ return mix(#xF3F4F6, #x111827, self.light) } }
+                                            text: ""
+                                        }
+                                        e_sub := Section{width: Fill max_lines: 1 text_overflow: Ellipsis text: ""}
+                                    }
+                                    View { width: 62 height: Fit flow: Down spacing: 2
+                                        e_rate_lbl := ToneLabel{width: Fill text: "0%"}
+                                        e_rate_bar := ProgressBar{height: 5}
+                                    }
+                                    e_status := ToneLabel{width: 62 text: ""}
+                                    Bar { width: 80 spacing: 4
+                                        e_inspect := Tool{width: 38 height: 24 min_height: 24 padding: 0 text: "深潜"}
+                                        e_clone := Tool{width: 38 height: 24 min_height: 24 padding: 0 text: "克隆"}
+                                    }
+                                }
+                            }
                         }
-                        text: ""
                     }
                 }
 
-                // Tab 1: 3D View & Replay
-                df_video_panel := View{width: Fill height: Fill flow: Down spacing: 6
-                    df_kf_bar := Bar{visible: false
-                        df_kf_0 := Tool{text: "Start"}
-                        df_kf_1 := Tool{text: "Mid"}
-                        df_kf_2 := Tool{text: "Final"}
-                        df_kf_3 := Tool{text: "Top-down"}
-                        df_kf_4 := Tool{text: "Robot Head"}
+                View { width: 310 height: Fill flow: Down spacing: 8
+                    // Convergence curve card
+                    conv_card := Card {
+                        width: Fill height: Fill spacing: 5 padding: 10
+                        Bar {
+                            conv_title := SubTitle{width: Fill text_overflow: Ellipsis text: "选中实验收敛走势"}
+                            conv_badge := ToneLabel{width: Fit text: ""}
+                        }
+                        ov_spark := Spark{width: Fill height: Fill}
+                        conv_foot := Section{width: Fill max_lines: 2 text: ""}
                     }
-                    df_video_hint := Body{visible: false max_lines: 2 text: ""}
-                    df_replay := MetalReplayView{width: Fill height: Fill show_scrubber: true compact_cam_labels: false}
-                    df_video_footer := SubBanner{padding: Inset{left: 10 right: 10 top: 7 bottom: 7} spacing: 3
-                        Bar{spacing: 6
-                            df_instruction := Label{
-                                width: Fill height: Fit max_lines: 1 text_overflow: Ellipsis
+                    // Global failure Pareto card
+                    fail_card := Card {
+                        width: Fill height: Fit spacing: 6 padding: 10
+                        Bar {
+                            fail_title := SubTitle{text: "全局失败根因分布"}
+                            View{width: Fill height: 1}
+                            fail_total := Section{text: ""}
+                        }
+                        fail_empty := Section{visible: false width: Fill text: ""}
+                        fail_row_0 := FailParetoRow{}
+                        fail_row_1 := FailParetoRow{}
+                        fail_row_2 := FailParetoRow{}
+                        fail_row_3 := FailParetoRow{}
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // VIEW 2: EXPERIMENT DEFINITION BUILDER (`experiment_spec.json`)
+        // =====================================================================
+        view_builder := View {
+            visible: false width: Fill height: Fill flow: Down spacing: 8
+
+            // Templates, Clone & Save/Launch Strip (2 clean rows so actions never clip!)
+            bld_tpl_bar := Card {
+                width: Fill height: Fit flow: Down spacing: 6
+                padding: Inset{left: 10 right: 10 top: 7 bottom: 7}
+                Bar { spacing: 5
+                    bld_tpl_lbl := Section{text: "模板:"}
+                    bld_tpl_0 := Pill{text: "标准稳健 ±2cm"}
+                    bld_tpl_1 := Pill{text: "强泛化课程 ±4cm"}
+                    bld_tpl_2 := Pill{text: "深度推理 xhigh"}
+                    View{width: Fill height: 1}
+                    bld_clone_choice := Choice{width: 170 labels: ["克隆历史实验…"]}
+                }
+                Bar { spacing: 6
+                    bld_feedback_lbl := ToneLabel{width: Fill text: ""}
+                    bld_save_draft := Tool{width: Fit padding: Inset{left: 9 right: 9 top: 0 bottom: 0} text: "保存草稿"}
+                    bld_save_tpl := Tool{width: Fit padding: Inset{left: 9 right: 9 top: 0 bottom: 0} text: "存为模板"}
+                    bld_launch_btn := Primary{width: Fit padding: Inset{left: 12 right: 12 top: 0 bottom: 0} text: "✦ 启动 RSI 实验"}
+                }
+            }
+
+            View { width: Fill height: Fill flow: Right spacing: 8
+                // Left: 4 Structured Spec Form Cards (clean 2-col rows so nothing clips even at narrow widths)
+                bld_form_scroll := ScrollYView {
+                    width: Fill height: Fill flow: Down spacing: 8
+                    scroll_bars +: { scroll_bar_y +: { bar_size: 7.0 bar_side_margin: 2.0 } }
+
+                    // Card 1: Scope & Scenarios
+                    bld_c1 := Card { width: Fill height: Fit spacing: 7 padding: 10
+                        bld_c1_title := SubTitle{text: "① 基本信息与任务范围 (Scope)"}
+                        Bar { spacing: 6
+                            bld_name_lbl := Section{width: Fit text: "实验名称"}
+                            bld_name := Field{width: Fill text: "" empty_text: "EXP-01 TidyBot L2 泛化进化"}
+                        }
+                        Bar { spacing: 6
+                            bld_sc_lbl := Section{width: Fit text: "添加场景"}
+                            bld_add_sc_choice := Choice{width: Fill labels: ["选择场景…"]}
+                        }
+                        Bar { spacing: 6
+                            bld_add_sc_btn := Tool{width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "+ 加入所选"}
+                            bld_add_cur_btn := Tool{width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "+ 左侧当前"}
+                            bld_clear_sc_btn := Tool{width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "清空"}
+                            View{width: Fill height: 1}
+                        }
+                        bld_selected_scs := Body{max_lines: 3 text: ""}
+                        Bar { spacing: 6
+                            bld_origin_lbl := Section{width: Fit text: "进化起点"}
+                            bld_warm_btn := Pill{text: "✓ 冻结技能增量"}
+                            bld_scratch_btn := Pill{text: "从零探索"}
+                            View{width: Fill height: 1}
+                        }
+                    }
+
+                    // Card 2: Outer-Loop Evolution Engine
+                    bld_c2 := Card { width: Fill height: Fit spacing: 7 padding: 10
+                        bld_c2_title := SubTitle{text: "② 外环进化引擎 (Evolution Strategy)"}
+                        Bar { spacing: 6
+                            bld_arch_lbl := Section{width: Fit text: "架构"}
+                            bld_arch := Choice{width: Fill labels: ["L2 零编译组合 (DAG)" "L1 源码编译 (Rust)"]}
+                            bld_agent_lbl := Section{width: Fit text: "代理"}
+                            bld_agent := Choice{width: 106 labels: ["Codex" "Antigravity" "Claude" "Octos"]}
+                        }
+                        Bar { spacing: 6
+                            bld_effort_lbl := Section{width: Fit text: "推理"}
+                            bld_effort := Choice{width: Fill labels: ["Auto" "Low" "Medium" "High" "XHigh"]}
+                            bld_perc_lbl := Section{width: Fit text: "视觉"}
+                            bld_perc := Choice{width: 106 labels: ["Rust 视觉" "VLM 干跑" "VLM 实时"]}
+                        }
+                        Bar { spacing: 6
+                            bld_target_lbl := Section{width: Fit text: "载体"}
+                            bld_target := Choice{width: Fill labels: ["Nexus 仿真" "实机 Mock" "真机"]}
+                            bld_distill_lbl := Section{width: Fit text: "蒸馏"}
+                            bld_distill := Choice{width: 106 labels: ["Auto" "Agent" "Deterministic"]}
+                        }
+                        Bar { spacing: 6
+                            bld_rounds_lbl := Section{width: Fit text: "轮次"}
+                            bld_max_rounds := Field{width: 48 text: "4"}
+                            bld_exp_r_lbl := Section{width: Fit text: "探索"}
+                            bld_explore_rounds := Field{width: 48 text: "2"}
+                            bld_curriculum_btn := Pill{text: "○ 课程渐进"}
+                            View{width: Fill height: 1}
+                        }
+                    }
+
+                    // Card 3: Verification Gate & Perturbation
+                    bld_c3 := Card { width: Fill height: Fit spacing: 7 padding: 10
+                        bld_c3_title := SubTitle{text: "③ 验收门禁与扰动标准 (Verification Gate)"}
+                        Bar { spacing: 6
+                            bld_trials_lbl := Section{width: Fit text: "局数"}
+                            bld_gate_trials := Field{width: 50 text: "5"}
+                            bld_ratio_lbl := Section{width: Fit text: "阈值%"}
+                            bld_gate_ratio := Field{width: 50 text: "80"}
+                            bld_xy_lbl := Section{width: Fit text: "±cm"}
+                            bld_perturb_xy := Field{width: 48 text: "2.0"}
+                            bld_yaw_lbl := Section{width: Fit text: "±°"}
+                            bld_perturb_yaw := Field{width: 48 text: "3.0"}
+                            View{width: Fill height: 1}
+                        }
+                        Bar { spacing: 6
+                            bld_early_stop_btn := Pill{text: "✓ 早停：开"}
+                            bld_hard_const := Section{width: Fill text: "硬约束: 碰撞 = 0 · 倾角 < 5°"}
+                        }
+                    }
+
+                    // Card 4: Execution & Freeze Policy
+                    bld_c4 := Card { width: Fill height: Fit spacing: 7 padding: 10
+                        bld_c4_title := SubTitle{text: "④ 并发算力与入库策略 (Execution)"}
+                        Bar { spacing: 6
+                            bld_workers_lbl := Section{width: Fit text: "并发"}
+                            bld_max_workers := Choice{width: 106 labels: ["1 Worker" "2 Workers" "3 Workers" "4 Workers"]}
+                            bld_record_btn := Pill{text: "仅 GPU 轨迹"}
+                            bld_freeze_btn := Pill{text: "✓ 自动冻结"}
+                            View{width: Fill height: 1}
+                        }
+                    }
+                }
+
+                // Right: Live Preflight, Curriculum Schedule & `experiment_spec.json` Preview
+                bld_preview_card := Card {
+                    width: 315 height: Fill spacing: 7 padding: 10
+                    Bar {
+                        bld_prev_title := SubTitle{width: Fill text_overflow: Ellipsis text: "实验规格预览"}
+                        bld_valid_badge := ToneLabel{width: Fit text: "✓ 校验通过"}
+                    }
+                    bld_preflight_body := Body{max_lines: 7 text: ""}
+                    Bar { spacing: 5
+                        bld_prev_json_btn := Pill{text: "Spec JSON"}
+                        bld_prev_cli_btn := Pill{text: "CLI 命令"}
+                        View{width: Fill height: 1}
+                        bld_copy_cli_btn := Tool{height: 24 min_height: 24 padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "复制"}
+                    }
+                    CodeBox { width: Fill height: Fill
+                        bld_code_scroll := ScrollYView {
+                            width: Fill height: Fill flow: Down
+                            scroll_bars +: { scroll_bar_y +: { bar_size: 7.0 bar_side_margin: 2.0 } }
+                            bld_code_text := Label {
+                                width: Fill max_lines: 0
                                 draw_text +: {
                                     light: mod.widgets.ux.LIGHT
-                                    text_style: mod.widgets.ux.FONT_REGULAR{font_size: 11.2}
-                                    get_color: fn() { return mix(#xD1D5DB, #x374151, self.light) }
+                                    text_style: mod.widgets.nx.FONT_MONO{font_size: 10.0}
+                                    get_color: fn() { return mix(#xD1D5DB, #x1F2937, self.light) }
                                 }
                                 text: ""
                             }
-                            df_video_reset_frozen_btn := Tool{visible: false height: 24 min_height: 24 padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "Back to Frozen"}
-                            df_jump_history_btn := Tool{height: 24 min_height: 24 padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "Runs →"}
-                        }
-                        df_metrics := Label{
-                            width: Fill height: Fit max_lines: 1 text_overflow: Ellipsis
-                            draw_text +: {
-                                light: mod.widgets.ux.LIGHT
-                                // tone: 0=info/blue, 1=passed/green, 3=failed/red
-                                tone: instance(0.0)
-                                text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.0}
-                                get_color: fn() {
-                                    let is_ok = step(0.5, self.tone) * step(self.tone, 1.5)
-                                    let is_fail = step(2.5, self.tone)
-                                    let c_info = mix(#x93C5FD, #x1D4ED8, self.light)
-                                    let c_ok = mix(#x4ADE80, #x15803D, self.light)
-                                    let c_fail = mix(#xFCA5A5, #xDC2626, self.light)
-                                    return mix(mix(c_info, c_ok, is_ok), c_fail, is_fail)
-                                }
-                            }
-                            text: ""
                         }
                     }
                 }
+            }
+        }
 
-                // Tab 2: Training State & Run History under THIS Scene+Task
-                df_history_panel := View{visible: false width: Fill height: Fill flow: Down spacing: 8
-                    df_frozen_banner := SubBanner{padding: Inset{left: 12 right: 12 top: 8 bottom: 8} spacing: 4
-                        df_frozen_title := Label{
-                            width: Fill height: Fit max_lines: 1 text_overflow: Ellipsis
-                            draw_text +: {
-                                light: mod.widgets.ux.LIGHT
-                                text_style: mod.widgets.ux.FONT_BOLD{font_size: 12.2}
-                                get_color: fn() { return mix(#xF3F4F6, #x111827, self.light) }
-                            }
-                            text: ""
+        // =====================================================================
+        // VIEW 3: EXPERIMENT DEEP-DIVE (Pipeline + Round×Trial Matrix + Diff + Mini 3D)
+        // =====================================================================
+        view_detail := View {
+            visible: false width: Fill height: Fill flow: Down spacing: 8
+
+            // Detail Context Header (2 crisp rows so title & actions never collide)
+            det_header := Card {
+                width: Fill height: Fit flow: Down spacing: 5
+                padding: Inset{left: 11 right: 10 top: 8 bottom: 8}
+                Bar { spacing: 8
+                    det_title := Title{width: Fill text: "未选中实验"}
+                    det_status := ToneLabel{width: Fit text: ""}
+                }
+                Bar { spacing: 6
+                    det_meta := Section{width: Fill max_lines: 1 text_overflow: Ellipsis text: ""}
+                    det_clone_btn := Tool{width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "✎ 克隆修改"}
+                    det_open_sim_btn := Tool{width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "实时仿真 ↗"}
+                    det_run_btn := Primary{width: Fit padding: Inset{left: 10 right: 10 top: 0 bottom: 0} text: "▶ 启动进化"}
+                    det_stop_btn := StopBtn{visible: false width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "■ 停止"}
+                }
+            }
+
+            View { width: Fill height: Fill flow: Right spacing: 8
+                // Left: Pipeline + Round×Trial Matrix + Diff/Artifact/Log
+                View { width: Fill height: Fill flow: Down spacing: 8
+                    det_matrix_card := Card {
+                        width: Fill height: Fit spacing: 6 padding: 10
+                        Bar {
+                            det_pipe_title := SubTitle{width: Fill text_overflow: Ellipsis text: "进化流水线 & 轮次×扰动矩阵"}
+                            det_matrix_hint := Section{width: Fit text: "点击试验格看详情"}
                         }
-                        df_frozen_body := Body{max_lines: 0 text: ""}
+                        // 5-Stage RSI Pipeline Bar
+                        Bar { spacing: 4
+                            pipe_0 := PipeStage{st_lbl +: {text: "① 探索"}}
+                            pipe_1 := PipeStage{st_lbl +: {text: "② 编排"}}
+                            pipe_2 := PipeStage{st_lbl +: {text: "③ 门禁"}}
+                            pipe_3 := PipeStage{st_lbl +: {text: "④ 修复"}}
+                            pipe_4 := PipeStage{st_lbl +: {text: "⑤ 冻结"}}
+                        }
+                        // Matrix Header
+                        Bar { spacing: 4 padding: Inset{left: 2 right: 2 top: 2 bottom: 0}
+                            mh_r := Section{width: 48 text: "轮次"}
+                            mh_t1 := Section{width: Fill text: "T1 标称"}
+                            mh_t2 := Section{width: Fill text: "T2 扰动"}
+                            mh_t3 := Section{width: Fill text: "T3 扰动"}
+                            mh_t4 := Section{width: Fill text: "T4 扰动"}
+                            mh_t5 := Section{width: Fill text: "T5 扰动"}
+                            mh_pr := Section{width: 58 text: "通过率"}
+                        }
+                        View { width: Fill height: 146 flow: Overlay
+                            det_matrix_empty := Body{visible: false margin: Inset{top: 24 left: 6 right: 6} text: ""}
+                            det_matrix_list := PortalList {
+                                width: Fill height: Fill
+                                MatrixRow := View {
+                                    width: Fill height: 34 flow: Right spacing: 4 align: Align{y: 0.5}
+                                    padding: Inset{left: 2 right: 2 top: 2 bottom: 2}
+                                    m_round := Section{width: 48 text: "R1"}
+                                    m_t1 := MatrixCellBtn{text: "—"}
+                                    m_t2 := MatrixCellBtn{text: "—"}
+                                    m_t3 := MatrixCellBtn{text: "—"}
+                                    m_t4 := MatrixCellBtn{text: "—"}
+                                    m_t5 := MatrixCellBtn{text: "—"}
+                                    m_pr := ToneLabel{width: 58 text: "0/0"}
+                                }
+                            }
+                        }
                     }
-                    View{width: Fill height: Fill flow: Right spacing: 10
-                        // Left: scrollable list of Frozen + All historical runs/rounds
-                        View{width: 304 height: Fill flow: Down spacing: 5
-                            df_runs_heading := Section{text: "Training & Gate Runs"}
-                            View{width: Fill height: Fill flow: Overlay
-                                df_runs_empty := Body{
-                                    visible: false
-                                    margin: Inset{top: 16 left: 4 right: 4}
-                                    text: "No training runs recorded for this scene & task yet."
-                                }
-                                df_runs_list := PortalList{
-                                    width: Fill height: Fill
-                                    RunRow := View{
-                                        width: Fill height: 60 flow: Overlay
-                                        padding: Inset{top: 2 bottom: 2}
-                                        row_btn := BrowserCardBg{}
-                                        View{
-                                            width: Fill height: Fill flow: Down
-                                            padding: Inset{left: 13 right: 10 top: 9 bottom: 7}
-                                            spacing: 4
-                                            Bar{height: 18 spacing: 6 align: Align{y: 0.5}
-                                                title_lbl := CardTitleLabel{text: ""}
-                                                badge := CardBadgeLabel{text: ""}
-                                            }
-                                            sub := CardSubLabel{height: 15 text: ""}
-                                        }
-                                    }
-                                }
-                            }
+
+                    // Bottom-Left: Plan Diff / Artifacts / Live & Trial Logs
+                    det_code_card := Card {
+                        width: Fill height: Fill spacing: 6 padding: 10
+                        Bar { spacing: 5
+                            det_tab_diff := Pill{text: "L2 编排 Diff"}
+                            det_tab_art := Pill{text: "技能产物"}
+                            det_tab_log := Pill{text: "运行日志"}
+                            View{width: Fill height: 1}
+                            det_code_meta := Section{text: ""}
                         }
-                        // Right: Selected run diagnosis + 1-click 3D Replay / Artifact / Log jump
-                        df_run_detail_card := SubBanner{width: Fill height: Fill padding: 12 spacing: 8
-                            Bar{spacing: 6
-                                df_run_detail_title := Label{
-                                    width: Fill height: Fit padding: 0 max_lines: 1 text_overflow: Ellipsis
+                        CodeBox { width: Fill height: Fill
+                            det_code_scroll := ScrollYView {
+                                width: Fill height: Fill flow: Down
+                                scroll_bars +: { scroll_bar_y +: { bar_size: 7.0 bar_side_margin: 2.0 } }
+                                det_code_text := Label {
+                                    width: Fill max_lines: 0
                                     draw_text +: {
                                         light: mod.widgets.ux.LIGHT
-                                        text_style: mod.widgets.ux.FONT_BOLD{font_size: 12.4}
-                                        get_color: fn() { return mix(#xF3F4F6, #x111827, self.light) }
+                                        text_style: mod.widgets.nx.FONT_MONO{font_size: 10.2}
+                                        get_color: fn() { return mix(#xD1D5DB, #x1F2937, self.light) }
                                     }
                                     text: ""
                                 }
-                                df_run_detail_time := CardSubLabel{width: Fit text: ""}
-                            }
-                            Bar{spacing: 5
-                                df_run_play_3d_btn := mod.widgets.ux.PrimaryButton{width: Fit height: 28 min_height: 28 padding: Inset{left: 10 right: 10 top: 0 bottom: 0} text: "▶ 3D Replay"}
-                                df_run_view_code_btn := Tool{height: 28 min_height: 28 padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "Artifacts"}
-                                df_run_view_log_btn := Tool{height: 28 min_height: 28 padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "Log"}
-                                df_run_open_dir_btn := IconBtn{width: 28 height: 28 min_height: 28 a11y_name: "Open run directory" draw_icon.svg: crate_resource("self:resources/modeling/folder.svg")}
-                            }
-                            df_run_fail_callout := FailBanner{visible: false
-                                df_run_fail_title := Label{
-                                    width: Fill height: Fit padding: 0 max_lines: 1 text_overflow: Ellipsis
-                                    draw_text +: {
-                                        light: mod.widgets.ux.LIGHT
-                                        text_style: mod.widgets.ux.FONT_BOLD{font_size: 11.4}
-                                        get_color: fn() { return mix(#xF87171, #xDC2626, self.light) }
-                                    }
-                                    text: ""
-                                }
-                                df_run_fail_body := Label{
-                                    width: Fill height: Fit padding: 0 max_lines: 0
-                                    draw_text +: {
-                                        light: mod.widgets.ux.LIGHT
-                                        text_style: mod.widgets.ux.FONT_REGULAR{font_size: 11.0}
-                                        get_color: fn() { return mix(#xFCA5A5, #xB91C1C, self.light) }
-                                    }
-                                    text: ""
-                                }
-                            }
-                            df_run_detail_scroll := ScrollYView{width: Fill height: Fill flow: Down
-                                scroll_bars +: {scroll_bar_y +: {bar_size: 8.0 bar_side_margin: 2.0}}
-                                df_run_detail_body := Body{max_lines: 0 text: ""}
                             }
                         }
                     }
                 }
 
-                // Tab 3: Skill Artifacts (plan.json / skill_node.rs / dataflow.yml / L2 catalog)
-                df_code_panel := View{visible: false width: Fill height: Fill flow: Down spacing: 6
-                    Bar{spacing: 5
-                        df_art_all := FilterPill{text: "All"}
-                        df_art_plan := FilterPill{text: "Plan / Code"}
-                        df_art_flow := FilterPill{text: "Dataflow"}
-                        df_art_gate := FilterPill{text: "Gate"}
-                        df_art_cat := FilterPill{text: "L2 Catalog"}
-                        View{width: Fill height: 1}
-                        df_code_reset_frozen := Tool{visible: false height: 24 min_height: 24 padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "View Frozen"}
+                // Right: Failure Diagnosis + Quick Actions + Collapsible Mini 3D Spot-Check
+                View { width: 295 height: Fill flow: Down spacing: 8
+                    det_diag_card := Card {
+                        width: Fill height: Fill spacing: 6 padding: 10
+                        Bar {
+                            det_diag_title := SubTitle{text: "失败归因与单局诊断"}
+                            View{width: Fill height: 1}
+                            det_diag_badge := ToneLabel{text: ""}
+                        }
+                        det_diag_scroll := ScrollYView {
+                            width: Fill height: Fill flow: Down
+                            scroll_bars +: { scroll_bar_y +: { bar_size: 7.0 bar_side_margin: 2.0 } }
+                            det_diag_body := Body{max_lines: 0 text: ""}
+                        }
+                        Bar { spacing: 5
+                            det_tune_clone := Tool{width: Fill text: "✎ 调参克隆"}
+                            det_retest_btn := Tool{width: Fill text: "▶ 复测技能"}
+                        }
                     }
-                    df_code_banner := Section{width: Fill text: ""}
-                    df_code_scroll := ScrollYView{width: Fill height: Fill flow: Down padding: 6
-                        scroll_bars +: {scroll_bar_y +: {bar_size: 8.0 bar_side_margin: 2.0}}
-                        df_code_text := Body{max_lines: 0 text: ""}
-                    }
-                }
 
-                // Tab 4: Run Log (live stdout/stderr or historical dora.log)
-                df_log_panel := View{visible: false width: Fill height: Fill flow: Down spacing: 6
-                    Bar{
-                        df_log_banner := Section{width: Fill text: ""}
-                        df_log_live_btn := Tool{visible: false height: 24 min_height: 24 text: "Live Log"}
-                    }
-                    df_log_scroll := ScrollYView{width: Fill height: Fill flow: Down padding: 6
-                        scroll_bars +: {scroll_bar_y +: {bar_size: 8.0 bar_side_margin: 2.0}}
-                        df_log_text := Body{max_lines: 0 text: "No Dora Factory run started yet."}
+                    // Compact Collapsible 3D Spot-Check (secondary, NEVER 70% of screen!)
+                    det_pip_card := Card {
+                        width: Fill height: Fit spacing: 6 padding: 10
+                        Bar { spacing: 5
+                            det_pip_title := SubTitle{text: "3D 抽检小窗"}
+                            View{width: Fill height: 1}
+                            det_pip_toggle := Pill{text: "展开 ▾"}
+                            det_pip_open_sim := Pill{text: "实时仿真 ↗"}
+                        }
+                        det_pip_body := View {
+                            visible: false width: Fill height: 210 flow: Down spacing: 4
+                            det_replay_view := MetalReplayView{width: Fill height: Fill show_scrubber: true compact_cam_labels: true}
+                        }
                     }
                 }
             }
         }
     }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum DoraFactoryAction {
-    #[default]
-    None,
-    JobFinished,
-}
-
-enum RunnerMsg {
-    Log(String),
-    LiveStatus(String),
-    LiveGpuFrame(Box<LiveSceneFrame>),
-    Finished { summary: String },
-}
-
-#[derive(Clone, Debug)]
-struct RunListRow {
-    target: ActiveInspectTarget,
-    title: String,
-    subtitle: String,
-    badge: String,
-    tone: f64,
 }
 
 #[derive(Script, ScriptHook, Widget)]
@@ -728,83 +921,73 @@ pub struct DoraFactoryPane {
     #[deref]
     view: View,
     #[rust]
-    loaded: bool,
-    #[rust]
     theme_rev: u64,
     #[rust]
     lang_rev: u64,
     #[rust]
-    current_scenario: Option<DoraScenarioSummary>,
+    view_mode: RsiViewMode,
     #[rust]
-    arena_url: String,
+    table_filter: ExpTableFilter,
     #[rust]
-    runs_scenario_id: Option<String>,
+    detail_tab: DetailSubTab,
     #[rust]
-    scenario_runs: Vec<ScenarioTrainingRun>,
+    spec_preview_mode: SpecPreviewMode,
     #[rust]
-    run_rows: Vec<RunListRow>,
+    pip_open: bool,
+
+    // Context from unified left browser
     #[rust]
-    inspect_target: ActiveInspectTarget,
+    catalog: Vec<DoraScenarioSummary>,
     #[rust]
-    right_tab: RightTab,
+    selected_browser_scenario: Option<DoraScenarioSummary>,
     #[rust]
-    artifact_filter: ArtifactFilter,
+    primary_arena_url: String,
+
+    // Real disk snapshot & worker pool
     #[rust]
-    pending_autoplay_3d: bool,
+    snapshot: RsiDashboardSnapshot,
     #[rust]
-    prefer_live_log: bool,
+    filtered_exp_indices: Vec<usize>,
     #[rust]
-    rsi_agent_idx: usize,
+    selected_exp_id: Option<String>,
     #[rust]
-    arch_idx: usize,
+    selected_matrix_cell: Option<(usize, usize)>,
     #[rust]
-    perc_idx: usize,
+    last_snapshot_refresh: Option<Instant>,
     #[rust]
-    target_idx: usize,
+    worker_pool: RsiWorkerPool,
+
+    // Builder draft state
     #[rust]
-    status_note: String,
+    draft_spec: Option<RsiExperimentSpec>,
     #[rust]
-    log_lines: Vec<String>,
+    builder_feedback: String,
     #[rust]
-    running: bool,
+    builder_dropdowns_key: (usize, u64),
     #[rust]
-    running_scenario_id: Option<String>,
+    builder_form_synced_id: Option<String>,
+
+    // Optional collapsible 3D spot-check replay & live arena frame pump
     #[rust]
-    running_label: String,
+    replay_cursor: ReplayCursor,
     #[rust]
-    active_child: Arc<Mutex<Option<Child>>>,
+    loaded_gpu_path: Option<PathBuf>,
     #[rust]
-    cancel_flag: Arc<AtomicBool>,
+    live_frame_latest: Arc<Mutex<Option<Arc<LiveSceneFrame>>>>,
     #[rust]
-    rx: Option<mpsc::Receiver<RunnerMsg>>,
+    live_pump_stop: Option<Arc<AtomicBool>>,
     #[rust]
-    cursor: ReplayCursor,
+    live_pump_url: Option<String>,
+
     #[rust]
-    cursor_key: Option<(String, usize)>,
-    #[rust]
-    shown_frame: Option<PathBuf>,
-    #[rust]
-    pinned_keyframe: Option<(String, PathBuf)>,
-    #[rust]
-    cached_code_key: Option<String>,
-    #[rust]
-    cached_code_text: String,
-    #[rust]
-    cached_hist_log_key: Option<String>,
-    #[rust]
-    cached_hist_log_text: String,
-    #[rust]
-    live_gpu_frame: Option<LiveSceneFrame>,
-    #[rust]
-    live_caption: String,
-    #[rust]
-    arena_preview_bridge: run_gpu::ArenaLiveBridge,
-    #[rust]
-    cached_preview_key: Option<PathBuf>,
-    #[rust]
-    cached_preview_frame: Option<LiveSceneFrame>,
-    #[rust]
-    pending_job_finished: bool,
+    pending_action: Option<DoraFactoryAction>,
+}
+
+impl Drop for DoraFactoryPane {
+    fn drop(&mut self) {
+        self.stop_live_pump();
+        self.worker_pool.stop_all();
+    }
 }
 
 impl DoraFactoryPane {
@@ -816,2070 +999,2161 @@ impl DoraFactoryPane {
         runtime::user_data().join("aisle")
     }
 
-    fn current(&self) -> Option<&DoraScenarioSummary> {
-        self.current_scenario.as_ref()
-    }
-
-    fn effective_arena_url(&self) -> String {
-        let u = self.arena_url.trim();
-        if u.is_empty() {
-            "http://127.0.0.1:8766".to_owned()
-        } else {
-            u.to_owned()
+    fn stop_live_pump(&mut self) {
+        if let Some(stop) = self.live_pump_stop.take() {
+            stop.store(true, Ordering::Release);
         }
+        self.live_pump_url = None;
     }
 
-    fn ensure_runs_loaded_for_current(&mut self, zh: bool) {
-        let cur_id = self.current().map(|s| s.id.clone());
-        if self.runs_scenario_id == cur_id {
+    fn ensure_live_pump(&mut self, arena_url: &str) {
+        if self.live_pump_url.as_deref() == Some(arena_url) && self.live_pump_stop.is_some() {
             return;
         }
-        self.runs_scenario_id = cur_id.clone();
-        self.scenario_runs.clear();
-        self.run_rows.clear();
-        self.inspect_target = ActiveInspectTarget::Frozen;
-        self.cached_code_key = None;
-        self.cached_hist_log_key = None;
-        let Some(sid) = cur_id else { return };
-        self.scenario_runs =
-            dora_factory::list_training_runs_for_scenario(&self.studio_root(), &self.aisle_root(), &sid);
-        self.rebuild_run_rows(zh);
-        // If no frozen skill exists yet, automatically focus the newest historical training run so
-        // the developer immediately sees the latest attempt's diagnosis & 3D replay!
-        let has_frozen = self.current().and_then(|s| s.frozen.as_ref()).is_some();
-        if !has_frozen && !self.scenario_runs.is_empty() {
-            self.inspect_target = ActiveInspectTarget::Run(0);
-        }
-    }
-
-    fn rebuild_run_rows(&mut self, zh: bool) {
-        self.run_rows.clear();
-        if let Some(f) = self.current().and_then(|s| s.frozen.as_ref()) {
-            let arch_tag = if f.architecture.contains("l2") { "L2" } else { "L1" };
-            let gate_str = match (f.gate_passed_count, f.gate_trials) {
-                (Some(p), Some(n)) => format!("{p}/{n} ({:.0}%)", f.gate_pass_rate.unwrap_or(p as f64 / n.max(1) as f64) * 100.0),
-                _ => if f.passed { if zh { "已通过" } else { "Passed" }.into() } else { if zh { "草稿" } else { "Draft" }.into() },
-            };
-            let tilt = f.tilt_deg.map(|t| format!("{t:.2}°")).unwrap_or_else(|| "-".into());
-            self.run_rows.push(RunListRow {
-                target: ActiveInspectTarget::Frozen,
-                title: if zh {
-                    format!("★ 当前冻结 · {arch_tag}")
-                } else {
-                    format!("★ Frozen · {arch_tag}")
-                },
-                subtitle: if zh {
-                    format!("{} 碰 · {tilt} · {:.0}s · 3D 就绪", f.contacts_count, f.sim_time_s)
-                } else {
-                    format!("{} hit · {tilt} · {:.0}s · 3D", f.contacts_count, f.sim_time_s)
-                },
-                badge: gate_str,
-                tone: if f.passed { 1.0 } else { 2.0 },
-            });
-        }
-        let total = self.scenario_runs.len();
-        for (idx, run) in self.scenario_runs.iter().enumerate() {
-            let ordinal = total - idx;
-            let badge = match (run.gate_passed, run.gate_trials) {
-                (Some(p), Some(n)) => format!("{} {p}/{n}", if run.passed { "✓" } else { "✕" }),
-                _ => if run.passed {
-                    if zh { "✓ 通过" } else { "✓ Pass" }.into()
-                } else {
-                    if zh { "✕ 未过" } else { "✕ Fail" }.into()
-                },
-            };
-            let tilt = run.peak_tilt_deg.map(|t| format!(" · {t:.2}°")).unwrap_or_default();
-            let replay_tag = if run.gpu_frames_path.is_some() { " · 3D" } else { "" };
-            let ts = if run.timestamp_label.is_empty() {
-                String::new()
-            } else {
-                format!("{} · ", run.timestamp_label)
-            };
-            let compact_lbl = run
-                .label
-                .replace(" · l2-orchestrator", "")
-                .replace(" · ", " ");
-            self.run_rows.push(RunListRow {
-                target: ActiveInspectTarget::Run(idx),
-                title: format!("#{ordinal} · {compact_lbl}"),
-                subtitle: if zh {
-                    format!("{ts}{} 碰{tilt} · {:.0}s{replay_tag}", run.contacts_count, run.sim_time_s)
-                } else {
-                    format!("{ts}{} hit{tilt} · {:.0}s{replay_tag}", run.contacts_count, run.sim_time_s)
-                },
-                badge,
-                tone: if run.passed { 1.0 } else { 3.0 },
-            });
-        }
-    }
-
-    fn apply_selected_context(&mut self, cx: &mut Cx, selected: Option<DoraScenarioSummary>) {
-        let old_id = self.current_scenario.as_ref().map(|s| s.id.clone());
-        let old_runs = self.current_scenario.as_ref().map(|s| s.training_run_count);
-        let old_passed = self
-            .current_scenario
-            .as_ref()
-            .and_then(|s| s.frozen.as_ref())
-            .map(|f| f.passed);
-        let new_id = selected.as_ref().map(|s| s.id.clone());
-        let new_runs = selected.as_ref().map(|s| s.training_run_count);
-        let new_passed = selected
-            .as_ref()
-            .and_then(|s| s.frozen.as_ref())
-            .map(|f| f.passed);
-
-        self.current_scenario = selected;
-        if old_id != new_id {
-            self.runs_scenario_id = None;
-            self.cached_code_key = None;
-            self.cached_hist_log_key = None;
-            self.cached_preview_key = None;
-            self.cached_preview_frame = None;
-            self.shown_frame = None;
-            self.pinned_keyframe = None;
-            self.cursor_key = None;
-            if !self.running {
-                self.status_note.clear();
-            }
-            let replay = self.view.metal_replay_view(cx, ids!(df_replay));
-            replay.clear_gpu_frames();
-            replay.reset_camera_cache();
-            self.view.redraw(cx);
-        } else if old_runs != new_runs || old_passed != new_passed {
-            self.runs_scenario_id = None;
-            self.cached_code_key = None;
-        }
-    }
-
-    pub fn set_status_note(&mut self, cx: &mut Cx, note: String) {
-        self.status_note = note;
-        self.view.redraw(cx);
-    }
-
-    pub fn start_live_skill_run(
-        &mut self,
-        cx: &mut Cx,
-        sc: &DoraScenarioSummary,
-        arena_url: &str,
-    ) {
-        if self.running {
-            return;
-        }
-        self.arena_url = arena_url.to_owned();
-        let zh = i18n::language() == i18n::Language::Chinese;
-        let friendly = friendly_scenario_title(&sc.id, &sc.title, zh);
-        let use_l1 = sc
-            .frozen
-            .as_ref()
-            .is_some_and(|f| !f.architecture.to_ascii_lowercase().contains("l2"));
-        let args = if use_l1 {
-            vec![
-                "--replay-skill".into(),
-                sc.id.clone(),
-                "--gate-trials".into(),
-                "1".into(),
-                "--gate-perturb-xy".into(),
-                "0.0".into(),
-            ]
-        } else {
-            vec![
-                "--l2".into(),
-                "--scenario".into(),
-                sc.id.clone(),
-                "--perception-mode".into(),
-                self.selected_perception_mode().into(),
-                "--target".into(),
-                self.selected_execution_target().into(),
-                "--gate-trials".into(),
-                "1".into(),
-                "--gate-perturb-xy".into(),
-                "0.0".into(),
-            ]
-        };
-        let mode_tag = if use_l1 { "L1" } else { "L2" };
-        self.running_scenario_id = Some(sc.id.clone());
-        self.running_label = friendly.clone();
-        self.spawn_orchestrate_job(
-            cx,
-            format!("Live {mode_tag} · {friendly}"),
-            args,
-        );
-    }
-
-    fn populate_dropdowns(&mut self, cx: &mut Cx) {
-        let zh = i18n::language() == i18n::Language::Chinese;
-        let agent_labels: Vec<String> = vec![
-            "Codex".into(),
-            "Antigravity".into(),
-            "Claude Code".into(),
-            "Octos".into(),
-        ];
-        let add = self.view.drop_down(cx, ids!(df_rsi_agent));
-        add.set_labels(cx, agent_labels);
-        add.set_selected_item(cx, self.rsi_agent_idx.min(AGENT_CHOICES.len() - 1));
-
-        let arch_labels: Vec<String> = if zh {
-            vec![
-                "L2 零编译组合".into(),
-                "L1 Rust 单节点".into(),
-            ]
-        } else {
-            vec![
-                "L2 Composable".into(),
-                "L1 Rust Node".into(),
-            ]
-        };
-        let arch_dd = self.view.drop_down(cx, ids!(df_arch_choice));
-        arch_dd.set_labels(cx, arch_labels);
-        arch_dd.set_selected_item(cx, self.arch_idx.min(ARCH_CHOICES.len() - 1));
-
-        let perc_labels: Vec<String> = if zh {
-            vec![
-                "Rust 视觉".into(),
-                "VLM 自检".into(),
-                "Qwen2-VL".into(),
-            ]
-        } else {
-            vec![
-                "Rust RGB".into(),
-                "VLM Dry-Run".into(),
-                "Qwen2-VL".into(),
-            ]
-        };
-        let perc_dd = self.view.drop_down(cx, ids!(df_perc_choice));
-        perc_dd.set_labels(cx, perc_labels);
-        perc_dd.set_selected_item(cx, self.perc_idx.min(PERC_CHOICES.len() - 1));
-
-        let target_labels: Vec<String> = if zh {
-            vec![
-                "Nexus 仿真".into(),
-                "真机预演".into(),
-                "Nano 真机".into(),
-            ]
-        } else {
-            vec![
-                "Nexus Sim".into(),
-                "Nano Dry-Run".into(),
-                "Real Nano".into(),
-            ]
-        };
-        let tgt_dd = self.view.drop_down(cx, ids!(df_target_choice));
-        tgt_dd.set_labels(cx, target_labels);
-        tgt_dd.set_selected_item(cx, self.target_idx.min(TARGET_CHOICES.len() - 1));
-    }
-
-    fn is_l2_selected(&self) -> bool {
-        self.arch_idx == 0
-    }
-
-    fn selected_perception_mode(&self) -> &'static str {
-        PERC_CHOICES.get(self.perc_idx).copied().unwrap_or("rust")
-    }
-
-    fn selected_execution_target(&self) -> &'static str {
-        TARGET_CHOICES.get(self.target_idx).copied().unwrap_or("sim")
-    }
-
-    fn read_gate_args(&self, cx: &mut Cx) -> (String, usize, f64, f64) {
-        let agent = AGENT_CHOICES
-            .get(self.rsi_agent_idx)
-            .copied()
-            .unwrap_or("codex")
-            .to_owned();
-        let trials = self
-            .view
-            .text_input(cx, ids!(df_gate_trials))
-            .text()
-            .trim()
-            .parse::<usize>()
-            .unwrap_or(5)
-            .clamp(1, 50);
-        let ratio_pct = self
-            .view
-            .text_input(cx, ids!(df_gate_ratio))
-            .text()
-            .trim()
-            .parse::<f64>()
-            .unwrap_or(80.0);
-        let ratio = if ratio_pct > 1.0 {
-            (ratio_pct / 100.0).clamp(0.01, 1.0)
-        } else {
-            ratio_pct.clamp(0.01, 1.0)
-        };
-        let perturb_cm = self
-            .view
-            .text_input(cx, ids!(df_gate_perturb))
-            .text()
-            .trim()
-            .parse::<f64>()
-            .unwrap_or(2.0)
-            .clamp(0.0, 20.0);
-        (agent, trials, ratio, perturb_cm / 100.0)
-    }
-
-    fn spawn_orchestrate_job(&mut self, _cx: &mut Cx, label: String, extra_args: Vec<String>) {
-        if self.running {
-            return;
-        }
-        let arena_url = self.effective_arena_url();
-        let root = self.studio_root();
-        let arg_refs: Vec<&str> = extra_args.iter().map(String::as_str).collect();
-        let mut cmd = dora_factory::build_orchestrate_command(&root, &arena_url, &arg_refs);
-        self.running = true;
-        if self.running_scenario_id.is_none() {
-            self.running_scenario_id = self.current().map(|s| s.id.clone());
-        }
-        if self.running_label.is_empty() {
-            self.running_label = label.clone();
-        }
-        self.cancel_flag.store(false, Ordering::SeqCst);
-        self.right_tab = RightTab::Video;
-        self.live_gpu_frame = None;
-        self.live_caption = format!("Starting {label}...");
-        self.status_note = format!("● ON AIR · {label}");
-        self.log_lines.clear();
-        self.log_lines.push(format!("[studio] Launching: {label}"));
-
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        let child_slot = Arc::clone(&self.active_child);
-        let cancel_flag = Arc::clone(&self.cancel_flag);
-        let poll_arena_url = arena_url.clone();
-
+        self.stop_live_pump();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let latest = Arc::clone(&self.live_frame_latest);
+        let url = arena_url.to_owned();
+        self.live_pump_stop = Some(stop);
+        self.live_pump_url = Some(url.clone());
         std::thread::spawn(move || {
-            if dora_factory::probe_arena_health(&poll_arena_url).is_err() {
-                let _ = tx.send(RunnerMsg::Log(format!(
-                    "[studio] Arena offline at {poll_arena_url}; auto-starting native Metal nano_sim_server..."
-                )));
-                SignalToUI::set_ui_signal();
-                match dora_factory::build_start_arena_command(&root, &poll_arena_url)
-                    .and_then(|mut c| c.spawn())
-                {
-                    Ok(_) => {
-                        let mut ready = false;
-                        for _ in 0..45 {
-                            if cancel_flag.load(Ordering::SeqCst) {
-                                break;
-                            }
-                            if dora_factory::probe_arena_health(&poll_arena_url).is_ok() {
-                                ready = true;
-                                break;
-                            }
-                            std::thread::sleep(Duration::from_millis(350));
-                        }
-                        if !ready {
-                            let _ = tx.send(RunnerMsg::Finished {
-                                summary: format!("Metal arena did not become healthy at {poll_arena_url}"),
-                            });
-                            SignalToUI::set_ui_signal();
-                            return;
-                        }
+            let mut cached_env = None;
+            while !stop_bg.load(Ordering::Acquire) {
+                if let Some(frame) = run_gpu::fetch_scene_frame_http(&url, &mut cached_env) {
+                    if let Ok(mut g) = latest.lock() {
+                        *g = Some(Arc::new(frame));
                     }
-                    Err(e) => {
-                        let _ = tx.send(RunnerMsg::Finished {
-                            summary: format!("Failed to auto-start Metal arena: {e}"),
-                        });
-                        SignalToUI::set_ui_signal();
-                        return;
-                    }
-                }
-            }
-
-            let mut child = match cmd.spawn() {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = tx.send(RunnerMsg::Finished {
-                        summary: format!("Failed to launch pure-Rust dora_skill_factory: {e}"),
-                    });
-                    SignalToUI::set_ui_signal();
-                    return;
-                }
-            };
-            let stdout = child.stdout.take();
-            let stderr = child.stderr.take();
-            if let Ok(mut guard) = child_slot.lock() {
-                *guard = Some(child);
-            }
-
-            let watcher_stop = Arc::new(AtomicBool::new(false));
-            let watcher_done = Arc::clone(&watcher_stop);
-            let tx_gpu = tx.clone();
-            let gpu_thread = std::thread::spawn(move || {
-                let mut cached_env = None;
-                let mut last_sent: Option<(u64, u64)> = None;
-                while !watcher_done.load(Ordering::SeqCst) {
-                    if let Some(frame) =
-                        run_gpu::fetch_scene_frame_http(&poll_arena_url, &mut cached_env)
-                    {
-                        let key = (frame.env_id, frame.tick);
-                        if last_sent != Some(key) {
-                            last_sent = Some(key);
-                            let _ = tx_gpu.send(RunnerMsg::LiveGpuFrame(Box::new(frame)));
-                            SignalToUI::set_ui_signal();
-                        }
-                    }
-                    std::thread::sleep(Duration::from_millis(65));
-                }
-            });
-
-            let tx_err = tx.clone();
-            let err_thread = stderr.map(|err| {
-                std::thread::spawn(move || {
-                    for line in BufReader::new(err).lines().map_while(Result::ok) {
-                        let _ = tx_err.send(RunnerMsg::Log(line));
-                        SignalToUI::set_ui_signal();
-                    }
-                })
-            });
-            if let Some(out) = stdout {
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    if line.starts_with("[rsi] ")
-                        || line.starts_with("[arena] ")
-                        || line.starts_with("[agent:")
-                    {
-                        let _ = tx.send(RunnerMsg::LiveStatus(line.clone()));
-                    }
-                    let _ = tx.send(RunnerMsg::Log(line));
                     SignalToUI::set_ui_signal();
                 }
+                std::thread::sleep(Duration::from_millis(120));
             }
-            watcher_stop.store(true, Ordering::SeqCst);
-            let _ = gpu_thread.join();
-            if let Some(handle) = err_thread {
-                let _ = handle.join();
-            }
-            let status = child_slot
-                .lock()
-                .ok()
-                .and_then(|mut g| g.take())
-                .and_then(|mut c| c.wait().ok());
-            let ok = status.is_some_and(|s| s.success());
-            let summary = if cancel_flag.load(Ordering::SeqCst) {
-                format!("Stopped {label}")
-            } else if ok {
-                format!("✓ Passed & Frozen · {label}")
-            } else {
-                format!("✕ Finished with failures · {label}")
-            };
-            let _ = tx.send(RunnerMsg::Finished { summary });
-            SignalToUI::set_ui_signal();
         });
     }
 
-    fn stop_active_job(&mut self) {
-        self.cancel_flag.store(true, Ordering::SeqCst);
-        if let Ok(mut guard) = self.active_child.lock() {
-            if let Some(child) = guard.as_mut() {
-                #[cfg(unix)]
-                {
-                    let pgid = child.id() as i32;
-                    if pgid > 0 {
-                        let _ = Command::new("/bin/kill")
-                            .args(["-TERM", &format!("-{pgid}")])
-                            .status();
-                    }
+    fn reload_snapshot(&mut self) {
+        let zh = i18n::language() == i18n::Language::Chinese;
+        let running_phases = self.worker_pool.running_experiment_phases();
+        self.snapshot = rsi_experiments::load_dashboard_snapshot(
+            &self.studio_root(),
+            &self.aisle_root(),
+            &self.catalog,
+            &running_phases,
+            zh,
+        );
+        self.last_snapshot_refresh = Some(Instant::now());
+        self.rebuild_filtered_experiments();
+        if self.selected_exp_id.is_none()
+            || !self
+                .snapshot
+                .experiments
+                .iter()
+                .any(|e| Some(&e.id) == self.selected_exp_id.as_ref())
+        {
+            self.selected_exp_id = self.snapshot.experiments.first().map(|e| e.id.clone());
+            self.selected_matrix_cell = None;
+        }
+    }
+
+    fn rebuild_filtered_experiments(&mut self) {
+        self.filtered_exp_indices.clear();
+        for (i, e) in self.snapshot.experiments.iter().enumerate() {
+            let keep = match self.table_filter {
+                ExpTableFilter::All => true,
+                ExpTableFilter::Running => e.status == RsiExperimentStatus::Running,
+                ExpTableFilter::Frozen => {
+                    matches!(e.status, RsiExperimentStatus::Frozen | RsiExperimentStatus::Passed)
                 }
-                let _ = child.kill();
+                ExpTableFilter::Failed => e.status == RsiExperimentStatus::Failed,
+                ExpTableFilter::Draft => e.status == RsiExperimentStatus::Draft,
+            };
+            if keep {
+                self.filtered_exp_indices.push(i);
             }
         }
     }
 
-    fn drain_messages(&mut self) {
-        let mut finished = false;
-        if let Some(rx) = &self.rx {
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    RunnerMsg::Log(line) => {
-                        self.log_lines.push(line);
-                        if self.log_lines.len() > 300 {
-                            let drop_n = self.log_lines.len() - 300;
-                            self.log_lines.drain(0..drop_n);
-                        }
-                    }
-                    RunnerMsg::LiveStatus(s) => {
-                        self.live_caption = s.clone();
-                        self.status_note = s;
-                    }
-                    RunnerMsg::LiveGpuFrame(frame) => {
-                        self.live_gpu_frame = Some(*frame);
-                    }
-                    RunnerMsg::Finished { summary } => {
-                        self.running = false;
-                        self.running_scenario_id = None;
-                        self.running_label.clear();
-                        self.live_gpu_frame = None;
-                        self.status_note = summary.clone();
-                        self.log_lines.push(format!("[studio] {summary}"));
-                        finished = true;
-                    }
-                }
-            }
+    fn selected_experiment(&self) -> Option<&RsiExperimentRecord> {
+        let id = self.selected_exp_id.as_deref()?;
+        self.snapshot.experiments.iter().find(|e| e.id == id)
+    }
+
+    fn ensure_draft_spec(&mut self, zh: bool) -> &mut RsiExperimentSpec {
+        if self.draft_spec.is_none() {
+            let default_sc = self
+                .selected_browser_scenario
+                .as_ref()
+                .map(|s| vec![s.id.clone()])
+                .or_else(|| self.catalog.first().map(|s| vec![s.id.clone()]))
+                .unwrap_or_default();
+            self.draft_spec = Some(RsiExperimentSpec::new_draft(default_sc, zh));
+            self.builder_form_synced_id = None;
         }
-        if finished {
-            self.rx = None;
-            self.pending_job_finished = true;
-            self.runs_scenario_id = None;
+        self.draft_spec.as_mut().unwrap()
+    }
+
+    fn load_spec_into_builder(&mut self, cx: &mut Cx, spec: RsiExperimentSpec) {
+        self.draft_spec = Some(spec.normalized());
+        self.builder_form_synced_id = None;
+        self.builder_feedback.clear();
+        self.view_mode = RsiViewMode::Builder;
+        self.sync_builder_inputs_from_spec(cx);
+        self.view.redraw(cx);
+    }
+
+    fn sync_builder_inputs_from_spec(&mut self, cx: &mut Cx) {
+        let Some(spec) = self.draft_spec.as_ref() else {
+            return;
+        };
+        self.view
+            .text_input(cx, ids!(bld_name))
+            .set_text(cx, &spec.name);
+        self.view
+            .text_input(cx, ids!(bld_max_rounds))
+            .set_text(cx, &spec.max_rounds.to_string());
+        self.view
+            .text_input(cx, ids!(bld_explore_rounds))
+            .set_text(cx, &spec.explore_rounds.to_string());
+        self.view
+            .text_input(cx, ids!(bld_gate_trials))
+            .set_text(cx, &spec.gate_trials.to_string());
+        self.view
+            .text_input(cx, ids!(bld_gate_ratio))
+            .set_text(cx, &format!("{:.0}", spec.gate_ratio * 100.0));
+        self.view
+            .text_input(cx, ids!(bld_perturb_xy))
+            .set_text(cx, &format!("{:.1}", spec.perturb_xy_m * 100.0));
+        self.view
+            .text_input(cx, ids!(bld_perturb_yaw))
+            .set_text(cx, &format!("{:.1}", spec.perturb_yaw_deg));
+
+        let set_dd = |cx: &mut Cx, id: &[LiveId], idx: usize| {
+            self.view.drop_down(cx, id).set_selected_item(cx, idx);
+        };
+        set_dd(
+            cx,
+            ids!(bld_arch),
+            ARCH_CHOICES
+                .iter()
+                .position(|a| *a == spec.architecture)
+                .unwrap_or(0),
+        );
+        set_dd(
+            cx,
+            ids!(bld_agent),
+            AGENT_CHOICES
+                .iter()
+                .position(|a| *a == spec.outer_agent)
+                .unwrap_or(0),
+        );
+        set_dd(
+            cx,
+            ids!(bld_effort),
+            EFFORT_CHOICES
+                .iter()
+                .position(|a| *a == spec.reasoning_effort)
+                .unwrap_or(3),
+        );
+        set_dd(
+            cx,
+            ids!(bld_distill),
+            DISTILL_CHOICES
+                .iter()
+                .position(|a| *a == spec.distill_mode)
+                .unwrap_or(0),
+        );
+        set_dd(
+            cx,
+            ids!(bld_perc),
+            PERC_CHOICES
+                .iter()
+                .position(|a| *a == spec.perception_mode)
+                .unwrap_or(0),
+        );
+        set_dd(
+            cx,
+            ids!(bld_target),
+            TARGET_CHOICES
+                .iter()
+                .position(|a| *a == spec.execution_target)
+                .unwrap_or(0),
+        );
+        set_dd(
+            cx,
+            ids!(bld_max_workers),
+            spec.max_workers.saturating_sub(1).min(3),
+        );
+        self.builder_form_synced_id = Some(spec.id.clone());
+    }
+
+    fn pull_builder_text_inputs(&mut self, cx: &Cx) {
+        let Some(spec) = self.draft_spec.as_mut() else {
+            return;
+        };
+        let name = self.view.text_input(cx, ids!(bld_name)).text();
+        if !name.trim().is_empty() {
+            spec.name = name;
+        }
+        if let Ok(v) = self
+            .view
+            .text_input(cx, ids!(bld_max_rounds))
+            .text()
+            .trim()
+            .parse::<usize>()
+        {
+            spec.max_rounds = v.clamp(1, 12);
+        }
+        if let Ok(v) = self
+            .view
+            .text_input(cx, ids!(bld_explore_rounds))
+            .text()
+            .trim()
+            .parse::<usize>()
+        {
+            spec.explore_rounds = v.clamp(1, 6);
+        }
+        if let Ok(v) = self
+            .view
+            .text_input(cx, ids!(bld_gate_trials))
+            .text()
+            .trim()
+            .parse::<usize>()
+        {
+            spec.gate_trials = v.clamp(1, 20);
+        }
+        if let Ok(v) = self
+            .view
+            .text_input(cx, ids!(bld_gate_ratio))
+            .text()
+            .trim()
+            .parse::<f64>()
+        {
+            let ratio = if v > 1.0 { v / 100.0 } else { v };
+            spec.gate_ratio = ratio.clamp(0.50, 1.0);
+        }
+        if let Ok(v) = self
+            .view
+            .text_input(cx, ids!(bld_perturb_xy))
+            .text()
+            .trim()
+            .parse::<f64>()
+        {
+            spec.perturb_xy_m = (v / 100.0).clamp(0.0, 0.15);
+        }
+        if let Ok(v) = self
+            .view
+            .text_input(cx, ids!(bld_perturb_yaw))
+            .text()
+            .trim()
+            .parse::<f64>()
+        {
+            spec.perturb_yaw_deg = v.clamp(0.0, 30.0);
         }
     }
 
-    fn sync_theme_and_lang(&mut self, cx: &mut Cx) {
+    fn sync_theme(&mut self, cx: &mut Cx) {
         let light = frame::light_mode();
         let theme_rev = frame::theme_revision();
-        if self.theme_rev != theme_rev {
-            for (id, kind) in [
-                (ids!(df_context_card) as &[LiveId], Themed::Bg),
-                (ids!(df_right), Themed::Bg),
-                (ids!(df_video_footer), Themed::Bg),
-                (ids!(df_frozen_banner), Themed::Bg),
-                (ids!(df_run_detail_card), Themed::Bg),
-                (ids!(df_run_fail_callout), Themed::Bg),
-                (ids!(df_rsi_agent), Themed::Bg),
-                (ids!(df_arch_choice), Themed::Bg),
-                (ids!(df_perc_choice), Themed::Bg),
-                (ids!(df_target_choice), Themed::Bg),
-                (ids!(df_ctx_title), Themed::Text),
-                (ids!(df_ctx_meta), Themed::Text),
-                (ids!(df_arch_lbl), Themed::Text),
-                (ids!(df_agent_lbl), Themed::Text),
-                (ids!(df_trials_lbl), Themed::Text),
-                (ids!(df_ratio_lbl), Themed::Text),
-                (ids!(df_perturb_lbl), Themed::Text),
-                (ids!(df_status), Themed::Text),
-                (ids!(df_right_meta), Themed::Text),
-                (ids!(df_instruction), Themed::Text),
-                (ids!(df_metrics), Themed::Text),
-                (ids!(df_frozen_title), Themed::Text),
-                (ids!(df_frozen_body), Themed::Text),
-                (ids!(df_runs_heading), Themed::Text),
-                (ids!(df_runs_empty), Themed::Text),
-                (ids!(df_run_detail_title), Themed::Text),
-                (ids!(df_run_detail_time), Themed::Text),
-                (ids!(df_run_fail_title), Themed::Text),
-                (ids!(df_run_fail_body), Themed::Text),
-                (ids!(df_run_detail_body), Themed::Text),
-                (ids!(df_code_banner), Themed::Text),
-                (ids!(df_code_text), Themed::Text),
-                (ids!(df_log_banner), Themed::Text),
-                (ids!(df_log_text), Themed::Text),
-                (ids!(df_art_all), Themed::Both),
-                (ids!(df_art_plan), Themed::Both),
-                (ids!(df_art_flow), Themed::Both),
-                (ids!(df_art_gate), Themed::Both),
-                (ids!(df_art_cat), Themed::Both),
-                (ids!(df_replay_btn), Themed::Both),
-                (ids!(df_codex_btn), Themed::Both),
-                (ids!(df_mp4_btn), Themed::Both),
-                (ids!(df_open_mp4), Themed::Both),
-                (ids!(df_tab_video), Themed::Both),
-                (ids!(df_tab_history), Themed::Both),
-                (ids!(df_tab_code), Themed::Both),
-                (ids!(df_tab_log), Themed::Both),
-                (ids!(df_video_reset_frozen_btn), Themed::Both),
-                (ids!(df_jump_history_btn), Themed::Both),
-                (ids!(df_run_view_code_btn), Themed::Both),
-                (ids!(df_run_view_log_btn), Themed::Both),
-                (ids!(df_code_reset_frozen), Themed::Both),
-                (ids!(df_log_live_btn), Themed::Both),
-                (ids!(df_kf_0), Themed::Both),
-                (ids!(df_kf_1), Themed::Both),
-                (ids!(df_kf_2), Themed::Both),
-                (ids!(df_kf_3), Themed::Both),
-                (ids!(df_kf_4), Themed::Both),
-                (ids!(df_gate_trials), Themed::Both),
-                (ids!(df_gate_ratio), Themed::Both),
-                (ids!(df_gate_perturb), Themed::Both),
-            ] {
-                let mut w = self.view.widget(cx, id);
-                match kind {
-                    Themed::Bg => script_apply_eval!(cx, w, { draw_bg +: { light: #(light) } }),
-                    Themed::Text => script_apply_eval!(cx, w, { draw_text +: { light: #(light) } }),
-                    Themed::Both => script_apply_eval!(cx, w, {
-                        draw_bg +: { light: #(light) }
-                        draw_text +: { light: #(light) }
-                    }),
-                }
-            }
-            for id in [
-                ids!(df_open_folder) as &[LiveId],
-                ids!(df_run_open_dir_btn),
-            ] {
-                frame::sync_icon_button(cx, &self.view.widget(cx, id), light);
-            }
-            self.theme_rev = theme_rev;
+        if self.theme_rev == theme_rev {
+            return;
         }
+        self.theme_rev = theme_rev;
+        let bg_ids: &[&[LiveId]] = &[
+            ids!(rsi_top_bar),
+            ids!(workers_card),
+            ids!(kpi_card_0),
+            ids!(kpi_card_1),
+            ids!(kpi_card_2),
+            ids!(kpi_card_3),
+            ids!(fleet_table_card),
+            ids!(conv_card),
+            ids!(fail_card),
+            ids!(bld_tpl_bar),
+            ids!(bld_c1),
+            ids!(bld_c2),
+            ids!(bld_c3),
+            ids!(bld_c4),
+            ids!(bld_preview_card),
+            ids!(det_header),
+            ids!(det_matrix_card),
+            ids!(det_code_card),
+            ids!(det_diag_card),
+            ids!(det_pip_card),
+        ];
+        for id in bg_ids {
+            let mut w = self.view.widget(cx, id);
+            script_apply_eval!(cx, w, { draw_bg +: { light: #(light) } });
+        }
+        let both_ids: &[&[LiveId]] = &[
+            ids!(nav_overview),
+            ids!(nav_builder),
+            ids!(nav_detail),
+            ids!(rsi_refresh_btn),
+            ids!(rsi_stop_all_btn),
+            ids!(rsi_new_btn),
+            ids!(flt_all),
+            ids!(flt_run),
+            ids!(flt_frozen),
+            ids!(flt_fail),
+            ids!(flt_draft),
+            ids!(bld_tpl_0),
+            ids!(bld_tpl_1),
+            ids!(bld_tpl_2),
+            ids!(bld_save_draft),
+            ids!(bld_save_tpl),
+            ids!(bld_launch_btn),
+            ids!(bld_add_sc_btn),
+            ids!(bld_add_cur_btn),
+            ids!(bld_clear_sc_btn),
+            ids!(bld_warm_btn),
+            ids!(bld_scratch_btn),
+            ids!(bld_curriculum_btn),
+            ids!(bld_early_stop_btn),
+            ids!(bld_record_btn),
+            ids!(bld_freeze_btn),
+            ids!(bld_prev_json_btn),
+            ids!(bld_prev_cli_btn),
+            ids!(bld_copy_cli_btn),
+            ids!(bld_name),
+            ids!(bld_max_rounds),
+            ids!(bld_explore_rounds),
+            ids!(bld_gate_trials),
+            ids!(bld_gate_ratio),
+            ids!(bld_perturb_xy),
+            ids!(bld_perturb_yaw),
+            ids!(det_clone_btn),
+            ids!(det_open_sim_btn),
+            ids!(det_run_btn),
+            ids!(det_stop_btn),
+            ids!(det_tab_diff),
+            ids!(det_tab_art),
+            ids!(det_tab_log),
+            ids!(det_tune_clone),
+            ids!(det_retest_btn),
+            ids!(det_pip_toggle),
+            ids!(det_pip_open_sim),
+        ];
+        for id in both_ids {
+            let mut w = self.view.widget(cx, id);
+            script_apply_eval!(cx, w, {
+                draw_bg +: { light: #(light) }
+                draw_text +: { light: #(light) }
+            });
+        }
+        let dd_ids: &[&[LiveId]] = &[
+            ids!(bld_clone_choice),
+            ids!(bld_add_sc_choice),
+            ids!(bld_arch),
+            ids!(bld_agent),
+            ids!(bld_effort),
+            ids!(bld_perc),
+            ids!(bld_target),
+            ids!(bld_distill),
+            ids!(bld_max_workers),
+        ];
+        for id in dd_ids {
+            let mut w = self.view.widget(cx, id);
+            script_apply_eval!(cx, w, { draw_bg +: { light: #(light) } });
+        }
+        let txt_ids: &[&[LiveId]] = &[
+            ids!(workers_heading),
+            ids!(workers_sub),
+            ids!(kpi_lbl_0),
+            ids!(kpi_val_0),
+            ids!(kpi_sub_0),
+            ids!(kpi_lbl_1),
+            ids!(kpi_val_1),
+            ids!(kpi_sub_1),
+            ids!(kpi_lbl_2),
+            ids!(kpi_val_2),
+            ids!(kpi_sub_2),
+            ids!(kpi_lbl_3),
+            ids!(kpi_val_3),
+            ids!(kpi_sub_3),
+            ids!(fleet_title),
+            ids!(hdr_name),
+            ids!(hdr_rate),
+            ids!(hdr_status),
+            ids!(hdr_act),
+            ids!(exp_table_empty),
+            ids!(conv_title),
+            ids!(conv_badge),
+            ids!(conv_foot),
+            ids!(fail_title),
+            ids!(fail_total),
+            ids!(fail_empty),
+            ids!(bld_c1_title),
+            ids!(bld_c2_title),
+            ids!(bld_c3_title),
+            ids!(bld_c4_title),
+            ids!(bld_selected_scs),
+            ids!(bld_prev_title),
+            ids!(bld_preflight_body),
+            ids!(bld_code_text),
+            ids!(det_title),
+            ids!(det_meta),
+            ids!(det_pipe_title),
+            ids!(det_matrix_hint),
+            ids!(det_matrix_empty),
+            ids!(det_code_meta),
+            ids!(det_code_text),
+            ids!(det_diag_title),
+            ids!(det_diag_body),
+            ids!(det_pip_title),
+        ];
+        for id in txt_ids {
+            let mut w = self.view.widget(cx, id);
+            script_apply_eval!(cx, w, { draw_text +: { light: #(light) } });
+        }
+    }
+
+    pub fn sync_with_context_and_catalog(
+        &mut self,
+        cx: &mut Cx,
+        selected_sc: Option<DoraScenarioSummary>,
+        catalog: &[DoraScenarioSummary],
+        arena_url: &str,
+    ) {
+        self.selected_browser_scenario = selected_sc;
+        if !catalog.is_empty() {
+            self.catalog = catalog.to_vec();
+        }
+        if !arena_url.trim().is_empty() {
+            self.primary_arena_url = arena_url.trim().to_owned();
+        }
+
+        let finished = self
+            .worker_pool
+            .poll(&self.studio_root(), &self.aisle_root());
+        if finished {
+            self.pending_action = Some(DoraFactoryAction::JobFinished);
+            self.reload_snapshot();
+        } else if self.last_snapshot_refresh.is_none()
+            || (self.worker_pool.is_any_running()
+                && self
+                    .last_snapshot_refresh
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(2)))
+            || self
+                .last_snapshot_refresh
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(8))
+        {
+            self.reload_snapshot();
+        }
+
+        self.sync_theme(cx);
+        let light = frame::light_mode();
+        let zh = i18n::language() == i18n::Language::Chinese;
         let lang_rev = i18n::language_revision();
         if self.lang_rev != lang_rev {
             self.lang_rev = lang_rev;
-            self.runs_scenario_id = None;
-            self.populate_dropdowns(cx);
+            self.reload_snapshot();
+        }
+
+        // Top 3-View Navigation
+        self.view.button(cx, ids!(nav_overview)).set_text(
+            cx,
+            if zh { "总览看板" } else { "Overview" },
+        );
+        self.view.button(cx, ids!(nav_builder)).set_text(
+            cx,
+            if zh { "实验定义" } else { "Define Spec" },
+        );
+        self.view.button(cx, ids!(nav_detail)).set_text(
+            cx,
+            if zh { "实验深潜" } else { "Deep Dive" },
+        );
+        for (id, active) in [
+            (ids!(nav_overview) as &[LiveId], self.view_mode == RsiViewMode::Overview),
+            (ids!(nav_builder), self.view_mode == RsiViewMode::Builder),
+            (ids!(nav_detail), self.view_mode == RsiViewMode::Detail),
+        ] {
+            let on = if active { 1.0 } else { 0.0 };
+            let mut w = self.view.widget(cx, id);
+            script_apply_eval!(cx, w, {
+                draw_bg +: { on: #(on) light: #(light) }
+                draw_text +: { on: #(on) light: #(light) }
+            });
+        }
+        let queued_n = self.worker_pool.queue.len();
+        self.view
+            .widget(cx, ids!(rsi_queue_lbl))
+            .set_visible(cx, queued_n > 0);
+        if queued_n > 0 {
+            self.view.label(cx, ids!(rsi_queue_lbl)).set_text(
+                cx,
+                &if zh {
+                    format!("排队中: {queued_n} 项")
+                } else {
+                    format!("Queued: {queued_n}")
+                },
+            );
+        }
+        self.view
+            .widget(cx, ids!(rsi_stop_all_btn))
+            .set_visible(cx, self.worker_pool.is_any_running());
+        self.view.button(cx, ids!(rsi_refresh_btn)).set_text(
+            cx,
+            if zh { "↻ 刷新" } else { "↻ Refresh" },
+        );
+        self.view.button(cx, ids!(rsi_stop_all_btn)).set_text(
+            cx,
+            if zh { "■ 停止全部" } else { "■ Stop All" },
+        );
+        self.view.button(cx, ids!(rsi_new_btn)).set_text(
+            cx,
+            if zh { "+ 新建 RSI 实验" } else { "+ New RSI Experiment" },
+        );
+
+        self.view
+            .widget(cx, ids!(view_overview))
+            .set_visible(cx, self.view_mode == RsiViewMode::Overview);
+        self.view
+            .widget(cx, ids!(view_builder))
+            .set_visible(cx, self.view_mode == RsiViewMode::Builder);
+        self.view
+            .widget(cx, ids!(view_detail))
+            .set_visible(cx, self.view_mode == RsiViewMode::Detail);
+
+        match self.view_mode {
+            RsiViewMode::Overview => {
+                self.stop_live_pump();
+                self.sync_overview(cx, light, zh);
+            }
+            RsiViewMode::Builder => {
+                self.stop_live_pump();
+                self.sync_builder(cx, light, zh);
+            }
+            RsiViewMode::Detail => {
+                self.sync_detail(cx, light, zh);
+            }
         }
     }
 
-    pub fn sync_with_context(
-        &mut self,
-        cx: &mut Cx,
-        selected: Option<DoraScenarioSummary>,
-        arena_url: &str,
-    ) {
-        if !self.loaded {
-            self.loaded = true;
-            if let Ok(raw) =
-                std::fs::read(dorobot_studio_core::runtime::user_data().join("agent_profile.json"))
-            {
-                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) {
-                    if let Some(rt) = val["runtime"].as_str() {
-                        if let Some(pos) = AGENT_CHOICES.iter().position(|&a| a == rt) {
-                            self.rsi_agent_idx = pos;
-                        }
-                    }
-                }
-            }
-            self.populate_dropdowns(cx);
-        }
-        if !arena_url.trim().is_empty() {
-            self.arena_url = arena_url.trim().to_owned();
-        }
-        self.apply_selected_context(cx, selected);
-        self.drain_messages();
-        self.sync_theme_and_lang(cx);
-
-        let zh = i18n::language() == i18n::Language::Chinese;
-        let light = frame::light_mode();
-        self.ensure_runs_loaded_for_current(zh);
-
-        // --- Zone 2: Active Scene+Task Context Header & Controls ---
-        let cur = self.current().cloned();
-        let run_count = self.scenario_runs.len();
-
-        let (chip_tone, chip_text) = if self.running {
-            (3.0, if zh { "● ON AIR · 训练中" } else { "● ON AIR · Running" }.to_owned())
-        } else if let Some(sc) = cur.as_ref() {
-            if let Some(f) = &sc.frozen {
-                let arch_tag = if f.architecture.contains("l2") { "L2" } else { "L1" };
-                if f.passed {
-                    let score = match (f.gate_passed_count, f.gate_trials) {
-                        (Some(p), Some(n)) => format!("{p}/{n}"),
-                        _ => if zh { "通过" } else { "Pass" }.into(),
-                    };
-                    (
-                        1.0,
-                        if zh {
-                            format!("✓ 已冻结 · {arch_tag} {score}")
-                        } else {
-                            format!("✓ Frozen · {arch_tag} {score}")
-                        },
-                    )
-                } else {
-                    (2.0, if zh { "◐ 草稿待验收" } else { "◐ Draft" }.into())
-                }
-            } else if run_count > 0 {
-                (
-                    3.0,
-                    if zh {
-                        format!("◐ 已跑 {run_count} 次 · 未冻结")
-                    } else {
-                        format!("◐ {run_count} runs · Unfrozen")
-                    },
-                )
-            } else {
-                (0.0, if zh { "○ 待训练" } else { "○ Untrained" }.into())
-            }
-        } else {
-            (0.0, if zh { "未选择" } else { "None" }.into())
-        };
-        let mut chip = self.view.widget(cx, ids!(df_ctx_chip));
-        script_apply_eval!(cx, chip, { draw_bg +: { light: #(light) tone: #(chip_tone) } });
-        let mut chip_lbl = self.view.widget(cx, ids!(df_ctx_chip.chip_text));
-        script_apply_eval!(cx, chip_lbl, { draw_text +: { light: #(light) tone: #(chip_tone) } });
-        self.view
-            .label(cx, ids!(df_ctx_chip.chip_text))
-            .set_text(cx, &chip_text);
-
-        if let Some(sc) = cur.as_ref() {
-            let friendly = friendly_scenario_title(&sc.id, &sc.title, zh);
-            self.view.label(cx, ids!(df_ctx_title)).set_text(cx, &friendly);
-            let origin = match (sc.source, zh) {
-                (ScenarioSource::ActiveStudioTask, true) => "★ 当前绑定任务",
-                (ScenarioSource::ActiveStudioTask, false) => "★ Active Task",
-                (ScenarioSource::SavedStudioTask, true) => "我的保存任务",
-                (ScenarioSource::SavedStudioTask, false) => "Saved Task",
-                (ScenarioSource::CustomScenario, true) => "自定义 / 导入场景",
-                (ScenarioSource::CustomScenario, false) => "Custom / Imported",
-                (ScenarioSource::BuiltinDemo, true) => "内置基准示例",
-                (ScenarioSource::BuiltinDemo, false) => "Built-in Benchmark",
-            };
-            let meta = if zh {
-                format!(
-                    "{origin} · {} 物体 · {} 目标 · {} 次记录",
-                    sc.object_count,
-                    sc.dynamic_objects.len(),
-                    run_count
-                )
-            } else {
-                format!(
-                    "{origin} · {} objs · {} targets · {} runs",
-                    sc.object_count,
-                    sc.dynamic_objects.len(),
-                    run_count
-                )
-            };
-            self.view.label(cx, ids!(df_ctx_meta)).set_text(cx, &meta);
-        } else {
-            self.view.label(cx, ids!(df_ctx_title)).set_text(
-                cx,
-                if zh { "请在左侧选择一个场景与任务" } else { "Select a Scene & Task on the left" },
-            );
-            self.view.label(cx, ids!(df_ctx_meta)).set_text(cx, "");
-        }
-
-        // Row 2 parameter labels & visibility
-        self.view.label(cx, ids!(df_arch_lbl)).set_text(cx, if zh { "架构" } else { "Arch" });
-        self.view.label(cx, ids!(df_agent_lbl)).set_text(cx, if zh { "代理" } else { "AI" });
-        self.view.label(cx, ids!(df_trials_lbl)).set_text(cx, if zh { "局" } else { "N" });
-        self.view.label(cx, ids!(df_ratio_lbl)).set_text(cx, "%");
-        self.view.label(cx, ids!(df_perturb_lbl)).set_text(cx, "±cm");
-        let is_l2 = self.is_l2_selected();
-        self.view.widget(cx, ids!(df_perc_choice)).set_visible(cx, is_l2);
-        self.view.widget(cx, ids!(df_target_choice)).set_visible(cx, is_l2);
-
-        // Row 3 non-redundant actions
-        self.view.button(cx, ids!(df_rsi_btn)).set_text(
+    fn sync_overview(&mut self, cx: &mut Cx, light: f64, zh: bool) {
+        let active_n = self.worker_pool.active_count();
+        self.view.label(cx, ids!(workers_heading)).set_text(
             cx,
-            if is_l2 {
-                if zh { "✦ 智能体编排并验收 (L2)" } else { "✦ AI Compose & Gate (L2)" }
-            } else if zh {
-                "✦ 一键学习并验收 (Auto-RSI)"
+            if zh {
+                "并发 RSI 运行槽 (W1–W4 物理引擎池)"
             } else {
-                "✦ Learn & Verify (Auto-RSI)"
+                "Live Concurrent RSI Worker Slots (W1–W4)"
             },
         );
-        self.view.button(cx, ids!(df_replay_btn)).set_text(
-            cx,
-            if zh { "▶ 扰动复测" } else { "▶ Gate Re-test" },
-        );
-        // Hide redundant third button in L2 mode, and hide Stop when idle (avoids pale box in Light mode)!
-        self.view.widget(cx, ids!(df_codex_btn)).set_visible(cx, !is_l2);
-        self.view.button(cx, ids!(df_codex_btn)).set_text(
-            cx,
-            if zh { "直写 Rust" } else { "Direct Rust" },
-        );
-
-        let has_sc = cur.is_some();
-        let has_frozen = cur.as_ref().and_then(|s| s.frozen.as_ref()).is_some();
-        let has_mp4 = cur
-            .as_ref()
-            .and_then(|s| s.frozen.as_ref())
-            .and_then(|f| f.mp4_path.as_ref())
-            .is_some();
-        self.view.button(cx, ids!(df_rsi_btn)).set_enabled(cx, !self.running && has_sc);
-        self.view.button(cx, ids!(df_replay_btn)).set_enabled(cx, !self.running && (has_frozen || (is_l2 && has_sc)));
-        self.view.button(cx, ids!(df_codex_btn)).set_enabled(cx, !self.running && has_sc);
-        self.view.widget(cx, ids!(df_stop_btn)).set_visible(cx, self.running);
-        self.view.button(cx, ids!(df_stop_btn)).set_enabled(cx, self.running);
-        self.view.widget(cx, ids!(df_mp4_bar)).set_visible(cx, has_frozen);
-        self.view.button(cx, ids!(df_mp4_btn)).set_enabled(cx, !self.running && has_frozen);
-        self.view.widget(cx, ids!(df_open_mp4)).set_visible(cx, has_mp4);
-        self.view.button(cx, ids!(df_open_mp4)).set_enabled(cx, has_mp4);
-        self.view.label(cx, ids!(df_status)).set_text(cx, &self.status_note);
-
-        // --- Zone 3: Contextual Inspector Tabs (compact labels so right meta never clips!) ---
-        self.view.button(cx, ids!(df_tab_video)).set_text(
-            cx,
-            if zh { "3D 视图" } else { "3D View" },
-        );
-        self.view.button(cx, ids!(df_tab_history)).set_text(
+        self.view.label(cx, ids!(workers_sub)).set_text(
             cx,
             &if zh {
-                format!("训练记录 ({run_count})")
+                format!("{active_n}/4 活跃 · 端口 :8766–:8769 · 点击运行槽下钻，空闲槽新建")
             } else {
-                format!("Runs ({run_count})")
+                format!("{active_n}/4 active · ports :8766–:8769 · click slot to inspect or launch")
             },
         );
-        self.view.button(cx, ids!(df_tab_code)).set_text(
-            cx,
-            if zh { "技能产物" } else { "Artifacts" },
-        );
-        self.view.button(cx, ids!(df_tab_log)).set_text(
-            cx,
-            if zh { "运行日志" } else { "Log" },
-        );
 
-        for (id, on) in [
-            (ids!(df_tab_video) as &[LiveId], self.right_tab == RightTab::Video),
-            (ids!(df_tab_history), self.right_tab == RightTab::History),
-            (ids!(df_tab_code), self.right_tab == RightTab::Code),
-            (ids!(df_tab_log), self.right_tab == RightTab::Log),
-        ] {
-            frame::sync_nav_button(cx, &self.view.widget(cx, id), on, light);
-        }
-        self.view.widget(cx, ids!(df_video_panel)).set_visible(cx, self.right_tab == RightTab::Video);
-        self.view.widget(cx, ids!(df_history_panel)).set_visible(cx, self.right_tab == RightTab::History);
-        self.view.widget(cx, ids!(df_code_panel)).set_visible(cx, self.right_tab == RightTab::Code);
-        self.view.widget(cx, ids!(df_log_panel)).set_visible(cx, self.right_tab == RightTab::Log);
+        let slot_ids: [&[LiveId]; 4] = [
+            ids!(w_slot_0),
+            ids!(w_slot_1),
+            ids!(w_slot_2),
+            ids!(w_slot_3),
+        ];
+        for (i, sid) in slot_ids.iter().enumerate() {
+            let slot = &self.worker_pool.slots[i];
+            let card = self.view.view(cx, sid);
+            let busy = slot.is_busy();
+            let selected = slot
+                .active
+                .as_ref()
+                .is_some_and(|j| Some(&j.experiment_id) == self.selected_exp_id.as_ref());
+            let mut bg = card.widget(cx, ids!(slot_btn));
+            let busy_f = if busy { 1.0 } else { 0.0 };
+            let on_f = if selected { 1.0 } else { 0.0 };
+            script_apply_eval!(cx, bg, {
+                draw_bg +: { light: #(light) busy: #(busy_f) on: #(on_f) }
+            });
+            let port_txt = format!("● W{} :{}", i + 1, slot.port);
+            let mut pl = card.widget(cx, ids!(slot_port));
+            let port_tone = if busy { 1.0 } else { 0.0 };
+            script_apply_eval!(cx, pl, { draw_text +: { light: #(light) tone: #(port_tone) } });
+            card.label(cx, ids!(slot_port)).set_text(cx, &port_txt);
+            card.widget(cx, ids!(slot_stop)).set_visible(cx, busy);
 
-        match self.right_tab {
-            RightTab::Video => self.sync_video_panel(cx, cur.as_ref(), zh, light),
-            RightTab::History => self.sync_history_panel(cx, cur.as_ref(), zh, light),
-            RightTab::Code => self.sync_code_panel(cx, cur.as_ref(), zh),
-            RightTab::Log => self.sync_log_panel(cx, zh, light),
-        }
-    }
-
-    fn sync_history_panel(
-        &mut self,
-        cx: &mut Cx,
-        cur: Option<&DoraScenarioSummary>,
-        zh: bool,
-        light: f64,
-    ) {
-        let has_frozen_row = cur.and_then(|s| s.frozen.as_ref()).is_some();
-        let hist_n = self.scenario_runs.len();
-        self.view.label(cx, ids!(df_runs_heading)).set_text(
-            cx,
-            &if has_frozen_row {
-                if zh {
-                    format!("当前冻结 + {hist_n} 条历史")
+            if let Some(job) = &slot.active {
+                let phase_txt = if job.phase == "gate" && job.gate_trials > 0 {
+                    format!(
+                        "{} T{}/{}",
+                        phase_label_short(&job.phase, zh),
+                        job.trial.max(1),
+                        job.gate_trials
+                    )
                 } else {
-                    format!("Frozen + {hist_n} Historical Runs")
-                }
-            } else if zh {
-                format!("历史训练记录 ({hist_n})")
+                    format!("{} R{}", phase_label_short(&job.phase, zh), job.round)
+                };
+                let mut ph = card.widget(cx, ids!(slot_phase));
+                script_apply_eval!(cx, ph, { draw_text +: { light: #(light) tone: 2.0 } });
+                card.label(cx, ids!(slot_phase)).set_text(cx, &phase_txt);
+                card.label(cx, ids!(slot_title))
+                    .set_text(cx, &job.scenario_title);
+                let prog = slot.progress_ratio();
+                let mut pb = card.widget(cx, ids!(slot_prog));
+                script_apply_eval!(cx, pb, { draw_bg +: { light: #(light) ratio: #(prog) tone: 0.0 } });
+                card.label(cx, ids!(slot_meta)).set_text(
+                    cx,
+                    &format!(
+                        "R{}/{} · {} · {} · {}",
+                        job.round,
+                        job.max_rounds,
+                        job.arch_tag,
+                        job.agent_tag,
+                        slot.elapsed_mm_ss()
+                    ),
+                );
             } else {
-                format!("Historical Runs ({hist_n})")
+                let mut ph = card.widget(cx, ids!(slot_phase));
+                script_apply_eval!(cx, ph, { draw_text +: { light: #(light) tone: 0.0 } });
+                card.label(cx, ids!(slot_phase))
+                    .set_text(cx, if zh { "空闲" } else { "Idle" });
+                card.label(cx, ids!(slot_title)).set_text(
+                    cx,
+                    if zh {
+                        "+ 启动新并发 RSI"
+                    } else {
+                        "+ Launch RSI Job"
+                    },
+                );
+                let mut pb = card.widget(cx, ids!(slot_prog));
+                script_apply_eval!(cx, pb, { draw_bg +: { light: #(light) ratio: 0.0 tone: 0.0 } });
+                let sub = if !slot.last_summary.is_empty() {
+                    slot.last_summary.clone()
+                } else if zh {
+                    format!("空闲槽 W{} · 点击新建实验", i + 1)
+                } else {
+                    format!("Available slot W{} · click to define", i + 1)
+                };
+                card.label(cx, ids!(slot_meta)).set_text(cx, &sub);
+            }
+        }
+
+        // KPI Cards
+        self.view
+            .label(cx, ids!(kpi_lbl_0))
+            .set_text(cx, if zh { "并发 RSI 进程" } else { "Active RSI Workers" });
+        self.view
+            .label(cx, ids!(kpi_val_0))
+            .set_text(cx, &format!("{active_n} / 4"));
+        let mut kv0 = self.view.widget(cx, ids!(kpi_val_0));
+        let kv0_tone = if active_n > 0 { 1.0 } else { 0.0 };
+        script_apply_eval!(cx, kv0, { draw_text +: { light: #(light) tone: #(kv0_tone) } });
+        self.view.label(cx, ids!(kpi_sub_0)).set_text(
+            cx,
+            &if zh {
+                format!("排队 {} 项 · 总实验 {} 个", self.worker_pool.queue.len(), self.snapshot.experiments.len())
+            } else {
+                format!("{} queued · {} experiments", self.worker_pool.queue.len(), self.snapshot.experiments.len())
             },
         );
-        let empty = self.run_rows.is_empty();
-        self.view.widget(cx, ids!(df_runs_empty)).set_visible(cx, empty);
-        self.view.widget(cx, ids!(df_runs_list)).set_visible(cx, !empty);
-        if empty {
-            self.view.label(cx, ids!(df_runs_empty)).set_text(
+
+        self.view
+            .label(cx, ids!(kpi_lbl_1))
+            .set_text(cx, if zh { "已冻结技能" } else { "Frozen Skills" });
+        self.view.label(cx, ids!(kpi_val_1)).set_text(
+            cx,
+            &format!(
+                "{} / {}",
+                self.snapshot.frozen_skill_count, self.snapshot.total_scenario_count
+            ),
+        );
+        let pct_frozen = if self.snapshot.total_scenario_count > 0 {
+            self.snapshot.frozen_skill_count as f64 * 100.0
+                / self.snapshot.total_scenario_count as f64
+        } else {
+            0.0
+        };
+        self.view.label(cx, ids!(kpi_sub_1)).set_text(
+            cx,
+            &if zh {
+                format!("技能覆盖率 {pct_frozen:.1}%")
+            } else {
+                format!("Library coverage {pct_frozen:.1}%")
+            },
+        );
+
+        self.view
+            .label(cx, ids!(kpi_lbl_2))
+            .set_text(cx, if zh { "门禁综合通过率" } else { "Overall Gate Pass Rate" });
+        let pr_str = if self.snapshot.total_executed_trials > 0 {
+            format!("{:.1}%", self.snapshot.overall_pass_rate * 100.0)
+        } else {
+            "--".into()
+        };
+        self.view.label(cx, ids!(kpi_val_2)).set_text(cx, &pr_str);
+        let pr_tone = if self.snapshot.overall_pass_rate >= 0.75 {
+            1.0
+        } else if self.snapshot.total_executed_trials > 0 {
+            2.0
+        } else {
+            0.0
+        };
+        let mut kv2 = self.view.widget(cx, ids!(kpi_val_2));
+        script_apply_eval!(cx, kv2, { draw_text +: { light: #(light) tone: #(pr_tone) } });
+        self.view.label(cx, ids!(kpi_sub_2)).set_text(
+            cx,
+            &if zh {
+                format!(
+                    "累计 {} 局 · 失败 {} 局",
+                    self.snapshot.total_executed_trials, self.snapshot.total_failed_trials
+                )
+            } else {
+                format!(
+                    "{} trials · {} failed",
+                    self.snapshot.total_executed_trials, self.snapshot.total_failed_trials
+                )
+            },
+        );
+
+        self.view
+            .label(cx, ids!(kpi_lbl_3))
+            .set_text(cx, if zh { "首要失败瓶颈" } else { "Top Failure Bottleneck" });
+        if let Some((cat, cnt, ratio)) = self.snapshot.global_failures.first() {
+            self.view.label(cx, ids!(kpi_val_3)).set_text(
+                cx,
+                &format!("{} {:.0}%", cat.short_chip(zh), ratio * 100.0),
+            );
+            let mut kv3 = self.view.widget(cx, ids!(kpi_val_3));
+            script_apply_eval!(cx, kv3, { draw_text +: { light: #(light) tone: 2.0 } });
+            self.view.label(cx, ids!(kpi_sub_3)).set_text(
+                cx,
+                &if zh {
+                    format!("占比 {cnt}/{} 次失败试验", self.snapshot.total_failed_trials)
+                } else {
+                    format!("{cnt}/{} failed trials", self.snapshot.total_failed_trials)
+                },
+            );
+        } else {
+            self.view
+                .label(cx, ids!(kpi_val_3))
+                .set_text(cx, if zh { "无失败" } else { "None" });
+            let mut kv3 = self.view.widget(cx, ids!(kpi_val_3));
+            script_apply_eval!(cx, kv3, { draw_text +: { light: #(light) tone: 1.0 } });
+            self.view.label(cx, ids!(kpi_sub_3)).set_text(
                 cx,
                 if zh {
-                    "该场景与任务尚无训练记录。点击上方「✦ 智能体编排并验收」即可自动执行并沉淀记录。"
+                    "暂无失败门禁记录"
                 } else {
-                    "No training runs yet for this scene & task. Click Learn & Verify above to start."
+                    "No failed gate trials yet"
                 },
             );
         }
 
-        // Top frozen summary banner
-        if let Some(sc) = cur {
-            if let Some(f) = &sc.frozen {
-                let arch_lbl = if f.architecture.contains("l2") {
-                    if zh { "L2 零编译组合技能（dora-pose-tree）" } else { "L2 Zero-Compile Composable (dora-pose-tree)" }
-                } else if zh {
-                    "L1 纯 Rust 单体节点"
-                } else {
-                    "L1 Pure-Rust Monolithic Node"
-                };
-                let gate_str = match (f.gate_passed_count, f.gate_trials) {
-                    (Some(p), Some(n)) => {
-                        let pct = f.gate_pass_rate.unwrap_or(p as f64 / n.max(1) as f64) * 100.0;
-                        let req = f.gate_ratio.unwrap_or(0.80) * 100.0;
-                        if zh {
-                            format!("门禁通过 {p}/{n}（{pct:.0}% ≥ {req:.0}%）")
-                        } else {
-                            format!("Gate {p}/{n} ({pct:.0}% ≥ {req:.0}%)")
-                        }
-                    }
-                    _ => if f.passed {
-                        if zh { "单次验收通过" } else { "Single-run passed" }.into()
-                    } else {
-                        if zh { "草稿未过门禁" } else { "Draft (unverified)" }.into()
-                    },
-                };
-                let tilt = f.tilt_deg.map(|t| format!("{t:.2}°")).unwrap_or_else(|| "-".into());
-                self.view.label(cx, ids!(df_frozen_title)).set_text(
-                    cx,
-                    &if f.passed {
-                        if zh {
-                            format!("✓ 当前冻结技能就绪 · {arch_lbl} · {gate_str}")
-                        } else {
-                            format!("✓ Frozen Skill Ready · {arch_lbl} · {gate_str}")
-                        }
-                    } else if zh {
-                        format!("◐ 草稿技能 · {arch_lbl} · {gate_str}")
-                    } else {
-                        format!("◐ Draft Skill · {arch_lbl} · {gate_str}")
-                    },
-                );
-                let skills_part = if f.crystallized_skills.is_empty() {
-                    String::new()
-                } else {
-                    let short: Vec<&str> = f.crystallized_skills.iter().map(|s| short_skill_name(s)).collect();
-                    if zh {
-                        format!(" · 复用 {} 项技能：{}", short.len(), short.join(" · "))
-                    } else {
-                        format!(" · {} skills: {}", short.len(), short.join(" · "))
-                    }
-                };
-                self.view.label(cx, ids!(df_frozen_body)).set_text(
-                    cx,
-                    &if zh {
-                        format!(
-                            "智能体 {} · 碰撞 {} 次 · 最大倾角 {tilt} · 仿真 {:.1} s{skills_part}",
-                            f.outer_agent, f.contacts_count, f.sim_time_s
-                        )
-                    } else {
-                        format!(
-                            "Agent {} · {} contacts · peak tilt {tilt} · {:.1}s sim{skills_part}",
-                            f.outer_agent, f.contacts_count, f.sim_time_s
-                        )
-                    },
-                );
-            } else {
-                self.view.label(cx, ids!(df_frozen_title)).set_text(
-                    cx,
-                    &if zh {
-                        format!("○ 尚未冻结技能包（已有 {} 次训练/测试记录）", self.scenario_runs.len())
-                    } else {
-                        format!("○ Not Frozen Yet ({} training/gate runs recorded)", self.scenario_runs.len())
-                    },
-                );
-                let preds = humanize_predicates_summary(&sc.predicate_names, zh);
-                self.view.label(cx, ids!(df_frozen_body)).set_text(
-                    cx,
-                    &if zh {
-                        format!("物理裁判要求：{preds} · 过门禁后将自动冻结为可离线复用的 Dora 1.1.0 技能包。")
-                    } else {
-                        format!("Physical judge criteria: {preds} · Auto-freezes into offline Dora 1.1.0 skill once Gate passes.")
-                    },
-                );
-            }
-        }
-
-        // Right selected-run diagnosis panel
-        self.view.button(cx, ids!(df_run_play_3d_btn)).set_text(
-            cx,
-            if zh { "▶ 3D 回放" } else { "▶ 3D Replay" },
-        );
-        self.view.button(cx, ids!(df_run_view_code_btn)).set_text(
-            cx,
-            if zh { "产物" } else { "Artifacts" },
-        );
-        self.view.button(cx, ids!(df_run_view_log_btn)).set_text(
-            cx,
-            if zh { "日志" } else { "Log" },
-        );
-
-        match self.inspect_target {
-            ActiveInspectTarget::Frozen => {
-                if let Some(f) = cur.and_then(|s| s.frozen.as_ref()) {
-                    let has_run_3d = self.scenario_runs.iter().any(|r| r.passed && r.gpu_frames_path.is_some());
-                    let has_3d = f.skill_dir.join("gpu_frames.json").is_file() || has_run_3d || !f.frames.is_empty();
-                    self.view.button(cx, ids!(df_run_play_3d_btn)).set_enabled(cx, has_3d);
-                    self.view.button(cx, ids!(df_run_view_code_btn)).set_enabled(cx, true);
-                    self.view.button(cx, ids!(df_run_view_log_btn)).set_enabled(cx, f.skill_dir.join("dora.log").is_file());
-                    self.view.label(cx, ids!(df_run_detail_title)).set_text(
-                        cx,
-                        if zh { "★ 当前冻结版本 · 完整验收明细" } else { "★ Frozen Skill · Verification Detail" },
-                    );
-                    self.view.label(cx, ids!(df_run_detail_time)).set_text(cx, if zh { "已冻结" } else { "Frozen" });
-
-                    let failed_checks: Vec<String> = f
-                        .checks
-                        .iter()
-                        .filter(|c| !c.passed)
-                        .map(|c| humanize_judge_check_rich(&c.name, &c.detail, false, zh))
-                        .collect();
-                    let show_fail = !f.passed || !failed_checks.is_empty();
-                    self.view.widget(cx, ids!(df_run_fail_callout)).set_visible(cx, show_fail);
-                    if show_fail {
-                        self.view.label(cx, ids!(df_run_fail_title)).set_text(
-                            cx,
-                            if zh { "✕ 未通过项与失败诊断" } else { "✕ Failed Checks & Diagnosis" },
-                        );
-                        self.view.label(cx, ids!(df_run_fail_body)).set_text(cx, &failed_checks.join("\n"));
-                    }
-
-                    let mut lines = Vec::new();
-                    let tilt = f.tilt_deg.map(|t| format!("{t:.2}°")).unwrap_or_else(|| "-".into());
-                    lines.push(if zh {
-                        format!(
-                            "架构：{} · 智能体：{} · 仿真：{:.1}s · 碰撞：{} 次 · 峰值倾角：{tilt}",
-                            f.architecture, f.outer_agent, f.sim_time_s, f.contacts_count
-                        )
-                    } else {
-                        format!(
-                            "Arch: {} · Agent: {} · Sim: {:.1}s · Contacts: {} · Peak tilt: {tilt}",
-                            f.architecture, f.outer_agent, f.sim_time_s, f.contacts_count
-                        )
-                    });
-                    let passed_checks: Vec<String> = f
-                        .checks
-                        .iter()
-                        .filter(|c| c.passed)
-                        .map(|c| humanize_judge_check_rich(&c.name, &c.detail, true, zh))
-                        .collect();
-                    if !passed_checks.is_empty() {
-                        lines.push(String::new());
-                        lines.push(if zh {
-                            format!("已通过物理裁判项（{} / {}）：", passed_checks.len(), f.checks.len())
-                        } else {
-                            format!("Passed Physical Checks ({} / {}):", passed_checks.len(), f.checks.len())
-                        });
-                        lines.extend(passed_checks);
-                    }
-                    self.view.label(cx, ids!(df_run_detail_body)).set_text(cx, &lines.join("\n"));
-                } else {
-                    self.view.widget(cx, ids!(df_run_fail_callout)).set_visible(cx, false);
-                    self.view.label(cx, ids!(df_run_detail_time)).set_text(cx, "");
-                    self.view.button(cx, ids!(df_run_play_3d_btn)).set_enabled(cx, false);
-                    self.view.button(cx, ids!(df_run_view_code_btn)).set_enabled(cx, false);
-                    self.view.button(cx, ids!(df_run_view_log_btn)).set_enabled(cx, false);
-                    self.view.label(cx, ids!(df_run_detail_title)).set_text(
-                        cx,
-                        if zh { "尚未开始训练" } else { "Not yet trained" },
-                    );
-                    self.view.label(cx, ids!(df_run_detail_body)).set_text(
-                        cx,
-                        if zh {
-                            "在上方配置执行架构（推荐 L2 零编译）、AI 代理与门禁扰动参数后，点击蓝色「✦ 智能体编排并验收」即可开始。"
-                        } else {
-                            "Configure Architecture (L2 Zero-Compile recommended), Agent, and Gate thresholds above, then click Learn & Verify."
-                        },
-                    );
-                }
-            }
-            ActiveInspectTarget::Run(idx) => {
-                if let Some(run) = self.scenario_runs.get(idx) {
-                    self.view.button(cx, ids!(df_run_play_3d_btn)).set_enabled(cx, run.gpu_frames_path.is_some());
-                    self.view.button(cx, ids!(df_run_view_code_btn)).set_enabled(cx, run.code_or_plan_path.is_some() || run.dataflow_path.is_some());
-                    self.view.button(cx, ids!(df_run_view_log_btn)).set_enabled(cx, run.log_path.is_some());
-                    let verdict = if run.passed {
-                        if zh { "✓ 达标通过" } else { "✓ Passed" }
-                    } else if zh {
-                        "✕ 未达标"
-                    } else {
-                        "✕ Failed"
-                    };
-                    let short_lbl = run.label.replace(" · l2-orchestrator", "");
-                    self.view.label(cx, ids!(df_run_detail_title)).set_text(
-                        cx,
-                        &format!("{verdict} · {short_lbl}"),
-                    );
-                    self.view.label(cx, ids!(df_run_detail_time)).set_text(cx, &run.timestamp_label);
-
-                    let failed_checks: Vec<String> = run
-                        .checks
-                        .iter()
-                        .filter(|c| !c.passed)
-                        .map(|c| humanize_judge_check_rich(&c.name, &c.detail, false, zh))
-                        .collect();
-                    let show_fail = !run.passed || !failed_checks.is_empty();
-                    self.view.widget(cx, ids!(df_run_fail_callout)).set_visible(cx, show_fail);
-                    if show_fail {
-                        self.view.label(cx, ids!(df_run_fail_title)).set_text(
-                            cx,
-                            &if zh {
-                                format!("✕ 根因诊断 · {}", if failed_checks.is_empty() { "门禁未达标" } else { "物理裁判存在未通过项" })
-                            } else {
-                                format!("✕ Failure Diagnosis · {}", if failed_checks.is_empty() { "Gate Failed" } else { "Failed Physical Checks" })
-                            },
-                        );
-                        let mut flines = Vec::new();
-                        if !failed_checks.is_empty() {
-                            flines.extend(failed_checks);
-                        } else if !run.summary_line.is_empty() {
-                            flines.push(run.summary_line.clone());
-                        }
-                        self.view.label(cx, ids!(df_run_fail_body)).set_text(cx, &flines.join("\n"));
-                    }
-
-                    let mut lines = Vec::new();
-                    let gate_part = match (run.gate_passed, run.gate_trials) {
-                        (Some(p), Some(n)) => format!("{p}/{n}"),
-                        _ => "-".into(),
-                    };
-                    let tilt = run.peak_tilt_deg.map(|t| format!("{t:.2}°")).unwrap_or_else(|| "-".into());
-                    lines.push(if zh {
-                        format!(
-                            "架构：{} · 代理：{} · 门禁：{gate_part} · 碰撞：{} 次 · 峰值倾角：{tilt} · 仿真：{:.1}s",
-                            run.architecture, run.outer_agent, run.contacts_count, run.sim_time_s
-                        )
-                    } else {
-                        format!(
-                            "Arch: {} · Agent: {} · Gate: {gate_part} · Contacts: {} · Peak tilt: {tilt} · Sim: {:.1}s",
-                            run.architecture, run.outer_agent, run.contacts_count, run.sim_time_s
-                        )
-                    });
-                    let passed_checks: Vec<String> = run
-                        .checks
-                        .iter()
-                        .filter(|c| c.passed)
-                        .map(|c| humanize_judge_check_rich(&c.name, &c.detail, true, zh))
-                        .collect();
-                    if !passed_checks.is_empty() {
-                        lines.push(String::new());
-                        lines.push(if zh {
-                            format!("已通过物理裁判项（{} / {}）：", passed_checks.len(), run.checks.len())
-                        } else {
-                            format!("Passed Physical Checks ({} / {}):", passed_checks.len(), run.checks.len())
-                        });
-                        lines.extend(passed_checks);
-                    }
-                    self.view.label(cx, ids!(df_run_detail_body)).set_text(cx, &lines.join("\n"));
-                }
-            }
-        }
-
-        let meta_col = if light > 0.5 { vec4(0.357, 0.384, 0.439, 1.0) } else { vec4(0.659, 0.690, 0.737, 1.0) };
-        let mut meta_w = self.view.widget(cx, ids!(df_right_meta));
-        script_apply_eval!(cx, meta_w, { draw_text +: { color: #(meta_col) } });
-        self.view.label(cx, ids!(df_right_meta)).set_text(
-            cx,
-            &if zh {
-                format!("共 {} 条历史记录", self.scenario_runs.len())
-            } else {
-                format!("{} historical runs", self.scenario_runs.len())
-            },
-        );
-    }
-
-    fn sync_code_panel(&mut self, cx: &mut Cx, cur: Option<&DoraScenarioSummary>, zh: bool) {
-        let Some(sc) = cur else { return };
-        let is_hist_run = matches!(self.inspect_target, ActiveInspectTarget::Run(_));
-        self.view
-            .widget(cx, ids!(df_code_reset_frozen))
-            .set_visible(cx, is_hist_run && sc.frozen.is_some());
-        self.view.button(cx, ids!(df_code_reset_frozen)).set_text(
-            cx,
-            if zh { "切回冻结版本" } else { "View Frozen" },
-        );
-
-        let key = match self.inspect_target {
-            ActiveInspectTarget::Frozen => format!("frozen:{}:{}", sc.id, self.is_l2_selected()),
-            ActiveInspectTarget::Run(idx) => self
-                .scenario_runs
-                .get(idx)
-                .map(|r| format!("run:{}:{}", sc.id, r.id))
-                .unwrap_or_else(|| format!("frozen:{}", sc.id)),
-        };
-
-        if self.cached_code_key.as_deref() != Some(key.as_str()) {
-            self.cached_code_text = match self.inspect_target {
-                ActiveInspectTarget::Run(idx) => self
-                    .scenario_runs
-                    .get(idx)
-                    .map(dora_factory::read_training_run_artifacts)
-                    .unwrap_or_default(),
-                ActiveInspectTarget::Frozen => {
-                    let mut text = if let Some(f) = &sc.frozen {
-                        dora_factory::read_skill_source_bundle(f)
-                    } else if let Ok(raw) = std::fs::read_to_string(&sc.scenario_path) {
-                        format!(
-                            "# Scenario JSON ({}) — not yet frozen\n\n{raw}",
-                            sc.scenario_path.display()
-                        )
-                    } else {
-                        String::new()
-                    };
-                    if self.is_l2_selected() {
-                        let catalog_preview = dora_factory::read_l2_catalog_preview(&self.studio_root());
-                        text.push_str("\n\n");
-                        text.push_str(&catalog_preview);
-                    }
-                    text
-                }
-            };
-            self.cached_code_key = Some(key);
-        }
-        let banner = match self.inspect_target {
-            ActiveInspectTarget::Run(idx) => self
-                .scenario_runs
-                .get(idx)
-                .map(|r| {
-                    if zh {
-                        format!("正在查看历史轮次产物：{} ({})", r.label, r.timestamp_label)
-                    } else {
-                        format!("Viewing historical run artifacts: {} ({})", r.label, r.timestamp_label)
-                    }
-                })
-                .unwrap_or_default(),
-            ActiveInspectTarget::Frozen => {
-                if sc.frozen.is_some() {
-                    if zh { "当前冻结技能产物（plan.json / skill_node.rs / dataflow_l2.yml / gate_report.json）" } else { "Frozen skill artifacts (plan.json / skill_node.rs / dataflow_l2.yml / gate_report.json)" }.into()
-                } else if zh {
-                    "当前场景定义（Scenario JSON）+ L2 预构建节点目录".into()
-                } else {
-                    "Scenario JSON + L2 pre-built node catalog".into()
-                }
-            }
-        };
-        let light = frame::light_mode();
-        let art_pills: [(&[LiveId], ArtifactFilter, &str, &str); 5] = [
-            (ids!(df_art_all), ArtifactFilter::All, "全部", "All"),
-            (ids!(df_art_plan), ArtifactFilter::Plan, "Plan / Code", "Plan / Code"),
-            (ids!(df_art_flow), ArtifactFilter::Dataflow, "Dataflow", "Dataflow"),
-            (ids!(df_art_gate), ArtifactFilter::Gate, "门禁报告", "Gate"),
-            (ids!(df_art_cat), ArtifactFilter::Catalog, "L2 目录", "L2 Catalog"),
+        // Experiment Table Filter Pills
+        let all_n = self.snapshot.experiments.len();
+        let run_n = self
+            .snapshot
+            .experiments
+            .iter()
+            .filter(|e| e.status == RsiExperimentStatus::Running)
+            .count();
+        let frz_n = self
+            .snapshot
+            .experiments
+            .iter()
+            .filter(|e| matches!(e.status, RsiExperimentStatus::Frozen | RsiExperimentStatus::Passed))
+            .count();
+        let fail_n = self
+            .snapshot
+            .experiments
+            .iter()
+            .filter(|e| e.status == RsiExperimentStatus::Failed)
+            .count();
+        let drf_n = self
+            .snapshot
+            .experiments
+            .iter()
+            .filter(|e| e.status == RsiExperimentStatus::Draft)
+            .count();
+        let flts: [(&[LiveId], ExpTableFilter, String); 5] = [
+            (
+                ids!(flt_all),
+                ExpTableFilter::All,
+                if zh { format!("全部 {all_n}") } else { format!("All {all_n}") },
+            ),
+            (
+                ids!(flt_run),
+                ExpTableFilter::Running,
+                if zh { format!("进行中 {run_n}") } else { format!("Active {run_n}") },
+            ),
+            (
+                ids!(flt_frozen),
+                ExpTableFilter::Frozen,
+                if zh { format!("已冻结 {frz_n}") } else { format!("Frozen {frz_n}") },
+            ),
+            (
+                ids!(flt_fail),
+                ExpTableFilter::Failed,
+                if zh { format!("待调参 {fail_n}") } else { format!("Failed {fail_n}") },
+            ),
+            (
+                ids!(flt_draft),
+                ExpTableFilter::Draft,
+                if zh { format!("草稿 {drf_n}") } else { format!("Draft {drf_n}") },
+            ),
         ];
-        for (id, kind, cn, en) in art_pills {
-            self.view.button(cx, id).set_text(cx, if zh { cn } else { en });
-            let on = if self.artifact_filter == kind { 1.0 } else { 0.0 };
+        for (id, kind, txt) in flts {
+            self.view.button(cx, id).set_text(cx, &txt);
+            let on = if self.table_filter == kind { 1.0 } else { 0.0 };
             let mut b = self.view.widget(cx, id);
             script_apply_eval!(cx, b, {
                 draw_bg +: { on: #(on) light: #(light) }
                 draw_text +: { on: #(on) light: #(light) }
             });
         }
-        let filtered_code = slice_artifact_bundle(&self.cached_code_text, self.artifact_filter, zh);
-        self.view.label(cx, ids!(df_code_banner)).set_text(cx, &banner);
-        self.view.label(cx, ids!(df_code_text)).set_text(cx, &filtered_code);
-        let kb = filtered_code.len() as f64 / 1024.0;
-        let size_str = if kb >= 1.0 {
-            format!("{kb:.1} KB")
-        } else {
-            format!("{} B", filtered_code.len())
-        };
-        let meta_col = if light > 0.5 { vec4(0.357, 0.384, 0.439, 1.0) } else { vec4(0.659, 0.690, 0.737, 1.0) };
-        let mut meta_w = self.view.widget(cx, ids!(df_right_meta));
-        script_apply_eval!(cx, meta_w, { draw_text +: { color: #(meta_col) } });
-        self.view.label(cx, ids!(df_right_meta)).set_text(cx, &size_str);
-    }
 
-    fn sync_log_panel(&mut self, cx: &mut Cx, zh: bool, light: f64) {
-        let hist_run = match self.inspect_target {
-            ActiveInspectTarget::Run(idx) if !self.running && !self.prefer_live_log => {
-                self.scenario_runs.get(idx)
-            }
-            _ => None,
-        };
-        let has_live = !self.log_lines.is_empty() || self.running;
+        let empty_tbl = self.filtered_exp_indices.is_empty();
         self.view
-            .widget(cx, ids!(df_log_live_btn))
-            .set_visible(cx, hist_run.is_some() && has_live);
-        self.view.button(cx, ids!(df_log_live_btn)).set_text(
-            cx,
-            if zh { "切回实时日志" } else { "Live Log" },
-        );
-
-        let (banner, text) = if let Some(run) = hist_run {
-            let key = format!("log:{}", run.id);
-            if self.cached_hist_log_key.as_deref() != Some(key.as_str()) {
-                self.cached_hist_log_text = dora_factory::read_training_run_log(run);
-                self.cached_hist_log_key = Some(key);
-            }
-            (
+            .widget(cx, ids!(exp_table_empty))
+            .set_visible(cx, empty_tbl);
+        self.view
+            .widget(cx, ids!(exp_table_list))
+            .set_visible(cx, !empty_tbl);
+        if empty_tbl {
+            self.view.label(cx, ids!(exp_table_empty)).set_text(
+                cx,
                 if zh {
-                    format!("历史运行日志：{} ({})", run.label, run.timestamp_label)
+                    "当前筛选下暂无 RSI 实验。点击右上角「+ 新建 RSI 实验」定义第一个自进化实验。"
                 } else {
-                    format!("Historical log: {} ({})", run.label, run.timestamp_label)
-                },
-                self.cached_hist_log_text.clone(),
-            )
-        } else if has_live {
-            (
-                if zh { "实时运行日志（stdout / stderr）" } else { "Live Run Log (stdout / stderr)" }.to_owned(),
-                self.log_lines.join("\n"),
-            )
-        } else {
-            (
-                if zh { "运行日志" } else { "Run Log" }.to_owned(),
-                if zh {
-                    "尚无实时日志。点击上方「✦ 智能体编排并验收」或前往「训练记录」选择任意历史轮次查看其 dora.log。"
-                } else {
-                    "No live run log yet. Click Learn & Verify above, or open Runs to inspect any past run's dora.log."
-                }
-                .to_owned(),
-            )
-        };
-        self.view.label(cx, ids!(df_log_banner)).set_text(cx, &banner);
-        self.view.label(cx, ids!(df_log_text)).set_text(cx, &text);
-        let meta_col = if light > 0.5 { vec4(0.357, 0.384, 0.439, 1.0) } else { vec4(0.659, 0.690, 0.737, 1.0) };
-        let mut meta_w = self.view.widget(cx, ids!(df_right_meta));
-        script_apply_eval!(cx, meta_w, { draw_text +: { color: #(meta_col) } });
-        self.view.label(cx, ids!(df_right_meta)).set_text(
-            cx,
-            &format!("{} lines", text.lines().count()),
-        );
-    }
-
-    fn sync_video_panel(
-        &mut self,
-        cx: &mut Cx,
-        cur: Option<&DoraScenarioSummary>,
-        zh: bool,
-        light: f64,
-    ) {
-        let replay = self.view.metal_replay_view(cx, ids!(df_replay));
-        let kf_ids: [&[LiveId]; 5] = [
-            ids!(df_kf_0),
-            ids!(df_kf_1),
-            ids!(df_kf_2),
-            ids!(df_kf_3),
-            ids!(df_kf_4),
-        ];
-
-        // Update bottom instruction + jump button
-        if let Some(sc) = cur {
-            let summary_instr = friendly_scenario_summary(&sc.id, zh)
-                .map(str::to_owned)
-                .unwrap_or_else(|| sc.instruction.split_whitespace().collect::<Vec<_>>().join(" "));
-            self.view.label(cx, ids!(df_instruction)).set_text(
-                cx,
-                &if zh {
-                    format!("任务：{summary_instr}")
-                } else {
-                    format!("Task: {summary_instr}")
+                    "No RSI experiments match this filter. Click + New RSI Experiment to define one."
                 },
             );
-            self.view.button(cx, ids!(df_jump_history_btn)).set_text(
-                cx,
-                &if zh {
-                    format!("训练记录 ({}) →", self.scenario_runs.len())
-                } else {
-                    format!("Runs ({}) →", self.scenario_runs.len())
-                },
-            );
-            let show_reset_frozen = !self.running
-                && matches!(self.inspect_target, ActiveInspectTarget::Run(_))
-                && sc.frozen.is_some();
-            self.view
-                .widget(cx, ids!(df_video_reset_frozen_btn))
-                .set_visible(cx, show_reset_frozen);
-            self.view.button(cx, ids!(df_video_reset_frozen_btn)).set_text(
-                cx,
-                if zh { "★ 切回冻结" } else { "★ Frozen" },
-            );
-        } else {
-            self.view.label(cx, ids!(df_instruction)).set_text(cx, "");
-            self.view
-                .widget(cx, ids!(df_video_reset_frozen_btn))
-                .set_visible(cx, false);
         }
 
-        let set_metrics_tone = |view: &View, cx: &mut Cx, tone: f64| {
-            let mut mw = view.widget(cx, ids!(df_metrics));
-            script_apply_eval!(cx, mw, { draw_text +: { light: #(light) tone: #(tone) } });
+        // Right Card A: Selected Experiment Convergence Curve (`ov_spark`)
+        if let Some(exp) = self.selected_experiment().cloned() {
+            let pts: Vec<f64> = exp.rounds.iter().map(|r| r.pass_rate * 100.0).collect();
+            let gate_pct = exp.spec.gate_ratio * 100.0;
+            self.view.label(cx, ids!(conv_title)).set_text(
+                cx,
+                &if zh {
+                    format!("收敛曲线 · {}", exp.name)
+                } else {
+                    format!("Convergence · {}", exp.name)
+                },
+            );
+            self.view.label(cx, ids!(conv_badge)).set_text(
+                cx,
+                &format!("Gate {gate_pct:.0}% · Best {:.0}%", exp.best_pass_rate * 100.0),
+            );
+            let spark = self.view.spark(cx, ids!(ov_spark));
+            spark.set(cx, &pts, Some(gate_pct), 3, light as f32);
+            spark.set_cursor(cx, pts.len().checked_sub(1));
+            let diff_hint = exp
+                .plan_diff_lines
+                .first()
+                .cloned()
+                .unwrap_or_default();
+            self.view.label(cx, ids!(conv_foot)).set_text(
+                cx,
+                &if pts.is_empty() {
+                    if zh {
+                        "尚未产生轮次门禁数据，启动实验后实时绘制 R1→RN 收敛曲线".into()
+                    } else {
+                        "No round gate data yet; launch experiment to plot R1→RN convergence".into()
+                    }
+                } else {
+                    diff_hint
+                },
+            );
+        } else {
+            self.view
+                .label(cx, ids!(conv_title))
+                .set_text(cx, if zh { "收敛走势" } else { "Convergence Curve" });
+            self.view
+                .spark(cx, ids!(ov_spark))
+                .set(cx, &[], Some(80.0), 3, light as f32);
+            self.view.label(cx, ids!(conv_foot)).set_text(cx, "");
+        }
+
+        // Right Card B: Global Failure Pareto Bars
+        self.view.label(cx, ids!(fail_title)).set_text(
+            cx,
+            if zh {
+                "全局失败根因分布"
+            } else {
+                "Failure Root Causes"
+            },
+        );
+        self.view.label(cx, ids!(fail_total)).set_text(
+            cx,
+            &if zh {
+                format!("共 {} 次失败", self.snapshot.total_failed_trials)
+            } else {
+                format!("{} failed trials", self.snapshot.total_failed_trials)
+            },
+        );
+        let no_fails = self.snapshot.global_failures.is_empty();
+        self.view
+            .widget(cx, ids!(fail_empty))
+            .set_visible(cx, no_fails);
+        if no_fails {
+            self.view.label(cx, ids!(fail_empty)).set_text(
+                cx,
+                if zh {
+                    "当前暂无失败门禁记录。"
+                } else {
+                    "No failed gate trials recorded."
+                },
+            );
+        }
+        let row_ids: [&[LiveId]; 4] = [
+            ids!(fail_row_0),
+            ids!(fail_row_1),
+            ids!(fail_row_2),
+            ids!(fail_row_3),
+        ];
+        for (i, rid) in row_ids.iter().enumerate() {
+            if let Some((cat, cnt, ratio)) = self.snapshot.global_failures.get(i) {
+                self.view.widget(cx, rid).set_visible(cx, true);
+                let row = self.view.view(cx, rid);
+                row.label(cx, ids!(f_name))
+                    .set_text(cx, &format!("{} ({cnt})", cat.label(zh)));
+                row.label(cx, ids!(f_val))
+                    .set_text(cx, &format!("{:.0}%", ratio * 100.0));
+                let tone = match i {
+                    0 => 3.0,
+                    1 => 2.0,
+                    _ => 0.0,
+                };
+                let mut fv = row.widget(cx, ids!(f_val));
+                script_apply_eval!(cx, fv, { draw_text +: { light: #(light) tone: #(tone) } });
+                let mut fb = row.widget(cx, ids!(f_bar));
+                script_apply_eval!(cx, fb, { draw_bg +: { light: #(light) ratio: #(*ratio) tone: #(tone) } });
+            } else {
+                self.view.widget(cx, rid).set_visible(cx, false);
+            }
+        }
+    }
+
+    fn sync_builder(&mut self, cx: &mut Cx, light: f64, zh: bool) {
+        self.ensure_draft_spec(zh);
+        let need_input_sync = self.builder_form_synced_id.as_deref()
+            != self.draft_spec.as_ref().map(|s| s.id.as_str());
+        if need_input_sync {
+            self.sync_builder_inputs_from_spec(cx);
+        } else {
+            self.pull_builder_text_inputs(cx);
+        }
+
+        // Populate scenario picker & clone-from-history dropdowns on catalog/lang changes
+        let dd_key = (
+            self.catalog.len() * 1000 + self.snapshot.experiments.len(),
+            self.lang_rev,
+        );
+        if self.builder_dropdowns_key != dd_key {
+            self.builder_dropdowns_key = dd_key;
+            let mut sc_labels = Vec::with_capacity(self.catalog.len());
+            for sc in &self.catalog {
+                sc_labels.push(friendly_scenario_title(&sc.id, &sc.title, zh));
+            }
+            if sc_labels.is_empty() {
+                sc_labels.push(if zh { "暂无场景".into() } else { "No scenarios".into() });
+            }
+            self.view
+                .drop_down(cx, ids!(bld_add_sc_choice))
+                .set_labels(cx, sc_labels);
+            self.view
+                .drop_down(cx, ids!(bld_add_sc_choice))
+                .set_selected_item(cx, 0);
+
+            let mut clone_labels = vec![if zh {
+                "克隆历史实验…".into()
+            } else {
+                "Clone past experiment…".into()
+            }];
+            for e in &self.snapshot.experiments {
+                clone_labels.push(format!(
+                    "{} ({} · {:.0}%)",
+                    e.name,
+                    e.spec.architecture.to_ascii_uppercase(),
+                    e.best_pass_rate * 100.0
+                ));
+            }
+            self.view
+                .drop_down(cx, ids!(bld_clone_choice))
+                .set_labels(cx, clone_labels);
+            self.view
+                .drop_down(cx, ids!(bld_clone_choice))
+                .set_selected_item(cx, 0);
+        }
+
+        let spec = self.draft_spec.as_ref().unwrap().normalized();
+        let val = rsi_experiments::validate_spec(&spec, &self.catalog, zh);
+
+        // Selected scenarios readout
+        let sc_text = if spec.scenarios.is_empty() {
+            if zh {
+                "⚠ 尚未选择任何场景 — 请点击「+ 左侧当前」或从下拉框添加场景。".into()
+            } else {
+                "⚠ No scenarios selected — click + Left Selected or add from picker.".into()
+            }
+        } else {
+            let names: Vec<String> = spec
+                .scenarios
+                .iter()
+                .map(|sid| {
+                    if let Some(sc) = self.catalog.iter().find(|c| &c.id == sid) {
+                        format!(
+                            "✓ {} ({} 物体)",
+                            friendly_scenario_title(&sc.id, &sc.title, zh),
+                            sc.object_count
+                        )
+                    } else {
+                        format!("? {sid}")
+                    }
+                })
+                .collect();
+            if zh {
+                format!("已选 {} 项：{}", spec.scenarios.len(), names.join("   "))
+            } else {
+                format!("Selected ({}): {}", spec.scenarios.len(), names.join("   "))
+            }
+        };
+        self.view
+            .label(cx, ids!(bld_selected_scs))
+            .set_text(cx, &sc_text);
+
+        // Toggle pills visual states
+        let sync_pill = |cx: &mut Cx, id: &[LiveId], active: bool, text: &str| {
+            self.view.button(cx, id).set_text(cx, text);
+            let on = if active { 1.0 } else { 0.0 };
+            let mut w = self.view.widget(cx, id);
+            script_apply_eval!(cx, w, {
+                draw_bg +: { on: #(on) light: #(light) }
+                draw_text +: { on: #(on) light: #(light) }
+            });
+        };
+        sync_pill(
+            cx,
+            ids!(bld_warm_btn),
+            spec.warm_start,
+            if zh {
+                "✓ 冻结技能增量 (Warm)"
+            } else {
+                "✓ Warm-start"
+            },
+        );
+        sync_pill(
+            cx,
+            ids!(bld_scratch_btn),
+            !spec.warm_start,
+            if zh { "从零探索" } else { "Scratch" },
+        );
+        sync_pill(
+            cx,
+            ids!(bld_curriculum_btn),
+            spec.curriculum,
+            if spec.curriculum {
+                if zh { "✓ 课程渐进" } else { "✓ Curriculum" }
+            } else if zh {
+                "○ 固定扰动"
+            } else {
+                "○ Fixed"
+            },
+        );
+        sync_pill(
+            cx,
+            ids!(bld_early_stop_btn),
+            spec.early_stop,
+            if spec.early_stop {
+                if zh { "✓ 早停：开" } else { "✓ Early-Stop" }
+            } else if zh {
+                "○ 早停：关"
+            } else {
+                "○ No Early-Stop"
+            },
+        );
+        sync_pill(
+            cx,
+            ids!(bld_record_btn),
+            spec.record_mp4,
+            if spec.record_mp4 {
+                if zh { "✓ GPU+MP4" } else { "✓ GPU+MP4" }
+            } else if zh {
+                "仅 GPU 轨迹"
+            } else {
+                "GPU Only"
+            },
+        );
+        sync_pill(
+            cx,
+            ids!(bld_freeze_btn),
+            spec.auto_freeze,
+            if spec.auto_freeze {
+                if zh { "✓ 自动冻结" } else { "✓ Auto-Freeze" }
+            } else if zh {
+                "○ 不冻结"
+            } else {
+                "○ No Freeze"
+            },
+        );
+        sync_pill(
+            cx,
+            ids!(bld_prev_json_btn),
+            self.spec_preview_mode == SpecPreviewMode::Json,
+            "Spec JSON",
+        );
+        sync_pill(
+            cx,
+            ids!(bld_prev_cli_btn),
+            self.spec_preview_mode == SpecPreviewMode::Cli,
+            if zh { "CLI 命令" } else { "CLI Args" },
+        );
+
+        // Right Preflight Preview
+        self.view.label(cx, ids!(bld_prev_title)).set_text(
+            cx,
+            &if zh {
+                format!("实验规格预览 · {}", spec.id)
+            } else {
+                format!("Spec Preview · {}", spec.id)
+            },
+        );
+        let mut vb = self.view.widget(cx, ids!(bld_valid_badge));
+        let v_tone = if val.ok { 1.0 } else { 3.0 };
+        script_apply_eval!(cx, vb, { draw_text +: { light: #(light) tone: #(v_tone) } });
+        self.view.label(cx, ids!(bld_valid_badge)).set_text(
+            cx,
+            if val.ok {
+                if zh { "✓ 校验通过" } else { "✓ Ready" }
+            } else if zh {
+                "✕ 需补全"
+            } else {
+                "✕ Incomplete"
+            },
+        );
+
+        let free_slots = 4usize.saturating_sub(self.worker_pool.active_count());
+        let curr_line = if spec.curriculum {
+            format!(
+                "R1 ±{:.1}cm → R2 ±{:.1}cm → R3+ ±{:.1}cm (±{:.1}°)",
+                spec.perturb_xy_m * 50.0,
+                spec.perturb_xy_m * 75.0,
+                spec.perturb_xy_m * 100.0,
+                spec.perturb_yaw_deg
+            )
+        } else {
+            format!(
+                "每轮固定 ±{:.1}cm / ±{:.1}°",
+                spec.perturb_xy_m * 100.0,
+                spec.perturb_yaw_deg
+            )
+        };
+        let mut preflight = if zh {
+            format!(
+                "测试上限：{} 场景 × {} 轮 × {} 局 = {} 局\n早停预估：约 {}–{} 局 · 冻结线 ≥{}/{} ({:.0}%)\n并发调度：上限 {} 槽 · 当前空闲 {}/4 槽 (:8766–:8769)\n裁判校验：{}/{} 场景已绑定裁判 · 扰动：{}",
+                val.scenario_count,
+                spec.max_rounds,
+                spec.gate_trials,
+                val.max_total_trials,
+                val.est_trials_min,
+                val.est_trials_max,
+                spec.min_required_passes(),
+                spec.gate_trials,
+                spec.gate_ratio * 100.0,
+                spec.max_workers,
+                free_slots,
+                val.judge_ready_count,
+                val.scenario_count,
+                curr_line
+            )
+        } else {
+            format!(
+                "Max trials: {} scenarios × {} rounds × {} trials = {}\nEst. with early-stop: {}–{} · Freeze ≥{}/{} ({:.0}%)\nWorkers: up to {} · {}/4 slots idle (:8766–:8769)\nJudge: {}/{} ready · Perturb: {}",
+                val.scenario_count,
+                spec.max_rounds,
+                spec.gate_trials,
+                val.max_total_trials,
+                val.est_trials_min,
+                val.est_trials_max,
+                spec.min_required_passes(),
+                spec.gate_trials,
+                spec.gate_ratio * 100.0,
+                spec.max_workers,
+                free_slots,
+                val.judge_ready_count,
+                val.scenario_count,
+                curr_line
+            )
+        };
+        for e in &val.errors {
+            preflight.push_str(&format!("\n✕ {e}"));
+        }
+        for w in &val.warnings {
+            preflight.push_str(&format!("\n⚠ {w}"));
+        }
+        self.view
+            .label(cx, ids!(bld_preflight_body))
+            .set_text(cx, &preflight);
+        self.view
+            .label(cx, ids!(bld_feedback_lbl))
+            .set_text(cx, &self.builder_feedback);
+        frame::set_button_enabled(cx, &self.view.widget(cx, ids!(bld_launch_btn)), val.ok);
+
+        let code_body = match self.spec_preview_mode {
+            SpecPreviewMode::Json => {
+                serde_json::to_string_pretty(&spec).unwrap_or_else(|_| "{}".into())
+            }
+            SpecPreviewMode::Cli => val.cli_preview,
+        };
+        self.view
+            .label(cx, ids!(bld_code_text))
+            .set_text(cx, &code_body);
+    }
+
+    fn sync_detail(&mut self, cx: &mut Cx, light: f64, zh: bool) {
+        let Some(exp) = self.selected_experiment().cloned() else {
+            self.view.label(cx, ids!(det_title)).set_text(
+                cx,
+                if zh {
+                    "请先在「总览看板」选择一个 RSI 实验，或在「实验定义」中新建"
+                } else {
+                    "Select an RSI experiment from Overview or create one in Define Spec"
+                },
+            );
+            self.view.label(cx, ids!(det_meta)).set_text(cx, "");
+            self.view.label(cx, ids!(det_diag_body)).set_text(cx, "");
+            self.view.label(cx, ids!(det_code_text)).set_text(cx, "");
+            return;
         };
 
-        // 1. LIVE NATIVE METAL GPU VIEWPORT while Auto-RSI or Gate is actively running!
-        if self.running {
-            self.arena_preview_bridge.set_enabled(false);
-            self.view.widget(cx, ids!(df_kf_bar)).set_visible(cx, false);
-            self.view.widget(cx, ids!(df_video_hint)).set_visible(cx, false);
-            replay.clear_gpu_frames();
-            if self.shown_frame.take().is_some() {
-                replay.clear_legacy_rgb(cx);
+        let running_slot = self.worker_pool.slot_for_experiment(&exp.id);
+        let is_running = running_slot.is_some();
+
+        self.view.label(cx, ids!(det_title)).set_text(cx, &exp.name);
+        let (st_txt, st_tone) = match exp.status {
+            RsiExperimentStatus::Running => (if zh { "● 进化中" } else { "● Running" }, 2.0),
+            RsiExperimentStatus::Frozen => (if zh { "✓ 已冻结" } else { "✓ Frozen" }, 1.0),
+            RsiExperimentStatus::Passed => (if zh { "✓ 已通过" } else { "✓ Passed" }, 1.0),
+            RsiExperimentStatus::Failed => (if zh { "✕ 待调参" } else { "✕ Needs Tune" }, 3.0),
+            RsiExperimentStatus::Draft => (if zh { "✎ 草稿" } else { "✎ Draft" }, 0.0),
+        };
+        let mut st_w = self.view.widget(cx, ids!(det_status));
+        script_apply_eval!(cx, st_w, { draw_text +: { light: #(light) tone: #(st_tone) } });
+        self.view.label(cx, ids!(det_status)).set_text(cx, st_txt);
+        self.view.label(cx, ids!(det_meta)).set_text(
+            cx,
+            &format!(
+                "{} · {} ({}) · Gate {} 局/{:.0}% · ±{:.1}cm / ±{:.1}° · {} 轮记录",
+                exp.spec.architecture.to_ascii_uppercase(),
+                exp.spec.outer_agent,
+                exp.spec.reasoning_effort,
+                exp.spec.gate_trials,
+                exp.spec.gate_ratio * 100.0,
+                exp.spec.perturb_xy_m * 100.0,
+                exp.spec.perturb_yaw_deg,
+                exp.rounds.len()
+            ),
+        );
+        self.view
+            .widget(cx, ids!(det_stop_btn))
+            .set_visible(cx, is_running);
+        self.view
+            .widget(cx, ids!(det_run_btn))
+            .set_visible(cx, !is_running);
+
+        // 5-Stage RSI Pipeline Bar
+        let cur_step = phase_step_index(&exp.latest_phase);
+        let failed = exp.status == RsiExperimentStatus::Failed;
+        let frozen = matches!(
+            exp.status,
+            RsiExperimentStatus::Frozen | RsiExperimentStatus::Passed
+        );
+        let stage_specs: [(&[LiveId], &str); 5] = [
+            (ids!(pipe_0), if zh { "① 探索" } else { "1.Explore" }),
+            (ids!(pipe_1), if zh { "② 编排" } else { "2.Plan" }),
+            (ids!(pipe_2), if zh { "③ 门禁" } else { "3.Gate" }),
+            (ids!(pipe_3), if zh { "④ 修复" } else { "4.Repair" }),
+            (ids!(pipe_4), if zh { "⑤ 冻结" } else { "5.Freeze" }),
+        ];
+        for (i, (id, lbl)) in stage_specs.iter().enumerate() {
+            let st_val: f64 = if frozen {
+                1.0
+            } else if failed && i == cur_step {
+                3.0
+            } else if is_running && i == cur_step {
+                2.0
+            } else if i < cur_step {
+                1.0
+            } else {
+                0.0
+            };
+            let active_txt = if st_val > 1.5 && st_val < 2.5 { 1.0 } else { 0.0 };
+            let mut w = self.view.widget(cx, id);
+            script_apply_eval!(cx, w, { draw_bg +: { light: #(light) state: #(st_val) } });
+            let mut l = self.view.view(cx, id).widget(cx, ids!(st_lbl));
+            l.set_text(cx, lbl);
+            script_apply_eval!(cx, l, { draw_text +: { light: #(light) active: #(active_txt) } });
+        }
+
+        // Matrix empty state
+        let no_rounds = exp.rounds.is_empty();
+        self.view
+            .widget(cx, ids!(det_matrix_empty))
+            .set_visible(cx, no_rounds);
+        self.view
+            .widget(cx, ids!(det_matrix_list))
+            .set_visible(cx, !no_rounds);
+        if no_rounds {
+            self.view.label(cx, ids!(det_matrix_empty)).set_text(
+                cx,
+                if zh {
+                    "该实验尚未执行任何门禁轮次，点击右上角「▶ 启动进化」开始生成轮次×扰动矩阵。"
+                } else {
+                    "No Gate rounds executed yet. Click ▶ Launch Evolution to populate the matrix."
+                },
+            );
+        }
+
+        // Sub-tabs: Plan Diff | Artifacts | Log
+        for (id, kind, txt) in [
+            (
+                ids!(det_tab_diff) as &[LiveId],
+                DetailSubTab::PlanDiff,
+                if zh { "L2 编排演化 Diff" } else { "Plan Lineage Diff" },
+            ),
+            (
+                ids!(det_tab_art),
+                DetailSubTab::Artifacts,
+                if zh { "技能产物" } else { "Artifacts" },
+            ),
+            (
+                ids!(det_tab_log),
+                DetailSubTab::Log,
+                if zh { "运行日志" } else { "Run Log" },
+            ),
+        ] {
+            self.view.button(cx, id).set_text(cx, txt);
+            let on = if self.detail_tab == kind { 1.0 } else { 0.0 };
+            let mut b = self.view.widget(cx, id);
+            script_apply_eval!(cx, b, {
+                draw_bg +: { on: #(on) light: #(light) }
+                draw_text +: { on: #(on) light: #(light) }
+            });
+        }
+
+        let selected_cell = self
+            .selected_matrix_cell
+            .and_then(|(ri, ti)| exp.rounds.get(ri).and_then(|r| r.trials.get(ti).map(|t| (r, t))));
+
+        let (code_meta, code_text) = match self.detail_tab {
+            DetailSubTab::PlanDiff => (
+                format!("{} diff line(s)", exp.plan_diff_lines.len()),
+                exp.plan_diff_lines.join("\n"),
+            ),
+            DetailSubTab::Artifacts => {
+                let target_round = self
+                    .selected_matrix_cell
+                    .and_then(|(ri, _)| exp.rounds.get(ri))
+                    .or_else(|| exp.rounds.last());
+                if let Some(r) = target_round {
+                    let mut buf = String::new();
+                    if let Some(p) = &r.plan_path {
+                        if let Ok(s) = fs::read_to_string(p) {
+                            buf.push_str(&format!("# === R{} plan.json ===\n{s}\n", r.round));
+                        }
+                    } else if let Some(p) = &r.code_path {
+                        if let Ok(s) = fs::read_to_string(p) {
+                            buf.push_str(&format!("# === R{} skill_node.rs ===\n{s}\n", r.round));
+                        }
+                    }
+                    if let Some(df) = &r.dataflow_path {
+                        if let Ok(s) = fs::read_to_string(df) {
+                            buf.push_str(&format!("\n# === dataflow.yml ===\n{s}\n"));
+                        }
+                    }
+                    if buf.is_empty() {
+                        buf = format!("No artifact files in {}", r.run_dir.display());
+                    }
+                    (format!("R{} · {}", r.round, r.arch), buf)
+                } else {
+                    (
+                        "spec".into(),
+                        serde_json::to_string_pretty(&exp.spec).unwrap_or_default(),
+                    )
+                }
             }
-            if let Some(frame) = self.live_gpu_frame.as_ref() {
-                replay.show_single_frame(cx, frame, light);
-                let meta_col = if light > 0.5 { vec4(0.86, 0.15, 0.15, 1.0) } else { vec4(0.98, 0.35, 0.35, 1.0) };
-                let mut meta_w = self.view.widget(cx, ids!(df_right_meta));
-                script_apply_eval!(cx, meta_w, { draw_text +: { color: #(meta_col) } });
-                self.view.label(cx, ids!(df_right_meta)).set_text(
-                    cx,
-                    &format!("● ON AIR Metal 3D · {}", self.live_caption),
-                );
-                self.view.label(cx, ids!(df_metrics)).set_text(
-                    cx,
-                    &format!("● ON AIR · tick {} · {}", frame.tick, self.live_caption),
-                );
+            DetailSubTab::Log => {
+                if let Some(slot_idx) = running_slot {
+                    let slot = &self.worker_pool.slots[slot_idx];
+                    (
+                        format!("Live W{} :{}", slot_idx + 1, slot.port),
+                        slot.log_lines.join("\n"),
+                    )
+                } else if let Some((r, cell)) = selected_cell {
+                    let body = cell
+                        .log_path
+                        .as_deref()
+                        .and_then(|p| fs::read_to_string(p).ok())
+                        .map(|raw| {
+                            let lines: Vec<&str> = raw.lines().collect();
+                            let start = lines.len().saturating_sub(180);
+                            lines[start..].join("\n")
+                        })
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            if cell.log_tail.is_empty() {
+                                format!("No dora.log recorded for R{}-T{}", r.round, cell.trial)
+                            } else {
+                                cell.log_tail.clone()
+                            }
+                        });
+                    (format!("R{}-T{} dora.log", r.round, cell.trial), body)
+                } else if let Some(r) = exp.rounds.last() {
+                    let body = r
+                        .trials
+                        .first()
+                        .and_then(|t| t.log_path.as_deref())
+                        .and_then(|p| fs::read_to_string(p).ok())
+                        .map(|raw| {
+                            let lines: Vec<&str> = raw.lines().collect();
+                            let start = lines.len().saturating_sub(160);
+                            lines[start..].join("\n")
+                        })
+                        .unwrap_or_else(|| "Select any matrix cell to view its dora.log".into());
+                    (format!("R{} latest log", r.round), body)
+                } else {
+                    ("—".into(), "No execution logs yet.".into())
+                }
             }
+        };
+        self.view
+            .label(cx, ids!(det_code_meta))
+            .set_text(cx, &code_meta);
+        self.view
+            .label(cx, ids!(det_code_text))
+            .set_text(cx, &code_text);
+
+        // Right Column: Failure Diagnosis & Single-Trial Inspector
+        if let Some((r, cell)) = selected_cell {
+            self.view.label(cx, ids!(det_diag_badge)).set_text(
+                cx,
+                &format!(
+                    "R{}-T{} {}",
+                    r.round,
+                    cell.trial,
+                    if cell.passed { "✓ PASS" } else { "✕ FAIL" }
+                ),
+            );
+            let mut db = self.view.widget(cx, ids!(det_diag_badge));
+            let dt = if cell.passed { 1.0 } else { 3.0 };
+            script_apply_eval!(cx, db, { draw_text +: { light: #(light) tone: #(dt) } });
+            let mut body = format!(
+                "扰动条件：{} · 步数 {} ({:.1}s) · 耗时 {:.1}s\n碰撞：{} · 峰值倾角：{:.2}° · 退出码：{}\n",
+                cell.perturb_label,
+                cell.ticks,
+                cell.sim_time_s,
+                cell.wall_time_s,
+                cell.contacts_count,
+                cell.peak_tilt_deg,
+                cell.dora_rc
+            );
+            if let Some(cat) = cell.failure_category {
+                body.push_str(&format!("\n失败归因：{}\n", cat.label(zh)));
+            }
+            if !cell.failed_checks.is_empty() {
+                body.push_str("\n未通过项：\n");
+                for fc in &cell.failed_checks {
+                    body.push_str(&format!("  ✕ {fc}\n"));
+                }
+            } else if cell.passed {
+                body.push_str("\n✓ 该局全部裁判条件通过。\n");
+            }
+            if !cell.log_tail.is_empty() {
+                let short_tail: String = cell.log_tail.lines().take(6).collect::<Vec<_>>().join("\n");
+                body.push_str(&format!("\n关键日志摘录：\n{short_tail}"));
+            }
+            self.view.label(cx, ids!(det_diag_body)).set_text(cx, &body);
+        } else {
+            let diag_badge = format!(
+                "{} 局 / {} 失败",
+                exp.total_executed_trials, exp.total_failed_trials
+            );
+            self.view
+                .label(cx, ids!(det_diag_badge))
+                .set_text(cx, &diag_badge);
+            let mut body = String::new();
+            if let Some(top) = exp.top_failure {
+                body.push_str(&format!(
+                    "首要失败瓶颈：{}\n",
+                    top.label(zh)
+                ));
+                let advice = match top {
+                    FailureCategory::PathBlocked => {
+                        "调优建议：在「实验定义」克隆此实验，提高推理深度至 High/XHigh 或开启课程式渐进扰动，引导 L2 编排优先推开阻挡物再放置目标。"
+                    }
+                    FailureCategory::GraspOrManip => {
+                        "调优建议：降低单步扰动幅度或增加最大进化轮次（4→5），让外环 Agent 校准抓取接近姿态与放桌偏移。"
+                    }
+                    FailureCategory::SafetyCollisionOrTilt => {
+                        "调优建议：检查场景障碍列表是否遗漏未动地面物体，适当提高推理深度让路径留出更大安全净空。"
+                    }
+                    FailureCategory::TimeoutOrRuntime => {
+                        "调优建议：检查物理引擎端口状态与场景超时预算，并查看运行日志排查超时步骤。"
+                    }
+                    FailureCategory::OtherCheck => {
+                        "调优建议：点击左侧矩阵中任意红色失败格，查看具体未通过的裁判谓词与日志。"
+                    }
+                };
+                body.push_str(&format!("\n{advice}\n"));
+            } else if matches!(
+                exp.status,
+                RsiExperimentStatus::Frozen | RsiExperimentStatus::Passed
+            ) {
+                body.push_str("✓ 本实验已达到门禁要求，所有策略产物均已校验通过。可点击「✎ 调整策略并克隆」提高扰动强度做泛化压测。\n");
+            } else {
+                body.push_str("点击左侧矩阵任意试验格可查看该局的详细扰动参数、失败裁判项与日志，或在下方展开 3D 抽检小窗。\n");
+            }
+            if !exp.plan_diff_lines.is_empty() {
+                body.push_str("\n最近编排变更：\n");
+                for l in exp.plan_diff_lines.iter().take(4) {
+                    body.push_str(&format!("  {l}\n"));
+                }
+            }
+            self.view.label(cx, ids!(det_diag_body)).set_text(cx, &body);
+        }
+
+        // Collapsible Compact 3D Spot-Check Window (strictly secondary!)
+        self.view
+            .button(cx, ids!(det_pip_toggle))
+            .set_text(cx, if self.pip_open { "收起 ▴" } else { "展开 ▾" });
+        self.view
+            .widget(cx, ids!(det_pip_body))
+            .set_visible(cx, self.pip_open);
+        if self.pip_open {
+            let rv = self.view.metal_replay_view(cx, ids!(det_replay_view));
+            if let Some(slot_idx) = running_slot {
+                let url = self.worker_pool.slots[slot_idx].arena_url.clone();
+                self.ensure_live_pump(&url);
+                let live_frame = self.live_frame_latest.lock().ok().and_then(|g| g.clone());
+                if let Some(frame) = live_frame {
+                    rv.clear_gpu_frames();
+                    self.loaded_gpu_path = None;
+                    rv.show_single_frame(cx, &frame, light);
+                }
+            } else {
+                self.stop_live_pump();
+                let desired_gpu = selected_cell
+                    .and_then(|(_, t)| t.gpu_frames_path.clone())
+                    .or_else(|| {
+                        exp.rounds
+                            .last()
+                            .and_then(|r| r.trials.iter().find_map(|t| t.gpu_frames_path.clone()))
+                    })
+                    .or_else(|| {
+                        self.catalog
+                            .iter()
+                            .find(|c| c.id == exp.primary_scenario_id)
+                            .and_then(|c| c.frozen.as_ref())
+                            .map(|f| f.skill_dir.join("gpu_frames.json"))
+                            .filter(|p| p.is_file())
+                    });
+                if self.loaded_gpu_path != desired_gpu {
+                    self.loaded_gpu_path = desired_gpu.clone();
+                    rv.clear_gpu_frames();
+                    if let Some(p) = desired_gpu.as_deref() {
+                        let n = rv.reload_gpu_frames(p);
+                        self.replay_cursor.reset(n);
+                        if n > 0 {
+                            self.replay_cursor.seek_index(n - 1);
+                        }
+                    }
+                }
+                if rv.has_gpu_frames() {
+                    let fps = rv.fps().max(1);
+                    self.replay_cursor
+                        .advance(Instant::now(), (1000 / fps as u64).max(16));
+                    let caption = format!(
+                        "帧 {}/{} · {} fps",
+                        self.replay_cursor.index + 1,
+                        rv.frame_count(),
+                        fps
+                    );
+                    rv.sync_playback(cx, &self.replay_cursor, &caption, light);
+                } else if let Some(sc) = self
+                    .catalog
+                    .iter()
+                    .find(|c| c.id == exp.primary_scenario_id)
+                {
+                    if let Some(pf) =
+                        run_gpu::preview_frame_from_scenario_json(&sc.scenario_path, &sc.id)
+                    {
+                        rv.show_single_frame(cx, &pf, light);
+                    }
+                }
+            }
+        } else {
+            self.stop_live_pump();
+        }
+    }
+
+    fn launch_spec(&mut self, cx: &mut Cx, spec: RsiExperimentSpec) {
+        let zh = i18n::language() == i18n::Language::Chinese;
+        let normalized = spec.normalized();
+        let val = rsi_experiments::validate_spec(&normalized, &self.catalog, zh);
+        if !val.ok {
+            self.builder_feedback = val.errors.join(" · ");
+            self.view.redraw(cx);
             return;
         }
-
-        // 1.5 HISTORICAL TRAINING RUN 3D REPLAY if user selected a specific run in Training History!
-        if let ActiveInspectTarget::Run(idx) = self.inspect_target {
-            if let Some(run) = self.scenario_runs.get(idx).cloned() {
-                self.arena_preview_bridge.set_enabled(false);
-                if let Some(gpu_path) = run.gpu_frames_path.as_ref() {
-                    let gpu_total = replay.load_gpu_frames_cached(gpu_path);
-                    if gpu_total > 0 {
-                let key = (format!("run_gpu:{}", run.id), gpu_total);
-                if self.cursor_key.as_ref() != Some(&key) {
-                    self.cursor.reset(gpu_total);
-                    if self.pending_autoplay_3d {
-                        self.pending_autoplay_3d = false;
-                        self.cursor.seek_index(0);
-                        if !self.cursor.is_playing() {
-                            self.cursor.toggle_play(Instant::now());
-                        }
-                    } else {
-                        self.cursor.seek_index(gpu_total - 1);
-                    }
-                    self.cursor_key = Some(key);
-                    self.pinned_keyframe = None;
-                } else {
-                    if self.pending_autoplay_3d {
-                        self.pending_autoplay_3d = false;
-                        self.cursor.seek_index(0);
-                        if !self.cursor.is_playing() {
-                            self.cursor.toggle_play(Instant::now());
-                        }
-                    }
-                    self.cursor.set_len(gpu_total);
-                    let step_ms = if gpu_total >= 250 && run.sim_time_s > 1.0 {
-                        ((run.sim_time_s * 500.0) / gpu_total as f64).round().clamp(33.0, 100.0) as u64
-                    } else {
-                        50
-                    };
-                    self.cursor.advance(Instant::now(), step_ms);
-                }
-                self.view.widget(cx, ids!(df_kf_bar)).set_visible(cx, false);
-                self.view.widget(cx, ids!(df_video_hint)).set_visible(cx, false);
-                let f_idx = self.cursor.index.min(gpu_total - 1);
-                let ordinal = self.scenario_runs.len().saturating_sub(idx);
-                let caption = if zh {
-                    format!(
-                        "历史 #{ordinal} · 帧 {} / {} · 2× 回放 · {:.1}s",
-                        f_idx + 1,
-                        gpu_total,
-                        run.sim_time_s
-                    )
-                } else {
-                    format!(
-                        "Run #{ordinal} · frame {} / {} · 2× replay · {:.1}s",
-                        f_idx + 1,
-                        gpu_total,
-                        run.sim_time_s
-                    )
-                };
-                replay.sync_playback(cx, &self.cursor, &caption, light);
-                let meta_col = if run.passed {
-                    if light > 0.5 { vec4(0.082, 0.502, 0.239, 1.0) } else { vec4(0.290, 0.871, 0.502, 1.0) }
-                } else if light > 0.5 {
-                    vec4(0.86, 0.15, 0.15, 1.0)
-                } else {
-                    vec4(0.98, 0.45, 0.45, 1.0)
-                };
-                let mut meta_w = self.view.widget(cx, ids!(df_right_meta));
-                script_apply_eval!(cx, meta_w, { draw_text +: { color: #(meta_col) } });
-                self.view.label(cx, ids!(df_right_meta)).set_text(
-                    cx,
-                    &if zh {
-                        format!(
-                            "历史 #{ordinal} · {}",
-                            if run.passed { "✓ 通过" } else { "✕ 未通过" }
-                        )
-                    } else {
-                        format!(
-                            "Run #{ordinal} · {}",
-                            if run.passed { "✓ Passed" } else { "✕ Failed" }
-                        )
-                    },
-                );
-                let tilt = run.peak_tilt_deg.map(|t| format!("{t:.2}°")).unwrap_or_else(|| "-".into());
-                set_metrics_tone(&self.view, cx, if run.passed { 1.0 } else { 3.0 });
-                self.view.label(cx, ids!(df_metrics)).set_text(
-                    cx,
-                    &if zh {
-                        format!(
-                            "当前画面：历史 #{ordinal} ({}) · {} · 碰撞 {} 次 · 倾角 {tilt} · {}",
-                            run.timestamp_label,
-                            if run.passed { "✓ 通过" } else { "✕ 未通过" },
-                            run.contacts_count,
-                            run.summary_line
-                        )
-                    } else {
-                        format!(
-                            "Viewing Run #{ordinal} ({}) · {} · {} contacts · tilt {tilt} · {}",
-                            run.timestamp_label,
-                            if run.passed { "✓ Passed" } else { "✕ Failed" },
-                            run.contacts_count,
-                            run.summary_line
-                        )
-                    },
-                );
-                return;
-                    }
-                }
-            }
+        if let Err(e) = rsi_experiments::save_experiment_spec(&self.aisle_root(), &normalized) {
+            self.builder_feedback = format!("Save spec failed: {e}");
+            self.view.redraw(cx);
+            return;
         }
-
-        // 2. FROZEN SKILL NATIVE METAL 3D REPLAY (when `gpu_frames.json` exists)
-        let frozen = cur.and_then(|s| s.frozen.as_ref());
-        if let Some(f) = frozen {
-            self.arena_preview_bridge.set_enabled(false);
-            let tilt = f.tilt_deg.map(|t| format!("{t:.2}°")).unwrap_or_else(|| "-".into());
-            let gate_str = match (f.gate_passed_count, f.gate_trials) {
-                (Some(p), Some(n)) => format!("{p}/{n} ({:.0}%)", f.gate_pass_rate.unwrap_or(p as f64 / n.max(1) as f64) * 100.0),
-                _ => if f.passed { "PASS".into() } else { "DRAFT".into() },
-            };
-            set_metrics_tone(&self.view, cx, if f.passed { 1.0 } else { 0.0 });
-            self.view.label(cx, ids!(df_metrics)).set_text(
-                cx,
-                &if zh {
-                    format!(
-                        "当前画面：★ 冻结技能 ({}) · 门禁 {gate_str} · 0 外部依赖 · 碰撞 {} 次 · 倾角 {tilt} · 仿真 {:.1}s",
-                        if f.architecture.contains("l2") { "L2" } else { "L1" },
-                        f.contacts_count,
-                        f.sim_time_s
-                    )
-                } else {
-                    format!(
-                        "Viewing ★ Frozen Skill ({}) · Gate {gate_str} · 0-LLM · {} contacts · tilt {tilt} · {:.1}s",
-                        if f.architecture.contains("l2") { "L2" } else { "L1" },
-                        f.contacts_count,
-                        f.sim_time_s
-                    )
-                },
-            );
-
-            let direct_gpu = f.skill_dir.join("gpu_frames.json");
-            let fallback_gpu = if direct_gpu.is_file() {
-                Some(direct_gpu)
-            } else {
-                // Prefer the latest passed run's full Metal 3D gpu_frames.json over 2-frame static PNGs!
-                self.scenario_runs
-                    .iter()
-                    .find(|r| r.passed && r.gpu_frames_path.is_some())
-                    .or_else(|| self.scenario_runs.iter().find(|r| r.gpu_frames_path.is_some()))
-                    .and_then(|r| r.gpu_frames_path.clone())
-            };
-            let gpu_total = if let Some(gpu_path) = fallback_gpu.as_ref() {
-                replay.load_gpu_frames_cached(gpu_path)
-            } else {
-                replay.clear_gpu_frames();
-                0
-            };
-
-            if gpu_total > 0 {
-                let sc_id = cur.map(|s| s.id.clone()).unwrap_or_default();
-                let key = (format!("gpu:{sc_id}"), gpu_total);
-                if self.cursor_key.as_ref() != Some(&key) {
-                    self.cursor.reset(gpu_total);
-                    if self.pending_autoplay_3d {
-                        self.pending_autoplay_3d = false;
-                        self.cursor.seek_index(0);
-                        if !self.cursor.is_playing() {
-                            self.cursor.toggle_play(Instant::now());
-                        }
-                    } else {
-                        self.cursor.seek_index(gpu_total - 1);
-                    }
-                    self.cursor_key = Some(key);
-                    self.pinned_keyframe = None;
-                } else {
-                    if self.pending_autoplay_3d {
-                        self.pending_autoplay_3d = false;
-                        self.cursor.seek_index(0);
-                        if !self.cursor.is_playing() {
-                            self.cursor.toggle_play(Instant::now());
-                        }
-                    }
-                    self.cursor.set_len(gpu_total);
-                    let step_ms = if gpu_total >= 250 && f.sim_time_s > 1.0 {
-                        ((f.sim_time_s * 500.0) / gpu_total as f64).round().clamp(33.0, 100.0) as u64
-                    } else {
-                        50
-                    };
-                    self.cursor.advance(Instant::now(), step_ms);
-                }
-                self.view.widget(cx, ids!(df_kf_bar)).set_visible(cx, false);
-                self.view.widget(cx, ids!(df_video_hint)).set_visible(cx, false);
-                let idx = self.cursor.index.min(gpu_total - 1);
-                let caption = if zh {
-                    format!("帧 {} / {} · 2× 回放 · {:.1}s", idx + 1, gpu_total, f.sim_time_s)
-                } else {
-                    format!("frame {} / {} · 2× replay · {:.1}s", idx + 1, gpu_total, f.sim_time_s)
-                };
-                replay.sync_playback(cx, &self.cursor, &caption, light);
-                let meta_col = if light > 0.5 { vec4(0.082, 0.502, 0.239, 1.0) } else { vec4(0.290, 0.871, 0.502, 1.0) };
-                let mut meta_w = self.view.widget(cx, ids!(df_right_meta));
-                script_apply_eval!(cx, meta_w, { draw_text +: { color: #(meta_col) } });
-                self.view.label(cx, ids!(df_right_meta)).set_text(
-                    cx,
-                    if zh { "★ 冻结技能回放" } else { "★ Frozen Replay" },
-                );
-                return;
-            }
-
-            // Legacy PNG frames fallback (when no `gpu_frames.json` exists yet)
-            if !f.frames.is_empty() {
-                self.view.widget(cx, ids!(df_kf_bar)).set_visible(cx, true);
-                for (i, id) in kf_ids.iter().enumerate() {
-                    if let Some((lbl, _)) = f.keyframes.get(i) {
-                        self.view.widget(cx, id).set_visible(cx, true);
-                        self.view.button(cx, id).set_text(cx, lbl);
-                    } else {
-                        self.view.widget(cx, id).set_visible(cx, false);
-                    }
-                }
-                let sc_id = cur.map(|s| s.id.clone()).unwrap_or_default();
-                let total = f.frames.len();
-                let key = (sc_id, total);
-                if self.cursor_key.as_ref() != Some(&key) {
-                    self.cursor.reset(total);
-                    if total > 0 {
-                        self.cursor.seek_index(total - 1);
-                    }
-                    self.cursor_key = Some(key);
-                    self.pinned_keyframe = None;
-                } else {
-                    self.cursor.set_len(total);
-                    let step_ms = if total >= 250 && f.sim_time_s > 1.0 {
-                        ((f.sim_time_s * 500.0) / total as f64).round().clamp(33.0, 120.0) as u64
-                    } else if total > 10 {
-                        100
-                    } else {
-                        650
-                    };
-                    self.cursor.advance(Instant::now(), step_ms);
-                }
-                self.view.widget(cx, ids!(df_video_hint)).set_visible(cx, false);
-                let (frame_to_show, caption) = if let Some((kf_label, kf_path)) = &self.pinned_keyframe {
-                    (Some(kf_path.clone()), format!("Keyframe · {kf_label}"))
-                } else if let Some(p) = f.frames.get(self.cursor.index) {
-                    (
-                        Some(p.clone()),
-                        format!("frame {} / {} · {:.1}s", self.cursor.index + 1, total, f.sim_time_s),
-                    )
-                } else {
-                    (None, String::new())
-                };
-                if let Some(path) = frame_to_show {
-                    if self.shown_frame.as_ref() != Some(&path) {
-                        if let Ok((w, h, rgb)) = dorobot_nexus_native::load_rgb_frame(&path) {
-                            replay.set_legacy_rgb(cx, w, h, &rgb);
-                            self.shown_frame = Some(path);
-                        }
-                    }
-                }
-                replay.sync_legacy_mode(cx, &self.cursor, &caption, total > 0);
-                self.view.label(cx, ids!(df_right_meta)).set_text(cx, &caption);
-                return;
-            }
-        }
-
-        // 3. INTERACTIVE METAL 3D STATIC ROOM PREVIEW (for unfrozen tasks or frozen without frames)
-        // Only overlay live arena frames if the arena server is actually loaded with THIS scenario's objects!
-        let is_active_task = cur.is_some_and(|s| s.source == ScenarioSource::ActiveStudioTask);
-        self.arena_preview_bridge.set_enabled(is_active_task);
-        let live_arena_frame = if let (true, Some(sc)) = (is_active_task, cur) {
-            self.arena_preview_bridge
-                .latest_frame()
-                .map(|(f, _)| (*f).clone())
-                .filter(|lf| {
-                    let dyn_match = if sc.dynamic_objects.is_empty() {
-                        lf.dynamic_poses.is_empty()
-                    } else {
-                        lf.dynamic_poses.len() == sc.dynamic_objects.len()
-                            && sc.dynamic_objects.iter().all(|name| {
-                                lf.dynamic_poses.iter().any(|(n, _, _)| n == name)
-                            })
-                    };
-                    dyn_match
-                })
+        let arena_url = if self.primary_arena_url.is_empty() {
+            "http://127.0.0.1:8766".to_owned()
         } else {
-            None
+            self.primary_arena_url.clone()
         };
-
-        let preview_frame = if let Some(lf) = live_arena_frame {
-            Some((lf, true))
-        } else if let Some(sc) = cur {
-            if self.cached_preview_key.as_ref() != Some(&sc.scenario_path) {
-                self.cached_preview_key = Some(sc.scenario_path.clone());
-                self.cached_preview_frame =
-                    run_gpu::preview_frame_from_scenario_json(&sc.scenario_path, &sc.id);
-            }
-            self.cached_preview_frame.clone().map(|f| (f, false))
+        let n = self.worker_pool.enqueue_experiment(
+            &normalized,
+            &self.catalog,
+            &self.studio_root(),
+            &self.aisle_root(),
+            &arena_url,
+            zh,
+        );
+        self.selected_exp_id = Some(normalized.id.clone());
+        self.selected_matrix_cell = None;
+        self.builder_feedback = if zh {
+            format!("✓ 已保存并投递 {n} 个场景到并发 Worker 池")
         } else {
-            None
+            format!("✓ Saved & dispatched {n} scenario(s) to worker pool")
         };
-
-        self.view.widget(cx, ids!(df_kf_bar)).set_visible(cx, false);
-        replay.clear_gpu_frames();
-        if self.shown_frame.take().is_some() {
-            replay.clear_legacy_rgb(cx);
-        }
-
-        if let Some((frame, is_live)) = preview_frame {
-            replay.show_single_frame(cx, &frame, light);
-            self.view.widget(cx, ids!(df_video_hint)).set_visible(cx, false);
-            set_metrics_tone(&self.view, cx, 0.0);
-            if let Some(sc) = cur {
-                let preds = humanize_predicates_summary(&sc.predicate_names, zh);
-                self.view.label(cx, ids!(df_metrics)).set_text(
-                    cx,
-                    &if zh {
-                        format!(
-                            "当前画面：3D 场景预览（{} 物体 · {} 目标）· 裁判标准：{preds}",
-                            sc.object_count,
-                            sc.dynamic_objects.len()
-                        )
-                    } else {
-                        format!(
-                            "3D Scene Preview ({} objs · {} targets) · Judge: {preds}",
-                            sc.object_count,
-                            sc.dynamic_objects.len()
-                        )
-                    },
-                );
-            }
-            let meta_col = if light > 0.5 { vec4(0.357, 0.384, 0.439, 1.0) } else { vec4(0.659, 0.690, 0.737, 1.0) };
-            let mut meta_w = self.view.widget(cx, ids!(df_right_meta));
-            script_apply_eval!(cx, meta_w, { draw_text +: { color: #(meta_col) } });
-            let meta = if is_live {
-                if zh { format!("● 实时联动 · tick {}", frame.tick) } else { format!("● Live Arena · tick {}", frame.tick) }
-            } else if zh {
-                "3D 场景预览".into()
-            } else {
-                "3D Scene Preview".into()
-            };
-            self.view.label(cx, ids!(df_right_meta)).set_text(cx, &meta);
-        } else {
-            replay.clear(cx);
-            self.view.widget(cx, ids!(df_video_hint)).set_visible(cx, true);
-            self.view.label(cx, ids!(df_video_hint)).set_text(
-                cx,
-                if zh {
-                    "点击上方「✦ 智能体编排并验收」开始实时 3D 学习与多轮门禁大考。"
-                } else {
-                    "Click Learn & Verify above to run live Metal 3D learning & multi-trial Gate."
-                },
-            );
-            self.view.label(cx, ids!(df_right_meta)).set_text(cx, "");
-        }
+        self.view_mode = RsiViewMode::Detail;
+        self.detail_tab = DetailSubTab::Log;
+        self.reload_snapshot();
+        self.view.redraw(cx);
     }
 
-    fn handle_panel_actions(&mut self, cx: &mut Cx, actions: &Actions) {
-        // Click on Training History runs list item
-        if self.right_tab == RightTab::History {
-            let rlist = self.view.portal_list(cx, ids!(df_runs_list));
-            for (item_id, item) in rlist.items_with_actions(actions) {
-                if item.button(cx, ids!(row_btn)).clicked(actions) {
-                    if let Some(row) = self.run_rows.get(item_id) {
-                        self.inspect_target = row.target;
-                        self.cached_code_key = None;
-                        self.cached_hist_log_key = None;
-                        self.cursor_key = None;
+    fn handle_pane_actions(&mut self, cx: &mut Cx, actions: &Actions) {
+        let zh = i18n::language() == i18n::Language::Chinese;
+
+        // Top 3-View Navigation
+        if self.view.button(cx, ids!(nav_overview)).clicked(actions) {
+            self.view_mode = RsiViewMode::Overview;
+            self.view.redraw(cx);
+        } else if self.view.button(cx, ids!(nav_builder)).clicked(actions) {
+            self.ensure_draft_spec(zh);
+            self.view_mode = RsiViewMode::Builder;
+            self.view.redraw(cx);
+        } else if self.view.button(cx, ids!(nav_detail)).clicked(actions) {
+            self.view_mode = RsiViewMode::Detail;
+            self.view.redraw(cx);
+        } else if self.view.button(cx, ids!(rsi_refresh_btn)).clicked(actions) {
+            self.reload_snapshot();
+            self.view.redraw(cx);
+        } else if self.view.button(cx, ids!(rsi_stop_all_btn)).clicked(actions) {
+            self.worker_pool.stop_all();
+            self.reload_snapshot();
+            self.view.redraw(cx);
+        } else if self.view.button(cx, ids!(rsi_new_btn)).clicked(actions) {
+            let default_sc = self
+                .selected_browser_scenario
+                .as_ref()
+                .map(|s| vec![s.id.clone()])
+                .or_else(|| self.catalog.first().map(|s| vec![s.id.clone()]))
+                .unwrap_or_default();
+            let draft = RsiExperimentSpec::new_draft(default_sc, zh);
+            self.load_spec_into_builder(cx, draft);
+        }
+
+        // Overview actions
+        if self.view_mode == RsiViewMode::Overview {
+            let slot_ids: [&[LiveId]; 4] = [
+                ids!(w_slot_0),
+                ids!(w_slot_1),
+                ids!(w_slot_2),
+                ids!(w_slot_3),
+            ];
+            for (i, sid) in slot_ids.iter().enumerate() {
+                let card = self.view.view(cx, sid);
+                if card.button(cx, ids!(slot_stop)).clicked(actions) {
+                    self.worker_pool.stop_slot(i);
+                    self.reload_snapshot();
+                    self.view.redraw(cx);
+                    return;
+                }
+                if card.button(cx, ids!(slot_btn)).clicked(actions) {
+                    if let Some(job) = self.worker_pool.slots[i].active.as_ref() {
+                        self.selected_exp_id = Some(job.experiment_id.clone());
+                        self.selected_matrix_cell = None;
+                        self.view_mode = RsiViewMode::Detail;
+                        self.detail_tab = DetailSubTab::Log;
+                        self.view.redraw(cx);
+                    } else {
+                        let default_sc = self
+                            .selected_browser_scenario
+                            .as_ref()
+                            .map(|s| vec![s.id.clone()])
+                            .unwrap_or_default();
+                        let draft = RsiExperimentSpec::new_draft(default_sc, zh);
+                        self.load_spec_into_builder(cx, draft);
+                    }
+                    return;
+                }
+            }
+
+            for (id, kind) in [
+                (ids!(flt_all) as &[LiveId], ExpTableFilter::All),
+                (ids!(flt_run), ExpTableFilter::Running),
+                (ids!(flt_frozen), ExpTableFilter::Frozen),
+                (ids!(flt_fail), ExpTableFilter::Failed),
+                (ids!(flt_draft), ExpTableFilter::Draft),
+            ] {
+                if self.view.button(cx, id).clicked(actions) {
+                    self.table_filter = kind;
+                    self.rebuild_filtered_experiments();
+                    self.view.redraw(cx);
+                }
+            }
+
+            let list = self.view.portal_list(cx, ids!(exp_table_list));
+            for (item_id, item) in list.items_with_actions(actions) {
+                let Some(&exp_idx) = self.filtered_exp_indices.get(item_id) else {
+                    continue;
+                };
+                let Some(exp) = self.snapshot.experiments.get(exp_idx).cloned() else {
+                    continue;
+                };
+                if item.button(cx, ids!(e_clone)).clicked(actions) {
+                    let cloned = exp.spec.clone_as_new_draft(zh);
+                    self.load_spec_into_builder(cx, cloned);
+                    return;
+                }
+                if item.button(cx, ids!(e_inspect)).clicked(actions) {
+                    self.selected_exp_id = Some(exp.id.clone());
+                    self.selected_matrix_cell = None;
+                    self.view_mode = RsiViewMode::Detail;
+                    self.view.redraw(cx);
+                    return;
+                }
+                if item.button(cx, ids!(row_bg)).clicked(actions) {
+                    self.selected_exp_id = Some(exp.id.clone());
+                    self.selected_matrix_cell = None;
+                    self.view.redraw(cx);
+                    return;
+                }
+            }
+        }
+
+        // Builder actions
+        if self.view_mode == RsiViewMode::Builder {
+            self.pull_builder_text_inputs(cx);
+            let tpls = rsi_experiments::builtin_templates(zh);
+            for (idx, id) in [
+                ids!(bld_tpl_0) as &[LiveId],
+                ids!(bld_tpl_1),
+                ids!(bld_tpl_2),
+            ]
+            .iter()
+            .enumerate()
+            {
+                if self.view.button(cx, id).clicked(actions) {
+                    if let Some(tpl) = tpls.get(idx) {
+                        let cur_scs = self
+                            .draft_spec
+                            .as_ref()
+                            .map(|s| s.scenarios.clone())
+                            .filter(|v| !v.is_empty())
+                            .or_else(|| {
+                                self.selected_browser_scenario
+                                    .as_ref()
+                                    .map(|s| vec![s.id.clone()])
+                            })
+                            .unwrap_or_default();
+                        let mut next = tpl.clone_as_new_draft(zh);
+                        next.scenarios = cur_scs;
+                        next.name = format!("{} · {}", next.id.to_ascii_uppercase(), tpl.name);
+                        self.load_spec_into_builder(cx, next);
+                    }
+                    return;
+                }
+            }
+
+            if let Some(idx) = self
+                .view
+                .drop_down(cx, ids!(bld_clone_choice))
+                .selected(actions)
+            {
+                if idx > 0 {
+                    if let Some(exp) = self.snapshot.experiments.get(idx - 1).cloned() {
+                        let cloned = exp.spec.clone_as_new_draft(zh);
+                        self.load_spec_into_builder(cx, cloned);
+                    }
+                    self.view
+                        .drop_down(cx, ids!(bld_clone_choice))
+                        .set_selected_item(cx, 0);
+                }
+            }
+
+            if self.view.button(cx, ids!(bld_add_sc_btn)).clicked(actions) {
+                let idx = self
+                    .view
+                    .drop_down(cx, ids!(bld_add_sc_choice))
+                    .selected_item();
+                if let Some(sc) = self.catalog.get(idx).cloned() {
+                    let s = self.ensure_draft_spec(zh);
+                    if !s.scenarios.contains(&sc.id) {
+                        s.scenarios.push(sc.id);
+                    }
+                    self.view.redraw(cx);
+                }
+            }
+            if self.view.button(cx, ids!(bld_add_cur_btn)).clicked(actions) {
+                if let Some(sc) = self.selected_browser_scenario.clone() {
+                    let s = self.ensure_draft_spec(zh);
+                    if !s.scenarios.contains(&sc.id) {
+                        s.scenarios.push(sc.id);
+                    }
+                    self.view.redraw(cx);
+                }
+            }
+            if self.view.button(cx, ids!(bld_clear_sc_btn)).clicked(actions) {
+                self.ensure_draft_spec(zh).scenarios.clear();
+                self.view.redraw(cx);
+            }
+
+            if self.view.button(cx, ids!(bld_warm_btn)).clicked(actions) {
+                self.ensure_draft_spec(zh).warm_start = true;
+                self.view.redraw(cx);
+            }
+            if self.view.button(cx, ids!(bld_scratch_btn)).clicked(actions) {
+                self.ensure_draft_spec(zh).warm_start = false;
+                self.view.redraw(cx);
+            }
+            if self
+                .view
+                .button(cx, ids!(bld_curriculum_btn))
+                .clicked(actions)
+            {
+                let s = self.ensure_draft_spec(zh);
+                s.curriculum = !s.curriculum;
+                self.view.redraw(cx);
+            }
+            if self
+                .view
+                .button(cx, ids!(bld_early_stop_btn))
+                .clicked(actions)
+            {
+                let s = self.ensure_draft_spec(zh);
+                s.early_stop = !s.early_stop;
+                self.view.redraw(cx);
+            }
+            if self.view.button(cx, ids!(bld_record_btn)).clicked(actions) {
+                let s = self.ensure_draft_spec(zh);
+                s.record_mp4 = !s.record_mp4;
+                self.view.redraw(cx);
+            }
+            if self.view.button(cx, ids!(bld_freeze_btn)).clicked(actions) {
+                let s = self.ensure_draft_spec(zh);
+                s.auto_freeze = !s.auto_freeze;
+                self.view.redraw(cx);
+            }
+
+            if let Some(i) = self.view.drop_down(cx, ids!(bld_arch)).selected(actions) {
+                if let Some(&v) = ARCH_CHOICES.get(i) {
+                    self.ensure_draft_spec(zh).architecture = v.to_owned();
+                }
+            }
+            if let Some(i) = self.view.drop_down(cx, ids!(bld_agent)).selected(actions) {
+                if let Some(&v) = AGENT_CHOICES.get(i) {
+                    self.ensure_draft_spec(zh).outer_agent = v.to_owned();
+                }
+            }
+            if let Some(i) = self.view.drop_down(cx, ids!(bld_effort)).selected(actions) {
+                if let Some(&v) = EFFORT_CHOICES.get(i) {
+                    self.ensure_draft_spec(zh).reasoning_effort = v.to_owned();
+                }
+            }
+            if let Some(i) = self.view.drop_down(cx, ids!(bld_distill)).selected(actions) {
+                if let Some(&v) = DISTILL_CHOICES.get(i) {
+                    self.ensure_draft_spec(zh).distill_mode = v.to_owned();
+                }
+            }
+            if let Some(i) = self.view.drop_down(cx, ids!(bld_perc)).selected(actions) {
+                if let Some(&v) = PERC_CHOICES.get(i) {
+                    self.ensure_draft_spec(zh).perception_mode = v.to_owned();
+                }
+            }
+            if let Some(i) = self.view.drop_down(cx, ids!(bld_target)).selected(actions) {
+                if let Some(&v) = TARGET_CHOICES.get(i) {
+                    self.ensure_draft_spec(zh).execution_target = v.to_owned();
+                }
+            }
+            if let Some(i) = self
+                .view
+                .drop_down(cx, ids!(bld_max_workers))
+                .selected(actions)
+            {
+                self.ensure_draft_spec(zh).max_workers = (i + 1).clamp(1, 4);
+            }
+
+            if self
+                .view
+                .button(cx, ids!(bld_prev_json_btn))
+                .clicked(actions)
+            {
+                self.spec_preview_mode = SpecPreviewMode::Json;
+                self.view.redraw(cx);
+            }
+            if self
+                .view
+                .button(cx, ids!(bld_prev_cli_btn))
+                .clicked(actions)
+            {
+                self.spec_preview_mode = SpecPreviewMode::Cli;
+                self.view.redraw(cx);
+            }
+            if self
+                .view
+                .button(cx, ids!(bld_copy_cli_btn))
+                .clicked(actions)
+            {
+                if let Some(spec) = self.draft_spec.as_ref() {
+                    let text = match self.spec_preview_mode {
+                        SpecPreviewMode::Json => {
+                            serde_json::to_string_pretty(&spec.normalized()).unwrap_or_default()
+                        }
+                        SpecPreviewMode::Cli => spec.format_cli_preview(),
+                    };
+                    cx.copy_to_clipboard(&text);
+                    self.builder_feedback = if zh {
+                        "✓ 已复制到剪贴板".into()
+                    } else {
+                        "✓ Copied to clipboard".into()
+                    };
+                    self.view.redraw(cx);
+                }
+            }
+            if self.view.button(cx, ids!(bld_save_draft)).clicked(actions) {
+                if let Some(spec) = self.draft_spec.clone() {
+                    match rsi_experiments::save_experiment_spec(&self.aisle_root(), &spec) {
+                        Ok(p) => {
+                            self.selected_exp_id = Some(spec.normalized().id);
+                            self.builder_feedback = if zh {
+                                format!("✓ 草稿已保存到 {}", p.file_name().and_then(|s| s.to_str()).unwrap_or("experiment_spec.json"))
+                            } else {
+                                format!("✓ Draft saved to {}", p.display())
+                            };
+                            self.reload_snapshot();
+                        }
+                        Err(e) => self.builder_feedback = format!("✕ {e}"),
+                    }
+                    self.view.redraw(cx);
+                }
+            }
+            if self.view.button(cx, ids!(bld_save_tpl)).clicked(actions) {
+                if let Some(spec) = self.draft_spec.clone() {
+                    match rsi_experiments::save_template_spec(&self.aisle_root(), &spec) {
+                        Ok(_) => {
+                            self.builder_feedback = if zh {
+                                "✓ 已存为可复用实验模板".into()
+                            } else {
+                                "✓ Saved as reusable template".into()
+                            };
+                            self.reload_snapshot();
+                        }
+                        Err(e) => self.builder_feedback = format!("✕ {e}"),
+                    }
+                    self.view.redraw(cx);
+                }
+            }
+            if self.view.button(cx, ids!(bld_launch_btn)).clicked(actions) {
+                if let Some(spec) = self.draft_spec.clone() {
+                    self.launch_spec(cx, spec);
+                }
+            }
+        }
+
+        // Detail actions
+        if self.view_mode == RsiViewMode::Detail {
+            if self.view.button(cx, ids!(det_clone_btn)).clicked(actions)
+                || self.view.button(cx, ids!(det_tune_clone)).clicked(actions)
+            {
+                if let Some(exp) = self.selected_experiment().cloned() {
+                    let cloned = exp.spec.clone_as_new_draft(zh);
+                    self.load_spec_into_builder(cx, cloned);
+                }
+                return;
+            }
+            if self
+                .view
+                .button(cx, ids!(det_open_sim_btn))
+                .clicked(actions)
+                || self
+                    .view
+                    .button(cx, ids!(det_pip_open_sim))
+                    .clicked(actions)
+            {
+                if let Some(exp) = self.selected_experiment() {
+                    self.pending_action = Some(DoraFactoryAction::OpenLiveSimulation(
+                        exp.primary_scenario_id.clone(),
+                    ));
+                }
+                return;
+            }
+            if self.view.button(cx, ids!(det_run_btn)).clicked(actions) {
+                if let Some(exp) = self.selected_experiment().cloned() {
+                    let mut spec = exp.spec;
+                    if exp.is_legacy {
+                        spec = spec.clone_as_new_draft(zh);
+                        spec.name = format!("{} (续跑)", exp.name);
+                    }
+                    self.launch_spec(cx, spec);
+                }
+                return;
+            }
+            if self.view.button(cx, ids!(det_retest_btn)).clicked(actions) {
+                if let Some(exp) = self.selected_experiment() {
+                    if let Some(sc) = self
+                        .catalog
+                        .iter()
+                        .find(|c| c.id == exp.primary_scenario_id)
+                        .cloned()
+                    {
+                        let url = if self.primary_arena_url.is_empty() {
+                            "http://127.0.0.1:8766".to_owned()
+                        } else {
+                            self.primary_arena_url.clone()
+                        };
+                        self.worker_pool.start_live_skill_on_primary(
+                            &sc,
+                            &self.studio_root(),
+                            &self.aisle_root(),
+                            &url,
+                            zh,
+                        );
+                        self.detail_tab = DetailSubTab::Log;
+                        self.reload_snapshot();
                         self.view.redraw(cx);
                     }
-                    break;
+                }
+                return;
+            }
+            if self.view.button(cx, ids!(det_stop_btn)).clicked(actions) {
+                if let Some(exp) = self.selected_experiment() {
+                    if let Some(idx) = self.worker_pool.slot_for_experiment(&exp.id) {
+                        self.worker_pool.stop_slot(idx);
+                        self.reload_snapshot();
+                        self.view.redraw(cx);
+                    }
+                }
+                return;
+            }
+            if self.view.button(cx, ids!(det_pip_toggle)).clicked(actions) {
+                self.pip_open = !self.pip_open;
+                self.view.redraw(cx);
+            }
+            for (id, tab) in [
+                (ids!(det_tab_diff) as &[LiveId], DetailSubTab::PlanDiff),
+                (ids!(det_tab_art), DetailSubTab::Artifacts),
+                (ids!(det_tab_log), DetailSubTab::Log),
+            ] {
+                if self.view.button(cx, id).clicked(actions) {
+                    self.detail_tab = tab;
+                    self.view.redraw(cx);
                 }
             }
-        }
 
-        // Jump buttons from History Diagnosis Card & Video Footer
-        if self.view.button(cx, ids!(df_jump_history_btn)).clicked(actions) {
-            self.right_tab = RightTab::History;
-            self.view.redraw(cx);
-        }
-        if self.view.button(cx, ids!(df_video_reset_frozen_btn)).clicked(actions) {
-            self.inspect_target = ActiveInspectTarget::Frozen;
-            self.cursor_key = None;
-            self.pending_autoplay_3d = false;
-            self.view.redraw(cx);
-        }
-        if self.view.button(cx, ids!(df_run_play_3d_btn)).clicked(actions) {
-            self.right_tab = RightTab::Video;
-            self.cursor_key = None;
-            self.pending_autoplay_3d = true;
-            self.view.redraw(cx);
-        }
-        if self.view.button(cx, ids!(df_run_view_code_btn)).clicked(actions) {
-            self.right_tab = RightTab::Code;
-            self.cached_code_key = None;
-            self.view.redraw(cx);
-        }
-        if self.view.button(cx, ids!(df_run_view_log_btn)).clicked(actions) {
-            self.right_tab = RightTab::Log;
-            self.prefer_live_log = false;
-            self.cached_hist_log_key = None;
-            self.view.redraw(cx);
-        }
-        if self.view.button(cx, ids!(df_run_open_dir_btn)).clicked(actions) {
-            let target_dir = match self.inspect_target {
-                ActiveInspectTarget::Run(idx) => self.scenario_runs.get(idx).map(|r| r.run_dir.clone()),
-                ActiveInspectTarget::Frozen => self.current().and_then(|s| s.frozen.as_ref()).map(|f| f.skill_dir.clone()),
-            };
-            if let Some(dir) = target_dir {
-                let _ = Command::new("open").arg(dir).spawn();
+            // Clickable Round × Trial Matrix cells
+            let mlist = self.view.portal_list(cx, ids!(det_matrix_list));
+            let cell_ids: [&[LiveId]; 5] = [
+                ids!(m_t1),
+                ids!(m_t2),
+                ids!(m_t3),
+                ids!(m_t4),
+                ids!(m_t5),
+            ];
+            for (item_id, item) in mlist.items_with_actions(actions) {
+                for (ti, cid) in cell_ids.iter().enumerate() {
+                    if item.button(cx, cid).clicked(actions) {
+                        self.selected_matrix_cell = Some((item_id, ti));
+                        self.detail_tab = DetailSubTab::Log;
+                        self.loaded_gpu_path = None;
+                        self.view.redraw(cx);
+                        return;
+                    }
+                }
             }
-        }
-        if self.view.button(cx, ids!(df_code_reset_frozen)).clicked(actions) {
-            self.inspect_target = ActiveInspectTarget::Frozen;
-            self.cached_code_key = None;
-            self.view.redraw(cx);
-        }
-        if self.view.button(cx, ids!(df_log_live_btn)).clicked(actions) {
-            self.prefer_live_log = true;
-            self.view.redraw(cx);
-        }
-        for (id, kind) in [
-            (ids!(df_art_all) as &[LiveId], ArtifactFilter::All),
-            (ids!(df_art_plan), ArtifactFilter::Plan),
-            (ids!(df_art_flow), ArtifactFilter::Dataflow),
-            (ids!(df_art_gate), ArtifactFilter::Gate),
-            (ids!(df_art_cat), ArtifactFilter::Catalog),
-        ] {
-            if self.view.button(cx, id).clicked(actions) {
-                self.artifact_filter = kind;
-                self.view.redraw(cx);
-            }
-        }
 
-        // Dropdowns
-        if let Some(idx) = self.view.drop_down(cx, ids!(df_rsi_agent)).selected(actions) {
-            self.rsi_agent_idx = idx;
-        }
-        if let Some(idx) = self.view.drop_down(cx, ids!(df_arch_choice)).selected(actions) {
-            self.arch_idx = idx;
-            self.cached_code_key = None;
-        }
-        if let Some(idx) = self.view.drop_down(cx, ids!(df_perc_choice)).selected(actions) {
-            self.perc_idx = idx;
-        }
-        if let Some(idx) = self.view.drop_down(cx, ids!(df_target_choice)).selected(actions) {
-            self.target_idx = idx;
-        }
-
-        if self.view.button(cx, ids!(df_rsi_btn)).clicked(actions) {
-            if let Some(sc) = self.current().cloned() {
-                self.running_scenario_id = Some(sc.id.clone());
-                self.running_label = friendly_scenario_title(
-                    &sc.id,
-                    &sc.title,
-                    i18n::language() == i18n::Language::Chinese,
-                );
-                let (agent, trials, ratio, perturb_m) = self.read_gate_args(cx);
-                let args = if self.is_l2_selected() {
-                    vec![
-                        "--l2".into(),
-                        "--l2-compose-agent".into(),
-                        "--scenario".into(),
-                        sc.id.clone(),
-                        "--outer-agent".into(),
-                        agent.clone(),
-                        "--perception-mode".into(),
-                        self.selected_perception_mode().into(),
-                        "--target".into(),
-                        self.selected_execution_target().into(),
-                        "--gate-trials".into(),
-                        trials.to_string(),
-                        "--gate-ratio".into(),
-                        format!("{ratio:.3}"),
-                        "--gate-perturb-xy".into(),
-                        format!("{perturb_m:.4}"),
-                    ]
-                } else {
-                    vec![
-                        "--rsi".into(),
-                        "--scenario".into(),
-                        sc.id.clone(),
-                        "--outer-agent".into(),
-                        agent.clone(),
-                        "--gate-trials".into(),
-                        trials.to_string(),
-                        "--gate-ratio".into(),
-                        format!("{ratio:.3}"),
-                        "--gate-perturb-xy".into(),
-                        format!("{perturb_m:.4}"),
-                    ]
-                };
-                self.spawn_orchestrate_job(
-                    cx,
-                    format!(
-                        "{} ({agent}, {trials} trials ≥ {:.0}%) · {}",
-                        if self.is_l2_selected() { "L2 Zero-Compile" } else { "Auto-RSI" },
-                        ratio * 100.0,
-                        sc.id
-                    ),
-                    args,
-                );
-            }
-        }
-        if self.view.button(cx, ids!(df_replay_btn)).clicked(actions) {
-            if let Some(sc) = self.current().cloned() {
-                self.running_scenario_id = Some(sc.id.clone());
-                self.running_label = friendly_scenario_title(
-                    &sc.id,
-                    &sc.title,
-                    i18n::language() == i18n::Language::Chinese,
-                );
-                let (_, trials, ratio, perturb_m) = self.read_gate_args(cx);
-                let args = if self.is_l2_selected() {
-                    vec![
-                        "--l2".into(),
-                        "--scenario".into(),
-                        sc.id.clone(),
-                        "--perception-mode".into(),
-                        self.selected_perception_mode().into(),
-                        "--target".into(),
-                        self.selected_execution_target().into(),
-                        "--gate-trials".into(),
-                        trials.to_string(),
-                        "--gate-ratio".into(),
-                        format!("{ratio:.3}"),
-                        "--gate-perturb-xy".into(),
-                        format!("{perturb_m:.4}"),
-                    ]
-                } else {
-                    vec![
-                        "--replay-skill".into(),
-                        sc.id.clone(),
-                        "--gate-trials".into(),
-                        trials.to_string(),
-                        "--gate-ratio".into(),
-                        format!("{ratio:.3}"),
-                        "--gate-perturb-xy".into(),
-                        format!("{perturb_m:.4}"),
-                    ]
-                };
-                self.spawn_orchestrate_job(
-                    cx,
-                    format!(
-                        "{} Gate Re-test ({trials} trials ≥ {:.0}%) · {}",
-                        if self.is_l2_selected() { "L2" } else { "L1" },
-                        ratio * 100.0,
-                        sc.id
-                    ),
-                    args,
-                );
-            }
-        }
-        if self.view.button(cx, ids!(df_codex_btn)).clicked(actions) {
-            if let Some(sc) = self.current().cloned() {
-                let (agent, trials, ratio, perturb_m) = self.read_gate_args(cx);
-                let args = vec![
-                    "--scenario".into(),
-                    sc.id.clone(),
-                    "--outer-agent".into(),
-                    agent.clone(),
-                    "--gate-trials".into(),
-                    trials.to_string(),
-                    "--gate-ratio".into(),
-                    format!("{ratio:.3}"),
-                    "--gate-perturb-xy".into(),
-                    format!("{perturb_m:.4}"),
-                ];
-                self.spawn_orchestrate_job(
-                    cx,
-                    format!("Direct {agent} Rust ({trials} trials ≥ {:.0}%) · {}", ratio * 100.0, sc.id),
-                    args,
-                );
-            }
-        }
-        if self.view.button(cx, ids!(df_mp4_btn)).clicked(actions) {
-            if let Some(sc) = self.current().cloned() {
-                self.spawn_orchestrate_job(
-                    cx,
-                    format!("Record 2× MP4 · {}", sc.id),
-                    vec![
-                        "--replay-skill".into(),
-                        sc.id,
-                        "--video-fps".into(),
-                        "10".into(),
-                        "--export-mp4".into(),
-                        "--speed".into(),
-                        "2.0".into(),
-                    ],
-                );
-            }
-        }
-        if self.view.button(cx, ids!(df_stop_btn)).clicked(actions) {
-            self.stop_active_job();
-        }
-        if self.view.button(cx, ids!(df_open_folder)).clicked(actions) {
-            if let Some(sc) = self.current() {
-                let target = sc
-                    .frozen
-                    .as_ref()
-                    .map(|f| f.skill_dir.clone())
-                    .unwrap_or_else(|| {
-                        sc.scenario_path
-                            .parent()
-                            .map(Path::to_path_buf)
-                            .unwrap_or_else(|| dora_factory::scenarios_dir(&self.studio_root()))
-                    });
-                let _ = Command::new("open").arg(target).spawn();
-            }
-        }
-        if self.view.button(cx, ids!(df_open_mp4)).clicked(actions) {
-            if let Some(mp4) = self
-                .current()
-                .and_then(|s| s.frozen.as_ref())
-                .and_then(|f| f.mp4_path.as_ref())
-            {
-                let _ = Command::new("open").arg(mp4).spawn();
-            }
-        }
-
-        for (id, tab) in [
-            (ids!(df_tab_video) as &[LiveId], RightTab::Video),
-            (ids!(df_tab_history), RightTab::History),
-            (ids!(df_tab_code), RightTab::Code),
-            (ids!(df_tab_log), RightTab::Log),
-        ] {
-            if self.view.button(cx, id).clicked(actions) {
-                self.right_tab = tab;
-                self.view.redraw(cx);
-            }
-        }
-
-        let kf_ids: [&[LiveId]; 5] = [
-            ids!(df_kf_0),
-            ids!(df_kf_1),
-            ids!(df_kf_2),
-            ids!(df_kf_3),
-            ids!(df_kf_4),
-        ];
-        for (i, id) in kf_ids.iter().enumerate() {
-            if self.view.button(cx, id).clicked(actions) {
-                if let Some((lbl, p)) = self
-                    .current()
-                    .and_then(|s| s.frozen.as_ref())
-                    .and_then(|f| f.keyframes.get(i))
-                    .cloned()
+            if self.pip_open {
+                match self
+                    .view
+                    .metal_replay_view(cx, ids!(det_replay_view))
+                    .action(actions)
                 {
-                    self.cursor.pause();
-                    self.pinned_keyframe = Some((lbl, p));
+                    MetalReplayAction::Scrubber(ReplayScrubberAction::Seek(v)) => {
+                        self.replay_cursor.pause();
+                        self.replay_cursor.seek_norm(v);
+                    }
+                    MetalReplayAction::Scrubber(ReplayScrubberAction::TogglePlay) => {
+                        self.replay_cursor.toggle_play(Instant::now());
+                    }
+                    MetalReplayAction::Scrubber(ReplayScrubberAction::StepBack) => {
+                        self.replay_cursor.step_back();
+                    }
+                    MetalReplayAction::Scrubber(ReplayScrubberAction::StepForward) => {
+                        self.replay_cursor.step_forward();
+                    }
+                    _ => {}
                 }
             }
-        }
-
-        match self
-            .view
-            .metal_replay_view(cx, ids!(df_replay))
-            .action(actions)
-        {
-            MetalReplayAction::Scrubber(ReplayScrubberAction::Seek(v)) => {
-                self.pinned_keyframe = None;
-                self.cursor.pause();
-                self.cursor.seek_norm(v);
-            }
-            MetalReplayAction::Scrubber(ReplayScrubberAction::TogglePlay) => {
-                self.pinned_keyframe = None;
-                self.cursor.toggle_play(Instant::now());
-            }
-            MetalReplayAction::Scrubber(ReplayScrubberAction::StepBack) => {
-                self.pinned_keyframe = None;
-                self.cursor.step_back();
-            }
-            MetalReplayAction::Scrubber(ReplayScrubberAction::StepForward) => {
-                self.pinned_keyframe = None;
-                self.cursor.step_forward();
-            }
-            MetalReplayAction::CameraChanged(_)
-            | MetalReplayAction::Scrubber(ReplayScrubberAction::None)
-            | MetalReplayAction::None => {}
         }
     }
 }
 
 impl DoraFactoryPaneRef {
-    pub fn sync_with_context(
+    pub fn sync_with_context_and_catalog(
         &self,
         cx: &mut Cx,
-        selected: Option<DoraScenarioSummary>,
+        selected_sc: Option<DoraScenarioSummary>,
+        catalog: &[DoraScenarioSummary],
         arena_url: &str,
     ) {
         if let Some(mut inner) = self.borrow_mut() {
-            inner.sync_with_context(cx, selected, arena_url);
+            inner.sync_with_context_and_catalog(cx, selected_sc, catalog, arena_url);
         }
     }
 
     pub fn poll_background(&self) -> bool {
         if let Some(mut inner) = self.borrow_mut() {
-            inner.drain_messages();
-            if inner.pending_job_finished {
-                inner.pending_job_finished = false;
-                return true;
+            let root = inner.studio_root();
+            let aisle = inner.aisle_root();
+            let fin = inner.worker_pool.poll(&root, &aisle);
+            if fin {
+                inner.reload_snapshot();
             }
+            fin
+        } else {
+            false
         }
-        false
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.borrow()
+            .is_some_and(|i| i.worker_pool.is_any_running())
+    }
+
+    pub fn active_worker_count(&self) -> usize {
+        self.borrow()
+            .map_or(0, |i| i.worker_pool.active_count())
+    }
+
+    pub fn running_scenario_id(&self) -> Option<String> {
+        self.borrow()
+            .and_then(|i| i.worker_pool.primary_running_scenario_id())
+    }
+
+    pub fn running_label(&self) -> String {
+        self.borrow()
+            .map(|i| i.worker_pool.primary_running_label())
+            .unwrap_or_default()
     }
 
     pub fn start_live_skill_run(
@@ -2889,33 +3163,26 @@ impl DoraFactoryPaneRef {
         arena_url: &str,
     ) {
         if let Some(mut inner) = self.borrow_mut() {
-            inner.start_live_skill_run(cx, sc, arena_url);
+            let zh = i18n::language() == i18n::Language::Chinese;
+            let root = inner.studio_root();
+            let aisle = inner.aisle_root();
+            inner
+                .worker_pool
+                .start_live_skill_on_primary(sc, &root, &aisle, arena_url, zh);
+            inner.view.redraw(cx);
         }
     }
 
     pub fn stop_active_job(&self) {
         if let Some(mut inner) = self.borrow_mut() {
-            inner.stop_active_job();
+            inner.worker_pool.stop_all();
         }
     }
 
-    pub fn is_running(&self) -> bool {
-        self.borrow().is_some_and(|i| i.running)
-    }
-
-    pub fn running_scenario_id(&self) -> Option<String> {
-        self.borrow().and_then(|i| i.running_scenario_id.clone())
-    }
-
-    pub fn running_label(&self) -> String {
-        self.borrow()
-            .map(|i| i.running_label.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn set_status_note(&self, cx: &mut Cx, note: String) {
+    pub fn set_status_note(&self, cx: &mut Cx, msg: String) {
         if let Some(mut inner) = self.borrow_mut() {
-            inner.set_status_note(cx, note);
+            inner.builder_feedback = msg;
+            inner.view.redraw(cx);
         }
     }
 
@@ -2933,43 +3200,167 @@ impl Widget for DoraFactoryPane {
         if !self.view.visible {
             return;
         }
-        self.drain_messages();
         let uid = self.widget_uid();
-        if self.pending_job_finished {
-            self.pending_job_finished = false;
-            cx.widget_action(uid, DoraFactoryAction::JobFinished);
-        }
         let actions = cx.capture_actions(|cx| self.view.handle_event(cx, event, scope));
-        self.handle_panel_actions(cx, &actions);
+        self.handle_pane_actions(cx, &actions);
+        if let Some(act) = self.pending_action.take() {
+            cx.widget_action(uid, act);
+        }
         cx.extend_actions(actions);
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         let light = frame::light_mode();
+        let zh = i18n::language() == i18n::Language::Chinese;
         while let Some(item) = self.view.draw_walk(cx, scope, walk).step() {
             if let Some(mut list) = item.as_portal_list().borrow_mut() {
-                if item.widget_uid() == self.view.portal_list(cx, ids!(df_runs_list)).widget_uid() {
-                    list.set_item_range(cx, 0, self.run_rows.len());
+                if item.widget_uid()
+                    == self
+                        .view
+                        .portal_list(cx, ids!(exp_table_list))
+                        .widget_uid()
+                {
+                    list.set_item_range(cx, 0, self.filtered_exp_indices.len());
                     while let Some(item_id) = list.next_visible_item(cx) {
-                        let Some(row) = self.run_rows.get(item_id) else {
+                        let Some(&exp_idx) = self.filtered_exp_indices.get(item_id) else {
                             continue;
                         };
-                        let view = list.item(cx, item_id, id!(RunRow));
-                        let on = if self.inspect_target == row.target { 1.0 } else { 0.0 };
-                        let mut btn = view.widget(cx, ids!(row_btn));
-                        btn.set_text(cx, &row.title);
-                        script_apply_eval!(cx, btn, {
-                            draw_bg +: { on: #(on) tone: #(row.tone) light: #(light) }
-                        });
-                        let mut t = view.widget(cx, ids!(title_lbl));
-                        t.set_text(cx, &row.title);
-                        script_apply_eval!(cx, t, { draw_text +: { on: #(on) light: #(light) } });
-                        let mut b = view.widget(cx, ids!(badge));
-                        b.set_text(cx, &row.badge);
-                        script_apply_eval!(cx, b, { draw_text +: { tone: #(row.tone) light: #(light) } });
-                        let mut s = view.widget(cx, ids!(sub));
-                        s.set_text(cx, &row.subtitle);
-                        script_apply_eval!(cx, s, { draw_text +: { light: #(light) } });
+                        let Some(exp) = self.snapshot.experiments.get(exp_idx) else {
+                            continue;
+                        };
+                        let view = list.item(cx, item_id, id!(ExpRow));
+                        let sel = Some(&exp.id) == self.selected_exp_id.as_ref();
+                        let on = if sel { 1.0 } else { 0.0 };
+                        let mut bg = view.widget(cx, ids!(row_bg));
+                        script_apply_eval!(cx, bg, { draw_bg +: { on: #(on) light: #(light) } });
+                        view.label(cx, ids!(e_name)).set_text(cx, &exp.name);
+                        let sub_txt = {
+                            let base = format!(
+                                "{}·{} · R{}/{} · ±{:.1}cm",
+                                exp.spec.architecture.to_ascii_uppercase(),
+                                exp.spec.outer_agent,
+                                exp.rounds.len(),
+                                exp.spec.max_rounds,
+                                exp.spec.perturb_xy_m * 100.0
+                            );
+                            if let Some(top) = exp.top_failure {
+                                format!("{base} · {}", top.short_chip(zh))
+                            } else {
+                                base
+                            }
+                        };
+                        view.label(cx, ids!(e_sub)).set_text(cx, &sub_txt);
+                        let pr = exp.best_pass_rate;
+                        let pr_tone = if pr >= exp.spec.gate_ratio {
+                            1.0
+                        } else if exp.rounds.is_empty() {
+                            0.0
+                        } else {
+                            3.0
+                        };
+                        view.label(cx, ids!(e_rate_lbl))
+                            .set_text(cx, &format!("{:.0}%", pr * 100.0));
+                        let mut rl = view.widget(cx, ids!(e_rate_lbl));
+                        script_apply_eval!(cx, rl, { draw_text +: { light: #(light) tone: #(pr_tone) } });
+                        let mut rb = view.widget(cx, ids!(e_rate_bar));
+                        script_apply_eval!(cx, rb, { draw_bg +: { light: #(light) ratio: #(pr) tone: #(pr_tone) } });
+
+                        let (st_txt, st_tone) = match exp.status {
+                            RsiExperimentStatus::Running => {
+                                (if zh { "● 进化中" } else { "● Live" }, 2.0)
+                            }
+                            RsiExperimentStatus::Frozen => {
+                                (if zh { "✓ 冻结" } else { "✓ Frozen" }, 1.0)
+                            }
+                            RsiExperimentStatus::Passed => {
+                                (if zh { "✓ 通过" } else { "✓ Pass" }, 1.0)
+                            }
+                            RsiExperimentStatus::Failed => {
+                                (if zh { "✕ 待调" } else { "✕ Fail" }, 3.0)
+                            }
+                            RsiExperimentStatus::Draft => {
+                                (if zh { "✎ 草稿" } else { "✎ Draft" }, 0.0)
+                            }
+                        };
+                        view.label(cx, ids!(e_status)).set_text(cx, st_txt);
+                        let mut stw = view.widget(cx, ids!(e_status));
+                        script_apply_eval!(cx, stw, { draw_text +: { light: #(light) tone: #(st_tone) } });
+                        view.button(cx, ids!(e_inspect))
+                            .set_text(cx, if zh { "深潜" } else { "View" });
+                        view.button(cx, ids!(e_clone))
+                            .set_text(cx, if zh { "克隆" } else { "Clone" });
+                        view.draw_all(cx, scope);
+                    }
+                } else if item.widget_uid()
+                    == self
+                        .view
+                        .portal_list(cx, ids!(det_matrix_list))
+                        .widget_uid()
+                {
+                    let rounds = self
+                        .selected_experiment()
+                        .map(|e| e.rounds.clone())
+                        .unwrap_or_default();
+                    list.set_item_range(cx, 0, rounds.len());
+                    let cell_ids: [&[LiveId]; 5] = [
+                        ids!(m_t1),
+                        ids!(m_t2),
+                        ids!(m_t3),
+                        ids!(m_t4),
+                        ids!(m_t5),
+                    ];
+                    while let Some(item_id) = list.next_visible_item(cx) {
+                        let Some(r) = rounds.get(item_id) else {
+                            continue;
+                        };
+                        let view = list.item(cx, item_id, id!(MatrixRow));
+                        view.label(cx, ids!(m_round))
+                            .set_text(cx, &format!("R{} {}", r.round, r.arch));
+                        for (ti, cid) in cell_ids.iter().enumerate() {
+                            let is_sel = self.selected_matrix_cell == Some((item_id, ti));
+                            let on = if is_sel { 1.0 } else { 0.0 };
+                            let (txt, tone) = if let Some(t) = r.trials.get(ti) {
+                                if t.passed {
+                                    (format!("✓{:.0}s", t.sim_time_s.max(1.0)), 1.0)
+                                } else {
+                                    let short = match t.failure_category {
+                                        Some(FailureCategory::PathBlocked) => if zh { "路径" } else { "Path" },
+                                        Some(FailureCategory::GraspOrManip) => if zh { "抓取" } else { "Manip" },
+                                        Some(FailureCategory::SafetyCollisionOrTilt) => if zh { "碰撞" } else { "Safe" },
+                                        Some(FailureCategory::TimeoutOrRuntime) => if zh { "超时" } else { "Time" },
+                                        _ => if zh { "失败" } else { "Fail" },
+                                    };
+                                    (format!("✕{short}"), 3.0)
+                                }
+                            } else if ti < r.trials_requested {
+                                (
+                                    if r.early_stopped {
+                                        if zh { "早停".into() } else { "Skip".into() }
+                                    } else {
+                                        "—".into()
+                                    },
+                                    0.0,
+                                )
+                            } else {
+                                ("·".into(), 0.0)
+                            };
+                            let mut cb = view.widget(cx, cid);
+                            cb.set_text(cx, &txt);
+                            script_apply_eval!(cx, cb, {
+                                draw_bg +: { on: #(on) tone: #(tone) light: #(light) }
+                                draw_text +: { tone: #(tone) light: #(light) }
+                            });
+                        }
+                        let pr_txt = format!(
+                            "{}/{} {:.0}%",
+                            r.passed_count,
+                            r.trials_requested,
+                            r.pass_rate * 100.0
+                        );
+                        let pr_tone = if r.gate_passed { 1.0 } else { 3.0 };
+                        view.label(cx, ids!(m_pr)).set_text(cx, &pr_txt);
+                        let mut prw = view.widget(cx, ids!(m_pr));
+                        script_apply_eval!(cx, prw, { draw_text +: { light: #(light) tone: #(pr_tone) } });
                         view.draw_all(cx, scope);
                     }
                 }

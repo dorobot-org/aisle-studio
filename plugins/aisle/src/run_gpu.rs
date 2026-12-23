@@ -1138,19 +1138,22 @@ pub(crate) fn apply_live_scene_frame(
 }
 
 impl Panel {
-    /// Synchronizes the Run tab's native Metal GPU `RobotView` (`live_gpu`) with either the
+    /// Synchronizes the Run tab's native Metal GPU `RobotView` (`live_gpu`) — and when 2×2
+    /// quad view is active, the secondary camera viewport (`live_gpu_aux`) — with either the
     /// active in-process Nexus simulation, the live `nano_sim_server` arena (ARP / Dora), or
     /// the selected Scene+Task Browser scenario's interactive 3D room preview.
-    /// Returns `(has_frame, using_arena_live)`.
+    /// Returns `(has_frame, using_arena_live, active_frame)`.
     pub(crate) fn sync_live_gpu(
         &mut self,
         cx: &mut Cx,
         w: &Workbench,
         win: SimViewWindow,
+        aux_win: Option<SimViewWindow>,
         preview_frame: Option<Arc<LiveSceneFrame>>,
         prefer_preview: bool,
-    ) -> (bool, bool) {
+    ) -> (bool, bool, Option<Arc<LiveSceneFrame>>) {
         let viewer_ref = self.root.robot_view(cx, ids!(live_gpu));
+        let aux_ref = self.root.robot_view(cx, ids!(live_gpu_aux));
 
         let local_frame = w.live_view.latest_scene_frame();
         let arena_entry = (!w.running_local_trial())
@@ -1190,11 +1193,32 @@ impl Panel {
         }
         if let Some(Ok(robot)) = self.model.take_ready() {
             if let Some(mut viewer) = viewer_ref.borrow_mut() {
-                viewer.set_robot(cx, robot);
+                viewer.set_robot(cx, robot.clone());
                 init_studio_light(cx, &mut viewer);
                 self.live_gpu_state.loaded_robot = Some(wanted_robot);
                 self.live_gpu_state.last_frame_key = None;
                 self.live_gpu_state.last_camera_key = None;
+            }
+            if let Some(mut aux) = aux_ref.borrow_mut() {
+                aux.set_robot(cx, robot);
+                init_studio_light(cx, &mut aux);
+                self.live_gpu_aux_state.loaded_robot = Some(wanted_robot);
+                self.live_gpu_aux_state.last_frame_key = None;
+                self.live_gpu_aux_state.last_camera_key = None;
+            }
+        } else if aux_win.is_some() && self.live_gpu_aux_state.loaded_robot != Some(wanted_robot) {
+            self.model_aux.request(Some((
+                robot_path.clone(),
+                robot_path.parent().unwrap().into(),
+            )));
+            if let Some(Ok(robot)) = self.model_aux.take_ready() {
+                if let Some(mut aux) = aux_ref.borrow_mut() {
+                    aux.set_robot(cx, robot);
+                    init_studio_light(cx, &mut aux);
+                    self.live_gpu_aux_state.loaded_robot = Some(wanted_robot);
+                    self.live_gpu_aux_state.last_frame_key = None;
+                    self.live_gpu_aux_state.last_camera_key = None;
+                }
             }
         }
 
@@ -1208,14 +1232,27 @@ impl Panel {
                 self.live_gpu_state.last_camera_key = None;
                 self.live_gpu_state.last_eye_key = None;
             }
-            return (false, false);
+            if self.live_gpu_aux_state.uploaded_env_id.is_some() {
+                if let Some(mut aux) = aux_ref.borrow_mut() {
+                    aux.clear_external(cx);
+                }
+                self.live_gpu_aux_state.uploaded_env_id = None;
+                self.live_gpu_aux_state.last_frame_key = None;
+                self.live_gpu_aux_state.last_camera_key = None;
+                self.live_gpu_aux_state.last_eye_key = None;
+            }
+            return (false, false, None);
         };
 
-        let Some(mut viewer) = viewer_ref.borrow_mut() else {
-            return (false, using_arena);
-        };
-        apply_live_scene_frame(cx, &mut viewer, &mut self.live_gpu_state, &frame, win);
-        (true, using_arena)
+        if let Some(mut viewer) = viewer_ref.borrow_mut() {
+            apply_live_scene_frame(cx, &mut viewer, &mut self.live_gpu_state, &frame, win);
+        }
+        if let Some(a_win) = aux_win {
+            if let Some(mut aux) = aux_ref.borrow_mut() {
+                apply_live_scene_frame(cx, &mut aux, &mut self.live_gpu_aux_state, &frame, a_win);
+            }
+        }
+        (true, using_arena, Some(frame))
     }
 }
 

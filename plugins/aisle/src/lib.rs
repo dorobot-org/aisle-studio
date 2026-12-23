@@ -26,6 +26,7 @@ pub mod metal_replay_view;
 pub mod project_tree_view;
 mod qualification;
 pub mod replay_scrubber;
+mod rsi_worker_pool;
 mod run_gpu;
 mod run_panel;
 pub mod scene_editor;
@@ -110,6 +111,7 @@ impl StudioPlugin for AislePlugin {
             root: WidgetRef::script_from_value(vm, value),
             page: panel.into(),
             model: Default::default(),
+            model_aux: Default::default(),
             theme_rev: 0,
             frame: None,
             draft: None,
@@ -138,10 +140,16 @@ impl StudioPlugin for AislePlugin {
             run_video_scan_at: None,
             live_labels_lang_rev: u64::MAX,
             live_gpu_state: Default::default(),
+            live_gpu_aux_state: Default::default(),
             arena_bridge: Default::default(),
             project_tree: Default::default(),
             project_tree_key: (usize::MAX, None, u64::MAX),
             run_live_mode: true,
+            run_quad_mode: false,
+            run_aux_cam_head: false,
+            live_settings_open: false,
+            live_telemetry_trace: Vec::new(),
+            live_telemetry_last_tick: None,
             user_pinned_replay: false,
             was_on_air: false,
             live_session_result_dir: None,
@@ -153,8 +161,6 @@ impl StudioPlugin for AislePlugin {
             run_stage_video_shown: None,
             run_preview_key: None,
             run_preview_frame: None,
-            scene_run_indices: Vec::new(),
-            scene_runs_choice_key: (String::new(), usize::MAX, None, u64::MAX),
             user_selected_browser_scenario: false,
             pending_dora_job_finished: false,
             scene_task_count_cache: None,
@@ -644,7 +650,7 @@ script_mod! {
             run_ribbon_tree_sep := RibbonSep{}
             ModeBar{
                 local_run := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"Simulation"}
-                dora_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/loop.svg") text:"Learn & Verify"}
+                dora_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/loop.svg") text:"RSI Experiments"}
                 experiment_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/filter.svg") text:"Experiments"}
             }
             run_heading := InlineHeading{text:"Live simulation"}
@@ -712,58 +718,119 @@ script_mod! {
             pause_run := mod.widgets.ux.IconButton{width:34 height:34 min_height:34 a11y_name:"Pause or resume simulation" draw_icon.svg:crate_resource("self:resources/modeling/pause.svg")}
             restart_run := mod.widgets.ux.IconButton{width:34 height:34 min_height:34 a11y_name:"Restart simulation from beginning" draw_icon.svg:crate_resource("self:resources/modeling/refresh.svg")}
             stop_run := mod.widgets.ux.StopIconButton{width:34 height:34 min_height:34 a11y_name:"Stop simulation" draw_icon.svg:crate_resource("self:resources/modeling/stop.svg")}
+            run_record_video := mod.widgets.ux.ToolButton{width:Fit height:30 min_height:30 padding:Inset{left:8 right:8 top:0 bottom:0} text:"● Trace On"}
+            run_record_fps := mod.widgets.ux.ToolButton{width:Fit height:30 min_height:30 padding:Inset{left:7 right:7 top:0 bottom:0} text:"20 fps"}
             }
             live_skill_bar := Bar{visible:false width:Fit spacing:6
                 run_live_skill_btn := mod.widgets.ux.PrimaryButton{height:30 min_height:30 padding:Inset{left:11 right:11 top:0 bottom:0} text:"▶ Run skill live"}
-                goto_learn_btn := mod.widgets.ux.ToolButton{height:30 min_height:30 padding:Inset{left:10 right:10 top:0 bottom:0} text:"✦ Learn & Verify →"}
+                goto_learn_btn := mod.widgets.ux.ToolButton{height:30 min_height:30 padding:Inset{left:10 right:10 top:0 bottom:0} text:"✦ RSI Experiments →"}
                 stop_live_skill_btn := mod.widgets.ux.StopIconButton{visible:false width:30 height:30 min_height:30 a11y_name:"Stop live skill run" draw_icon.svg:crate_resource("self:resources/modeling/stop.svg")}
             }
             switch_to_live_btn := RibbonPrimary{visible:false draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"▶ New simulation"}
             readiness := Bar{width:Fit check_robot := FormButton{height:30 min_height:30 text:"Review robot"} check_scene := FormButton{height:30 min_height:30 text:"Review scene"}}
             open_evidence := RibbonBtn{visible:false draw_icon.svg:crate_resource("self:resources/modeling/export.svg") text:"Export & Sign-off →"}
         }
-        scene_runs_bar := Card{visible:false width:Fill height:Fit padding:Inset{left:10 right:10 top:5 bottom:5} flow:Right spacing:8 align:Align{y:0.5}
-            scene_runs_live_pill := mod.widgets.ux.ToolButton{height:26 min_height:26 padding:Inset{left:9 right:9 top:0 bottom:0} text:"● Live 3D"}
-            scene_runs_label := Section{width:Fit max_lines:1 text:"Runs"}
-            scene_runs_choice := AisleChoice{width:Fill height:26 draw_text +:{max_lines:1 text_overflow:Ellipsis}}
-        }
         run_replay_wrap := View{visible:false width:Fill height:Fill flow:Down spacing:8
-            run_replay_card := Card{width:Fill height:Fill spacing:6 padding:12
-                run_replay_view := MetalReplayView{width:Fill height:Fill show_scrubber:true compact_cam_labels:true}
+            run_replay_top := View{width:Fill height:Fill flow:Right spacing:8
+                run_replay_card := Card{width:Fill height:Fill spacing:6 padding:10
+                    Bar{spacing:6
+                        run_replay_heading := Section{width:Fill max_lines:1 text_overflow:Ellipsis text:"3D Replay"}
+                        replay_layout_single := mod.widgets.ux.ToolButton{height:26 min_height:26 padding:Inset{left:8 right:8 top:0 bottom:0} text:"3D"}
+                        replay_layout_quad := mod.widgets.ux.ToolButton{height:26 min_height:26 padding:Inset{left:8 right:8 top:0 bottom:0} text:"⊞ 2×2"}
+                    }
+                    run_replay_view := MetalReplayView{width:Fill height:Fill show_scrubber:true compact_cam_labels:true}
+                }
+                run_replay_curve_card := Card{visible:false width:Fill height:Fill spacing:6 padding:10
+                    run_replay_curve_title := Section{width:Fill max_lines:1 text:"Telemetry Curve"}
+                    run_replay_spark := Spark{width:Fill height:Fill}
+                    Bar{
+                        run_replay_scale_start := Section{width:Fill text:""}
+                        run_replay_scale_end := Section{width:Fit text:""}
+                    }
+                }
             }
-            run_report_card := Card{width:Fill height:Fit padding:Inset{left:14 right:14 top:10 bottom:10} spacing:6
+            run_report_card := Card{width:Fill height:Fit padding:Inset{left:12 right:12 top:8 bottom:8} spacing:6
                 Bar{
                     run_report_title := FormTitle{width:Fill max_lines:1 text_overflow:Ellipsis text:""}
+                    run_rerun_btn := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"▶ Re-run"}
                     run_diagnose_btn := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"✦ Diagnose & Fix"}
                     run_open_folder_btn := mod.widgets.ux.IconButton{width:30 height:28 min_height:28 a11y_name:"Open run folder" draw_icon.svg:crate_resource("self:resources/modeling/folder.svg")}
                     run_export_btn := mod.widgets.ux.PrimaryButton{height:28 min_height:28 text:"Export episode"}
                 }
-                run_report_scroll := ScrollYView{width:Fill height:112 flow:Down
+                run_report_scroll := ScrollYView{width:Fill height:96 flow:Down
                     scroll_bars +:{scroll_bar_y +:{bar_size:8.0 bar_side_margin:2.0}}
                     run_report_detail := Body{max_lines:0 text:""}
                 }
             }
         }
-        row := View{width:Fill height:Fill flow:Right spacing:12.0
-            viewport := Card{width:Fill height:Fill spacing:8
-                live_view_bar := Bar{
-                    camera_label := Section{width:Fill max_lines:1 text_overflow:Ellipsis}
-                    live_mode_choice := AisleChoice{width:158 height:30 draw_text +:{max_lines:1 text_overflow:Ellipsis}
-                        labels:["Live view" "Sneak view" "Headless (Off)"]}
-                    live_window_choice := AisleChoice{width:132 height:30 draw_text +:{max_lines:1 text_overflow:Ellipsis}
-                        labels:["Operator 3/4" "Top-down" "Side profile" "Robot head"]}
-                    sneak_btn := mod.widgets.ux.ToolButton{height:30 min_height:30 text:"Sneak peek"}
+        row := View{width:Fill height:Fill flow:Right spacing:10.0
+            live_stage_col := View{width:Fill height:Fill flow:Down spacing:8
+                live_top_row := View{width:Fill height:Fill flow:Right spacing:8
+                    viewport := Card{width:Fill height:Fill spacing:6 padding:10
+                        live_view_bar := Bar{spacing:6
+                            camera_label := Section{width:Fill max_lines:1 text_overflow:Ellipsis}
+                            live_layout_single := mod.widgets.ux.ToolButton{height:26 min_height:26 padding:Inset{left:8 right:8 top:0 bottom:0} text:"3D"}
+                            live_layout_quad := mod.widgets.ux.ToolButton{height:26 min_height:26 padding:Inset{left:8 right:8 top:0 bottom:0} text:"⊞ 2×2"}
+                            live_window_choice := AisleChoice{width:118 height:26 draw_text +:{max_lines:1 text_overflow:Ellipsis}
+                                labels:["Operator 3/4" "Top-down" "Side profile" "Robot head"]}
+                            live_settings_btn := mod.widgets.ux.ToolButton{height:26 min_height:26 padding:Inset{left:8 right:8 top:0 bottom:0} text:"⚙"}
+                            sneak_btn := mod.widgets.ux.ToolButton{visible:false height:26 min_height:26 text:"Sneak peek"}
+                        }
+                        live_settings_bar := Bar{visible:false spacing:6
+                            live_settings_lbl := Section{width:Fit text:"Refresh:"}
+                            live_mode_choice := AisleChoice{width:136 height:26 draw_text +:{max_lines:1 text_overflow:Ellipsis}
+                                labels:["Live view" "Sneak view" "Headless (Off)"]}
+                            live_cadence_basis := mod.widgets.ux.ToolButton{width:Fit height:26 min_height:26 text:"By FPS"}
+                            live_cadence_rate := mod.widgets.ux.ToolButton{width:Fit height:26 min_height:26 text:"20 fps"}
+                            View{width:Fill height:1}
+                        }
+                        live_off_hint := Body{visible:false max_lines:3 text:""}
+                        live_gpu := PreviewRobot{
+                            width:Fill height:Fill
+                            // Warm neutral indoor studio IBL so room walls and furniture have realistic bounce lighting.
+                            sky_zenith: #xC2CCD9
+                            sky_horizon: #xE0E6EE
+                            ground_color: #x8A8F99
+                            ground2_color: #x8A8F99
+                        }
+                        camera := VideoPlayer{visible:false width:Fill height:Fill}
+                        live_compact_telemetry := Section{width:Fill max_lines:1 text_overflow:Ellipsis text:""}
+                    }
+                    live_quad_aux_card := Card{visible:false width:Fill height:Fill spacing:6 padding:10
+                        Bar{spacing:6
+                            live_aux_title := Section{width:Fill max_lines:1 text:"Secondary View"}
+                            live_aux_cam_top := mod.widgets.ux.ToolButton{height:24 min_height:24 padding:Inset{left:7 right:7 top:0 bottom:0} text:"Top-down"}
+                            live_aux_cam_head := mod.widgets.ux.ToolButton{height:24 min_height:24 padding:Inset{left:7 right:7 top:0 bottom:0} text:"Head"}
+                        }
+                        live_gpu_aux := PreviewRobot{
+                            width:Fill height:Fill
+                            sky_zenith: #xC2CCD9
+                            sky_horizon: #xE0E6EE
+                            ground_color: #x8A8F99
+                            ground2_color: #x8A8F99
+                        }
+                    }
                 }
-                live_off_hint := Body{visible:false max_lines:3 text:""}
-                live_gpu := PreviewRobot{
-                    width:Fill height:Fill
-                    // Warm neutral indoor studio IBL so room walls and furniture have realistic bounce lighting.
-                    sky_zenith: #xC2CCD9
-                    sky_horizon: #xE0E6EE
-                    ground_color: #x8A8F99
-                    ground2_color: #x8A8F99
+                live_quad_bottom := View{visible:false width:Fill height:210 flow:Right spacing:8
+                    live_quad_curve_card := Card{width:Fill height:Fill spacing:4 padding:10
+                        Bar{spacing:6
+                            live_curve_title := Section{width:Fill max_lines:1 text:"Live Telemetry Curve"}
+                            live_curve_stat := Section{width:Fit max_lines:1 text:""}
+                        }
+                        run_live_spark := Spark{width:Fill height:Fill}
+                        live_curve_foot := Section{width:Fill max_lines:1 text_overflow:Ellipsis text:""}
+                    }
+                    live_quad_diag_card := Card{width:Fill height:Fill spacing:4 padding:10
+                        Bar{spacing:6
+                            measure_label := Section{width:Fill max_lines:1 text:""}
+                            quad_open_rsi_btn := mod.widgets.ux.ToolButton{height:24 min_height:24 padding:Inset{left:8 right:8 top:0 bottom:0} text:"✦ RSI →"}
+                        }
+                        ScrollYView{width:Fill height:Fill flow:Down
+                            scroll_bars +:{scroll_bar_y +:{bar_size:6.0 bar_side_margin:2.0}}
+                            detail := Body{width:Fill max_lines:0 text:""}
+                        }
+                    }
                 }
-                camera := VideoPlayer{visible:false width:Fill height:Fill}
             }
             fleet_controls := Card{width:310 height:Fill padding:0
                 fleet_scroll := ScrollYView{width:Fill height:Fill flow:Down padding:12 spacing:6
@@ -778,26 +845,6 @@ script_mod! {
                     Section{text:"Selected job"} job_detail := Body{}
                     Bar{older_job := mod.widgets.ux.ToolButton{text:"Previous"} newer_job := mod.widgets.ux.ToolButton{text:"Next"} sample_job := mod.widgets.ux.ToolButton{text:"Snapshot"}}
                     Bar{cancel_job := mod.widgets.ux.StopButton{text:"Cancel job"} fetch_job := mod.widgets.ux.ToolButton{text:"Fetch evidence"}}
-                }
-            }
-        }
-        inspector := Card{width:Fill height:Fit padding:Inset{left:14 right:14 top:10 bottom:10} flow:Right align:Align{y:0.5} spacing:16
-            telemetry_col := View{width:Fill height:Fit flow:Down spacing:3
-                measure_label := Section{width:Fit max_lines:1}
-                detail := Body{width:Fill max_lines:3}
-            }
-            cadence_col := View{width:Fit height:Fit flow:Down spacing:4
-                Section{width:Fit max_lines:1 text:"Live view cadence"}
-                Bar{width:Fit spacing:6
-                    live_cadence_basis := mod.widgets.ux.ToolButton{width:Fit height:30 min_height:30 text:"By FPS"}
-                    live_cadence_rate := mod.widgets.ux.ToolButton{width:Fit height:30 min_height:30 text:"20 fps"}
-                }
-            }
-            record_col := View{width:Fit height:Fit flow:Down spacing:4
-                Section{width:Fit max_lines:1 text:"Evidence video trace"}
-                Bar{width:Fit spacing:6
-                    run_record_video := mod.widgets.ux.ToolButton{width:Fit height:30 min_height:30 text:"Video trace · On"}
-                    run_record_fps := mod.widgets.ux.ToolButton{width:Fit height:30 min_height:30 text:"20 fps"}
                 }
             }
         }
@@ -976,6 +1023,7 @@ struct Panel {
     root: WidgetRef,
     page: String,
     model: RobotModelLoader,
+    model_aux: RobotModelLoader,
     theme_rev: u64,
     frame: Option<(PathBuf, u64)>,
     draft: Option<(Robot, Option<PathBuf>)>,
@@ -1004,10 +1052,16 @@ struct Panel {
     run_video_scan_at: Option<std::time::Instant>,
     live_labels_lang_rev: u64,
     live_gpu_state: run_gpu::LiveGpuState,
+    live_gpu_aux_state: run_gpu::LiveGpuState,
     arena_bridge: run_gpu::ArenaLiveBridge,
     project_tree: dorobot_studio_core::api::project_tree::ProjectTree,
     project_tree_key: (usize, Option<PathBuf>, u64),
     run_live_mode: bool,
+    run_quad_mode: bool,
+    run_aux_cam_head: bool,
+    live_settings_open: bool,
+    live_telemetry_trace: Vec<f64>,
+    live_telemetry_last_tick: Option<(u64, u64)>,
     user_pinned_replay: bool,
     was_on_air: bool,
     live_session_result_dir: Option<PathBuf>,
@@ -1019,8 +1073,6 @@ struct Panel {
     run_stage_video_shown: Option<(PathBuf, usize)>,
     run_preview_key: Option<PathBuf>,
     run_preview_frame: Option<std::sync::Arc<dorobot_nexus_native::LiveSceneFrame>>,
-    scene_run_indices: Vec<usize>,
-    scene_runs_choice_key: (String, usize, Option<PathBuf>, u64),
     user_selected_browser_scenario: bool,
     pending_dora_job_finished: bool,
     scene_task_count_cache: Option<(String, u64, usize, std::time::Instant)>,
@@ -1183,10 +1235,28 @@ impl PluginPanel for Panel {
                     (ids!(diagnose_ev), Themed::Both),
                     (ids!(open_evidence), Themed::Both),
                     (ids!(sim_control_bar), Themed::Bg),
-                    (ids!(scene_runs_bar), Themed::Bg),
-                    (ids!(scene_runs_live_pill), Themed::Both),
-                    (ids!(scene_runs_label), Themed::Text),
-                    (ids!(scene_runs_choice), Themed::Bg),
+                    (ids!(live_quad_aux_card), Themed::Bg),
+                    (ids!(live_quad_curve_card), Themed::Bg),
+                    (ids!(live_quad_diag_card), Themed::Bg),
+                    (ids!(run_replay_curve_card), Themed::Bg),
+                    (ids!(live_layout_single), Themed::Both),
+                    (ids!(live_layout_quad), Themed::Both),
+                    (ids!(replay_layout_single), Themed::Both),
+                    (ids!(replay_layout_quad), Themed::Both),
+                    (ids!(live_settings_btn), Themed::Both),
+                    (ids!(live_aux_cam_top), Themed::Both),
+                    (ids!(live_aux_cam_head), Themed::Both),
+                    (ids!(quad_open_rsi_btn), Themed::Both),
+                    (ids!(run_rerun_btn), Themed::Both),
+                    (ids!(live_compact_telemetry), Themed::Text),
+                    (ids!(live_aux_title), Themed::Text),
+                    (ids!(live_curve_title), Themed::Text),
+                    (ids!(live_curve_stat), Themed::Text),
+                    (ids!(live_curve_foot), Themed::Text),
+                    (ids!(run_replay_heading), Themed::Text),
+                    (ids!(run_replay_curve_title), Themed::Text),
+                    (ids!(run_replay_scale_start), Themed::Text),
+                    (ids!(run_replay_scale_end), Themed::Text),
                     (ids!(goto_learn_btn), Themed::Both),
                     (ids!(run_context_label), Themed::Text),
                     (ids!(run_replay_card), Themed::Bg),
@@ -1848,10 +1918,27 @@ impl PluginPanel for Panel {
                 .scene_task_browser(cx, ids!(scene_browser))
                 .action(actions)
             {
-                SceneTaskBrowserAction::SelectedScenario(_) => {
+                SceneTaskBrowserAction::SelectedScenario(_)
+                | SceneTaskBrowserAction::SelectedLiveStage(_) => {
                     self.user_selected_browser_scenario = true;
                     self.run_live_mode = true;
                     self.user_pinned_replay = false;
+                    self.root.redraw(cx);
+                    return true;
+                }
+                SceneTaskBrowserAction::SelectedFrozenSkill(_) => {
+                    self.dora_factory_open = true;
+                    self.experiment_open = false;
+                    self.root.redraw(cx);
+                    return true;
+                }
+                SceneTaskBrowserAction::SelectedHistoryRun { history_idx, .. } => {
+                    self.dora_factory_open = false;
+                    self.experiment_open = false;
+                    self.run_live_mode = false;
+                    self.user_pinned_replay = true;
+                    self.user_selected_browser_scenario = true;
+                    b.dispatch(Intent::Aisle(Action::SelectTrial(history_idx)));
                     self.root.redraw(cx);
                     return true;
                 }
@@ -1882,19 +1969,28 @@ impl PluginPanel for Panel {
                 }
                 SceneTaskBrowserAction::None => {}
             }
-            if self.root.button(cx, ids!(run_live_skill_btn)).clicked(actions) {
+            if self.root.button(cx, ids!(run_live_skill_btn)).clicked(actions)
+                || self.root.button(cx, ids!(run_rerun_btn)).clicked(actions)
+            {
                 let browser = self.root.scene_task_browser(cx, ids!(scene_browser));
                 if let Some(sc) = browser.selected_scenario() {
-                    let url = browser.arena_url(cx);
-                    self.user_selected_browser_scenario = false;
-                    self.run_live_mode = true;
-                    self.user_pinned_replay = false;
-                    self.root
-                        .dora_factory_pane(cx, ids!(dora_factory_pane))
-                        .start_live_skill_run(cx, &sc, &url);
-                    self.root.redraw(cx);
-                    return true;
+                    if sc.frozen.is_some() {
+                        let url = browser.arena_url(cx);
+                        self.user_selected_browser_scenario = false;
+                        self.run_live_mode = true;
+                        self.user_pinned_replay = false;
+                        self.root
+                            .dora_factory_pane(cx, ids!(dora_factory_pane))
+                            .start_live_skill_run(cx, &sc, &url);
+                        self.root.redraw(cx);
+                        return true;
+                    }
                 }
+                self.run_live_mode = true;
+                self.user_pinned_replay = false;
+                self.live_session_result_dir = None;
+                b.dispatch(Intent::Aisle(Action::Run));
+                return true;
             }
             if self.root.button(cx, ids!(stop_live_skill_btn)).clicked(actions) {
                 self.root
@@ -1903,31 +1999,42 @@ impl PluginPanel for Panel {
                 self.root.redraw(cx);
                 return true;
             }
-            if self.root.button(cx, ids!(goto_learn_btn)).clicked(actions) {
+            if self.root.button(cx, ids!(goto_learn_btn)).clicked(actions)
+                || self.root.button(cx, ids!(quad_open_rsi_btn)).clicked(actions)
+            {
                 self.dora_factory_open = true;
                 self.experiment_open = false;
                 self.root.redraw(cx);
                 return true;
             }
-            if self.root.button(cx, ids!(scene_runs_live_pill)).clicked(actions) {
-                self.run_live_mode = true;
-                self.user_pinned_replay = false;
+            if self.root.button(cx, ids!(live_layout_single)).clicked(actions)
+                || self.root.button(cx, ids!(replay_layout_single)).clicked(actions)
+            {
+                self.run_quad_mode = false;
                 self.root.redraw(cx);
                 return true;
             }
-            if let Some(idx) = self.root.drop_down(cx, ids!(scene_runs_choice)).selected(actions) {
-                if idx == 0 {
-                    self.run_live_mode = true;
-                    self.user_pinned_replay = false;
-                    self.root.redraw(cx);
-                    return true;
-                } else if let Some(&hist_idx) = self.scene_run_indices.get(idx - 1) {
-                    self.run_live_mode = false;
-                    self.user_pinned_replay = true;
-                    b.dispatch(Intent::Aisle(Action::SelectTrial(hist_idx)));
-                    self.root.redraw(cx);
-                    return true;
-                }
+            if self.root.button(cx, ids!(live_layout_quad)).clicked(actions)
+                || self.root.button(cx, ids!(replay_layout_quad)).clicked(actions)
+            {
+                self.run_quad_mode = true;
+                self.root.redraw(cx);
+                return true;
+            }
+            if self.root.button(cx, ids!(live_settings_btn)).clicked(actions) {
+                self.live_settings_open = !self.live_settings_open;
+                self.root.redraw(cx);
+                return true;
+            }
+            if self.root.button(cx, ids!(live_aux_cam_top)).clicked(actions) {
+                self.run_aux_cam_head = false;
+                self.root.redraw(cx);
+                return true;
+            }
+            if self.root.button(cx, ids!(live_aux_cam_head)).clicked(actions) {
+                self.run_aux_cam_head = true;
+                self.root.redraw(cx);
+                return true;
             }
             if self.root.button(cx, ids!(switch_to_live_btn)).clicked(actions) {
                 self.run_live_mode = true;
@@ -2067,6 +2174,19 @@ impl PluginPanel for Panel {
                     b.dispatch(Intent::Aisle(Action::RefreshHistory {
                         select_newest: true,
                     }));
+                    return true;
+                }
+                dora_factory::DoraFactoryAction::OpenLiveSimulation(sid) => {
+                    self.dora_factory_open = false;
+                    self.experiment_open = false;
+                    self.run_live_mode = true;
+                    self.user_pinned_replay = false;
+                    if !sid.is_empty() {
+                        self.root
+                            .scene_task_browser(cx, ids!(scene_browser))
+                            .select_by_id(cx, &sid);
+                    }
+                    self.root.redraw(cx);
                     return true;
                 }
                 dora_factory::DoraFactoryAction::None => {}
