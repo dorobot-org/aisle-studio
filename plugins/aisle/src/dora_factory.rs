@@ -1429,11 +1429,12 @@ impl DoraFactoryPane {
         let finished = self
             .worker_pool
             .poll(&self.studio_root(), &self.aisle_root());
+        let any_external_running = !self.snapshot.external_active_workers.is_empty();
         if finished {
             self.pending_action = Some(DoraFactoryAction::JobFinished);
             self.reload_snapshot();
         } else if self.last_snapshot_refresh.is_none()
-            || (self.worker_pool.is_any_running()
+            || ((self.worker_pool.is_any_running() || any_external_running)
                 && self
                     .last_snapshot_refresh
                     .is_some_and(|t| t.elapsed() >= Duration::from_secs(2)))
@@ -1533,8 +1534,32 @@ impl DoraFactoryPane {
         }
     }
 
+    fn external_worker_for_idle_slot(&self, slot_idx: usize) -> Option<&rsi_experiments::ExternalActiveWorker> {
+        if self.worker_pool.slots[slot_idx].is_busy() {
+            return None;
+        }
+        // Count how many idle slots precede `slot_idx` and map unmatched external workers in order.
+        let idle_rank = (0..slot_idx)
+            .filter(|&k| !self.worker_pool.slots[k].is_busy())
+            .count();
+        self.snapshot
+            .external_active_workers
+            .iter()
+            .filter(|ext| {
+                !self.worker_pool.slots.iter().any(|s| {
+                    s.active.as_ref().is_some_and(|j| {
+                        j.experiment_id == ext.experiment_id && j.scenario_id == ext.scenario_id
+                    })
+                })
+            })
+            .nth(idle_rank)
+    }
+
     fn sync_overview(&mut self, cx: &mut Cx, light: f64, zh: bool) {
-        let active_n = self.worker_pool.active_count();
+        let ext_unmatched = (0..4)
+            .filter(|&i| self.external_worker_for_idle_slot(i).is_some())
+            .count();
+        let active_n = (self.worker_pool.active_count() + ext_unmatched).min(4);
         self.view.label(cx, ids!(workers_heading)).set_text(
             cx,
             if zh {
@@ -1546,9 +1571,9 @@ impl DoraFactoryPane {
         self.view.label(cx, ids!(workers_sub)).set_text(
             cx,
             &if zh {
-                format!("{active_n}/4 活跃 · 端口 :8766–:8769 · 点击运行槽下钻，空闲槽新建")
+                format!("{active_n}/4 活跃 · 端口 :8766–:8770 · 点击运行槽下钻，空闲槽新建")
             } else {
-                format!("{active_n}/4 active · ports :8766–:8769 · click slot to inspect or launch")
+                format!("{active_n}/4 active · ports :8766–:8770 · click slot to inspect or launch")
             },
         );
 
@@ -1560,24 +1585,36 @@ impl DoraFactoryPane {
         ];
         for (i, sid) in slot_ids.iter().enumerate() {
             let slot = &self.worker_pool.slots[i];
+            let ext_job = self.external_worker_for_idle_slot(i).cloned();
             let card = self.view.view(cx, sid);
-            let busy = slot.is_busy();
+            let local_busy = slot.is_busy();
+            let busy = local_busy || ext_job.is_some();
             let selected = slot
                 .active
                 .as_ref()
-                .is_some_and(|j| Some(&j.experiment_id) == self.selected_exp_id.as_ref());
+                .is_some_and(|j| Some(&j.experiment_id) == self.selected_exp_id.as_ref())
+                || ext_job
+                    .as_ref()
+                    .is_some_and(|e| Some(&e.experiment_id) == self.selected_exp_id.as_ref());
             let mut bg = card.widget(cx, ids!(slot_btn));
             let busy_f = if busy { 1.0 } else { 0.0 };
             let on_f = if selected { 1.0 } else { 0.0 };
             script_apply_eval!(cx, bg, {
                 draw_bg +: { light: #(light) busy: #(busy_f) on: #(on_f) }
             });
-            let port_txt = format!("● W{} :{}", i + 1, slot.port);
+            let port_txt = if local_busy {
+                format!("● W{} :{}", i + 1, slot.port)
+            } else if ext_job.is_some() {
+                let ext_port = [8766u16, 8768, 8769, 8770][i];
+                format!("● W{} :{ext_port}", i + 1)
+            } else {
+                format!("● W{} :{}", i + 1, slot.port)
+            };
             let mut pl = card.widget(cx, ids!(slot_port));
             let port_tone = if busy { 1.0 } else { 0.0 };
             script_apply_eval!(cx, pl, { draw_text +: { light: #(light) tone: #(port_tone) } });
             card.label(cx, ids!(slot_port)).set_text(cx, &port_txt);
-            card.widget(cx, ids!(slot_stop)).set_visible(cx, busy);
+            card.widget(cx, ids!(slot_stop)).set_visible(cx, local_busy);
 
             if let Some(job) = &slot.active {
                 let phase_txt = if job.phase == "gate" && job.gate_trials > 0 {
@@ -1607,6 +1644,44 @@ impl DoraFactoryPane {
                         job.arch_tag,
                         job.agent_tag,
                         slot.elapsed_mm_ss()
+                    ),
+                );
+            } else if let Some(ext) = &ext_job {
+                let phase_txt = if ext.phase == "gate" && ext.gate_trials > 0 {
+                    format!(
+                        "{} T{}/{}",
+                        phase_label_short(&ext.phase, zh),
+                        ext.trial.max(1),
+                        ext.gate_trials
+                    )
+                } else {
+                    format!("{} R{}", phase_label_short(&ext.phase, zh), ext.round)
+                };
+                let mut ph = card.widget(cx, ids!(slot_phase));
+                script_apply_eval!(cx, ph, { draw_text +: { light: #(light) tone: 2.0 } });
+                card.label(cx, ids!(slot_phase)).set_text(cx, &phase_txt);
+                card.label(cx, ids!(slot_title))
+                    .set_text(cx, &ext.scenario_title);
+                let r_max = ext.max_rounds.max(1) as f64;
+                let r_done = ext.round.saturating_sub(1) as f64;
+                let in_r = if ext.phase == "gate" {
+                    0.35 + 0.60 * ((ext.trial.saturating_sub(1) as f64 + 0.4) / ext.gate_trials.max(1) as f64).min(1.0)
+                } else {
+                    0.25
+                };
+                let prog = ((r_done + in_r) / r_max).clamp(0.08, 0.96);
+                let mut pb = card.widget(cx, ids!(slot_prog));
+                script_apply_eval!(cx, pb, { draw_bg +: { light: #(light) ratio: #(prog) tone: 0.0 } });
+                card.label(cx, ids!(slot_meta)).set_text(
+                    cx,
+                    &format!(
+                        "R{}/{} · {} · {} · 已过 {}/{}",
+                        ext.round,
+                        ext.max_rounds,
+                        ext.arch_tag,
+                        ext.agent_tag,
+                        ext.gate_passed_so_far,
+                        ext.gate_trials
                     ),
                 );
             } else {
@@ -2689,6 +2764,12 @@ impl DoraFactoryPane {
                         self.selected_matrix_cell = None;
                         self.view_mode = RsiViewMode::Detail;
                         self.detail_tab = DetailSubTab::Log;
+                        self.view.redraw(cx);
+                    } else if let Some(ext) = self.external_worker_for_idle_slot(i).cloned() {
+                        self.selected_exp_id = Some(ext.experiment_id);
+                        self.selected_matrix_cell = None;
+                        self.view_mode = RsiViewMode::Detail;
+                        self.detail_tab = DetailSubTab::PlanDiff;
                         self.view.redraw(cx);
                     } else {
                         let default_sc = self

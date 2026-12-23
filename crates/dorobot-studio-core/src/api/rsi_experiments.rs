@@ -801,6 +801,24 @@ pub struct RsiExperimentRecord {
     pub updated_at_ms: u64,
 }
 
+#[derive(Clone, Debug)]
+pub struct ExternalActiveWorker {
+    pub experiment_id: String,
+    pub experiment_name: String,
+    pub scenario_id: String,
+    pub scenario_title: String,
+    pub arch_tag: String,
+    pub agent_tag: String,
+    pub phase: String,
+    pub round: usize,
+    pub max_rounds: usize,
+    pub trial: usize,
+    pub gate_trials: usize,
+    pub gate_passed_so_far: usize,
+    pub message: String,
+    pub mtime_ms: u64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RsiDashboardSnapshot {
     pub experiments: Vec<RsiExperimentRecord>,
@@ -811,6 +829,7 @@ pub struct RsiDashboardSnapshot {
     pub overall_pass_rate: f64,
     pub frozen_skill_count: usize,
     pub total_scenario_count: usize,
+    pub external_active_workers: Vec<ExternalActiveWorker>,
 }
 
 fn mtime_ms(path: &Path) -> u64 {
@@ -1183,7 +1202,12 @@ pub fn load_dashboard_snapshot(
     zh: bool,
 ) -> RsiDashboardSnapshot {
     let mut experiments: Vec<RsiExperimentRecord> = Vec::new();
+    let mut external_active_workers: Vec<ExternalActiveWorker> = Vec::new();
     let templates = list_templates(aisle_root, zh);
+    let now_ms = now_unix_ms();
+    // External CLI / background RSI workers update `<sid>_rsi_status.json` every phase/trial;
+    // treat non-terminal status files touched within the last 12 minutes as live active workers.
+    let active_window_ms: u64 = 12 * 60 * 1000;
 
     let scenario_map: BTreeMap<&str, &DoraScenarioSummary> = catalog
         .iter()
@@ -1230,7 +1254,78 @@ pub fn load_dashboard_snapshot(
             let frozen = scenario_map
                 .get(primary_sid.as_str())
                 .and_then(|s| s.frozen.as_ref());
-            let live_phase = running_exp_phases.get(&spec.id).cloned();
+
+            // Also detect live external/CLI RSI workers writing `<sid>_rsi_status.json` into this experiment dir.
+            let mut disk_live_phase: Option<String> = None;
+            if let Ok(st_entries) = fs::read_dir(&dir) {
+                let mut found_ext = Vec::new();
+                for se in st_entries.flatten() {
+                    let sp = se.path();
+                    let fname = se.file_name().to_string_lossy().into_owned();
+                    let Some(sid_part) = fname.strip_suffix("_rsi_status.json") else {
+                        continue;
+                    };
+                    let mt = mtime_ms(&sp);
+                    if now_ms.saturating_sub(mt) > active_window_ms {
+                        continue;
+                    }
+                    let Some(v) = read_json_value(&sp) else {
+                        continue;
+                    };
+                    let phase = v["phase"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+                    if phase.is_empty()
+                        || matches!(
+                            phase.as_str(),
+                            "frozen"
+                                | "passed"
+                                | "failed"
+                                | "gate_failed"
+                                | "stopped"
+                                | "done"
+                                | "error"
+                                | "complete"
+                                | "completed"
+                        )
+                    {
+                        continue;
+                    }
+                    let sc_title = scenario_map
+                        .get(sid_part)
+                        .map(|s| {
+                            crate::api::skill_registry::friendly_scenario_title(&s.id, &s.title, zh)
+                        })
+                        .unwrap_or_else(|| sid_part.to_owned());
+                    if disk_live_phase.is_none() {
+                        disk_live_phase = Some(phase.clone());
+                    }
+                    found_ext.push(ExternalActiveWorker {
+                        experiment_id: spec.id.clone(),
+                        experiment_name: spec.name.clone(),
+                        scenario_id: sid_part.to_owned(),
+                        scenario_title: sc_title,
+                        arch_tag: spec.architecture.to_ascii_uppercase(),
+                        agent_tag: format!("{} {}", spec.outer_agent, spec.reasoning_effort),
+                        phase,
+                        round: v["round"].as_u64().unwrap_or(1).max(1) as usize,
+                        max_rounds: v["max_rounds"].as_u64().unwrap_or(spec.max_rounds as u64).max(1) as usize,
+                        trial: v["trial"].as_u64().unwrap_or(0) as usize,
+                        gate_trials: v["gate_trials"].as_u64().unwrap_or(spec.gate_trials as u64).max(1) as usize,
+                        gate_passed_so_far: v["gate_passed_so_far"]
+                            .as_u64()
+                            .or_else(|| v["gate_passed_count"].as_u64())
+                            .unwrap_or(0) as usize,
+                        message: v["message"].as_str().unwrap_or("").to_owned(),
+                        mtime_ms: mt,
+                    });
+                }
+                found_ext.sort_by(|a, b| a.scenario_id.cmp(&b.scenario_id));
+                external_active_workers.extend(found_ext);
+            }
+
+            let live_phase = running_exp_phases
+                .get(&spec.id)
+                .cloned()
+                .or(disk_live_phase);
             let rec = summarize_experiment_record(
                 spec.id.clone(),
                 spec.name.clone(),
@@ -1394,6 +1489,7 @@ pub fn load_dashboard_snapshot(
         overall_pass_rate,
         frozen_skill_count,
         total_scenario_count: catalog.len(),
+        external_active_workers,
     }
 }
 
