@@ -164,7 +164,7 @@ impl Panel {
             let items = if zh_nav {
                 vec![
                     "运行".into(),
-                    "切换到实时运行台".into(),
+                    "切换到仿真管理".into(),
                     "开始新的本地仿真".into(),
                     "停止当前仿真".into(),
                     "刷新历史运行列表".into(),
@@ -174,7 +174,7 @@ impl Panel {
             } else {
                 vec![
                     "Run".into(),
-                    "Switch to Live Run".into(),
+                    "Switch to Sim Manager".into(),
                     "Start local simulation".into(),
                     "Stop simulation".into(),
                     "Refresh run history".into(),
@@ -328,7 +328,7 @@ impl Panel {
 
         self.root
             .button(cx, ids!(local_run))
-            .set_text(cx, if zh_nav { "实时仿真" } else { "Simulation" });
+            .set_text(cx, if zh_nav { "仿真管理" } else { "Sim Manager" });
         self.root
             .button(cx, ids!(dora_mode))
             .set_text(cx, if zh_nav { "自进化实验" } else { "RSI Experiments" });
@@ -380,9 +380,9 @@ impl Panel {
             } else if w.workers_open {
                 if zh_nav { "远程计算节点" } else { "Remote worker" }
             } else if zh_nav {
-                "实时仿真"
+                "仿真管理"
             } else {
-                "Live simulation"
+                "Simulation Manager"
             },
         );
         if self.dora_factory_open {

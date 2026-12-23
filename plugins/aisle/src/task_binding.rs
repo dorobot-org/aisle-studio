@@ -661,7 +661,7 @@ impl TaskBinding {
         let zh = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
         let hint: &str = if !has_instruction {
             if zh {
-                "请输入任务指令，保存并绑定后将自动同步到「实时仿真」与「技能工厂 (Auto-RSI)」。"
+                "请输入任务指令，保存并绑定后将自动同步到「仿真管理」与「自进化实验 (Auto-RSI)」。"
             } else {
                 "Enter a task instruction — binding syncs automatically with Simulation & Skill Factory (Auto-RSI)."
             }

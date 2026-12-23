@@ -795,7 +795,7 @@ script_mod! {
                 Bar { spacing: 6
                     det_meta := Section{width: Fill max_lines: 1 text_overflow: Ellipsis text: ""}
                     det_clone_btn := Tool{width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "✎ 克隆修改"}
-                    det_open_sim_btn := Tool{width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "实时仿真 ↗"}
+                    det_open_sim_btn := Tool{width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "仿真管理 ↗"}
                     det_run_btn := Primary{width: Fit padding: Inset{left: 10 right: 10 top: 0 bottom: 0} text: "▶ 启动进化"}
                     det_stop_btn := StopBtn{visible: false width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "■ 停止"}
                 }
@@ -902,7 +902,7 @@ script_mod! {
                             det_pip_title := SubTitle{text: "3D 抽检小窗"}
                             View{width: Fill height: 1}
                             det_pip_toggle := Pill{text: "展开 ▾"}
-                            det_pip_open_sim := Pill{text: "实时仿真 ↗"}
+                            det_pip_open_sim := Pill{text: "仿真管理 ↗"}
                         }
                         det_pip_body := View {
                             visible: false width: Fill height: 210 flow: Down spacing: 4

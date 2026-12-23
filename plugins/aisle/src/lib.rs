@@ -649,16 +649,16 @@ script_mod! {
     }
     mod.widgets.AisleRun=Page{
         sub_bar := RibbonBar{
-            run_menu := RibbonMenu{labels:["Run" "Switch to Live Run" "Start local simulation" "Stop simulation" "Refresh run history" "Open selected run folder" "Export LeRobot episode"]}
+            run_menu := RibbonMenu{labels:["Run" "Switch to Sim Manager" "Start local simulation" "Stop simulation" "Refresh run history" "Open selected run folder" "Export LeRobot episode"]}
             RibbonSep{}
             run_ribbon_tree := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/collection.svg") text:"Browser"}
             run_ribbon_tree_sep := RibbonSep{}
             ModeBar{
-                local_run := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"Simulation"}
+                local_run := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"Sim Manager"}
                 dora_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/loop.svg") text:"RSI Experiments"}
                 experiment_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/filter.svg") text:"Experiments"}
             }
-            run_heading := InlineHeading{text:"Live simulation"}
+            run_heading := InlineHeading{text:"Simulation Manager"}
             workers := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/globe.svg") text:"Remote worker"}
             dora_open_evidence := RibbonBtn{visible:false draw_icon.svg:crate_resource("self:resources/modeling/export.svg") text:"Export & Sign-off →"}
         }

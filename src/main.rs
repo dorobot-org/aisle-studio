@@ -7782,7 +7782,7 @@ impl App {
                                 (ids!(aisle_task.project_task.expand_text_btn), "展开任务全文（全宽编辑） / 返回 3D 预览", "Toggle full-width task text editor / 3D preview", TooltipPosition::Left),
                                 (ids!(aisle_task.project_task.task_record_video), "开关本次任务的证据 3D 轨迹录制", "Toggle Evidence 3D trace recording for this task", TooltipPosition::Top),
                                 (ids!(aisle_task.project_task.task_video_fps), "切换证据轨迹录制帧率（10 / 20 / 30 fps）", "Cycle Evidence trace FPS (10 / 20 / 30 fps)", TooltipPosition::Top),
-                                (ids!(aisle_task.project_task.activate), "激活此任务并自动同步到「实时仿真」与「技能工厂」", "Activate task and sync to Live Run & Skill Factory", TooltipPosition::Top),
+                                (ids!(aisle_task.project_task.activate), "激活此任务并自动同步到「仿真管理」与「自进化实验」", "Activate task and sync to Sim Manager & RSI Experiments", TooltipPosition::Top),
                             ]);
                         } else if self.task_view == TaskView::Controller {
                             candidates.extend([
@@ -7812,11 +7812,11 @@ impl App {
                     "aisle_run" => {
                         candidates.extend([
                             // Unified Scene + Task Browser & Run Ribbon
-                            (ids!(aisle_run.run_menu) as &[LiveId], "仿真运行菜单：切换运行台、启动/停止、刷新历史、导出数据集", "Run menu: switch Live Run, start/stop, refresh history, export", TooltipPosition::Bottom),
+                            (ids!(aisle_run.run_menu) as &[LiveId], "仿真运行菜单：切换仿真管理、启动/停止、刷新历史、导出数据集", "Run menu: switch Sim Manager, start/stop, refresh history, export", TooltipPosition::Bottom),
                             (ids!(aisle_run.run_ribbon_tree), "展开或折叠左侧统一「场景 · 任务浏览器」", "Toggle unified left Scene · Task Browser", TooltipPosition::Bottom),
                             (ids!(aisle_run.scene_browser.stb_collapse), "折叠左侧「场景 · 任务浏览器」以全宽显示工作区", "Collapse Scene · Task Browser for full-width workspace", TooltipPosition::Right),
                             (ids!(aisle_run.scene_browser.stb_expand), "展开「场景 · 任务浏览器」切换场景与任务", "Expand Scene · Task Browser to switch scenes & tasks", TooltipPosition::Right),
-                            (ids!(aisle_run.scene_browser.stb_on_air_btn), "当前有实时仿真或训练正在运行，点击立刻观看实时 3D 画面", "Simulation or training is live — click to watch ON AIR 3D stream", TooltipPosition::Bottom),
+                            (ids!(aisle_run.scene_browser.stb_on_air_btn), "当前有仿真或自进化任务正在运行，点击立刻观看实时 3D 画面", "Simulation or training is live — click to watch ON AIR 3D stream", TooltipPosition::Bottom),
                             (ids!(aisle_run.scene_browser.stb_refresh), "刷新场景任务库、技能状态与物理引擎连接", "Refresh scene/task browser, skills & physics arena", TooltipPosition::Bottom),
                             (ids!(aisle_run.scene_browser.stb_import_btn), "从本地打开/导入已保存的场景、任务或 Scenario JSON 文件", "Open/Load a saved Scene, Task, or Scenario JSON file", TooltipPosition::Bottom),
                             (ids!(aisle_run.scene_browser.stb_edit_task_btn), "跳转到「3 任务 → 场景与任务」新建或编辑任务", "Jump to Task -> Scene & task to create/edit tasks", TooltipPosition::Bottom),
