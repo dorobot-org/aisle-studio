@@ -3,7 +3,11 @@
   "title": "Princeton TidyBot Personalized Living Room: Multi-Receptacle Hybrid Sort (4 Active + 1 Untouched Pet Toy)",
   "max_rounds": 4,
   "timeout_s": 960,
-  "robot_start": [0.0, 0.0, 0.0],
+  "robot_start": [
+    0.0,
+    0.0,
+    0.0
+  ],
   "dynamic_objects": [
     "Red Toy Block",
     "Blue Toy Block",
@@ -18,18 +22,36 @@
       {
         "id": "coffee_table",
         "name": "Coffee Table",
-        "position_m": [0.15, 1.18, 0.0],
-        "dimensions_m": [0.86, 0.52, 0.44],
+        "position_m": [
+          0.15,
+          1.18,
+          0.0
+        ],
+        "dimensions_m": [
+          0.86,
+          0.52,
+          0.44
+        ],
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#C89B6E"
+        "color": "#C89B6E",
+        "shape": "mesh",
+        "asset_id": "coffee_table"
       },
       {
         "id": "kitchen_sideboard",
         "name": "Kitchen Sideboard",
-        "position_m": [1.48, -0.05, 0.0],
-        "dimensions_m": [0.50, 0.86, 0.44],
+        "position_m": [
+          1.48,
+          -0.05,
+          0.0
+        ],
+        "dimensions_m": [
+          0.5,
+          0.86,
+          0.44
+        ],
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
@@ -38,18 +60,36 @@
       {
         "id": "living_sofa",
         "name": "Living Sofa",
-        "position_m": [-1.45, 0.20, 0.0],
-        "dimensions_m": [0.52, 1.30, 0.54],
-        "yaw_deg": 0.0,
+        "position_m": [
+          -1.45,
+          0.2,
+          0.0
+        ],
+        "dimensions_m": [
+          1.3,
+          0.56,
+          0.74
+        ],
+        "yaw_deg": -90.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#6E7785"
+        "color": "#6E7785",
+        "shape": "mesh",
+        "asset_id": "sofa"
       },
       {
         "id": "center_ottoman",
         "name": "Center Ottoman",
-        "position_m": [1.12, 0.86, 0.0],
-        "dimensions_m": [0.32, 0.32, 0.38],
+        "position_m": [
+          1.12,
+          0.86,
+          0.0
+        ],
+        "dimensions_m": [
+          0.32,
+          0.32,
+          0.38
+        ],
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
@@ -58,8 +98,16 @@
       {
         "id": "tv_console",
         "name": "TV Console",
-        "position_m": [-0.95, -1.25, 0.0],
-        "dimensions_m": [0.92, 0.36, 0.46],
+        "position_m": [
+          -0.95,
+          -1.25,
+          0.0
+        ],
+        "dimensions_m": [
+          0.92,
+          0.36,
+          0.46
+        ],
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
@@ -68,8 +116,16 @@
       {
         "id": "laundry_backstop",
         "name": "Laundry Zone Backstop",
-        "position_m": [1.68, -0.86, 0.0],
-        "dimensions_m": [0.12, 0.72, 0.32],
+        "position_m": [
+          1.68,
+          -0.86,
+          0.0
+        ],
+        "dimensions_m": [
+          0.12,
+          0.72,
+          0.32
+        ],
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
@@ -79,43 +135,78 @@
         "id": "red_toy_block",
         "name": "Red Toy Block",
         "asset_id": "toy_block",
-        "position_m": [0.42, 0.24, 0.0],
-        "dimensions_m": [0.04, 0.04, 0.04],
+        "position_m": [
+          0.42,
+          0.24,
+          0.0
+        ],
+        "dimensions_m": [
+          0.042,
+          0.042,
+          0.042
+        ],
         "yaw_deg": 0.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#EE221C"
+        "color": "#EE221C",
+        "mass_kg": 0.06
       },
       {
         "id": "blue_toy_block",
         "name": "Blue Toy Block",
         "asset_id": "toy_block",
-        "position_m": [-0.45, 0.26, 0.0],
-        "dimensions_m": [0.04, 0.04, 0.04],
+        "position_m": [
+          -0.45,
+          0.26,
+          0.0
+        ],
+        "dimensions_m": [
+          0.042,
+          0.042,
+          0.042
+        ],
         "yaw_deg": 0.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#1C56EE"
+        "color": "#1C56EE",
+        "mass_kg": 0.06
       },
       {
         "id": "green_snack_tin",
         "name": "Green Snack Tin",
         "shape": "cylinder",
         "asset_id": "snack_tin",
-        "position_m": [0.54, -0.22, 0.0],
-        "dimensions_m": [0.046, 0.046, 0.068],
+        "position_m": [
+          0.54,
+          -0.22,
+          0.0
+        ],
+        "dimensions_m": [
+          0.046,
+          0.046,
+          0.074
+        ],
         "yaw_deg": 0.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#1CC844"
+        "color": "#1CC844",
+        "mass_kg": 0.08
       },
       {
         "id": "yellow_laundry_crate",
         "name": "Yellow Laundry Crate",
         "shape": "hollow_bin",
         "asset_id": "storage_crate",
-        "position_m": [0.38, -0.78, 0.0],
-        "dimensions_m": [0.11, 0.11, 0.10],
+        "position_m": [
+          0.38,
+          -0.78,
+          0.0
+        ],
+        "dimensions_m": [
+          0.11,
+          0.11,
+          0.1
+        ],
         "yaw_deg": 0.0,
         "movable": true,
         "friction": 0.75,
@@ -126,12 +217,21 @@
         "name": "Purple Pet Toy",
         "shape": "sphere",
         "asset_id": "pet_ball",
-        "position_m": [-0.58, -0.42, 0.0],
-        "dimensions_m": [0.052, 0.052, 0.052],
+        "position_m": [
+          -0.58,
+          -0.42,
+          0.0
+        ],
+        "dimensions_m": [
+          0.048,
+          0.048,
+          0.048
+        ],
         "yaw_deg": 0.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#9B28E0"
+        "color": "#9B28E0",
+        "mass_kg": 0.05
       }
     ]
   },
@@ -162,22 +262,34 @@
       "name": "yellow_crate_pushed_east",
       "type": "object_moved_by",
       "object": "Yellow Laundry Crate",
-      "min_distance_m": 0.30,
+      "min_distance_m": 0.3,
       "min_dx_m": 0.28
     },
     {
       "name": "yellow_crate_in_laundry_zone",
       "type": "object_in_zone",
       "object": "Yellow Laundry Crate",
-      "x_range": [0.72, 1.58],
-      "y_range": [-1.25, -0.48]
+      "x_range": [
+        0.72,
+        1.58
+      ],
+      "y_range": [
+        -1.25,
+        -0.48
+      ]
     },
     {
       "name": "purple_pet_toy_untouched",
       "type": "object_in_zone",
       "object": "Purple Pet Toy",
-      "x_range": [-0.66, -0.50],
-      "y_range": [-0.50, -0.34]
+      "x_range": [
+        -0.66,
+        -0.5
+      ],
+      "y_range": [
+        -0.5,
+        -0.34
+      ]
     },
     {
       "name": "zero_furniture_contacts",

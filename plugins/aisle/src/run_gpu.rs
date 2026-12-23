@@ -1099,12 +1099,8 @@ fn build_external_items(
         };
         let live_pose = dyn_map.get(obj.name.as_str()).copied();
         let obj_parts = resolve_obj_mesh_parts(obj, mesh_parts);
-        let static_hollow = obj.shape == NexusObjectShape::HollowBin
-            && live_pose.is_none()
-            && !obj.colliders.is_empty();
 
-        if live_pose.is_none() && (obj_parts.is_none() || static_hollow) && !obj.colliders.is_empty()
-        {
+        if live_pose.is_none() && obj_parts.is_none() && !obj.colliders.is_empty() {
             let cx = obj.position_m[0] as f32;
             let cy = obj.position_m[1] as f32;
             let pz = obj.position_m[2] as f32;
@@ -1210,17 +1206,45 @@ fn build_external_items(
                 (0.24, 0.55, true, 0.0)
             } else if matches!(
                 asset_lower.as_str(),
-                "water_bottle" | "ceramic_mug" | "bowl" | "apple" | "pet_ball"
+                "water_bottle"
+                    | "ceramic_mug"
+                    | "bowl"
+                    | "apple"
+                    | "pet_ball"
+                    | "rubiks_cube"
+                    | "marker_pen"
+                    | "plastic_fork"
+                    | "plastic_bag"
             ) {
                 (0.22, 0.06, true, 0.0)
+            } else if matches!(asset_lower.as_str(), "toy_car") {
+                (0.22, 0.16, true, 0.0)
+            } else if matches!(asset_lower.as_str(), "chips_bag" | "snack_bar") {
+                (0.28, 0.14, true, 0.0)
+            } else if matches!(asset_lower.as_str(), "wrench" | "hammer") {
+                (0.46, 0.08, true, 0.0)
+            } else if matches!(asset_lower.as_str(), "rubber_gloves") {
+                (0.58, 0.02, true, 0.0)
             } else if matches!(asset_lower.as_str(), "teddy_bear" | "plush_dog") {
                 (0.92, 0.01, true, 4.0)
             } else if matches!(
                 asset_lower.as_str(),
-                "rolled_sock" | "sneaker" | "hardcover_book"
+                "rolled_sock"
+                    | "sneaker"
+                    | "hardcover_book"
+                    | "baseball_cap"
+                    | "tote_bag"
+                    | "sofa"
             ) || obj.shape == NexusObjectShape::Capsule
             {
-                (0.78, 0.02, true, 4.0)
+                (0.80, 0.02, true, 4.0)
+            } else if matches!(
+                asset_lower.as_str(),
+                "coffee_table" | "bookshelf" | "wooden_drawer" | "bedroom_chair"
+            ) {
+                (0.52, 0.04, true, 2.0)
+            } else if asset_lower == "trash_can" {
+                (0.42, 0.25, true, 0.0)
             } else if obj.shape == NexusObjectShape::HollowBin {
                 (0.68, 0.03, true, 4.0)
             } else if obj.movable {
@@ -1232,6 +1256,7 @@ fn build_external_items(
                 || lower_name.contains("wood")
                 || lower_name.contains("bench")
                 || lower_name.contains("cabinet")
+                || lower_name.contains("shelf")
             {
                 (0.52, 0.04, true, 2.0)
             } else if lower_name.contains("chair")
@@ -1261,29 +1286,69 @@ fn build_external_items(
                     "teddy_bear" | "plush_dog"
                 ) {
                     if sub_col[0] < 45 && sub_col[1] < 45 && sub_col[2] < 45 {
-                        // Glossy dark button eyes & nose
                         (0.14, 0.12, 0.0)
                     } else if sub_col[0] > 195 && sub_col[1] < 70 {
-                        // Satin bow tie / collar
                         (0.34, 0.10, 0.0)
                     } else if sub_col[0] > 210 && sub_col[1] > 170 && sub_col[2] < 95 {
-                        // Brass collar charm
                         (0.24, 0.78, 0.0)
                     } else {
                         (0.92, 0.01, 4.0)
                     }
                 } else if asset_lower == "hardcover_book" {
                     if sub_col[0] > 200 && sub_col[1] > 160 && sub_col[2] < 100 {
-                        // Gold foil title / spine stamping
                         (0.24, 0.74, 0.0)
                     } else if sub_col[0] > 210 && sub_col[1] > 200 && sub_col[2] > 175 {
-                        // Matte cream pages
                         (0.90, 0.0, 0.0)
                     } else {
                         (0.76, 0.02, 4.0)
                     }
-                } else if matches!(asset_lower.as_str(), "soda_can" | "snack_tin")
-                    && sub_col[0] > 170
+                } else if matches!(asset_lower.as_str(), "wrench" | "hammer") {
+                    let is_steel = sub_col[0] > 145
+                        && (sub_col[0] as i16 - sub_col[2] as i16).abs() < 28
+                        && (sub_col[0] as i16 - sub_col[1] as i16).abs() < 20;
+                    if is_steel {
+                        (0.22, 0.84, 0.0)
+                    } else {
+                        (0.54, 0.04, 0.0)
+                    }
+                } else if asset_lower == "toy_car" {
+                    if sub_col[0] < 40 && sub_col[1] < 40 && sub_col[2] < 40 {
+                        (0.86, 0.02, 0.0)
+                    } else if sub_col[2] > 220 && sub_col[0] < 180 {
+                        (0.10, 0.12, 0.0)
+                    } else if sub_col[0] > 195 && sub_col[1] > 200 && sub_col[2] > 210 {
+                        (0.20, 0.84, 0.0)
+                    } else {
+                        (0.22, 0.16, 0.0)
+                    }
+                } else if matches!(asset_lower.as_str(), "chips_bag" | "snack_bar")
+                    && sub_col[0] > 200
+                    && sub_col[1] > 205
+                    && sub_col[2] > 215
+                {
+                    (0.20, 0.80, 0.0)
+                } else if asset_lower == "wooden_drawer"
+                    && sub_col[0] > 205
+                    && sub_col[1] > 165
+                    && sub_col[2] < 95
+                {
+                    (0.24, 0.78, 0.0)
+                } else if asset_lower == "bedroom_chair"
+                    && sub_col[0] > 210
+                    && sub_col[1] > 200
+                    && sub_col[2] > 190
+                {
+                    (0.86, 0.01, 4.0)
+                } else if asset_lower == "sofa"
+                    && sub_col[0] < 115
+                    && sub_col[1] < 85
+                    && sub_col[2] < 60
+                {
+                    (0.50, 0.04, 2.0)
+                } else if matches!(
+                    asset_lower.as_str(),
+                    "soda_can" | "snack_tin" | "trash_can"
+                ) && sub_col[0] > 170
                     && sub_col[1] > 175
                     && sub_col[2] > 180
                 {

@@ -34,7 +34,9 @@
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#C89B6E"
+        "color": "#C89B6E",
+        "shape": "mesh",
+        "asset_id": "coffee_table"
       },
       {
         "id": "plastic_storage_box",
@@ -52,7 +54,9 @@
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#C8D2DC"
+        "color": "#C8D2DC",
+        "shape": "hollow_bin",
+        "asset_id": "storage_crate"
       },
       {
         "id": "living_sofa",
@@ -63,14 +67,16 @@
           0.0
         ],
         "dimensions_m": [
-          1.6,
-          0.56,
-          0.44
+          1.55,
+          0.62,
+          0.74
         ],
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#A89784"
+        "color": "#A89784",
+        "shape": "mesh",
+        "asset_id": "sofa"
       },
       {
         "id": "red_rubiks_cube",
@@ -81,14 +87,17 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.044,
+          0.044,
+          0.044
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": 18.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#EE221C"
+        "color": "#EE221C",
+        "shape": "mesh",
+        "asset_id": "rubiks_cube",
+        "mass_kg": 0.06
       },
       {
         "id": "blue_rubiks_cube",
@@ -99,14 +108,17 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.044,
+          0.044,
+          0.044
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": -22.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#1C56EE"
+        "color": "#1C56EE",
+        "shape": "mesh",
+        "asset_id": "rubiks_cube",
+        "mass_kg": 0.06
       },
       {
         "id": "green_toy_car",
@@ -117,14 +129,17 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.078,
+          0.044,
+          0.036
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": -30.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#1CC844"
+        "color": "#1CC844",
+        "shape": "mesh",
+        "asset_id": "toy_car",
+        "mass_kg": 0.06
       },
       {
         "id": "yellow_toy_block",
@@ -135,14 +150,16 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.042,
+          0.042,
+          0.042
         ],
         "yaw_deg": 0.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#F5D818"
+        "color": "#F5D818",
+        "asset_id": "toy_block",
+        "mass_kg": 0.06
       }
     ]
   },

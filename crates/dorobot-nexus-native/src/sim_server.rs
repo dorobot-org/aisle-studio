@@ -2341,11 +2341,23 @@ impl NanoSimSession {
         if !in_xy {
             return false;
         }
-        if surf.shape == crate::NexusObjectShape::HollowBin {
-            // Inside an open-top hollow basket/bin: valid anywhere from interior floor up to rim!
-            pos[2] >= surf.position_m[2] + 0.008 && pos[2] <= top_z + 0.095
+        let aid = surf
+            .asset_id
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let multi_level_or_hollow = surf.shape == crate::NexusObjectShape::HollowBin
+            || matches!(
+                aid.as_str(),
+                "trash_can" | "wooden_drawer" | "bookshelf" | "sofa" | "bedroom_chair"
+            );
+        if multi_level_or_hollow {
+            // Inside an open-top basket/bin/drawer, on a shelf tier, or on a sofa/chair seat:
+            // valid anywhere from interior floor/seat cushion up to top rim (+ tall object center).
+            pos[2] >= surf.position_m[2] + 0.008 && pos[2] <= top_z + 0.18
         } else {
-            (pos[2] - top_z) >= 0.006 && (pos[2] - top_z) <= 0.095
+            (pos[2] - top_z) >= 0.006 && (pos[2] - top_z) <= 0.18
         }
     }
 

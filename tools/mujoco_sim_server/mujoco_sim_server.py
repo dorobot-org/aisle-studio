@@ -151,6 +151,90 @@ def hollow_bin_boxes(dims: list[float], wall_t: float = 0.022) -> list[tuple[str
     ]
 
 
+def furniture_boxes(asset_id: str, dims: list[float]) -> list[tuple[str, list[float], list[float]]]:
+    dx, dy, dz = max(dims[0], 0.16), max(dims[1], 0.16), max(dims[2], 0.16)
+    aid = (asset_id or "").strip().lower()
+    if aid == "coffee_table":
+        top_t = max(0.025, min(0.05, dz * 0.10))
+        leg_h = max(0.05, dz - top_t)
+        leg_w = max(0.036, min(0.065, min(dx, dy) * 0.095))
+        lx = max(0.04, dx * 0.5 - leg_w * 0.85)
+        ly = max(0.04, dy * 0.5 - leg_w * 0.85)
+        return [
+            ("top", [0.0, 0.0, dz - top_t * 0.5], [dx, dy, top_t]),
+            ("leg_fl", [lx, ly, leg_h * 0.5], [leg_w, leg_w, leg_h]),
+            ("leg_fr", [lx, -ly, leg_h * 0.5], [leg_w, leg_w, leg_h]),
+            ("leg_bl", [-lx, ly, leg_h * 0.5], [leg_w, leg_w, leg_h]),
+            ("leg_br", [-lx, -ly, leg_h * 0.5], [leg_w, leg_w, leg_h]),
+        ]
+    if aid == "sofa":
+        seat_h = dz * 0.52
+        back_t = max(0.10, min(0.20, dy * 0.24))
+        arm_w = max(0.09, min(0.18, dx * 0.10))
+        arm_h = dz * 0.74
+        seat_w = max(0.20, dx - 2.0 * arm_w)
+        seat_d = max(0.20, dy - back_t)
+        return [
+            ("sofa_seat", [0.0, back_t * 0.5, seat_h * 0.5], [seat_w, seat_d, seat_h]),
+            ("sofa_backrest", [0.0, -(dy - back_t) * 0.5, dz * 0.5], [dx, back_t, dz]),
+            ("sofa_arm_left", [-(dx - arm_w) * 0.5, back_t * 0.5, arm_h * 0.5], [arm_w, seat_d, arm_h]),
+            ("sofa_arm_right", [(dx - arm_w) * 0.5, back_t * 0.5, arm_h * 0.5], [arm_w, seat_d, arm_h]),
+        ]
+    if aid == "bedroom_chair":
+        seat_z = dz * 0.50
+        seat_t = max(0.035, min(0.07, dz * 0.08))
+        leg_h = max(0.08, seat_z - seat_t)
+        leg_w = max(0.032, min(0.055, min(dx, dy) * 0.09))
+        back_t = max(0.04, min(0.08, dx * 0.12))
+        back_h = max(0.15, dz - seat_z)
+        lx = max(0.05, dx * 0.5 - leg_w * 0.7)
+        ly = max(0.05, dy * 0.5 - leg_w * 0.7)
+        return [
+            ("chair_seat", [0.0, 0.0, seat_z - seat_t * 0.5], [dx, dy, seat_t]),
+            ("chair_backrest", [-(dx - back_t) * 0.5, 0.0, seat_z + back_h * 0.5], [back_t, dy, back_h]),
+            ("leg_fl", [lx, ly, leg_h * 0.5], [leg_w, leg_w, leg_h]),
+            ("leg_fr", [lx, -ly, leg_h * 0.5], [leg_w, leg_w, leg_h]),
+            ("leg_bl", [-lx, ly, leg_h * 0.5], [leg_w, leg_w, leg_h]),
+            ("leg_br", [-lx, -ly, leg_h * 0.5], [leg_w, leg_w, leg_h]),
+        ]
+    if aid == "bookshelf":
+        pt = max(0.020, min(0.036, min(dx, dy) * 0.065))
+        inner_w = max(0.10, dx - 2.0 * pt)
+        inner_d = max(0.10, dy - pt)
+        return [
+            ("shelf_left", [-(dx - pt) * 0.5, 0.0, dz * 0.5], [pt, dy, dz]),
+            ("shelf_right", [(dx - pt) * 0.5, 0.0, dz * 0.5], [pt, dy, dz]),
+            ("shelf_back", [0.0, -(dy - pt) * 0.5, dz * 0.5], [inner_w, pt, dz]),
+            ("shelf_bottom", [0.0, pt * 0.5, pt * 0.5 + 0.015], [inner_w, inner_d, pt]),
+            ("shelf_mid", [0.0, pt * 0.5, dz * 0.50], [inner_w, inner_d, pt]),
+            ("shelf_top", [0.0, pt * 0.5, dz - pt * 0.5], [dx, dy, pt]),
+        ]
+    if aid == "wooden_drawer":
+        cab_x0, cab_x1 = -0.50 * dx, 0.24 * dx
+        cab_w, cab_cx = cab_x1 - cab_x0, (cab_x0 + cab_x1) * 0.5
+        top_t = max(0.020, min(0.036, dz * 0.08))
+        lower_h = dz * 0.48
+        side_t = max(0.020, min(0.034, dy * 0.055))
+        tray_x0, tray_x1 = 0.02 * dx, 0.49 * dx
+        tray_w, tray_cx = max(0.08, tray_x1 - tray_x0), (tray_x0 + tray_x1) * 0.5
+        tray_y = max(0.10, dy - 2.0 * side_t - 0.016)
+        tray_z0 = lower_h + 0.01
+        tray_h = max(0.07, dz - top_t - tray_z0 - 0.01)
+        tw = 0.018
+        return [
+            ("drawer_lower_body", [cab_cx, 0.0, lower_h * 0.5], [cab_w, dy, lower_h]),
+            ("drawer_top", [cab_cx, 0.0, dz - top_t * 0.5], [cab_w, dy, top_t]),
+            ("drawer_back", [cab_x0 + side_t * 0.5, 0.0, dz * 0.5], [side_t, dy, dz]),
+            ("drawer_side_l", [cab_cx, (dy - side_t) * 0.5, dz * 0.5], [cab_w, side_t, dz]),
+            ("drawer_side_r", [cab_cx, -(dy - side_t) * 0.5, dz * 0.5], [cab_w, side_t, dz]),
+            ("tray_floor", [tray_cx, 0.0, tray_z0 + tw * 0.5], [tray_w, tray_y, tw]),
+            ("tray_front", [tray_x1 - tw * 0.5, 0.0, tray_z0 + tray_h * 0.5], [tw, tray_y, tray_h]),
+            ("tray_side_l", [tray_cx, (tray_y - tw) * 0.5, tray_z0 + tray_h * 0.5], [tray_w, tw, tray_h]),
+            ("tray_side_r", [tray_cx, -(tray_y - tw) * 0.5, tray_z0 + tray_h * 0.5], [tray_w, tw, tray_h]),
+        ]
+    return []
+
+
 class MuJoCoNanoSession:
     def __init__(self, urdf_path: str, initial_scene_path: str | None = None):
         self.urdf_path = os.path.abspath(urdf_path)
@@ -408,10 +492,14 @@ class MuJoCoNanoSession:
                             + "".join(inner)
                             + "</body>"
                         )
-                elif not movable and obj.get("colliders"):
+                elif not movable and (obj.get("colliders") or furniture_boxes(obj.get("asset_id", ""), [dx, dy, dz])):
                     bname = f"obj_{idx}_{oid}"
                     inner = []
-                    for ci, col in enumerate(obj["colliders"]):
+                    col_list = obj.get("colliders") or [
+                        {"center_m": ctr, "size_m": sz}
+                        for _, ctr, sz in furniture_boxes(obj.get("asset_id", ""), [dx, dy, dz])
+                    ]
+                    for ci, col in enumerate(col_list):
                         ctr = col["center_m"]
                         sz = col["size_m"]
                         gname = f"g_{idx}_{ci}"

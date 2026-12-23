@@ -104,12 +104,12 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label_zh: "易拉罐",
         category: "drinkware",
         shape: NexusObjectShape::Cylinder,
-        default_dims_m: [0.052, 0.052, 0.095],
+        default_dims_m: [0.046, 0.046, 0.082],
         default_color: "#24B852",
-        mass_kg: 0.12,
+        mass_kg: 0.08,
         friction: 0.90,
         movable: true,
-        grasp_width_m: 0.052,
+        grasp_width_m: 0.046,
         cloth_grid: None,
     },
     ObjectLibraryPreset {
@@ -118,12 +118,12 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label_zh: "矿泉水瓶",
         category: "drinkware",
         shape: NexusObjectShape::Cylinder,
-        default_dims_m: [0.054, 0.054, 0.135],
+        default_dims_m: [0.048, 0.048, 0.110],
         default_color: "#38BDF8",
-        mass_kg: 0.15,
+        mass_kg: 0.09,
         friction: 0.85,
         movable: true,
-        grasp_width_m: 0.054,
+        grasp_width_m: 0.048,
         cloth_grid: None,
     },
     ObjectLibraryPreset {
@@ -132,12 +132,12 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label_zh: "零食罐",
         category: "food",
         shape: NexusObjectShape::Cylinder,
-        default_dims_m: [0.048, 0.048, 0.078],
+        default_dims_m: [0.046, 0.046, 0.074],
         default_color: "#1CC844",
-        mass_kg: 0.11,
+        mass_kg: 0.08,
         friction: 0.92,
         movable: true,
-        grasp_width_m: 0.048,
+        grasp_width_m: 0.046,
         cloth_grid: None,
     },
     ObjectLibraryPreset {
@@ -146,12 +146,12 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label_zh: "马克杯",
         category: "drinkware",
         shape: NexusObjectShape::Cylinder,
-        default_dims_m: [0.058, 0.058, 0.075],
+        default_dims_m: [0.052, 0.050, 0.062],
         default_color: "#E2E8F0",
-        mass_kg: 0.18,
+        mass_kg: 0.09,
         friction: 0.88,
         movable: true,
-        grasp_width_m: 0.058,
+        grasp_width_m: 0.050,
         cloth_grid: None,
     },
     ObjectLibraryPreset {
@@ -160,12 +160,12 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label_zh: "餐碗",
         category: "drinkware",
         shape: NexusObjectShape::Mesh,
-        default_dims_m: [0.078, 0.078, 0.046],
+        default_dims_m: [0.054, 0.054, 0.036],
         default_color: "#F8FAFC",
-        mass_kg: 0.14,
+        mass_kg: 0.08,
         friction: 0.85,
         movable: true,
-        grasp_width_m: 0.068,
+        grasp_width_m: 0.052,
         cloth_grid: None,
     },
     ObjectLibraryPreset {
@@ -174,12 +174,12 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label_zh: "苹果",
         category: "food",
         shape: NexusObjectShape::Sphere,
-        default_dims_m: [0.054, 0.054, 0.054],
+        default_dims_m: [0.048, 0.048, 0.048],
         default_color: "#E12D39",
-        mass_kg: 0.11,
+        mass_kg: 0.07,
         friction: 0.95,
         movable: true,
-        grasp_width_m: 0.054,
+        grasp_width_m: 0.048,
         cloth_grid: None,
     },
     ObjectLibraryPreset {
@@ -188,12 +188,12 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label_zh: "宠物玩具球",
         category: "toys",
         shape: NexusObjectShape::Sphere,
-        default_dims_m: [0.052, 0.052, 0.052],
+        default_dims_m: [0.048, 0.048, 0.048],
         default_color: "#9B28E0",
-        mass_kg: 0.08,
+        mass_kg: 0.05,
         friction: 0.95,
         movable: true,
-        grasp_width_m: 0.052,
+        grasp_width_m: 0.048,
         cloth_grid: None,
     },
     ObjectLibraryPreset {
@@ -201,13 +201,13 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label: "Hardcover Book",
         label_zh: "精装书",
         category: "household",
-        shape: NexusObjectShape::Box,
-        default_dims_m: [0.068, 0.050, 0.026],
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.074, 0.052, 0.022],
         default_color: "#2563EB",
-        mass_kg: 0.14,
+        mass_kg: 0.08,
         friction: 0.90,
         movable: true,
-        grasp_width_m: 0.050,
+        grasp_width_m: 0.052,
         cloth_grid: None,
     },
     ObjectLibraryPreset {
@@ -216,12 +216,12 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label_zh: "袜子卷",
         category: "clothing",
         shape: NexusObjectShape::Capsule,
-        default_dims_m: [0.080, 0.042, 0.042],
+        default_dims_m: [0.074, 0.040, 0.040],
         default_color: "#C822C8",
-        mass_kg: 0.06,
+        mass_kg: 0.04,
         friction: 1.05,
         movable: true,
-        grasp_width_m: 0.042,
+        grasp_width_m: 0.040,
         cloth_grid: None,
     },
     ObjectLibraryPreset {
@@ -230,12 +230,12 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label_zh: "运动鞋/拖鞋",
         category: "clothing",
         shape: NexusObjectShape::Mesh,
-        default_dims_m: [0.115, 0.056, 0.048],
+        default_dims_m: [0.092, 0.046, 0.044],
         default_color: "#F97316",
-        mass_kg: 0.16,
+        mass_kg: 0.08,
         friction: 0.95,
         movable: true,
-        grasp_width_m: 0.056,
+        grasp_width_m: 0.046,
         cloth_grid: None,
     },
     ObjectLibraryPreset {
@@ -246,7 +246,7 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         shape: NexusObjectShape::Box,
         default_dims_m: [0.042, 0.042, 0.042],
         default_color: "#EE221C",
-        mass_kg: 0.08,
+        mass_kg: 0.06,
         friction: 0.92,
         movable: true,
         grasp_width_m: 0.042,
@@ -258,12 +258,12 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label_zh: "毛绒泰迪熊",
         category: "toys",
         shape: NexusObjectShape::Mesh,
-        default_dims_m: [0.16, 0.15, 0.21],
+        default_dims_m: [0.054, 0.050, 0.074],
         default_color: "#A86B3E",
-        mass_kg: 0.14,
+        mass_kg: 0.06,
         friction: 1.15,
         movable: true,
-        grasp_width_m: 0.068,
+        grasp_width_m: 0.050,
         cloth_grid: None,
     },
     ObjectLibraryPreset {
@@ -272,12 +272,12 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label_zh: "毛绒小狗",
         category: "toys",
         shape: NexusObjectShape::Mesh,
-        default_dims_m: [0.22, 0.14, 0.16],
+        default_dims_m: [0.076, 0.048, 0.058],
         default_color: "#C4864E",
-        mass_kg: 0.15,
+        mass_kg: 0.06,
         friction: 1.15,
         movable: true,
-        grasp_width_m: 0.068,
+        grasp_width_m: 0.048,
         cloth_grid: None,
     },
     ObjectLibraryPreset {
@@ -286,12 +286,12 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label_zh: "柔软 T 恤（布料）",
         category: "clothing",
         shape: NexusObjectShape::SoftCloth,
-        default_dims_m: [0.14, 0.12, 0.016],
+        default_dims_m: [0.16, 0.14, 0.012],
         default_color: "#38BDF8",
-        mass_kg: 0.09,
+        mass_kg: 0.06,
         friction: 1.25,
         movable: true,
-        grasp_width_m: 0.044,
+        grasp_width_m: 0.042,
         cloth_grid: Some([3, 3]),
     },
     ObjectLibraryPreset {
@@ -300,12 +300,12 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label_zh: "柔软毛巾（布料）",
         category: "clothing",
         shape: NexusObjectShape::SoftCloth,
-        default_dims_m: [0.15, 0.12, 0.014],
+        default_dims_m: [0.15, 0.12, 0.012],
         default_color: "#F5D818",
-        mass_kg: 0.08,
+        mass_kg: 0.05,
         friction: 1.25,
         movable: true,
-        grasp_width_m: 0.046,
+        grasp_width_m: 0.042,
         cloth_grid: Some([3, 3]),
     },
     ObjectLibraryPreset {
@@ -314,12 +314,12 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         label_zh: "柔软牛仔裤（布料）",
         category: "clothing",
         shape: NexusObjectShape::SoftCloth,
-        default_dims_m: [0.15, 0.11, 0.018],
+        default_dims_m: [0.15, 0.18, 0.012],
         default_color: "#2563EB",
-        mass_kg: 0.12,
+        mass_kg: 0.07,
         friction: 1.25,
         movable: true,
-        grasp_width_m: 0.044,
+        grasp_width_m: 0.042,
         cloth_grid: Some([3, 3]),
     },
     ObjectLibraryPreset {
@@ -359,6 +359,272 @@ pub const BUILTIN_OBJECT_LIBRARY: &[ObjectLibraryPreset] = &[
         default_dims_m: [0.38, 0.34, 0.22],
         default_color: "#E4E6EC",
         mass_kg: 1.5,
+        friction: 0.90,
+        movable: false,
+        grasp_width_m: 0.0,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "trash_can",
+        label: "Cylindrical Trash Can",
+        label_zh: "圆柱垃圾桶",
+        category: "receptacle",
+        shape: NexusObjectShape::HollowBin,
+        default_dims_m: [0.34, 0.34, 0.34],
+        default_color: "#5E6874",
+        mass_kg: 1.8,
+        friction: 0.90,
+        movable: false,
+        grasp_width_m: 0.0,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "rubiks_cube",
+        label: "Rubik's Cube",
+        label_zh: "三阶魔方",
+        category: "toys",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.044, 0.044, 0.044],
+        default_color: "#E02822",
+        mass_kg: 0.06,
+        friction: 0.92,
+        movable: true,
+        grasp_width_m: 0.044,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "toy_car",
+        label: "Toy Car",
+        label_zh: "玩具车",
+        category: "toys",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.078, 0.044, 0.036],
+        default_color: "#22B84C",
+        mass_kg: 0.06,
+        friction: 0.90,
+        movable: true,
+        grasp_width_m: 0.044,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "wrench",
+        label: "Combination Wrench",
+        label_zh: "扳手",
+        category: "tools",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.110, 0.032, 0.016],
+        default_color: "#225CE8",
+        mass_kg: 0.08,
+        friction: 0.88,
+        movable: true,
+        grasp_width_m: 0.032,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "hammer",
+        label: "Claw Hammer",
+        label_zh: "羊角锤",
+        category: "tools",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.115, 0.048, 0.024],
+        default_color: "#24B650",
+        mass_kg: 0.09,
+        friction: 0.92,
+        movable: true,
+        grasp_width_m: 0.030,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "marker_pen",
+        label: "Marker Pen",
+        label_zh: "马克笔",
+        category: "stationery",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.092, 0.020, 0.020],
+        default_color: "#1C56EE",
+        mass_kg: 0.03,
+        friction: 0.90,
+        movable: true,
+        grasp_width_m: 0.020,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "chips_bag",
+        label: "Chips Bag",
+        label_zh: "薯片袋",
+        category: "food",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.072, 0.050, 0.028],
+        default_color: "#24B852",
+        mass_kg: 0.04,
+        friction: 0.95,
+        movable: true,
+        grasp_width_m: 0.050,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "snack_bar",
+        label: "Snack Bar",
+        label_zh: "能量棒",
+        category: "food",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.078, 0.034, 0.018],
+        default_color: "#F2CC24",
+        mass_kg: 0.04,
+        friction: 0.92,
+        movable: true,
+        grasp_width_m: 0.034,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "plastic_fork",
+        label: "Plastic Fork",
+        label_zh: "塑料叉",
+        category: "utensils",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.105, 0.024, 0.012],
+        default_color: "#E82822",
+        mass_kg: 0.02,
+        friction: 0.88,
+        movable: true,
+        grasp_width_m: 0.024,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "paper_napkin",
+        label: "Paper Napkin (Soft)",
+        label_zh: "餐巾纸（柔体）",
+        category: "utensils",
+        shape: NexusObjectShape::SoftCloth,
+        default_dims_m: [0.12, 0.12, 0.008],
+        default_color: "#F5DF4E",
+        mass_kg: 0.02,
+        friction: 1.10,
+        movable: true,
+        grasp_width_m: 0.036,
+        cloth_grid: Some([3, 3]),
+    },
+    ObjectLibraryPreset {
+        id: "tote_bag",
+        label: "Canvas Tote Bag",
+        label_zh: "帆布托特包",
+        category: "bags",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.076, 0.044, 0.084],
+        default_color: "#9E38D6",
+        mass_kg: 0.06,
+        friction: 1.05,
+        movable: true,
+        grasp_width_m: 0.044,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "plastic_bag",
+        label: "Shopping Plastic Bag",
+        label_zh: "塑料购物袋",
+        category: "bags",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.072, 0.044, 0.078],
+        default_color: "#A846E0",
+        mass_kg: 0.03,
+        friction: 0.95,
+        movable: true,
+        grasp_width_m: 0.044,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "baseball_cap",
+        label: "Baseball Cap",
+        label_zh: "棒球帽",
+        category: "clothing",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.074, 0.052, 0.042],
+        default_color: "#E02824",
+        mass_kg: 0.05,
+        friction: 1.02,
+        movable: true,
+        grasp_width_m: 0.052,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "rubber_gloves",
+        label: "Rubber Gloves (Pair)",
+        label_zh: "橡胶手套",
+        category: "clothing",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.082, 0.052, 0.018],
+        default_color: "#F5D818",
+        mass_kg: 0.05,
+        friction: 1.15,
+        movable: true,
+        grasp_width_m: 0.052,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "sofa",
+        label: "Living Room Sofa",
+        label_zh: "客厅沙发",
+        category: "furniture",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [1.45, 0.62, 0.74],
+        default_color: "#9E8D7C",
+        mass_kg: 35.0,
+        friction: 0.95,
+        movable: false,
+        grasp_width_m: 0.0,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "bedroom_chair",
+        label: "Wooden Bedroom Chair",
+        label_zh: "实木靠背椅",
+        category: "furniture",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.54, 0.56, 0.80],
+        default_color: "#B88B5D",
+        mass_kg: 8.0,
+        friction: 0.92,
+        movable: false,
+        grasp_width_m: 0.0,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "bookshelf",
+        label: "3-Tier Open Bookshelf",
+        label_zh: "三层开放式书架",
+        category: "furniture",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.54, 0.42, 0.68],
+        default_color: "#C49666",
+        mass_kg: 16.0,
+        friction: 0.90,
+        movable: false,
+        grasp_width_m: 0.0,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "wooden_drawer",
+        label: "Openable Wooden Drawer",
+        label_zh: "可拉开木质抽屉柜",
+        category: "furniture",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.58, 0.56, 0.38],
+        default_color: "#C49666",
+        mass_kg: 14.0,
+        friction: 0.90,
+        movable: false,
+        grasp_width_m: 0.0,
+        cloth_grid: None,
+    },
+    ObjectLibraryPreset {
+        id: "coffee_table",
+        label: "4-Leg Coffee Table",
+        label_zh: "四脚木茶几",
+        category: "furniture",
+        shape: NexusObjectShape::Mesh,
+        default_dims_m: [0.84, 0.52, 0.44],
+        default_color: "#C69462",
+        mass_kg: 12.0,
         friction: 0.90,
         movable: false,
         grasp_width_m: 0.0,
@@ -412,6 +678,234 @@ pub fn hollow_bin_colliders(dims_m: [f64; 3], wall_t: f64) -> Vec<NexusBoxCollid
             size_m: [wt, inner_dy, dz],
         },
     ]
+}
+
+/// Builds accurate compound physics colliders for multi-part TidyBot furniture (`sofa`,
+/// `bedroom_chair`, `bookshelf`, `wooden_drawer`, `coffee_table`) in local Z-up coordinates
+/// where `z = 0` is the floor contact plane.
+pub fn furniture_colliders(asset_id: &str, dims_m: [f64; 3]) -> Vec<NexusBoxCollider> {
+    let dx = dims_m[0].max(0.16);
+    let dy = dims_m[1].max(0.16);
+    let dz = dims_m[2].max(0.16);
+    match asset_id.trim().to_ascii_lowercase().as_str() {
+        "coffee_table" => {
+            let top_t = (dz * 0.10).clamp(0.025, 0.05);
+            let leg_h = (dz - top_t).max(0.05);
+            let leg_w = (dx.min(dy) * 0.095).clamp(0.036, 0.065);
+            let lx = (dx * 0.5 - leg_w * 0.85).max(0.04);
+            let ly = (dy * 0.5 - leg_w * 0.85).max(0.04);
+            vec![
+                NexusBoxCollider {
+                    name: "top".into(),
+                    center_m: [0.0, 0.0, dz - top_t * 0.5],
+                    size_m: [dx, dy, top_t],
+                },
+                NexusBoxCollider {
+                    name: "leg_fl".into(),
+                    center_m: [lx, ly, leg_h * 0.5],
+                    size_m: [leg_w, leg_w, leg_h],
+                },
+                NexusBoxCollider {
+                    name: "leg_fr".into(),
+                    center_m: [lx, -ly, leg_h * 0.5],
+                    size_m: [leg_w, leg_w, leg_h],
+                },
+                NexusBoxCollider {
+                    name: "leg_bl".into(),
+                    center_m: [-lx, ly, leg_h * 0.5],
+                    size_m: [leg_w, leg_w, leg_h],
+                },
+                NexusBoxCollider {
+                    name: "leg_br".into(),
+                    center_m: [-lx, -ly, leg_h * 0.5],
+                    size_m: [leg_w, leg_w, leg_h],
+                },
+            ]
+        }
+        "sofa" => {
+            // Canonical frame: backrest along -Y, open seat facing +Y.
+            let seat_h = dz * 0.52;
+            let back_t = (dy * 0.24).clamp(0.10, 0.20);
+            let arm_w = (dx * 0.10).clamp(0.09, 0.18);
+            let arm_h = dz * 0.74;
+            let seat_w = (dx - 2.0 * arm_w).max(0.20);
+            let seat_d = (dy - back_t).max(0.20);
+            vec![
+                NexusBoxCollider {
+                    name: "sofa_seat".into(),
+                    center_m: [0.0, back_t * 0.5, seat_h * 0.5],
+                    size_m: [seat_w, seat_d, seat_h],
+                },
+                NexusBoxCollider {
+                    name: "sofa_backrest".into(),
+                    center_m: [0.0, -(dy - back_t) * 0.5, dz * 0.5],
+                    size_m: [dx, back_t, dz],
+                },
+                NexusBoxCollider {
+                    name: "sofa_arm_left".into(),
+                    center_m: [-(dx - arm_w) * 0.5, back_t * 0.5, arm_h * 0.5],
+                    size_m: [arm_w, seat_d, arm_h],
+                },
+                NexusBoxCollider {
+                    name: "sofa_arm_right".into(),
+                    center_m: [(dx - arm_w) * 0.5, back_t * 0.5, arm_h * 0.5],
+                    size_m: [arm_w, seat_d, arm_h],
+                },
+            ]
+        }
+        "bedroom_chair" => {
+            // Canonical frame: backrest along -X, open seat facing +X.
+            let seat_z = dz * 0.50;
+            let seat_t = (dz * 0.08).clamp(0.035, 0.07);
+            let leg_h = (seat_z - seat_t).max(0.08);
+            let leg_w = (dx.min(dy) * 0.09).clamp(0.032, 0.055);
+            let back_t = (dx * 0.12).clamp(0.04, 0.08);
+            let back_h = (dz - seat_z).max(0.15);
+            let lx = (dx * 0.5 - leg_w * 0.7).max(0.05);
+            let ly = (dy * 0.5 - leg_w * 0.7).max(0.05);
+            vec![
+                NexusBoxCollider {
+                    name: "chair_seat".into(),
+                    center_m: [0.0, 0.0, seat_z - seat_t * 0.5],
+                    size_m: [dx, dy, seat_t],
+                },
+                NexusBoxCollider {
+                    name: "chair_backrest".into(),
+                    center_m: [-(dx - back_t) * 0.5, 0.0, seat_z + back_h * 0.5],
+                    size_m: [back_t, dy, back_h],
+                },
+                NexusBoxCollider {
+                    name: "leg_fl".into(),
+                    center_m: [lx, ly, leg_h * 0.5],
+                    size_m: [leg_w, leg_w, leg_h],
+                },
+                NexusBoxCollider {
+                    name: "leg_fr".into(),
+                    center_m: [lx, -ly, leg_h * 0.5],
+                    size_m: [leg_w, leg_w, leg_h],
+                },
+                NexusBoxCollider {
+                    name: "leg_bl".into(),
+                    center_m: [-lx, ly, leg_h * 0.5],
+                    size_m: [leg_w, leg_w, leg_h],
+                },
+                NexusBoxCollider {
+                    name: "leg_br".into(),
+                    center_m: [-lx, -ly, leg_h * 0.5],
+                    size_m: [leg_w, leg_w, leg_h],
+                },
+            ]
+        }
+        "bookshelf" => {
+            // Canonical frame: open shelves face +Y, back panel along -Y.
+            let pt = (dx.min(dy) * 0.065).clamp(0.020, 0.036);
+            let inner_w = (dx - 2.0 * pt).max(0.10);
+            let inner_d = (dy - pt).max(0.10);
+            vec![
+                NexusBoxCollider {
+                    name: "shelf_left".into(),
+                    center_m: [-(dx - pt) * 0.5, 0.0, dz * 0.5],
+                    size_m: [pt, dy, dz],
+                },
+                NexusBoxCollider {
+                    name: "shelf_right".into(),
+                    center_m: [(dx - pt) * 0.5, 0.0, dz * 0.5],
+                    size_m: [pt, dy, dz],
+                },
+                NexusBoxCollider {
+                    name: "shelf_back".into(),
+                    center_m: [0.0, -(dy - pt) * 0.5, dz * 0.5],
+                    size_m: [inner_w, pt, dz],
+                },
+                NexusBoxCollider {
+                    name: "shelf_bottom".into(),
+                    center_m: [0.0, pt * 0.5, pt * 0.5 + 0.015],
+                    size_m: [inner_w, inner_d, pt],
+                },
+                NexusBoxCollider {
+                    name: "shelf_mid".into(),
+                    center_m: [0.0, pt * 0.5, dz * 0.50],
+                    size_m: [inner_w, inner_d, pt],
+                },
+                NexusBoxCollider {
+                    name: "shelf_top".into(),
+                    center_m: [0.0, pt * 0.5, dz - pt * 0.5],
+                    size_m: [dx, dy, pt],
+                },
+            ]
+        }
+        "wooden_drawer" => {
+            // Canonical frame: cabinet occupies x in [-0.50*dx, +0.24*dx], pulled-open hollow
+            // upper drawer tray extends to x in [+0.02*dx, +0.50*dx] along +X!
+            let cab_x0 = -0.50 * dx;
+            let cab_x1 = 0.24 * dx;
+            let cab_w = cab_x1 - cab_x0;
+            let cab_cx = (cab_x0 + cab_x1) * 0.5;
+            let top_t = (dz * 0.08).clamp(0.020, 0.036);
+            let lower_h = dz * 0.48;
+            let side_t = (dy * 0.055).clamp(0.020, 0.034);
+            let tray_x0 = 0.02 * dx;
+            let tray_x1 = 0.49 * dx;
+            let tray_w = (tray_x1 - tray_x0).max(0.08);
+            let tray_cx = (tray_x0 + tray_x1) * 0.5;
+            let tray_y = (dy - 2.0 * side_t - 0.016).max(0.10);
+            let tray_z0 = lower_h + 0.01;
+            let tray_h = (dz - top_t - tray_z0 - 0.01).max(0.07);
+            let tw = 0.018;
+            vec![
+                // Lower closed drawer + cabinet plinth
+                NexusBoxCollider {
+                    name: "drawer_lower_body".into(),
+                    center_m: [cab_cx, 0.0, lower_h * 0.5],
+                    size_m: [cab_w, dy, lower_h],
+                },
+                // Cabinet top surface
+                NexusBoxCollider {
+                    name: "drawer_top".into(),
+                    center_m: [cab_cx, 0.0, dz - top_t * 0.5],
+                    size_m: [cab_w, dy, top_t],
+                },
+                // Cabinet upper back & sides
+                NexusBoxCollider {
+                    name: "drawer_back".into(),
+                    center_m: [cab_x0 + side_t * 0.5, 0.0, dz * 0.5],
+                    size_m: [side_t, dy, dz],
+                },
+                NexusBoxCollider {
+                    name: "drawer_side_l".into(),
+                    center_m: [cab_cx, (dy - side_t) * 0.5, dz * 0.5],
+                    size_m: [cab_w, side_t, dz],
+                },
+                NexusBoxCollider {
+                    name: "drawer_side_r".into(),
+                    center_m: [cab_cx, -(dy - side_t) * 0.5, dz * 0.5],
+                    size_m: [cab_w, side_t, dz],
+                },
+                // Pulled-open upper hollow drawer tray (5 walls: bottom + front + 2 sides)
+                NexusBoxCollider {
+                    name: "tray_floor".into(),
+                    center_m: [tray_cx, 0.0, tray_z0 + tw * 0.5],
+                    size_m: [tray_w, tray_y, tw],
+                },
+                NexusBoxCollider {
+                    name: "tray_front".into(),
+                    center_m: [tray_x1 - tw * 0.5, 0.0, tray_z0 + tray_h * 0.5],
+                    size_m: [tw, tray_y, tray_h],
+                },
+                NexusBoxCollider {
+                    name: "tray_side_l".into(),
+                    center_m: [tray_cx, (tray_y - tw) * 0.5, tray_z0 + tray_h * 0.5],
+                    size_m: [tray_w, tw, tray_h],
+                },
+                NexusBoxCollider {
+                    name: "tray_side_r".into(),
+                    center_m: [tray_cx, -(tray_y - tw) * 0.5, tray_z0 + tray_h * 0.5],
+                    size_m: [tray_w, tw, tray_h],
+                },
+            ]
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn parse_rgb_hex(raw: Option<&str>) -> [u8; 3] {
@@ -596,6 +1090,110 @@ fn push_cylinder_y_to_mesh(
         out.colors.push(cap_col);
         out.triangles.push([bot_c, b0, b1]);
         out.colors.push(shade(cap_col, 0.88));
+    }
+}
+
+fn push_cylinder_x_to_mesh(
+    out: &mut NexusEnvMesh,
+    center: [f32; 3],
+    r_neg: f32,
+    r_pos: f32,
+    length_x: f32,
+    segs: usize,
+    side_col: [u8; 3],
+    cap_col: [u8; 3],
+) {
+    let segs = segs.max(10);
+    let [cx, cy, cz] = center;
+    let x0 = cx - length_x * 0.5;
+    let x1 = cx + length_x * 0.5;
+    let base = out.vertices.len() as u32;
+    for i in 0..segs {
+        let ang = TAU * (i as f32) / (segs as f32);
+        let (s, c) = ang.sin_cos();
+        out.vertices.push([x0, cy + r_neg * c, cz + r_neg * s]);
+        out.vertices.push([x1, cy + r_pos * c, cz + r_pos * s]);
+    }
+    let neg_c = out.vertices.len() as u32;
+    out.vertices.push([x0, cy, cz]);
+    let pos_c = out.vertices.len() as u32;
+    out.vertices.push([x1, cy, cz]);
+    for i in 0..segs {
+        let j = (i + 1) % segs;
+        let b0 = base + (2 * i) as u32;
+        let t0 = b0 + 1;
+        let b1 = base + (2 * j) as u32;
+        let t1 = b1 + 1;
+        out.triangles.push([b0, t0, t1]);
+        out.colors.push(side_col);
+        out.triangles.push([b0, t1, b1]);
+        out.colors.push(side_col);
+        out.triangles.push([pos_c, t0, t1]);
+        out.colors.push(cap_col);
+        out.triangles.push([neg_c, b1, b0]);
+        out.colors.push(shade(cap_col, 0.88));
+    }
+}
+
+fn push_hollow_cylinder_to_mesh(
+    out: &mut NexusEnvMesh,
+    center: [f32; 3],
+    r_bot: f32,
+    r_top: f32,
+    wall_t: f32,
+    height: f32,
+    segs: usize,
+    outer_col: [u8; 3],
+    inner_col: [u8; 3],
+    rim_col: [u8; 3],
+) {
+    let segs = segs.max(12);
+    let [cx, cy, cz] = center;
+    let z0 = cz - height * 0.5;
+    let z1 = cz + height * 0.5;
+    let z_in_bot = z0 + wall_t.min(height * 0.22);
+    let ri_bot = (r_bot - wall_t).max(0.01);
+    let ri_top = (r_top - wall_t).max(0.01);
+
+    let base = out.vertices.len() as u32;
+    for i in 0..segs {
+        let ang = TAU * (i as f32) / (segs as f32);
+        let (s, c) = ang.sin_cos();
+        out.vertices.push([cx + r_bot * c, cy + r_bot * s, z0]); // 0: outer bot
+        out.vertices.push([cx + r_top * c, cy + r_top * s, z1]); // 1: outer top
+        out.vertices.push([cx + ri_top * c, cy + ri_top * s, z1]); // 2: inner top
+        out.vertices.push([cx + ri_bot * c, cy + ri_bot * s, z_in_bot]); // 3: inner bot
+    }
+    let out_bot_c = out.vertices.len() as u32;
+    out.vertices.push([cx, cy, z0]);
+    let in_bot_c = out.vertices.len() as u32;
+    out.vertices.push([cx, cy, z_in_bot]);
+
+    for i in 0..segs {
+        let j = (i + 1) % segs;
+        let a = base + (4 * i) as u32;
+        let b = base + (4 * j) as u32;
+        // Outer wall
+        out.triangles.push([a, b, b + 1]);
+        out.colors.push(outer_col);
+        out.triangles.push([a, b + 1, a + 1]);
+        out.colors.push(outer_col);
+        // Top rim lip
+        out.triangles.push([a + 1, b + 1, b + 2]);
+        out.colors.push(rim_col);
+        out.triangles.push([a + 1, b + 2, a + 2]);
+        out.colors.push(rim_col);
+        // Inner wall (inward-facing winding)
+        out.triangles.push([a + 2, b + 2, b + 3]);
+        out.colors.push(inner_col);
+        out.triangles.push([a + 2, b + 3, a + 3]);
+        out.colors.push(inner_col);
+        // Interior floor (+Z)
+        out.triangles.push([in_bot_c, a + 3, b + 3]);
+        out.colors.push(shade(inner_col, 0.84));
+        // Outer bottom (-Z)
+        out.triangles.push([out_bot_c, b, a]);
+        out.colors.push(shade(outer_col, 0.78));
     }
 }
 
@@ -1249,6 +1847,517 @@ pub fn generate_procedural_mesh(
             let r = dx.min(dy).min(dz) * 0.48;
             push_sphere_to_mesh(&mut mesh, [0.0, 0.0, -dz * 0.04], r, r, r * 0.92, 10, 18, col);
             push_cylinder_to_mesh(&mut mesh, [0.0, 0.0, r * 0.96], r * 0.09, r * 0.07, r * 0.35, 8, [110, 74, 42], [110, 74, 42]);
+            // Tiny green apple leaf
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [r * 0.24, 0.0, r * 0.98],
+                [r * 0.24, r * 0.11, r * 0.04],
+                0.0,
+                -0.35,
+                0.25,
+                6,
+                10,
+                [56, 168, 66],
+            );
+            return Some(mesh);
+        }
+        "rubiks_cube" => {
+            let core_col = [24, 26, 30];
+            push_box_to_mesh(&mut mesh, [0.0, 0.0, 0.0], [dx * 0.94, dy * 0.94, dz * 0.94], core_col);
+            let face_cols = [
+                col,             // +Z top (matches requested red/blue color!)
+                [244, 246, 250], // -Z bottom white
+                col,             // +X front
+                [244, 212, 36],  // -X back yellow
+                [34, 182, 74],   // +Y green
+                [242, 126, 28],  // -Y orange
+            ];
+            let step_x = dx * 0.295;
+            let step_y = dy * 0.295;
+            let step_z = dz * 0.295;
+            let tw_x = dx * 0.245;
+            let tw_y = dy * 0.245;
+            let tw_z = dz * 0.245;
+            let thick = dx.min(dy).min(dz) * 0.045;
+            for i in -1..=1 {
+                for j in -1..=1 {
+                    let fi = i as f32;
+                    let fj = j as f32;
+                    // +Z / -Z
+                    push_box_to_mesh(&mut mesh, [fi * step_x, fj * step_y, dz * 0.48], [tw_x, tw_y, thick], face_cols[0]);
+                    push_box_to_mesh(&mut mesh, [fi * step_x, fj * step_y, -dz * 0.48], [tw_x, tw_y, thick], face_cols[1]);
+                    // +X / -X
+                    push_box_to_mesh(&mut mesh, [dx * 0.48, fi * step_y, fj * step_z], [thick, tw_y, tw_z], face_cols[2]);
+                    push_box_to_mesh(&mut mesh, [-dx * 0.48, fi * step_y, fj * step_z], [thick, tw_y, tw_z], face_cols[3]);
+                    // +Y / -Y
+                    push_box_to_mesh(&mut mesh, [fi * step_x, dy * 0.48, fj * step_z], [tw_x, thick, tw_z], face_cols[4]);
+                    push_box_to_mesh(&mut mesh, [fi * step_x, -dy * 0.48, fj * step_z], [tw_x, thick, tw_z], face_cols[5]);
+                }
+            }
+            return Some(mesh);
+        }
+        "toy_car" => {
+            let roof_col = shade(col, 1.08);
+            let glass_col = [156, 206, 236];
+            let tire_col = [26, 28, 32];
+            let hub_col = [208, 214, 224];
+            let head_col = [248, 230, 120];
+            let tail_col = [218, 42, 46];
+            let wheel_r = (dz * 0.30).min(dx * 0.16);
+            let wheel_w = dy * 0.18;
+            let body_z = -dz * 0.5 + wheel_r * 0.85 + dz * 0.24;
+            // Lower sculpted chassis + hood
+            push_box_to_mesh(&mut mesh, [0.0, 0.0, body_z], [dx * 0.96, dy * 0.86, dz * 0.38], col);
+            // Cabin roof
+            push_box_to_mesh(&mut mesh, [-dx * 0.05, 0.0, body_z + dz * 0.34], [dx * 0.52, dy * 0.76, dz * 0.32], roof_col);
+            // Front/rear windshields & side window bands
+            push_box_to_mesh(&mut mesh, [-dx * 0.05, 0.0, body_z + dz * 0.31], [dx * 0.56, dy * 0.68, dz * 0.22], glass_col);
+            push_box_to_mesh(&mut mesh, [-dx * 0.05, 0.0, body_z + dz * 0.31], [dx * 0.42, dy * 0.79, dz * 0.20], glass_col);
+            // Bumpers
+            push_box_to_mesh(&mut mesh, [dx * 0.48, 0.0, body_z - dz * 0.10], [dx * 0.05, dy * 0.88, dz * 0.12], [60, 64, 72]);
+            push_box_to_mesh(&mut mesh, [-dx * 0.48, 0.0, body_z - dz * 0.10], [dx * 0.05, dy * 0.88, dz * 0.12], [60, 64, 72]);
+            // Headlights (+X) & Taillights (-X)
+            for &side in &[-1.0f32, 1.0] {
+                push_box_to_mesh(&mut mesh, [dx * 0.485, side * dy * 0.28, body_z + dz * 0.04], [dx * 0.03, dy * 0.18, dz * 0.10], head_col);
+                push_box_to_mesh(&mut mesh, [-dx * 0.485, side * dy * 0.28, body_z + dz * 0.04], [dx * 0.03, dy * 0.18, dz * 0.10], tail_col);
+            }
+            // 4 rubber wheels + metallic silver hubcaps
+            let wz = -dz * 0.5 + wheel_r;
+            for &wx in &[-dx * 0.29, dx * 0.29] {
+                for &side in &[-1.0f32, 1.0] {
+                    let wy = side * (dy * 0.5 - wheel_w * 0.5);
+                    push_cylinder_y_to_mesh(&mut mesh, [wx, wy, wz], wheel_r, wheel_w, 16, tire_col, tire_col);
+                    push_cylinder_y_to_mesh(&mut mesh, [wx, wy + side * wheel_w * 0.06, wz], wheel_r * 0.52, wheel_w * 0.96, 12, hub_col, hub_col);
+                }
+            }
+            return Some(mesh);
+        }
+        "wrench" => {
+            let steel = [194, 202, 212];
+            let steel_dk = [156, 164, 176];
+            // Steel beam shaft
+            push_box_to_mesh(&mut mesh, [0.0, 0.0, 0.0], [dx * 0.72, dy * 0.30, dz * 0.58], steel);
+            // Colored ergonomic grip sleeve in center
+            push_box_to_mesh(&mut mesh, [-dx * 0.02, 0.0, 0.0], [dx * 0.44, dy * 0.40, dz * 0.96], col);
+            // Open C-jaw head on +X
+            push_box_to_mesh(&mut mesh, [dx * 0.34, 0.0, 0.0], [dx * 0.16, dy * 0.88, dz * 0.72], steel);
+            push_box_to_mesh(&mut mesh, [dx * 0.44, dy * 0.30, 0.0], [dx * 0.12, dy * 0.26, dz * 0.70], steel);
+            push_box_to_mesh(&mut mesh, [dx * 0.44, -dy * 0.30, 0.0], [dx * 0.12, dy * 0.26, dz * 0.70], steel);
+            // Closed box-end ring head on -X
+            push_cylinder_to_mesh(&mut mesh, [-dx * 0.40, 0.0, 0.0], dy * 0.42, dy * 0.42, dz * 0.76, 14, steel, steel);
+            push_cylinder_to_mesh(&mut mesh, [-dx * 0.40, 0.0, 0.0], dy * 0.21, dy * 0.21, dz * 0.84, 10, steel_dk, [44, 48, 56]);
+            return Some(mesh);
+        }
+        "hammer" => {
+            let steel = [184, 192, 204];
+            let wood = [192, 148, 98];
+            let hr = (dz * 0.38).min(dy * 0.16);
+            // Wooden shaft + colored rubber lower handle grip
+            push_cylinder_x_to_mesh(&mut mesh, [0.0, 0.0, 0.0], hr * 0.92, hr * 0.88, dx * 0.84, 14, wood, wood);
+            push_cylinder_x_to_mesh(&mut mesh, [-dx * 0.24, 0.0, 0.0], hr * 1.15, hr * 1.05, dx * 0.46, 14, col, shade(col, 0.82));
+            // Steel head collar + striking poll (+Y) + curved claw (-Y)
+            let hx = dx * 0.38;
+            push_box_to_mesh(&mut mesh, [hx, 0.0, 0.0], [dx * 0.16, dy * 0.36, dz * 0.96], steel);
+            push_cylinder_y_to_mesh(&mut mesh, [hx, dy * 0.28, 0.0], dz * 0.46, dy * 0.36, 16, steel, [212, 218, 226]);
+            // Split claw prongs toward -Y
+            push_box_to_mesh(&mut mesh, [hx - dx * 0.03, -dy * 0.32, dz * 0.18], [dx * 0.12, dy * 0.32, dz * 0.24], shade(steel, 0.88));
+            push_box_to_mesh(&mut mesh, [hx - dx * 0.03, -dy * 0.32, -dz * 0.18], [dx * 0.12, dy * 0.32, dz * 0.24], shade(steel, 0.88));
+            return Some(mesh);
+        }
+        "marker_pen" => {
+            let r = dy.min(dz) * 0.46;
+            let barrel_col = [242, 244, 248];
+            let nib_col = [28, 30, 36];
+            // White barrel + colored stripe + colored cap + pocket clip + dark tip
+            push_cylinder_x_to_mesh(&mut mesh, [-dx * 0.10, 0.0, 0.0], r * 0.95, r, dx * 0.66, 16, barrel_col, col);
+            push_cylinder_x_to_mesh(&mut mesh, [-dx * 0.18, 0.0, 0.0], r * 1.02, r * 1.02, dx * 0.18, 16, col, col);
+            push_cylinder_x_to_mesh(&mut mesh, [dx * 0.30, 0.0, 0.0], r * 1.06, r * 1.02, dx * 0.28, 16, col, col);
+            push_box_to_mesh(&mut mesh, [dx * 0.24, 0.0, r * 1.15], [dx * 0.26, r * 0.34, r * 0.28], shade(col, 0.82));
+            push_cylinder_x_to_mesh(&mut mesh, [dx * 0.46, 0.0, 0.0], r * 0.55, r * 0.18, dx * 0.08, 12, nib_col, nib_col);
+            return Some(mesh);
+        }
+        "chips_bag" => {
+            let foil = [218, 224, 232];
+            let emblem = [246, 212, 76];
+            let stripe = [220, 52, 46];
+            // Puffed pillow pouch
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [0.0, 0.0, 0.0],
+                [dx * 0.42, dy * 0.48, dz * 0.48],
+                0.0,
+                0.0,
+                0.0,
+                12,
+                20,
+                col,
+            );
+            // Crimped metallic foil end seals along ±X
+            push_box_to_mesh(&mut mesh, [dx * 0.45, 0.0, 0.0], [dx * 0.10, dy * 0.94, dz * 0.16], foil);
+            push_box_to_mesh(&mut mesh, [-dx * 0.45, 0.0, 0.0], [dx * 0.10, dy * 0.94, dz * 0.16], foil);
+            // Front label emblem & flavor band on +Z
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [0.0, 0.0, dz * 0.36],
+                [dx * 0.22, dy * 0.26, dz * 0.14],
+                0.0,
+                0.0,
+                0.0,
+                8,
+                14,
+                emblem,
+            );
+            push_box_to_mesh(&mut mesh, [-dx * 0.22, 0.0, dz * 0.34], [dx * 0.10, dy * 0.68, dz * 0.10], stripe);
+            return Some(mesh);
+        }
+        "snack_bar" => {
+            let foil = [216, 222, 230];
+            let choc = [108, 60, 32];
+            let cream = [246, 242, 232];
+            push_box_to_mesh(&mut mesh, [0.0, 0.0, 0.0], [dx * 0.78, dy * 0.92, dz * 0.92], col);
+            push_box_to_mesh(&mut mesh, [dx * 0.45, 0.0, 0.0], [dx * 0.10, dy * 0.96, dz * 0.26], foil);
+            push_box_to_mesh(&mut mesh, [-dx * 0.45, 0.0, 0.0], [dx * 0.10, dy * 0.96, dz * 0.26], foil);
+            push_box_to_mesh(&mut mesh, [0.0, 0.0, dz * 0.47], [dx * 0.48, dy * 0.54, dz * 0.08], choc);
+            push_box_to_mesh(&mut mesh, [0.0, 0.0, dz * 0.50], [dx * 0.32, dy * 0.18, dz * 0.05], cream);
+            return Some(mesh);
+        }
+        "plastic_fork" => {
+            let hi = shade(col, 1.08);
+            // Slender handle
+            push_box_to_mesh(&mut mesh, [-dx * 0.18, 0.0, 0.0], [dx * 0.62, dy * 0.28, dz * 0.65], col);
+            // Tapered shoulder
+            push_box_to_mesh(&mut mesh, [dx * 0.16, 0.0, 0.0], [dx * 0.14, dy * 0.88, dz * 0.65], hi);
+            // 4 crisp distinct fork tines
+            for &ty in &[-0.36f32, -0.12, 0.12, 0.36] {
+                push_box_to_mesh(&mut mesh, [dx * 0.36, ty * dy, dz * 0.10], [dx * 0.28, dy * 0.13, dz * 0.50], hi);
+            }
+            return Some(mesh);
+        }
+        "tote_bag" | "plastic_bag" => {
+            let is_plastic = aid == "plastic_bag";
+            let inner_col = shade(col, 0.54);
+            let accent = if is_plastic {
+                blend_rgb(col, [246, 248, 252], 0.42)
+            } else {
+                blend_rgb(col, [244, 238, 224], 0.66)
+            };
+            let handle_col = shade(col, 0.84);
+            let body_h = dz * 0.66;
+            let body_z = -dz * 0.5 + body_h * 0.5;
+            // Main open-top bag body (4 thin walls + recessed dark interior floor)
+            let wt = (dy * 0.16).clamp(0.010, 0.022);
+            push_box_to_mesh(&mut mesh, [0.0, 0.0, -dz * 0.5 + wt * 0.5], [dx, dy, wt], inner_col);
+            push_box_to_mesh(&mut mesh, [0.0, (dy - wt) * 0.5, body_z], [dx, wt, body_h], col);
+            push_box_to_mesh(&mut mesh, [0.0, -(dy - wt) * 0.5, body_z], [dx, wt, body_h], col);
+            push_box_to_mesh(&mut mesh, [(dx - wt) * 0.5, 0.0, body_z], [wt, dy - wt, body_h], shade(col, 0.92));
+            push_box_to_mesh(&mut mesh, [-(dx - wt) * 0.5, 0.0, body_z], [wt, dy - wt, body_h], shade(col, 0.92));
+            // Front pocket / translucent emblem panel
+            push_box_to_mesh(&mut mesh, [0.0, dy * 0.5 + 0.002, body_z - body_h * 0.05], [dx * 0.56, 0.005, body_h * 0.48], accent);
+            push_box_to_mesh(&mut mesh, [0.0, -dy * 0.5 - 0.002, body_z - body_h * 0.05], [dx * 0.56, 0.005, body_h * 0.48], accent);
+            // Two loop carry handles rising on +Z
+            let h_top = dz * 0.5 - wt * 0.5;
+            let h_mid = body_z + body_h * 0.5 + dz * 0.16;
+            let h_h = dz * 0.34;
+            for &side in &[-1.0f32, 1.0] {
+                let hy = side * (dy * 0.42);
+                push_box_to_mesh(&mut mesh, [-dx * 0.24, hy, h_mid], [dx * 0.075, wt * 0.9, h_h], handle_col);
+                push_box_to_mesh(&mut mesh, [dx * 0.24, hy, h_mid], [dx * 0.075, wt * 0.9, h_h], handle_col);
+                push_box_to_mesh(&mut mesh, [0.0, hy, h_top], [dx * 0.55, wt * 0.9, dz * 0.06], handle_col);
+            }
+            return Some(mesh);
+        }
+        "baseball_cap" => {
+            let brim_col = shade(col, 0.84);
+            let under_col = [42, 44, 52];
+            let patch_col = [244, 240, 228];
+            let btn_col = shade(col, 0.62);
+            // Rounded crown dome shifted slightly back (-X)
+            let crown_r_x = dx * 0.37;
+            let crown_r_y = dy * 0.47;
+            let crown_r_z = dz * 0.72;
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [-dx * 0.12, 0.0, -dz * 0.18],
+                [crown_r_x, crown_r_y, crown_r_z],
+                0.0,
+                0.0,
+                0.0,
+                12,
+                22,
+                col,
+            );
+            // Top crown button
+            push_sphere_to_mesh(&mut mesh, [-dx * 0.12, 0.0, dz * 0.48], dx * 0.04, dy * 0.05, dz * 0.05, 6, 10, btn_col);
+            // Curved front visor brim along +X + dark underside
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [dx * 0.23, 0.0, -dz * 0.35],
+                [dx * 0.27, dy * 0.41, dz * 0.08],
+                0.0,
+                0.10,
+                0.0,
+                8,
+                18,
+                brim_col,
+            );
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [dx * 0.23, 0.0, -dz * 0.40],
+                [dx * 0.25, dy * 0.38, dz * 0.04],
+                0.0,
+                0.10,
+                0.0,
+                6,
+                14,
+                under_col,
+            );
+            // Front embroidered logo patch
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [dx * 0.21, 0.0, dz * 0.08],
+                [dx * 0.05, dy * 0.14, dz * 0.15],
+                0.0,
+                -0.28,
+                0.0,
+                7,
+                12,
+                patch_col,
+            );
+            return Some(mesh);
+        }
+        "rubber_gloves" => {
+            let cuff_col = shade(col, 0.85);
+            // Pair of household rubber cleaning gloves lying side by side
+            for &side in &[-1.0f32, 1.0] {
+                let yc = side * dy * 0.25;
+                // Wide rolled cuff (-X)
+                push_box_to_mesh(&mut mesh, [-dx * 0.32, yc, 0.0], [dx * 0.34, dy * 0.34, dz * 0.82], cuff_col);
+                // Palm
+                push_box_to_mesh(&mut mesh, [0.0, yc, 0.0], [dx * 0.32, dy * 0.36, dz * 0.86], col);
+                // 4 fingers extending along +X
+                for (fi, &fy) in [-0.13f32, -0.045, 0.045, 0.13].iter().enumerate() {
+                    let fl = if fi == 1 || fi == 2 { dx * 0.34 } else { dx * 0.28 };
+                    push_box_to_mesh(&mut mesh, [dx * 0.16 + fl * 0.5, yc + fy * dy, 0.0], [fl, dy * 0.072, dz * 0.72], col);
+                }
+                // Angled thumb pointing inward
+                push_rot_ellipsoid_to_mesh(
+                    &mut mesh,
+                    [dx * 0.12, yc - side * dy * 0.21, 0.0],
+                    [dx * 0.13, dy * 0.052, dz * 0.38],
+                    0.0,
+                    0.0,
+                    -side * 0.65,
+                    6,
+                    10,
+                    col,
+                );
+            }
+            return Some(mesh);
+        }
+        "trash_can" => {
+            let r_top = dx.min(dy) * 0.49;
+            let r_bot = r_top * 0.78;
+            let wt = (r_top * 0.09).clamp(0.012, 0.024);
+            let inner_col = shade(col, 0.58);
+            let rim_col = [208, 214, 224];
+            push_hollow_cylinder_to_mesh(
+                &mut mesh,
+                [0.0, 0.0, 0.0],
+                r_bot,
+                r_top,
+                wt,
+                dz,
+                22,
+                col,
+                inner_col,
+                rim_col,
+            );
+            return Some(mesh);
+        }
+        "coffee_table" => {
+            let top_t = (dz * 0.10).clamp(0.025, 0.05);
+            let apron_h = (dz * 0.11).clamp(0.03, 0.055);
+            let leg_h = (dz - top_t).max(0.05);
+            let leg_w = (dx.min(dy) * 0.09).clamp(0.036, 0.062);
+            let lx = (dx * 0.5 - leg_w * 0.85).max(0.04);
+            let ly = (dy * 0.5 - leg_w * 0.85).max(0.04);
+            let apron_col = shade(col, 0.84);
+            let leg_col = shade(col, 0.88);
+            let glide_col = [42, 38, 36];
+            // Tabletop
+            push_box_to_mesh(&mut mesh, [0.0, 0.0, dz * 0.5 - top_t * 0.5], [dx, dy, top_t], col);
+            // Recessed under-apron frame
+            push_box_to_mesh(&mut mesh, [0.0, 0.0, dz * 0.5 - top_t - apron_h * 0.5], [dx * 0.90, dy * 0.88, apron_h], apron_col);
+            // 4 legs + dark floor glides
+            for &sx in &[-1.0f32, 1.0] {
+                for &sy in &[-1.0f32, 1.0] {
+                    push_box_to_mesh(&mut mesh, [sx * lx, sy * ly, -dz * 0.5 + leg_h * 0.5], [leg_w, leg_w, leg_h], leg_col);
+                    push_box_to_mesh(&mut mesh, [sx * lx, sy * ly, -dz * 0.5 + 0.008], [leg_w * 1.04, leg_w * 1.04, 0.016], glide_col);
+                }
+            }
+            return Some(mesh);
+        }
+        "sofa" => {
+            // Canonical frame: backrest along -Y, open seat facing +Y.
+            let leg_h = (dz * 0.11).clamp(0.05, 0.10);
+            let seat_top = -dz * 0.5 + dz * 0.52;
+            let deck_h = (dz * 0.22).max(0.08);
+            let cush_h = (dz * 0.19).max(0.07);
+            let back_t = (dy * 0.24).clamp(0.10, 0.20);
+            let arm_w = (dx * 0.10).clamp(0.09, 0.18);
+            let arm_h = dz * 0.64;
+            let inner_w = (dx - 2.0 * arm_w).max(0.20);
+            let seat_d = (dy - back_t).max(0.20);
+            let wood = [96, 68, 44];
+            let deck_col = shade(col, 0.80);
+            let arm_col = shade(col, 0.88);
+            let back_col = shade(col, 1.06);
+            let pillow_a = [212, 128, 86];
+            let pillow_b = [110, 146, 170];
+            // 4 solid wood sofa feet
+            let fx = dx * 0.5 - arm_w * 0.6;
+            let fy = dy * 0.5 - 0.07;
+            for &sx in &[-1.0f32, 1.0] {
+                for &sy in &[-1.0f32, 1.0] {
+                    push_box_to_mesh(&mut mesh, [sx * fx, sy * fy, -dz * 0.5 + leg_h * 0.5], [0.055, 0.055, leg_h], wood);
+                }
+            }
+            // Lower upholstered base deck
+            push_box_to_mesh(&mut mesh, [0.0, 0.0, -dz * 0.5 + leg_h + deck_h * 0.5], [dx, dy, deck_h], deck_col);
+            // 3 plush seat cushions with slight gap creases
+            let cw = inner_w / 3.0;
+            for ci in 0..3 {
+                let cx = -inner_w * 0.5 + (ci as f32 + 0.5) * cw;
+                push_box_to_mesh(&mut mesh, [cx, back_t * 0.5, seat_top - cush_h * 0.5], [cw * 0.96, seat_d * 0.96, cush_h], col);
+            }
+            // Outer backrest frame + 3 plush backrest cushions along -Y
+            let back_h = dz - leg_h;
+            push_box_to_mesh(&mut mesh, [0.0, -(dy - back_t * 0.55) * 0.5, -dz * 0.5 + leg_h + back_h * 0.5], [dx, back_t * 0.55, back_h], deck_col);
+            let bc_h = (dz * 0.46).max(0.16);
+            for ci in 0..3 {
+                let cx = -inner_w * 0.5 + (ci as f32 + 0.5) * cw;
+                push_box_to_mesh(&mut mesh, [cx, -(dy * 0.5 - back_t * 0.85), dz * 0.5 - bc_h * 0.5], [cw * 0.94, back_t * 0.62, bc_h], back_col);
+            }
+            // Left & right padded armrests
+            for &side in &[-1.0f32, 1.0] {
+                push_box_to_mesh(&mut mesh, [side * (dx - arm_w) * 0.5, back_t * 0.2, -dz * 0.5 + leg_h + arm_h * 0.5], [arm_w, dy * 0.96, arm_h], arm_col);
+            }
+            // 2 decorative accent throw pillows tucked into sofa corners
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [-inner_w * 0.36, -(dy * 0.5 - back_t * 1.35), seat_top + dz * 0.14],
+                [dx * 0.085, dy * 0.14, dz * 0.14],
+                0.0,
+                0.0,
+                0.35,
+                8,
+                14,
+                pillow_a,
+            );
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [inner_w * 0.36, -(dy * 0.5 - back_t * 1.35), seat_top + dz * 0.14],
+                [dx * 0.085, dy * 0.14, dz * 0.14],
+                0.0,
+                0.0,
+                -0.35,
+                8,
+                14,
+                pillow_b,
+            );
+            return Some(mesh);
+        }
+        "bedroom_chair" => {
+            // Canonical frame: backrest along -X, open seat facing +X.
+            let seat_z = -dz * 0.5 + dz * 0.50;
+            let seat_t = (dz * 0.065).clamp(0.032, 0.055);
+            let leg_h = (dz * 0.50 - seat_t).max(0.08);
+            let leg_w = (dx.min(dy) * 0.085).clamp(0.032, 0.050);
+            let lx = (dx * 0.5 - leg_w * 0.7).max(0.05);
+            let ly = (dy * 0.5 - leg_w * 0.7).max(0.05);
+            let wood = col;
+            let wood_dk = shade(col, 0.84);
+            let cushion_col = [228, 220, 206];
+            // 4 legs + side stretchers
+            for &sx in &[-1.0f32, 1.0] {
+                for &sy in &[-1.0f32, 1.0] {
+                    push_box_to_mesh(&mut mesh, [sx * lx, sy * ly, -dz * 0.5 + leg_h * 0.5], [leg_w, leg_w, leg_h], wood_dk);
+                }
+            }
+            for &sy in &[-1.0f32, 1.0] {
+                push_box_to_mesh(&mut mesh, [0.0, sy * ly, -dz * 0.5 + leg_h * 0.35], [lx * 2.0, leg_w * 0.65, leg_w * 0.65], wood_dk);
+            }
+            // Wooden seat apron + plush upholstered linen cushion
+            push_box_to_mesh(&mut mesh, [0.0, 0.0, seat_z - seat_t * 0.72], [dx * 0.96, dy * 0.96, seat_t * 0.65], wood);
+            push_box_to_mesh(&mut mesh, [dx * 0.03, 0.0, seat_z - seat_t * 0.18], [dx * 0.88, dy * 0.90, seat_t * 0.75], cushion_col);
+            // Slatted wooden backrest along -X
+            let back_x = -dx * 0.5 + leg_w * 0.7;
+            let back_h = dz * 0.50;
+            for &sy in &[-1.0f32, 1.0] {
+                push_box_to_mesh(&mut mesh, [back_x, sy * ly, seat_z + back_h * 0.5], [leg_w, leg_w, back_h], wood);
+            }
+            // Top curved rail + 3 horizontal wood slats
+            push_box_to_mesh(&mut mesh, [back_x, 0.0, dz * 0.5 - dz * 0.045], [leg_w * 1.05, dy * 0.96, dz * 0.09], wood);
+            for &frac in &[0.24f32, 0.48, 0.72] {
+                push_box_to_mesh(&mut mesh, [back_x, 0.0, seat_z + back_h * frac], [leg_w * 0.65, dy * 0.86, dz * 0.055], wood_dk);
+            }
+            return Some(mesh);
+        }
+        "bookshelf" => {
+            // Canonical frame: open shelves face +Y, back panel along -Y.
+            let pt = (dx.min(dy) * 0.065).clamp(0.020, 0.036);
+            let inner_w = (dx - 2.0 * pt).max(0.10);
+            let inner_d = (dy - pt).max(0.10);
+            let back_col = shade(col, 0.76);
+            let shelf_col = shade(col, 1.05);
+            // Side panels + back panel
+            push_box_to_mesh(&mut mesh, [-(dx - pt) * 0.5, 0.0, 0.0], [pt, dy, dz], col);
+            push_box_to_mesh(&mut mesh, [(dx - pt) * 0.5, 0.0, 0.0], [pt, dy, dz], col);
+            push_box_to_mesh(&mut mesh, [0.0, -(dy - pt) * 0.5, 0.0], [inner_w, pt, dz], back_col);
+            // Bottom, middle, and top horizontal shelves
+            push_box_to_mesh(&mut mesh, [0.0, pt * 0.5, -dz * 0.5 + pt * 0.5 + 0.015], [inner_w, inner_d, pt], shelf_col);
+            push_box_to_mesh(&mut mesh, [0.0, pt * 0.5, 0.0], [inner_w, inner_d, pt], shelf_col);
+            push_box_to_mesh(&mut mesh, [0.0, pt * 0.5, dz * 0.5 - pt * 0.5], [dx, dy, pt], shelf_col);
+            // Subtle dark plinth kickboard at bottom
+            push_box_to_mesh(&mut mesh, [0.0, 0.0, -dz * 0.5 + 0.008], [inner_w, inner_d * 0.92, 0.016], shade(col, 0.66));
+            return Some(mesh);
+        }
+        "wooden_drawer" => {
+            // Canonical frame: oak cabinet in x in [-0.50*dx, +0.24*dx], pulled-open upper drawer
+            // tray extends along +X into [+0.02*dx, +0.49*dx] with brass pull handles!
+            let cab_x0 = -0.50 * dx;
+            let cab_x1 = 0.24 * dx;
+            let cab_w = cab_x1 - cab_x0;
+            let cab_cx = (cab_x0 + cab_x1) * 0.5;
+            let top_t = (dz * 0.08).clamp(0.020, 0.036);
+            let lower_h = dz * 0.48;
+            let side_t = (dy * 0.055).clamp(0.020, 0.034);
+            let tray_x0 = 0.02 * dx;
+            let tray_x1 = 0.48 * dx;
+            let tray_w = (tray_x1 - tray_x0).max(0.08);
+            let tray_cx = (tray_x0 + tray_x1) * 0.5;
+            let tray_y = (dy - 2.0 * side_t - 0.016).max(0.10);
+            let tray_z0 = -dz * 0.5 + lower_h + 0.01;
+            let tray_h = (dz - top_t - lower_h - 0.02).max(0.07);
+            let tw = 0.018;
+            let face_col = shade(col, 0.92);
+            let birch_in = [226, 200, 162];
+            let brass = [222, 184, 74];
+            // Cabinet outer shell
+            push_box_to_mesh(&mut mesh, [cab_cx, 0.0, -dz * 0.5 + lower_h * 0.5], [cab_w, dy, lower_h], col);
+            push_box_to_mesh(&mut mesh, [cab_cx, 0.0, dz * 0.5 - top_t * 0.5], [cab_w, dy, top_t], shade(col, 1.06));
+            push_box_to_mesh(&mut mesh, [cab_x0 + side_t * 0.5, 0.0, 0.0], [side_t, dy, dz], shade(col, 0.80));
+            push_box_to_mesh(&mut mesh, [cab_cx, (dy - side_t) * 0.5, 0.0], [cab_w, side_t, dz], col);
+            push_box_to_mesh(&mut mesh, [cab_cx, -(dy - side_t) * 0.5, 0.0], [cab_w, side_t, dz], col);
+            // Lower closed drawer face + brass bar handle
+            push_box_to_mesh(&mut mesh, [cab_x1 + 0.004, 0.0, -dz * 0.5 + lower_h * 0.52], [0.012, tray_y, lower_h * 0.84], face_col);
+            push_box_to_mesh(&mut mesh, [cab_x1 + 0.018, 0.0, -dz * 0.5 + lower_h * 0.54], [0.014, dy * 0.24, 0.016], brass);
+            // Pulled-open upper hollow drawer tray (birch interior + wood front face + brass pull!)
+            push_box_to_mesh(&mut mesh, [tray_cx, 0.0, tray_z0 + tw * 0.5], [tray_w, tray_y, tw], birch_in);
+            push_box_to_mesh(&mut mesh, [tray_cx, (tray_y - tw) * 0.5, tray_z0 + tray_h * 0.5], [tray_w, tw, tray_h], birch_in);
+            push_box_to_mesh(&mut mesh, [tray_cx, -(tray_y - tw) * 0.5, tray_z0 + tray_h * 0.5], [tray_w, tw, tray_h], birch_in);
+            push_box_to_mesh(&mut mesh, [tray_x1 - tw * 0.5, 0.0, tray_z0 + tray_h * 0.5], [tw * 1.2, tray_y * 1.02, tray_h * 1.04], face_col);
+            push_box_to_mesh(&mut mesh, [tray_x1 + 0.014, 0.0, tray_z0 + tray_h * 0.54], [0.014, dy * 0.24, 0.016], brass);
             return Some(mesh);
         }
         _ => {}
@@ -1269,10 +2378,12 @@ pub fn generate_procedural_mesh(
             Some(mesh)
         }
         NexusObjectShape::HollowBin => {
-            // Centered Z-up hollow 5-wall basket with shaded interior and rim highlight.
+            // Centered Z-up hollow 5-wall basket with shaded interior, rim collar & carry handles.
             let cols = hollow_bin_colliders(dims_m, 0.022);
             let outer_col = col;
-            let floor_col = shade(col, 0.76);
+            let floor_col = shade(col, 0.68);
+            let rim_col = shade(col, 1.12);
+            let handle_col = shade(col, 0.78);
             for sub in &cols {
                 let c = [
                     sub.center_m[0] as f32,
@@ -1282,6 +2393,22 @@ pub fn generate_procedural_mesh(
                 let s = [sub.size_m[0] as f32, sub.size_m[1] as f32, sub.size_m[2] as f32];
                 let sc = if sub.name == "bin_floor" { floor_col } else { outer_col };
                 push_box_to_mesh(&mut mesh, c, s, sc);
+            }
+            // Contrasting top rim collar + side carry handles
+            let rim_h = (dz * 0.08).clamp(0.012, 0.024);
+            let rt = 0.028f32.min(dx.min(dy) * 0.16);
+            let rz = dz * 0.5 - rim_h * 0.5;
+            push_box_to_mesh(&mut mesh, [0.0, (dy - rt) * 0.5, rz], [dx, rt, rim_h], rim_col);
+            push_box_to_mesh(&mut mesh, [0.0, -(dy - rt) * 0.5, rz], [dx, rt, rim_h], rim_col);
+            push_box_to_mesh(&mut mesh, [(dx - rt) * 0.5, 0.0, rz], [rt, dy, rim_h], rim_col);
+            push_box_to_mesh(&mut mesh, [-(dx - rt) * 0.5, 0.0, rz], [rt, dy, rim_h], rim_col);
+            for &side in &[-1.0f32, 1.0] {
+                push_box_to_mesh(&mut mesh, [side * (dx * 0.5 - rt * 0.3), 0.0, rz - rim_h * 1.4], [rt * 0.9, dy * 0.28, rim_h * 1.1], handle_col);
+            }
+            if aid == "recycling_bin" {
+                // Crisp white recycling emblem badge on front/back
+                push_box_to_mesh(&mut mesh, [0.0, -(dy * 0.5) - 0.002, 0.0], [dx * 0.26, 0.005, dz * 0.28], [242, 246, 250]);
+                push_box_to_mesh(&mut mesh, [0.0, (dy * 0.5) + 0.002, 0.0], [dx * 0.26, 0.005, dz * 0.28], [242, 246, 250]);
             }
             Some(mesh)
         }
@@ -1433,6 +2560,13 @@ pub fn hydrate_environment(env: &mut NexusEnvironment, base_dir: Option<&Path>) 
         }
         if obj.shape == NexusObjectShape::HollowBin && obj.colliders.is_empty() {
             obj.colliders = hollow_bin_colliders(obj.dimensions_m, 0.022);
+        } else if obj.colliders.is_empty() {
+            if let Some(aid) = obj.asset_id.as_deref() {
+                let fc = furniture_colliders(aid, obj.dimensions_m);
+                if !fc.is_empty() {
+                    obj.colliders = fc;
+                }
+            }
         }
 
         let mesh_key = if !obj.id.is_empty() {
@@ -1827,15 +2961,39 @@ mod tests {
                     | NexusObjectShape::Sphere
                     | NexusObjectShape::Capsule
                     | NexusObjectShape::HollowBin
-            ) || matches!(
-                preset.id,
-                "hardcover_book" | "bowl" | "sneaker" | "teddy_bear" | "plush_dog"
-            )
+                    | NexusObjectShape::Mesh
+            ) || preset.id == "hardcover_book"
             {
                 let mesh = m.unwrap_or_else(|| panic!("preset {} should generate mesh", preset.id));
                 assert!(!mesh.vertices.is_empty(), "{}", preset.id);
                 assert_eq!(mesh.triangles.len(), mesh.colors.len(), "{}", preset.id);
             }
+        }
+        for furn in ["sofa", "bedroom_chair", "bookshelf", "wooden_drawer", "coffee_table"] {
+            let fc = furniture_colliders(furn, [0.80, 0.55, 0.65]);
+            assert!(fc.len() >= 4, "furniture {furn} should build compound colliders");
+        }
+    }
+
+    #[test]
+    fn all_movable_presets_fit_adora_nano_gripper() {
+        for preset in BUILTIN_OBJECT_LIBRARY {
+            if !preset.movable || preset.shape == NexusObjectShape::SoftCloth {
+                continue;
+            }
+            let min_xy = preset.default_dims_m[0].min(preset.default_dims_m[1]);
+            assert!(
+                min_xy <= 0.055,
+                "preset {} narrowest horizontal grasp axis {:.3}m exceeds Adora Nano gripper jaw limit 0.055m",
+                preset.id,
+                min_xy
+            );
+            assert!(
+                preset.mass_kg <= 0.12,
+                "preset {} mass {:.3}kg too heavy for Adora Nano 1Nm gripper",
+                preset.id,
+                preset.mass_kg
+            );
         }
     }
 

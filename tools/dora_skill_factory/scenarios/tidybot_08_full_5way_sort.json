@@ -35,7 +35,9 @@
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#6D8996"
+        "color": "#6D8996",
+        "shape": "hollow_bin",
+        "asset_id": "recycling_bin"
       },
       {
         "id": "plastic_storage_box",
@@ -53,7 +55,9 @@
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#C8D2DC"
+        "color": "#C8D2DC",
+        "shape": "hollow_bin",
+        "asset_id": "storage_crate"
       },
       {
         "id": "black_storage_box",
@@ -71,7 +75,9 @@
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#787D87"
+        "color": "#787D87",
+        "shape": "hollow_bin",
+        "asset_id": "storage_crate"
       },
       {
         "id": "wooden_drawer",
@@ -82,14 +88,16 @@
           0.0
         ],
         "dimensions_m": [
-          0.46,
+          0.56,
           0.62,
-          0.36
+          0.38
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": 180.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#C49666"
+        "color": "#C49666",
+        "shape": "mesh",
+        "asset_id": "wooden_drawer"
       },
       {
         "id": "living_sofa",
@@ -100,14 +108,16 @@
           0.0
         ],
         "dimensions_m": [
-          1.4,
-          0.56,
-          0.38
+          1.42,
+          0.6,
+          0.74
         ],
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#A89784"
+        "color": "#A89784",
+        "shape": "mesh",
+        "asset_id": "sofa"
       },
       {
         "id": "cyan_coke_can",
@@ -118,14 +128,17 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.046,
+          0.046,
+          0.082
         ],
         "yaw_deg": 0.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#14C8D8"
+        "color": "#14C8D8",
+        "shape": "cylinder",
+        "asset_id": "soda_can",
+        "mass_kg": 0.08
       },
       {
         "id": "yellow_snack_bar",
@@ -136,14 +149,17 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.078,
+          0.034,
+          0.018
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": 15.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#F5D818"
+        "color": "#F5D818",
+        "shape": "mesh",
+        "asset_id": "snack_bar",
+        "mass_kg": 0.04
       },
       {
         "id": "green_apple",
@@ -154,14 +170,17 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.048,
+          0.048,
+          0.048
         ],
         "yaw_deg": 0.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#1CC844"
+        "color": "#1CC844",
+        "shape": "sphere",
+        "asset_id": "apple",
+        "mass_kg": 0.07
       },
       {
         "id": "red_wooden_block",
@@ -172,14 +191,16 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.042,
+          0.042,
+          0.042
         ],
         "yaw_deg": 0.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#EE221C"
+        "color": "#EE221C",
+        "asset_id": "toy_block",
+        "mass_kg": 0.06
       },
       {
         "id": "blue_shorts",
@@ -190,14 +211,21 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.15,
+          0.18,
+          0.012
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": -16.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#1C56EE"
+        "color": "#1C56EE",
+        "shape": "soft_cloth",
+        "asset_id": "jeans_cloth",
+        "cloth_grid": [
+          3,
+          3
+        ],
+        "mass_kg": 0.07
       }
     ]
   },

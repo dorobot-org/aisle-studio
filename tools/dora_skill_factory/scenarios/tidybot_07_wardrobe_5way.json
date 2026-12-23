@@ -28,14 +28,16 @@
           0.0
         ],
         "dimensions_m": [
-          0.46,
+          0.56,
           0.62,
-          0.36
+          0.38
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": 180.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#C49666"
+        "color": "#C49666",
+        "shape": "mesh",
+        "asset_id": "wooden_drawer"
       },
       {
         "id": "black_storage_box",
@@ -106,14 +108,16 @@
           0.0
         ],
         "dimensions_m": [
-          1.4,
-          0.56,
-          0.38
+          1.42,
+          0.6,
+          0.74
         ],
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#A89784"
+        "color": "#A89784",
+        "shape": "mesh",
+        "asset_id": "sofa"
       },
       {
         "id": "red_baseball_cap",
@@ -124,14 +128,17 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.074,
+          0.052,
+          0.042
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": -25.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#EE221C"
+        "color": "#EE221C",
+        "shape": "mesh",
+        "asset_id": "baseball_cap",
+        "mass_kg": 0.05
       },
       {
         "id": "cyan_dress_sock",
@@ -144,14 +151,15 @@
           0.0
         ],
         "dimensions_m": [
-          0.11,
-          0.056,
-          0.056
+          0.074,
+          0.04,
+          0.04
         ],
         "yaw_deg": 24.0,
         "movable": true,
         "friction": 0.95,
-        "color": "#14C8D8"
+        "color": "#14C8D8",
+        "mass_kg": 0.04
       },
       {
         "id": "blue_running_shoe",
@@ -164,14 +172,15 @@
           0.0
         ],
         "dimensions_m": [
-          0.22,
-          0.095,
-          0.092
+          0.092,
+          0.046,
+          0.044
         ],
         "yaw_deg": -18.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#1C56EE"
+        "color": "#1C56EE",
+        "mass_kg": 0.08
       },
       {
         "id": "green_cotton_shirt",
@@ -188,14 +197,15 @@
           0.0
         ],
         "dimensions_m": [
-          0.28,
-          0.26,
+          0.16,
+          0.14,
           0.012
         ],
         "yaw_deg": -12.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#1CC844"
+        "color": "#1CC844",
+        "mass_kg": 0.06
       },
       {
         "id": "purple_plush_dog",
@@ -208,14 +218,15 @@
           0.0
         ],
         "dimensions_m": [
-          0.22,
-          0.14,
-          0.16
+          0.076,
+          0.048,
+          0.058
         ],
         "yaw_deg": -25.0,
         "movable": true,
         "friction": 0.95,
-        "color": "#9E46C8"
+        "color": "#9E46C8",
+        "mass_kg": 0.06
       }
     ]
   },

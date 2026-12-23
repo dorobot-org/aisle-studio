@@ -47,14 +47,16 @@
           0.0
         ],
         "dimensions_m": [
-          0.46,
           0.56,
-          0.36
+          0.56,
+          0.38
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": 180.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#C49666"
+        "color": "#C49666",
+        "shape": "mesh",
+        "asset_id": "wooden_drawer"
       },
       {
         "id": "bedroom_chair",
@@ -67,12 +69,14 @@
         "dimensions_m": [
           0.54,
           0.56,
-          0.4
+          0.8
         ],
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#B88B5D"
+        "color": "#B88B5D",
+        "shape": "mesh",
+        "asset_id": "bedroom_chair"
       },
       {
         "id": "living_sofa",
@@ -83,14 +87,16 @@
           0.0
         ],
         "dimensions_m": [
-          1.4,
-          0.56,
-          0.38
+          1.42,
+          0.6,
+          0.74
         ],
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#A89784"
+        "color": "#A89784",
+        "shape": "mesh",
+        "asset_id": "sofa"
       },
       {
         "id": "blue_marker_pen",
@@ -101,14 +107,17 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.092,
+          0.02,
+          0.02
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": 28.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#1C56EE"
+        "color": "#1C56EE",
+        "shape": "mesh",
+        "asset_id": "marker_pen",
+        "mass_kg": 0.03
       },
       {
         "id": "yellow_rubber_gloves",
@@ -119,14 +128,17 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.082,
+          0.052,
+          0.018
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": -18.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#F5D818"
+        "color": "#F5D818",
+        "shape": "mesh",
+        "asset_id": "rubber_gloves",
+        "mass_kg": 0.05
       },
       {
         "id": "red_shirt",
@@ -143,14 +155,15 @@
           0.0
         ],
         "dimensions_m": [
-          0.28,
-          0.26,
+          0.16,
+          0.14,
           0.012
         ],
         "yaw_deg": 12.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#EE221C"
+        "color": "#EE221C",
+        "mass_kg": 0.06
       },
       {
         "id": "purple_teddy_bear",
@@ -163,14 +176,15 @@
           0.0
         ],
         "dimensions_m": [
-          0.16,
-          0.15,
-          0.21
+          0.054,
+          0.05,
+          0.074
         ],
         "yaw_deg": 35.0,
         "movable": true,
         "friction": 0.95,
-        "color": "#A444C8"
+        "color": "#A444C8",
+        "mass_kg": 0.06
       }
     ]
   },

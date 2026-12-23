@@ -27,14 +27,16 @@
           0.0
         ],
         "dimensions_m": [
-          0.52,
+          0.54,
           0.42,
-          0.44
+          0.68
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": 180.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#C89B6E"
+        "color": "#C89B6E",
+        "shape": "mesh",
+        "asset_id": "bookshelf"
       },
       {
         "id": "middle_shelf",
@@ -45,14 +47,16 @@
           0.0
         ],
         "dimensions_m": [
-          0.52,
+          0.54,
           0.42,
-          0.44
+          0.68
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": 180.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#BF9163"
+        "color": "#BF9163",
+        "shape": "mesh",
+        "asset_id": "bookshelf"
       },
       {
         "id": "right_shelf",
@@ -63,14 +67,16 @@
           0.0
         ],
         "dimensions_m": [
-          0.52,
+          0.54,
           0.42,
-          0.44
+          0.68
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": 180.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#CE9F72"
+        "color": "#CE9F72",
+        "shape": "mesh",
+        "asset_id": "bookshelf"
       },
       {
         "id": "living_sofa",
@@ -81,14 +87,16 @@
           0.0
         ],
         "dimensions_m": [
-          1.6,
-          0.56,
-          0.44
+          1.55,
+          0.62,
+          0.74
         ],
         "yaw_deg": 0.0,
         "movable": false,
         "friction": 0.9,
-        "color": "#A89784"
+        "color": "#A89784",
+        "shape": "mesh",
+        "asset_id": "sofa"
       },
       {
         "id": "red_apple",
@@ -99,14 +107,17 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.048,
+          0.048,
+          0.048
         ],
         "yaw_deg": 0.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#EE221C"
+        "color": "#EE221C",
+        "shape": "sphere",
+        "asset_id": "apple",
+        "mass_kg": 0.07
       },
       {
         "id": "yellow_wooden_block",
@@ -117,14 +128,16 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.042,
+          0.042,
+          0.042
         ],
         "yaw_deg": 0.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#F5D818"
+        "color": "#F5D818",
+        "asset_id": "toy_block",
+        "mass_kg": 0.06
       },
       {
         "id": "blue_wrench",
@@ -135,14 +148,17 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.11,
+          0.032,
+          0.016
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": 25.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#1C56EE"
+        "color": "#1C56EE",
+        "shape": "mesh",
+        "asset_id": "wrench",
+        "mass_kg": 0.08
       },
       {
         "id": "green_hammer",
@@ -153,14 +169,17 @@
           0.0
         ],
         "dimensions_m": [
-          0.04,
-          0.04,
-          0.04
+          0.115,
+          0.048,
+          0.024
         ],
-        "yaw_deg": 0.0,
+        "yaw_deg": -20.0,
         "movable": true,
         "friction": 0.9,
-        "color": "#1CC844"
+        "color": "#1CC844",
+        "shape": "mesh",
+        "asset_id": "hammer",
+        "mass_kg": 0.09
       }
     ]
   },
