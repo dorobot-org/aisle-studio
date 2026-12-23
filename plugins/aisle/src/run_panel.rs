@@ -280,8 +280,9 @@ impl Panel {
         let in_replay_mode =
             !self.run_live_mode && !w.running_local_trial() && !w.workers_open && w.selected.is_some();
 
-        // Unified persistent left IDE foldable Scene+Task+Runs Tree across Live Sim, RSI, and Batch.
-        let show_browser = !w.workers_open;
+        // Show the left IDE foldable Scene+Task+Runs Tree in Live Simulation and Batch Experiments,
+        // NOT in RSI Experiments (which is a dedicated full-width Experiment Dashboard).
+        let show_browser = !w.workers_open && !self.dora_factory_open;
         self.root
             .widget(cx, ids!(scene_browser))
             .set_visible(cx, show_browser);
@@ -1565,6 +1566,7 @@ impl Panel {
             replay_view.clear_gpu_frames();
             self.run_stage_video_frames.clear();
             self.run_stage_video_shown = None;
+            self.run_stage_plots_key = None;
             self.run_stage_recording = selected_dir
                 .and_then(dorobot_studio_core::api::aisle::load_recording_channels);
             if let Some(dir) = selected_dir {
@@ -1658,125 +1660,191 @@ impl Panel {
             replay_view.clear(cx);
         }
 
-        // Sync Replay 2×2 Telemetry Curve panel when quad mode is active (preferring real
-        // multi-joint `recording.json` channels, falling back to `w.trace`).
+        // Sync stacked multi-joint TimeSeriesPlot lanes (same architecture as Evidence Replay:
+        // all 17 joints + tracking error stacked vertically on ONE synchronized time axis).
         if self.run_quad_mode {
-            let has_rec = self.run_stage_recording.is_some();
-            for (idx, id, lbl_zh, lbl_en) in [
-                (0usize, ids!(rc_ch_err) as &[LiveId], "追踪误差", "Track Err"),
-                (1, ids!(rc_ch_grip), "左夹爪", "Gripper"),
-                (2, ids!(rc_ch_arm), "左臂肩", "Arm Pitch"),
-                (3, ids!(rc_ch_wheel), "底盘轮", "Wheels"),
-            ] {
-                self.root.widget(cx, id).set_visible(cx, has_rec);
-                self.root.button(cx, id).set_text(cx, if zh { lbl_zh } else { lbl_en });
-                frame::sync_nav_button(
+            let lane_ids: [(&[LiveId], &[LiveId], &[LiveId], &[LiveId]); 5] = [
+                (ids!(replay_lane_0), ids!(replay_lbl_0), ids!(replay_val_0), ids!(replay_plot_0)),
+                (ids!(replay_lane_1), ids!(replay_lbl_1), ids!(replay_val_1), ids!(replay_plot_1)),
+                (ids!(replay_lane_2), ids!(replay_lbl_2), ids!(replay_val_2), ids!(replay_plot_2)),
+                (ids!(replay_lane_3), ids!(replay_lbl_3), ids!(replay_val_3), ids!(replay_plot_3)),
+                (ids!(replay_lane_4), ids!(replay_lbl_4), ids!(replay_val_4), ids!(replay_plot_4)),
+            ];
+            let need_upload = self.run_stage_plots_key != w.selected;
+
+            if let Some(rec) = self.run_stage_recording.clone() {
+                let dur = rec.duration_s.max(0.1);
+                let cur_t = if frame_count > 1 {
+                    dur * (self.run_stage_replay_cursor.index as f64) / ((frame_count - 1) as f64)
+                } else {
+                    dur
+                };
+                self.label(
                     cx,
-                    &self.root.widget(cx, id),
-                    self.run_replay_channel == idx,
-                    light,
+                    ids!(run_replay_curve_title),
+                    &if zh {
+                        format!(
+                            "全关节同步遥测时间轴 · {} 关节 · {} 帧",
+                            rec.joint_count, rec.sample_count
+                        )
+                    } else {
+                        format!(
+                            "Synchronized Joint Telemetry · {} joints · {} frames",
+                            rec.joint_count, rec.sample_count
+                        )
+                    },
+                );
+                self.label(
+                    cx,
+                    ids!(run_replay_scale_end),
+                    &format!("t = {cur_t:.1}s / {dur:.1}s"),
+                );
+                self.label(
+                    cx,
+                    ids!(run_replay_scale_start),
+                    if zh {
+                        "提示：在任意波形泳道上点击或拖拽即可同步定位 3D 回放与全部关节时刻"
+                    } else {
+                        "Tip: Click or drag any lane to scrub the 3D replay and all joints in sync"
+                    },
+                );
+
+                let err_series: Vec<(String, Vec<(f64, f64)>)> = if rec.tracking_err.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![("err".to_owned(), rec.tracking_err.clone())]
+                };
+                let lane_data: [(&str, &str, &[(String, Vec<(f64, f64)>)]); 5] = [
+                    ("左臂 (L1–L5)", "Left Arm (L1–L5)", &rec.left_arm),
+                    ("右臂 (R1–R5)", "Right Arm (R1–R5)", &rec.right_arm),
+                    ("双夹爪 (L/R)", "Grippers (L/R)", &rec.grippers),
+                    ("底盘轮 & 云台", "Base & Head", &rec.wheels_head),
+                    ("上身追踪误差", "Track Error", &err_series),
+                ];
+
+                for (i, ((lane_w, lbl_w, val_w, plot_w), (t_zh, t_en, series_list))) in
+                    lane_ids.iter().zip(lane_data.iter()).enumerate()
+                {
+                    let has_series = !series_list.is_empty();
+                    self.root.widget(cx, lane_w).set_visible(cx, has_series);
+                    if !has_series {
+                        continue;
+                    }
+                    self.label(cx, lbl_w, if zh { t_zh } else { t_en });
+                    let plot = self.root.time_series_plot(cx, plot_w);
+                    if need_upload {
+                        plot.clear();
+                        plot.set_auto_scale_y(true);
+                        plot.set_window_size(0.0);
+                        plot.set_time_range(0.0, dur);
+                        for (ci, (name, pts)) in series_list.iter().enumerate() {
+                            plot.set_channel_data(ci, name, pts.clone());
+                        }
+                        plot.recompute_scale(cx);
+                    }
+                    plot.set_cursor_time(cx, cur_t);
+
+                    let live_vals: Vec<String> = series_list
+                        .iter()
+                        .take(5)
+                        .filter_map(|(name, pts)| {
+                            dorobot_studio_core::api::aisle::RecordingChannels::sample_at(pts, cur_t)
+                                .map(|v| {
+                                    if i == 4 {
+                                        format!("{v:.3} rad")
+                                    } else {
+                                        format!("{name}:{v:+.2}")
+                                    }
+                                })
+                        })
+                        .collect();
+                    self.label(cx, val_w, &live_vals.join("  "));
+                }
+                if need_upload {
+                    self.run_stage_plots_key = w.selected.clone();
+                }
+            } else {
+                // Fallback for legacy single-channel `trajectory.json` runs without `recording.json`
+                let trace: Vec<f64> = w.trace.iter().map(|&x| x as f64).collect();
+                let dur = w.evidence["sim_time_s"]
+                    .as_f64()
+                    .filter(|&d| d > 0.0)
+                    .unwrap_or((trace.len().max(1) as f64) * 0.01);
+                let cur_t = if frame_count > 1 {
+                    dur * (self.run_stage_replay_cursor.index as f64) / ((frame_count - 1) as f64)
+                } else {
+                    dur
+                };
+                self.label(
+                    cx,
+                    ids!(run_replay_curve_title),
+                    if zh {
+                        "历史运行遥测时间轴"
+                    } else {
+                        "Recorded Telemetry Timeline"
+                    },
+                );
+                self.label(
+                    cx,
+                    ids!(run_replay_scale_end),
+                    &format!("t = {cur_t:.1}s / {dur:.1}s"),
+                );
+                for (i, (lane_w, lbl_w, val_w, plot_w)) in lane_ids.iter().enumerate() {
+                    let show = i == 0 && !trace.is_empty();
+                    self.root.widget(cx, lane_w).set_visible(cx, show);
+                    if show {
+                        self.label(cx, lbl_w, if zh { "测量曲线" } else { "Measured" });
+                        let plot = self.root.time_series_plot(cx, plot_w);
+                        if need_upload {
+                            plot.clear();
+                            plot.set_auto_scale_y(true);
+                            plot.set_window_size(0.0);
+                            plot.set_time_range(0.0, dur);
+                            let n = trace.len().max(1);
+                            let pts: Vec<(f64, f64)> = trace
+                                .iter()
+                                .enumerate()
+                                .map(|(k, &v)| {
+                                    let t = if n > 1 {
+                                        dur * (k as f64) / ((n - 1) as f64)
+                                    } else {
+                                        0.0
+                                    };
+                                    (t, v)
+                                })
+                                .collect();
+                            plot.set_channel_data(0, "trace", pts);
+                            plot.recompute_scale(cx);
+                        }
+                        plot.set_cursor_time(cx, cur_t);
+                        let idx = if frame_count > 1 {
+                            (self.run_stage_replay_cursor.index * (trace.len() - 1))
+                                / (frame_count - 1)
+                        } else {
+                            trace.len() - 1
+                        };
+                        self.label(cx, val_w, &format!("{:+.3} rad", trace[idx]));
+                    }
+                }
+                if need_upload {
+                    self.run_stage_plots_key = w.selected.clone();
+                }
+                self.label(
+                    cx,
+                    ids!(run_replay_scale_start),
+                    if trace.is_empty() {
+                        if zh {
+                            "该历史运行未录制关节遥测文件（recording.json）"
+                        } else {
+                            "No recording.json telemetry trace found for this run"
+                        }
+                    } else if zh {
+                        "提示：在曲线上点击或拖拽即可同步定位 3D 回放"
+                    } else {
+                        "Tip: Click or drag plot to scrub 3D replay"
+                    },
                 );
             }
-            let (title, trace_owned, tone, unit): (String, Vec<f64>, u8, &str) =
-                if let Some(rec) = self.run_stage_recording.as_ref() {
-                    match self.run_replay_channel {
-                        1 => (
-                            if zh {
-                                format!("左夹爪开合角 ({} 关节采集)", rec.joint_count)
-                            } else {
-                                format!("Left Gripper Angle ({} joints)", rec.joint_count)
-                            },
-                            rec.left_gripper.clone(),
-                            1,
-                            "rad",
-                        ),
-                        2 => (
-                            if zh {
-                                "左臂肩俯仰角 (left_j2_pitch)".into()
-                            } else {
-                                "Left Arm Shoulder Pitch".into()
-                            },
-                            rec.left_arm_pitch.clone(),
-                            3,
-                            "rad",
-                        ),
-                        3 => (
-                            if zh {
-                                "全向底盘轮速指令均值".into()
-                            } else {
-                                "Omni-Base Wheel Activity".into()
-                            },
-                            rec.wheel_activity.clone(),
-                            2,
-                            "rad/s",
-                        ),
-                        _ => (
-                            if zh {
-                                format!("全关节追踪误差 ‖action-state‖ ({} 关节)", rec.joint_count)
-                            } else {
-                                format!("Joint Tracking Error ‖a-s‖ ({} joints)", rec.joint_count)
-                            },
-                            rec.tracking_err.clone(),
-                            3,
-                            "rad",
-                        ),
-                    }
-                } else {
-                    (
-                        if zh {
-                            "历史运行遥测曲线（与 3D 进度条联动）".into()
-                        } else {
-                            "Recorded Telemetry Curve (synced with 3D scrubber)".into()
-                        },
-                        w.trace.iter().map(|&x| x as f64).collect(),
-                        3,
-                        "rad",
-                    )
-                };
-            self.label(cx, ids!(run_replay_curve_title), &title);
-            let cursor_idx = (!trace_owned.is_empty()).then(|| {
-                if frame_count > 1 {
-                    (self.run_stage_replay_cursor.index * (trace_owned.len() - 1)) / (frame_count - 1)
-                } else {
-                    trace_owned.len() - 1
-                }
-            });
-            let goal = (!has_rec)
-                .then(|| w.evidence["requested_delta"].as_f64())
-                .flatten();
-            let spark = self.root.spark(cx, ids!(run_replay_spark));
-            spark.set(cx, &trace_owned, goal, tone, light as f32);
-            spark.set_cursor(cx, cursor_idx);
-            let (s0, s1) = if !trace_owned.is_empty() {
-                let cur_val = cursor_idx
-                    .and_then(|i| trace_owned.get(i).copied())
-                    .unwrap_or_else(|| *trace_owned.last().unwrap_or(&0.0));
-                let peak = trace_owned
-                    .iter()
-                    .copied()
-                    .fold(f64::NEG_INFINITY, f64::max);
-                let low = trace_owned
-                    .iter()
-                    .copied()
-                    .fold(f64::INFINITY, f64::min);
-                if zh {
-                    (
-                        format!("当前 {cur_val:+.3} {unit} · 区间 [{low:+.3}, {peak:+.3}]"),
-                        format!("{} 帧 · {} fps", trace_owned.len(), video_fps),
-                    )
-                } else {
-                    (
-                        format!("Now {cur_val:+.3} {unit} · range [{low:+.3}, {peak:+.3}]"),
-                        format!("{} pts · {} fps", trace_owned.len(), video_fps),
-                    )
-                }
-            } else if zh {
-                ("该历史运行未录制关节遥测文件（recording.json）".into(), String::new())
-            } else {
-                ("No recording.json telemetry trace found for this run".into(), String::new())
-            };
-            self.label(cx, ids!(run_replay_scale_start), &s0);
-            self.label(cx, ids!(run_replay_scale_end), &s1);
         }
     }
 }

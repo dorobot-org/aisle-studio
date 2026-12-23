@@ -18,20 +18,40 @@ use std::{
 #[derive(Clone, Debug, Default)]
 pub struct RecordingChannels {
     pub joint_count: usize,
+    pub sample_count: usize,
     pub fps: u32,
-    /// L2 joint tracking error `||action - state||_2` across all joints per sample (rad).
-    pub tracking_err: Vec<f64>,
-    /// Left gripper (`left_j6_gripper`) measured angle (rad).
-    pub left_gripper: Vec<f64>,
-    /// Left arm shoulder pitch (`left_j2_pitch`) measured angle (rad).
-    pub left_arm_pitch: Vec<f64>,
-    /// Mean omnidirectional wheel drive magnitude `(|w1|+|w2|+|w3|)/3`.
-    pub wheel_activity: Vec<f64>,
+    pub duration_s: f64,
+    /// Stacked multi-joint series: `(joint_name, Vec<(time_s, value)>)`.
+    pub left_arm: Vec<(String, Vec<(f64, f64)>)>,
+    pub right_arm: Vec<(String, Vec<(f64, f64)>)>,
+    pub grippers: Vec<(String, Vec<(f64, f64)>)>,
+    pub wheels_head: Vec<(String, Vec<(f64, f64)>)>,
+    /// Upper-body joint tracking error `||action - state||_2` (excluding continuous wheels).
+    pub tracking_err: Vec<(f64, f64)>,
 }
 
-/// Loads real captured multi-joint time series from a trial's `recording.json` (used by
-/// Dora Gate runs and Nexus recordings so 2×2 replay and Evidence curves never show empty
-/// when `trajectory.json` is absent).
+impl RecordingChannels {
+    /// Sample scalar value of `(time, val)` series nearest to `time_s`.
+    pub fn sample_at(series: &[(f64, f64)], time_s: f64) -> Option<f64> {
+        if series.is_empty() {
+            return None;
+        }
+        let pos = series.partition_point(|(t, _)| *t < time_s);
+        let idx = if pos == 0 {
+            0
+        } else if pos >= series.len() {
+            series.len() - 1
+        } else if (series[pos].0 - time_s).abs() < (time_s - series[pos - 1].0).abs() {
+            pos
+        } else {
+            pos - 1
+        };
+        Some(series[idx].1)
+    }
+}
+
+/// Loads ALL captured robot joint & action channels from `recording.json` grouped into
+/// synchronized stacked timeline lanes (Left Arm, Right Arm, Grippers, Base+Head, Tracking Error).
 pub fn load_recording_channels(trial_dir: &Path) -> Option<RecordingChannels> {
     let raw = fs::read(trial_dir.join("recording.json")).ok()?;
     let doc: Value = serde_json::from_slice(&raw).ok()?;
@@ -39,49 +59,91 @@ pub fn load_recording_channels(trial_dir: &Path) -> Option<RecordingChannels> {
     if samples.is_empty() {
         return None;
     }
-    let joints: Vec<&str> = doc["joints"]
+    let joints: Vec<String> = doc["joints"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|v| v.as_str())
+        .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
-    let find_j = |pat: &str, fallback: usize| -> usize {
-        joints
-            .iter()
-            .position(|j| j.contains(pat))
-            .unwrap_or(fallback)
-    };
-    let idx_grip = find_j("left_j6_gripper", 15);
-    let idx_arm = find_j("left_j2_pitch", 6);
+    let fps = doc["fps"].as_u64().unwrap_or(10).max(1) as u32;
+    let dt_s = doc["dt_s"].as_f64().filter(|&d| d > 0.0).unwrap_or(0.01);
+    let n = samples.len();
+    // Stride cleanly so plots stay <= 600 points per channel (60 FPS smooth even on 300s runs).
+    let stride = (n / 600).max(1);
+    let mut picked_idxs: Vec<usize> = (0..n).step_by(stride).collect();
+    if picked_idxs.last().copied() != Some(n - 1) {
+        picked_idxs.push(n - 1);
+    }
+
+    let times: Vec<f64> = picked_idxs
+        .iter()
+        .map(|&si| {
+            samples[si]["step"]
+                .as_f64()
+                .map(|st| st * dt_s)
+                .unwrap_or_else(|| si as f64 / fps as f64)
+        })
+        .collect();
+    let t0 = times.first().copied().unwrap_or(0.0);
+    let times: Vec<f64> = times.into_iter().map(|t| (t - t0).max(0.0)).collect();
+    let duration_s = times.last().copied().unwrap_or(0.0).max(0.1);
+
     let wheel_idxs: Vec<usize> = joints
         .iter()
         .enumerate()
         .filter(|(_, j)| j.contains("wheel"))
         .map(|(i, _)| i)
         .collect();
-    let wheel_idxs = if wheel_idxs.is_empty() {
-        vec![0, 1, 2]
-    } else {
-        wheel_idxs
-    };
 
-    let n = samples.len();
-    let mut out = RecordingChannels {
-        joint_count: joints.len(),
-        fps: doc["fps"].as_u64().unwrap_or(10) as u32,
-        tracking_err: Vec::with_capacity(n),
-        left_gripper: Vec::with_capacity(n),
-        left_arm_pitch: Vec::with_capacity(n),
-        wheel_activity: Vec::with_capacity(n),
-    };
-    for s in samples {
-        let state = s["state"].as_array();
-        let action = s["action"].as_array();
+    let mut left_arm = Vec::new();
+    let mut right_arm = Vec::new();
+    let mut grippers = Vec::new();
+    let mut wheels_head = Vec::new();
+
+    for (ji, jname) in joints.iter().enumerate() {
+        let is_wheel = jname.contains("wheel");
+        let mut pts = Vec::with_capacity(picked_idxs.len());
+        for (&si, &t) in picked_idxs.iter().zip(times.iter()) {
+            let s = &samples[si];
+            let v = if is_wheel {
+                // Wheel action is drive command (rad/s); state is cumulative wheel angle.
+                s["action"]
+                    .as_array()
+                    .and_then(|a| a.get(ji))
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(0.0)
+            } else {
+                s["state"]
+                    .as_array()
+                    .and_then(|a| a.get(ji))
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(0.0)
+            };
+            pts.push((t, v));
+        }
+        let short = jname
+            .trim_end_matches("_joint")
+            .replace("left_j", "L")
+            .replace("right_j", "R")
+            .replace("wheel_", "W")
+            .replace("head_", "H_");
+        if jname.contains("gripper") {
+            grippers.push((short, pts));
+        } else if jname.starts_with("left_") {
+            left_arm.push((short, pts));
+        } else if jname.starts_with("right_") {
+            right_arm.push((short, pts));
+        } else {
+            wheels_head.push((short, pts));
+        }
+    }
+
+    let mut tracking_err = Vec::with_capacity(picked_idxs.len());
+    for (&si, &t) in picked_idxs.iter().zip(times.iter()) {
+        let s = &samples[si];
         let mut sq_err = 0.0_f64;
-        if let (Some(st), Some(ac)) = (state, action) {
+        if let (Some(st), Some(ac)) = (s["state"].as_array(), s["action"].as_array()) {
             for (ji, (sv, av)) in st.iter().zip(ac.iter()).enumerate() {
-                // Skip continuous wheel joints: their action is angular velocity (rad/s) while
-                // state is cumulative wheel angle (rad), so subtracting them is meaningless.
                 if wheel_idxs.contains(&ji) {
                     continue;
                 }
@@ -89,31 +151,20 @@ pub fn load_recording_channels(trial_dir: &Path) -> Option<RecordingChannels> {
                 sq_err += d * d;
             }
         }
-        out.tracking_err.push(sq_err.sqrt());
-        let g = state
-            .and_then(|st| st.get(idx_grip))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        out.left_gripper.push(g);
-        let a = state
-            .and_then(|st| st.get(idx_arm))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        out.left_arm_pitch.push(a);
-        let w = action
-            .or(state)
-            .map(|arr| {
-                let sum: f64 = wheel_idxs
-                    .iter()
-                    .filter_map(|&i| arr.get(i).and_then(|v| v.as_f64()))
-                    .map(f64::abs)
-                    .sum();
-                sum / (wheel_idxs.len().max(1) as f64)
-            })
-            .unwrap_or(0.0);
-        out.wheel_activity.push(w);
+        tracking_err.push((t, sq_err.sqrt()));
     }
-    Some(out)
+
+    Some(RecordingChannels {
+        joint_count: joints.len(),
+        sample_count: n,
+        fps,
+        duration_s,
+        left_arm,
+        right_arm,
+        grippers,
+        wheels_head,
+        tracking_err,
+    })
 }
 
 pub fn python_command(studio: &Path) -> io::Result<Command> {
@@ -1823,7 +1874,7 @@ impl Workbench {
             .collect();
         if trace.is_empty() {
             if let Some(ch) = load_recording_channels(&path) {
-                trace = ch.tracking_err.into_iter().map(|v| v as f32).collect();
+                trace = ch.tracking_err.into_iter().map(|(_, v)| v as f32).collect();
             }
         }
         self.trace = trace;

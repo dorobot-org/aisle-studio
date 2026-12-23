@@ -668,8 +668,7 @@ script_mod! {
                             bld_add_sc_choice := Choice{width: Fill labels: ["选择场景…"]}
                         }
                         Bar { spacing: 6
-                            bld_add_sc_btn := Tool{width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "+ 加入所选"}
-                            bld_add_cur_btn := Tool{width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "+ 左侧当前"}
+                            bld_add_sc_btn := Tool{width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "+ 加入所选场景"}
                             bld_clear_sc_btn := Tool{width: Fit padding: Inset{left: 8 right: 8 top: 0 bottom: 0} text: "清空"}
                             View{width: Fill height: 1}
                         }
@@ -1303,7 +1302,6 @@ impl DoraFactoryPane {
             ids!(bld_save_tpl),
             ids!(bld_launch_btn),
             ids!(bld_add_sc_btn),
-            ids!(bld_add_cur_btn),
             ids!(bld_clear_sc_btn),
             ids!(bld_warm_btn),
             ids!(bld_scratch_btn),
@@ -1417,6 +1415,12 @@ impl DoraFactoryPane {
         self.selected_browser_scenario = selected_sc;
         if !catalog.is_empty() {
             self.catalog = catalog.to_vec();
+        } else if self.catalog.is_empty() {
+            self.catalog = dora_factory::list_unified_tasks_and_demos(
+                &self.studio_root(),
+                &self.aisle_root(),
+            )
+            .unwrap_or_default();
         }
         if !arena_url.trim().is_empty() {
             self.primary_arena_url = arena_url.trim().to_owned();
@@ -2798,15 +2802,6 @@ impl DoraFactoryPane {
                     .drop_down(cx, ids!(bld_add_sc_choice))
                     .selected_item();
                 if let Some(sc) = self.catalog.get(idx).cloned() {
-                    let s = self.ensure_draft_spec(zh);
-                    if !s.scenarios.contains(&sc.id) {
-                        s.scenarios.push(sc.id);
-                    }
-                    self.view.redraw(cx);
-                }
-            }
-            if self.view.button(cx, ids!(bld_add_cur_btn)).clicked(actions) {
-                if let Some(sc) = self.selected_browser_scenario.clone() {
                     let s = self.ensure_draft_spec(zh);
                     if !s.scenarios.contains(&sc.id) {
                         s.scenarios.push(sc.id);

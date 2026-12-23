@@ -8,7 +8,10 @@ use dorobot_studio_core::{
     },
     data::robot_model::RobotModelLoader,
     ui::frame::{self, Themed},
-    widgets::video_player::VideoPlayerWidgetRefExt,
+    widgets::{
+        time_series_plot::{TimeSeriesPlotAction, TimeSeriesPlotWidgetRefExt},
+        video_player::VideoPlayerWidgetRefExt,
+    },
 };
 use dorobot_studio_plugin::*;
 use dorobot_studio_plugin::makepad_platform::file_dialogs::{FileDialog, FileDialogAction};
@@ -160,7 +163,7 @@ impl StudioPlugin for AislePlugin {
             run_stage_video_frames: Vec::new(),
             run_stage_video_shown: None,
             run_stage_recording: None,
-            run_replay_channel: 0,
+            run_stage_plots_key: None,
             run_preview_key: None,
             run_preview_frame: None,
             user_selected_browser_scenario: false,
@@ -742,19 +745,49 @@ script_mod! {
                     }
                     run_replay_view := MetalReplayView{width:Fill height:Fill show_scrubber:true compact_cam_labels:true}
                 }
-                run_replay_curve_card := Card{visible:false width:Fill height:Fill spacing:6 padding:10
-                    Bar{spacing:4
-                        run_replay_curve_title := Section{width:Fill max_lines:1 text_overflow:Ellipsis text:"Telemetry Curve"}
-                        rc_ch_err := mod.widgets.ux.ToolButton{height:24 min_height:24 padding:Inset{left:6 right:6 top:0 bottom:0} text:"追踪误差"}
-                        rc_ch_grip := mod.widgets.ux.ToolButton{height:24 min_height:24 padding:Inset{left:6 right:6 top:0 bottom:0} text:"左夹爪"}
-                        rc_ch_arm := mod.widgets.ux.ToolButton{height:24 min_height:24 padding:Inset{left:6 right:6 top:0 bottom:0} text:"左臂肩"}
-                        rc_ch_wheel := mod.widgets.ux.ToolButton{height:24 min_height:24 padding:Inset{left:6 right:6 top:0 bottom:0} text:"底盘轮"}
-                    }
-                    run_replay_spark := Spark{width:Fill height:Fill}
-                    Bar{
-                        run_replay_scale_start := Section{width:Fill text:""}
+                run_replay_curve_card := Card{visible:false width:Fill height:Fill spacing:4 padding:10
+                    Bar{spacing:6
+                        run_replay_curve_title := Section{width:Fill max_lines:1 text_overflow:Ellipsis text:"Synchronized Telemetry Timeline"}
                         run_replay_scale_end := Section{width:Fit text:""}
                     }
+                    replay_lanes_box := View{width:Fill height:Fill flow:Down spacing:4
+                        replay_lane_0 := View{width:Fill height:Fill flow:Down spacing:1
+                            Bar{spacing:6
+                                replay_lbl_0 := Section{width:Fit text:"Left Arm"}
+                                replay_val_0 := Section{width:Fill max_lines:1 text_overflow:Ellipsis text:""}
+                            }
+                            replay_plot_0 := TimeSeriesPlot{width:Fill height:Fill header +:{visible:false}}
+                        }
+                        replay_lane_1 := View{width:Fill height:Fill flow:Down spacing:1
+                            Bar{spacing:6
+                                replay_lbl_1 := Section{width:Fit text:"Right Arm"}
+                                replay_val_1 := Section{width:Fill max_lines:1 text_overflow:Ellipsis text:""}
+                            }
+                            replay_plot_1 := TimeSeriesPlot{width:Fill height:Fill header +:{visible:false}}
+                        }
+                        replay_lane_2 := View{width:Fill height:Fill flow:Down spacing:1
+                            Bar{spacing:6
+                                replay_lbl_2 := Section{width:Fit text:"Grippers"}
+                                replay_val_2 := Section{width:Fill max_lines:1 text_overflow:Ellipsis text:""}
+                            }
+                            replay_plot_2 := TimeSeriesPlot{width:Fill height:Fill header +:{visible:false}}
+                        }
+                        replay_lane_3 := View{width:Fill height:Fill flow:Down spacing:1
+                            Bar{spacing:6
+                                replay_lbl_3 := Section{width:Fit text:"Base & Head"}
+                                replay_val_3 := Section{width:Fill max_lines:1 text_overflow:Ellipsis text:""}
+                            }
+                            replay_plot_3 := TimeSeriesPlot{width:Fill height:Fill header +:{visible:false}}
+                        }
+                        replay_lane_4 := View{width:Fill height:Fill flow:Down spacing:1
+                            Bar{spacing:6
+                                replay_lbl_4 := Section{width:Fit text:"Tracking Error"}
+                                replay_val_4 := Section{width:Fill max_lines:1 text_overflow:Ellipsis text:""}
+                            }
+                            replay_plot_4 := TimeSeriesPlot{width:Fill height:Fill header +:{visible:false}}
+                        }
+                    }
+                    run_replay_scale_start := Section{width:Fill max_lines:1 text_overflow:Ellipsis text:""}
                 }
             }
             run_report_card := Card{width:Fill height:Fit padding:Inset{left:12 right:12 top:8 bottom:8} spacing:6
@@ -1079,7 +1112,7 @@ struct Panel {
     run_stage_video_frames: Vec<PathBuf>,
     run_stage_video_shown: Option<(PathBuf, usize)>,
     run_stage_recording: Option<dorobot_studio_core::api::aisle::RecordingChannels>,
-    run_replay_channel: usize,
+    run_stage_plots_key: Option<PathBuf>,
     run_preview_key: Option<PathBuf>,
     run_preview_frame: Option<std::sync::Arc<dorobot_nexus_native::LiveSceneFrame>>,
     user_selected_browser_scenario: bool,
@@ -1257,10 +1290,16 @@ impl PluginPanel for Panel {
                     (ids!(live_aux_cam_head), Themed::Both),
                     (ids!(quad_open_rsi_btn), Themed::Both),
                     (ids!(run_rerun_btn), Themed::Both),
-                    (ids!(rc_ch_err), Themed::Both),
-                    (ids!(rc_ch_grip), Themed::Both),
-                    (ids!(rc_ch_arm), Themed::Both),
-                    (ids!(rc_ch_wheel), Themed::Both),
+                    (ids!(replay_lbl_0), Themed::Text),
+                    (ids!(replay_lbl_1), Themed::Text),
+                    (ids!(replay_lbl_2), Themed::Text),
+                    (ids!(replay_lbl_3), Themed::Text),
+                    (ids!(replay_lbl_4), Themed::Text),
+                    (ids!(replay_val_0), Themed::Text),
+                    (ids!(replay_val_1), Themed::Text),
+                    (ids!(replay_val_2), Themed::Text),
+                    (ids!(replay_val_3), Themed::Text),
+                    (ids!(replay_val_4), Themed::Text),
                     (ids!(live_compact_telemetry), Themed::Text),
                     (ids!(live_aux_title), Themed::Text),
                     (ids!(live_curve_title), Themed::Text),
@@ -2058,16 +2097,33 @@ impl PluginPanel for Panel {
                 b.dispatch(Intent::Aisle(Action::Open));
                 return true;
             }
-            for (idx, id) in [
-                (0usize, ids!(rc_ch_err) as &[LiveId]),
-                (1, ids!(rc_ch_grip)),
-                (2, ids!(rc_ch_arm)),
-                (3, ids!(rc_ch_wheel)),
+            // Clicking/dragging ANY stacked TimeSeriesPlot lane scrubs the 3D replay & all lanes in sync.
+            let total_dur_s = self
+                .run_stage_recording
+                .as_ref()
+                .map(|r| r.duration_s)
+                .unwrap_or_else(|| {
+                    b.aisle()
+                        .and_then(|w| w.evidence["sim_time_s"].as_f64())
+                        .unwrap_or(1.0)
+                })
+                .max(0.01);
+            for plot_id in [
+                ids!(replay_plot_0) as &[LiveId],
+                ids!(replay_plot_1),
+                ids!(replay_plot_2),
+                ids!(replay_plot_3),
+                ids!(replay_plot_4),
             ] {
-                if self.root.button(cx, id).clicked(actions) {
-                    self.run_replay_channel = idx;
-                    self.root.redraw(cx);
-                    return true;
+                let uid = self.root.time_series_plot(cx, plot_id).widget_uid();
+                if let Some(act) = actions.find_widget_action(uid) {
+                    if let TimeSeriesPlotAction::CursorMoved(t) = act.cast() {
+                        self.run_stage_replay_cursor.pause();
+                        self.run_stage_replay_cursor
+                            .seek_norm((t / total_dur_s).clamp(0.0, 1.0));
+                        self.root.redraw(cx);
+                        return true;
+                    }
                 }
             }
             match self
