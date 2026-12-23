@@ -65,8 +65,8 @@ DEFAULT_CLOTH_SCENE = {
             "shape": "soft_cloth",
             "asset_id": "towel_cloth",
             "cloth_grid": [11, 11],
-            "position_m": [0.41, 0.0, 0.224],
-            "dimensions_m": [0.20, 0.24, 0.008],
+            "position_m": [0.41, 0.0, 0.230],
+            "dimensions_m": [0.20, 0.24, 0.010],
             "yaw_deg": 0.0,
             "movable": True,
             "friction": 1.8,
@@ -326,7 +326,8 @@ class MuJoCoNanoSession:
         task_summary: str | None = None,
         run_source: str | None = None,
     ):
-        self.stop_demo()
+        if threading.current_thread() is not self.demo_thread:
+            self.stop_demo()
         with self.sim_lock:
             self.robot_start = list(robot_start) if robot_start and len(robot_start) >= 3 else [0.0, 0.0, 0.0]
             if scenario_id is not None:
@@ -377,20 +378,22 @@ class MuJoCoNanoSession:
 
                 if shape == "soft_cloth":
                     # Real MuJoCo 3.11 inextensible woven cotton flexcomp cloth + BVH self-collision!
+                    # Use crisp contact radius (6.5mm) + stiff solref (0.004) so NO cloth vertex
+                    # ever sinks into the table top (zero Z-fighting or discontinuous patches!).
                     g_raw = obj.get("cloth_grid") or [11, 11]
                     nx = max(7, min(15, int(g_raw[0])))
                     ny = max(7, min(15, int(g_raw[1])))
                     sx = dx / max(nx - 1, 1)
                     sy = dy / max(ny - 1, 1)
-                    rad = min(0.0045, min(sx, sy) * 0.28)
+                    rad = min(0.0065, min(sx, sy) * 0.34)
                     mass = float(obj.get("mass_kg") or 0.09)
                     cname = f"cloth_{idx}"
                     body_xml_parts.append(
                         f'<flexcomp name="{cname}" type="grid" count="{nx} {ny} 1" '
-                        f'spacing="{sx:.5f} {sy:.5f} 0.012" pos="{px:.4f} {py:.4f} {pz + 0.005:.4f}" '
+                        f'spacing="{sx:.5f} {sy:.5f} 0.016" pos="{px:.4f} {py:.4f} {pz + rad + 0.002:.4f}" '
                         f'quat="{q_s}" dim="2" mass="{mass:.4f}" radius="{rad:.5f}" rgba="{rgba_s}">'
-                        f'<contact condim="4" friction="{fric:.2f} 0.01 0.001" solref="0.01 1" '
-                        f'solimp="0.95 0.99 0.001" contype="4" conaffinity="5" selfcollide="bvh"/>'
+                        f'<contact condim="4" friction="{fric:.2f} 0.01 0.001" solref="0.004 1" '
+                        f'solimp="0.96 0.995 0.0005" margin="0.002" contype="4" conaffinity="5" selfcollide="bvh"/>'
                         f'<edge equality="true" solref="0.005 1" damping="0.004"/>'
                         f"</flexcomp>"
                     )
@@ -883,9 +886,14 @@ class MuJoCoNanoSession:
 
     def stop_demo(self):
         self.demo_stop.set()
-        if self.demo_thread is not None and self.demo_thread.is_alive():
+        if (
+            self.demo_thread is not None
+            and self.demo_thread.is_alive()
+            and threading.current_thread() is not self.demo_thread
+        ):
             self.demo_thread.join(timeout=1.5)
-        self.demo_thread = None
+        if threading.current_thread() is not self.demo_thread:
+            self.demo_thread = None
 
     def start_cloth_fold_demo(self, loops: int = 1, realtime: bool = True):
         self.stop_demo()
