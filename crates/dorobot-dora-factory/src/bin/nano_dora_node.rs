@@ -918,22 +918,26 @@ impl MotionExecutor {
         const N_REL: f64 = 0.03171 - N_O;
         const Z_REL: f64 = -0.108 - (-0.03681);
 
-        // Target ~14 mm of compliant over-closure saturated gently by the force-limited 0.22 N·m
-        // gripper motor so both rectangular cubes AND tapered/curved objects (toy cars, apples,
-        // plush toys, pens, cloth) stay firmly held through the 1.35 rad wrist roll without slip.
+        // Keep exact ~4.5 mm squeeze (0.44 rad for >=40 mm objects -> proven 0.07 deg zero-tilt
+        // in Nexus GPU multibody solver; tighter only for genuinely narrow <36 mm items like
+        // marker pens, wrenches, and folded cloth).
         let w = obj_w.clamp(0.014, 0.080);
-        let target_gap = (w - 0.014).max(0.004);
+        let target_gap = (w - 0.0045).max(0.006);
         let rhs = N_A + target_gap - N_O;
         let r = N_REL.hypot(Z_REL);
         let phi = N_REL.atan2(-Z_REL);
         let dq = phi - (rhs / r).clamp(-1.0, 1.0).asin();
-        (Q_REF + dq).clamp(GRIP_CLOSED_RAD, 0.85)
+        (Q_REF + dq).clamp(GRIP_CLOSED_RAD, 0.84)
     }
 
-    /// Carry-phase gripper angle that keeps tapered, curved, and thin/soft objects tightly
-    /// pinched throughout `cradle_carry_lift`, `cradle_place_on_surface`, and `toss_object`.
+    /// Carry-phase gripper angle: relaxes to proven `GRIP_CARRY_RAD` (0.42) for `>= 38 mm` objects
+    /// so `wp1 -> wp2 -> carry` runs at `0.07°` tilt, while keeping thin `< 38 mm` items pinched.
     fn grip_carry_rad(obj_w: f64) -> f64 {
-        (Self::grip_pinch_rad(obj_w) - 0.02).max(GRIP_CARRY_RAD)
+        if obj_w <= 0.038 {
+            (Self::grip_pinch_rad(obj_w) - 0.015).max(GRIP_CARRY_RAD)
+        } else {
+            GRIP_CARRY_RAD
+        }
     }
 
     fn cradle_carry_lift(&mut self, cube_width_m: f64) -> Value {

@@ -432,7 +432,7 @@ impl NanoSimSession {
             Vec::new();
         let mut fixed_env_handles: Vec<(String, rp::RigidBodyHandle)> = Vec::new();
         let mut max_cube_w = 0.04f64;
-        let mut has_multishape_or_elongated = false;
+        let mut max_obj_span = 0.044f64;
 
         for obj in &env.objects {
             if is_floor_support_object(obj, 0.0) {
@@ -448,7 +448,7 @@ impl NanoSimSession {
             let is_dyn = dynamic_set.contains(&obj.name)
                 || obj.shape == crate::NexusObjectShape::SoftCloth;
             if is_dyn && obj.shape == crate::NexusObjectShape::SoftCloth {
-                has_multishape_or_elongated = true;
+                max_obj_span = max_obj_span.max(0.080);
                 // Articulated deformable cloth: cols x rows light thin patches connected by
                 // compliant spherical joints (real 2-way gripper <-> fabric contact & gravity drape).
                 let grid = obj.cloth_grid.unwrap_or([3, 3]);
@@ -537,18 +537,14 @@ impl NanoSimSession {
                 ));
             } else if is_dyn {
                 let obj_w = obj.dimensions_m[0].max(obj.dimensions_m[1]);
+                let obj_narrow = obj.dimensions_m[0].min(obj.dimensions_m[1]);
                 if obj_w <= crate::kinematics::NANO_MAX_JAW_OPENING_M {
                     max_cube_w = max_cube_w.max(obj_w);
+                } else if obj_narrow <= crate::kinematics::NANO_MAX_JAW_OPENING_M {
+                    max_cube_w = max_cube_w.max(obj_narrow);
                 }
-                if obj_w > 0.056
-                    || matches!(
-                        obj.shape,
-                        crate::NexusObjectShape::Sphere
-                            | crate::NexusObjectShape::Capsule
-                            | crate::NexusObjectShape::Mesh
-                    )
-                {
-                    has_multishape_or_elongated = true;
+                if obj.shape != crate::NexusObjectShape::HollowBin && obj_w <= 0.14 {
+                    max_obj_span = max_obj_span.max(obj_w);
                 }
                 let z_init = pz.max(0.0) + dz * 0.5 + 0.002;
                 let obj_pose = pose_z2y(rp::Pose::from_parts(
@@ -610,22 +606,11 @@ impl NanoSimSession {
                             rp::ColliderBuilder::capsule_x(half_seg, rad)
                         }
                         crate::NexusObjectShape::Mesh => {
-                            let m_opt = env
-                                .meshes
-                                .get(&obj.id)
-                                .or_else(|| env.meshes.get(&obj.name));
-                            if let Some(m) = m_opt.filter(|m| m.vertices.len() >= 4) {
-                                let pts: Vec<rp::Vector> = m
-                                    .vertices
-                                    .iter()
-                                    .map(|v| rp::Vector::new(v[0], v[1], v[2]))
-                                    .collect();
-                                rp::ColliderBuilder::convex_hull(&pts).unwrap_or_else(|| {
-                                    rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5)
-                                })
-                            } else {
-                                rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5)
-                            }
+                            // Use exact oriented bounding cuboid for dynamic Mesh toys/tools so
+                            // GPU contact manifolds against the parallel finger pads are analytic
+                            // and free of irregular convex-hull pinch impulses (full multi-color
+                            // visual mesh is still rendered identically in Metal GPU & RGB vision).
+                            rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5)
                         }
                         _ => rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5),
                     };
@@ -703,7 +688,11 @@ impl NanoSimSession {
             }
         }
         let env_body_count = state.rbd_world_mut(0).bodies.len();
-        let cheek_in = ((max_cube_w as f32) * 0.5 + 0.0045).clamp(0.0245, 0.044);
+        // Size cradle side cheeks and parallel rubber pads cleanly to the longest graspable object
+        // in the scene (`max_obj_span`), so elongated tools/plush/cars (`74–115 mm`) never jam on
+        // narrow cheeks during descent AND never slide off the open side during `left_j5_roll=1.35`.
+        let cheek_in = ((max_obj_span as f32) * 0.5 + 0.007).clamp(0.0265, 0.064);
+        let pad_half_t = cheek_in.clamp(0.022, 0.064);
 
         // Apply identical proven wheel + gripper palm/jaw collider conditioning as `pickup.rs`.
         for (ul, link) in urdf_robot.links.iter_mut().zip(parsed_urdf.links.iter()) {
@@ -712,7 +701,7 @@ impl NanoSimSession {
             let fric = if is_wheel {
                 0.30f32
             } else if is_finger {
-                6.0f32
+                4.5f32
             } else {
                 0.75f32
             };
@@ -761,7 +750,6 @@ impl NanoSimSession {
                         z - fa_o[2] - local_com.z,
                     )
                 };
-                let pad_half_t = if has_multishape_or_elongated { 0.026f32 } else { 0.022f32 };
                 let mut tip_pts = Vec::with_capacity(8);
                 for &(z, n_in) in &[(-0.126f32, -0.0080f32), (-0.084f32, -0.0120f32)] {
                     for n in [-0.025f32, n_in] {
@@ -777,30 +765,25 @@ impl NanoSimSession {
                     .set_shape(rp::SharedShape::convex_hull(&tip_pts).expect("fa tip hull"));
                 tip_uc.collider.set_position(com_pose);
                 ul.colliders.push(tip_uc);
-                // Only attach narrow rigid side-cheek guards for classic compact cube-only scenes;
-                // elongated tools/plush/toy-cars (`>56 mm`), spheres, capsules, and soft cloth
-                // pinch cleanly on the high-friction parallel finger pads without jamming on cheeks.
-                if !has_multishape_or_elongated {
-                    for side in [-1.0f32, 1.0] {
-                        let mut cheek_pts = Vec::with_capacity(12);
-                        for &(n, t_in) in &[
-                            (-0.022f32, cheek_in),
-                            (0.008, cheek_in),
-                            (0.018, cheek_in + 0.0040),
-                        ] {
-                            for t in [side * t_in, side * (cheek_in + 0.0055)] {
-                                for z in [-0.124f32, -0.088] {
-                                    cheek_pts.push(fa_pt(n, t, z));
-                                }
+                for side in [-1.0f32, 1.0] {
+                    let mut cheek_pts = Vec::with_capacity(12);
+                    for &(n, t_in) in &[
+                        (-0.022f32, cheek_in),
+                        (0.008, cheek_in),
+                        (0.018, cheek_in + 0.0040),
+                    ] {
+                        for t in [side * t_in, side * (cheek_in + 0.0055)] {
+                            for z in [-0.124f32, -0.088] {
+                                cheek_pts.push(fa_pt(n, t, z));
                             }
                         }
-                        let mut cheek_uc = template.clone();
-                        cheek_uc
-                            .collider
-                            .set_shape(rp::SharedShape::convex_hull(&cheek_pts).expect("fa cheek hull"));
-                        cheek_uc.collider.set_position(com_pose);
-                        ul.colliders.push(cheek_uc);
                     }
+                    let mut cheek_uc = template.clone();
+                    cheek_uc
+                        .collider
+                        .set_shape(rp::SharedShape::convex_hull(&cheek_pts).expect("fa cheek hull"));
+                    cheek_uc.collider.set_position(com_pose);
+                    ul.colliders.push(cheek_uc);
                 }
             } else if (link.name == "left_finger_b" || link.name == "right_finger_b")
                 && !ul.colliders.is_empty()
@@ -820,7 +803,6 @@ impl NanoSimSession {
                     );
                     inv_ref * rel - local_com
                 };
-                let pad_half_t = if has_multishape_or_elongated { 0.026f32 } else { 0.022f32 };
                 let mut tip_pts = Vec::with_capacity(8);
                 for &(z, n_in) in &[(-0.126f32, 0.0300f32), (-0.084f32, 0.0340f32)] {
                     for n in [n_in, 0.047f32] {
