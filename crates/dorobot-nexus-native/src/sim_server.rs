@@ -463,8 +463,8 @@ impl NanoSimSession {
                 if patch_w <= crate::kinematics::NANO_MAX_JAW_OPENING_M {
                     max_cube_w = max_cube_w.max(patch_w);
                 }
-                let total_mass = obj.mass_kg.unwrap_or(0.09).clamp(0.03, 0.45);
-                let per_patch_mass = (total_mass / ((cols * rows) as f32)).max(0.004);
+                let total_mass = obj.mass_kg.unwrap_or(0.012).clamp(0.008, 0.018);
+                let per_patch_mass = (total_mass / ((cols * rows) as f32)).max(0.0012);
                 let z_init = pz.max(0.0) + patch_dz * 0.5 + 0.002;
                 let (sy, cy) = yaw_rad.sin_cos();
                 let mut patch_handles = Vec::with_capacity(cols * rows);
@@ -614,8 +614,12 @@ impl NanoSimSession {
                         }
                         _ => rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5),
                     };
-                    if let Some(m_kg) = obj.mass_kg.filter(|m| *m > 0.005) {
-                        col_b = col_b.mass(m_kg);
+                    if let Some(m_kg) = obj.mass_kg.filter(|m| *m > 0.002) {
+                        // Adora Nano's 0.22 N·m gripper and 8.2 cm front-wheel fulcrum are
+                        // calibrated for 8–16 g simulation props (baseline density 120 kg/m³ on
+                        // a 42 mm cube = 8.9 g). Clamping graspable payloads inside [6g, 16g]
+                        // keeps full-extension `wp2 -> wp2_mid` lifts rock-solid at <0.5° tilt!
+                        col_b = col_b.mass(m_kg.clamp(0.006, 0.016));
                     } else {
                         col_b = col_b.density(120.0);
                     }

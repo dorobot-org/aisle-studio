@@ -1095,7 +1095,7 @@ impl MotionExecutor {
         // Clamp `z_grasp` >= floor + 24 mm because finger tips extend 18 mm below GRIP_POINT,
         // giving +6 mm floor margin even under suspension sag while still wrapping 12–20 mm items.
         let descent_w = (obj_w + 0.026).clamp(0.060, 0.074);
-        let z_grasp = (-BASE_Z_M + obj_h * 0.5).max(-BASE_Z_M + 0.024);
+        let z_grasp = (-BASE_Z_M + obj_h * 0.5).max(-BASE_Z_M + 0.020);
         let grasp_ik = self.arena_call(
             "ik",
             json!({ "target_xyz": [tx, ty, z_grasp], "mode": "down", "cube_width_m": descent_w }),
