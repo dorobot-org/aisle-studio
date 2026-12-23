@@ -92,12 +92,44 @@ pub(crate) fn preview_frame_from_scenario_json(
     })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SimPhysicsEngine {
+    #[default]
+    Nexus,
+    MuJoCo,
+}
+
+impl SimPhysicsEngine {
+    pub(crate) fn from_env() -> Self {
+        match std::env::var("AISLE_SIM_ENGINE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "mujoco" | "mj" => Self::MuJoCo,
+            _ => Self::Nexus,
+        }
+    }
+
+    pub(crate) fn arena_url(self) -> String {
+        match self {
+            Self::Nexus => std::env::var("AISLE_ARP_ARENA_URL")
+                .or_else(|_| std::env::var("ARENA_URL"))
+                .unwrap_or_else(|_| "http://127.0.0.1:8766".to_owned()),
+            Self::MuJoCo => std::env::var("AISLE_MUJOCO_ARENA_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:8767".to_owned()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ArenaLiveMeta {
     pub scenario_id: String,
     pub scenario_title: String,
     pub task_summary: String,
     pub run_source: String,
+    pub engine: String,
     pub peak_tilt_deg: Option<f64>,
     pub contacts_count: usize,
     pub sim_time_s: f64,
@@ -229,6 +261,19 @@ pub(crate) fn fetch_scene_frame_with_meta_http(
         .get("cloth_states")
         .and_then(|c| serde_json::from_value(c.clone()).ok())
         .unwrap_or_default();
+    let engine_tag = v["engine"]
+        .as_str()
+        .or_else(|| v["backend"].as_str())
+        .unwrap_or("nexus")
+        .trim()
+        .to_owned();
+    // Mix port / engine tag into `env_id` so switching between Nexus (:8766) and MuJoCo (:8767)
+    // ALWAYS re-uploads env meshes cleanly even if both servers start at `env_id = 1`.
+    let engine_salt: u64 = if engine_tag.to_ascii_lowercase().contains("mujoco") {
+        0x0000_0001_0000_0000
+    } else {
+        0
+    };
     let step = v["step"].as_u64().unwrap_or(0) as usize;
     let frame = LiveSceneFrame {
         tick: v["tick"].as_u64().unwrap_or(0),
@@ -241,7 +286,7 @@ pub(crate) fn fetch_scene_frame_with_meta_http(
         dynamic_poses: parse_poses(&v["dynamic_poses"]),
         cloth_states,
         env: env_arc,
-        env_id: raw_env_id | ARENA_ENV_ID_MASK,
+        env_id: raw_env_id | engine_salt | ARENA_ENV_ID_MASK,
         contacted,
         hud_note: v["hud_note"].as_str().map(str::to_owned),
     };
@@ -250,6 +295,7 @@ pub(crate) fn fetch_scene_frame_with_meta_http(
         scenario_title: v["scenario_title"].as_str().unwrap_or("").trim().to_owned(),
         task_summary: v["task_summary"].as_str().unwrap_or("").trim().to_owned(),
         run_source: v["run_source"].as_str().unwrap_or("").trim().to_owned(),
+        engine: engine_tag,
         peak_tilt_deg: v["peak_tilt_deg"].as_f64(),
         contacts_count: v["contacts_count"].as_u64().unwrap_or(0) as usize,
         sim_time_s: v["sim_time_s"]
@@ -267,19 +313,22 @@ pub(crate) fn fetch_scene_frame_http(
 }
 
 /// Lightweight background bridge unifying AISLE Studio's main Run Metal 3D viewport with
-/// the live `nano_sim_server` physics arena (driven by ARP chat tools or Dora Skill Factory).
+/// the active physics arena (`nano_sim_server` Nexus 3D on :8766 or `mujoco_sim_server.py` on :8767).
 pub(crate) struct ArenaLiveBridge {
     enabled: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    arena_url: Arc<Mutex<String>>,
     latest: Arc<Mutex<Option<ArenaLiveSnapshot>>>,
     started: bool,
 }
 
 impl Default for ArenaLiveBridge {
     fn default() -> Self {
+        let initial_url = SimPhysicsEngine::from_env().arena_url();
         Self {
             enabled: Arc::new(AtomicBool::new(false)),
             stop: Arc::new(AtomicBool::new(false)),
+            arena_url: Arc::new(Mutex::new(initial_url)),
             latest: Arc::new(Mutex::new(None)),
             started: false,
         }
@@ -287,19 +336,32 @@ impl Default for ArenaLiveBridge {
 }
 
 impl ArenaLiveBridge {
+    pub(crate) fn set_arena_url(&mut self, next_url: &str) {
+        if let Ok(mut g) = self.arena_url.lock() {
+            if g.as_str() != next_url {
+                *g = next_url.to_owned();
+                if let Ok(mut snap) = self.latest.lock() {
+                    *snap = None;
+                }
+            }
+        }
+    }
+
     pub(crate) fn set_enabled(&mut self, on: bool) {
         self.enabled.store(on, Ordering::Release);
         if on && !self.started {
             self.started = true;
             let enabled = Arc::clone(&self.enabled);
             let stop = Arc::clone(&self.stop);
+            let arena_url = Arc::clone(&self.arena_url);
             let latest = Arc::clone(&self.latest);
-            let url = std::env::var("AISLE_ARP_ARENA_URL")
-                .or_else(|_| std::env::var("ARENA_URL"))
-                .unwrap_or_else(|_| "http://127.0.0.1:8766".to_owned());
             let _ = std::thread::Builder::new()
                 .name("aisle-arena-live-bridge".into())
                 .spawn(move || {
+                    let mut active_url = arena_url
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_else(|_| "http://127.0.0.1:8766".to_owned());
                     let mut cached_env: Option<(u64, Arc<dorobot_nexus_native::NexusEnvironment>)> =
                         None;
                     let mut last_key: Option<(u64, u64)> = None;
@@ -310,7 +372,16 @@ impl ArenaLiveBridge {
                             std::thread::sleep(Duration::from_millis(250));
                             continue;
                         }
-                        match fetch_scene_frame_with_meta_http(&url, &mut cached_env) {
+                        if let Ok(desired) = arena_url.lock().map(|g| g.clone()) {
+                            if desired != active_url {
+                                active_url = desired;
+                                cached_env = None;
+                                last_key = None;
+                                last_meta = None;
+                                consecutive_failures = 0;
+                            }
+                        }
+                        match fetch_scene_frame_with_meta_http(&active_url, &mut cached_env) {
                             Some((frame, meta)) => {
                                 consecutive_failures = 0;
                                 let now = Instant::now();
@@ -381,6 +452,144 @@ impl Drop for ArenaLiveBridge {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
     }
+}
+
+fn http_health_ok(arena_url: &str) -> bool {
+    let host_port = arena_url
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or("127.0.0.1:8767");
+    let Some(addr) = host_port.to_socket_addrs().ok().and_then(|mut it| it.next()) else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+    let req = format!("GET /health HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 64];
+    matches!(stream.read(&mut buf), Ok(n) if n > 0 && std::str::from_utf8(&buf[..n]).is_ok_and(|s| s.contains("200")))
+}
+
+/// Ensures `mujoco_sim_server.py` is listening on `arena_url` (default `127.0.0.1:8767`),
+/// launching it in the background using the workspace or sibling `dorobot-nexus` MuJoCo venv.
+pub(crate) fn ensure_mujoco_server_running(arena_url: &str) {
+    let url = arena_url.to_owned();
+    let _ = std::thread::Builder::new()
+        .name("aisle-mujoco-launcher".into())
+        .spawn(move || {
+            if http_health_ok(&url) {
+                return;
+            }
+            let bind = url
+                .trim()
+                .trim_start_matches("http://")
+                .trim_start_matches("https://")
+                .trim_end_matches('/')
+                .to_owned();
+            let home = std::env::var("HOME").unwrap_or_default();
+            let mut script_cands = vec![
+                std::path::PathBuf::from("tools/mujoco_sim_server/mujoco_sim_server.py"),
+                std::path::PathBuf::from(&home).join("home/dorobot/aisle-studio/tools/mujoco_sim_server/mujoco_sim_server.py"),
+            ];
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+                    script_cands.push(
+                        contents.join("Resources/studio/tools/mujoco_sim_server/mujoco_sim_server.py"),
+                    );
+                }
+            }
+            let Some(script) = script_cands.into_iter().find(|p| p.is_file()) else {
+                return;
+            };
+            let mut py_cands = Vec::new();
+            if let Ok(p) = std::env::var("DOROBOT_MUJOCO_PYTHON") {
+                py_cands.push(std::path::PathBuf::from(p));
+            }
+            py_cands.push(
+                std::path::PathBuf::from(&home)
+                    .join("home/dorobot/dorobot-nexus/mujoco-stack/venv/bin/python"),
+            );
+            py_cands.push(
+                std::path::PathBuf::from(&home)
+                    .join("home/dorobot-nexus/mujoco-stack/venv/bin/python"),
+            );
+            py_cands.push(std::path::PathBuf::from("python3"));
+            let py = py_cands
+                .into_iter()
+                .find(|p| p.to_string_lossy() == "python3" || p.is_file())
+                .unwrap_or_else(|| std::path::PathBuf::from("python3"));
+
+            let mut urdf_cands = vec![
+                std::path::PathBuf::from("data/adora_nano/adora_nano.urdf"),
+                std::path::PathBuf::from(&home).join("home/dorobot/aisle-studio/data/adora_nano/adora_nano.urdf"),
+            ];
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+                    urdf_cands.push(contents.join("Resources/studio/data/adora_nano/adora_nano.urdf"));
+                }
+            }
+            let urdf = urdf_cands
+                .into_iter()
+                .find(|p| p.is_file())
+                .unwrap_or_else(|| std::path::PathBuf::from("data/adora_nano/adora_nano.urdf"));
+
+            let _ = std::process::Command::new(py)
+                .arg(script)
+                .arg("--bind")
+                .arg(&bind)
+                .arg("--urdf")
+                .arg(urdf)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        });
+}
+
+/// Triggers the live MuJoCo 3.11 bimanual `flexcomp` cloth folding demo asynchronously.
+pub(crate) fn trigger_mujoco_cloth_fold_demo(arena_url: &str, loops: u32) {
+    let url = arena_url.to_owned();
+    let _ = std::thread::Builder::new()
+        .name("aisle-mujoco-fold-trigger".into())
+        .spawn(move || {
+            let host_port = url
+                .trim()
+                .trim_start_matches("http://")
+                .trim_start_matches("https://")
+                .trim_end_matches('/')
+                .split('/')
+                .next()
+                .unwrap_or("127.0.0.1:8767")
+                .to_owned();
+            // Wait briefly if server just spawned
+            for _ in 0..25 {
+                if http_health_ok(&url) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(160));
+            }
+            let Some(addr) = host_port.to_socket_addrs().ok().and_then(|mut it| it.next()) else {
+                return;
+            };
+            if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(600)) {
+                let body = format!("{{\"loops\":{loops},\"realtime\":true}}");
+                let req = format!(
+                    "POST /demo/cloth_fold HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(req.as_bytes());
+                let mut sink = [0u8; 256];
+                let _ = stream.read(&mut sink);
+            }
+        });
 }
 
 #[derive(Default)]

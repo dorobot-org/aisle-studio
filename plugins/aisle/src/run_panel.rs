@@ -450,6 +450,17 @@ impl Panel {
             .widget(cx, ids!(run_rerun_btn))
             .set_visible(cx, false);
 
+        let is_mujoco = self.sim_engine == run_gpu::SimPhysicsEngine::MuJoCo;
+        frame::sync_nav_button(cx, &self.root.widget(cx, ids!(engine_nexus_btn)), !is_mujoco, light);
+        frame::sync_nav_button(cx, &self.root.widget(cx, ids!(engine_mujoco_btn)), is_mujoco, light);
+        self.root
+            .widget(cx, ids!(mujoco_fold_demo_btn))
+            .set_visible(cx, is_mujoco);
+        self.root.button(cx, ids!(mujoco_fold_demo_btn)).set_text(
+            cx,
+            if zh { "▶ 叠衣演示" } else { "▶ Fold Cloth" },
+        );
+
         let is_active_studio_task = selected_sc.as_ref().is_none_or(|s| {
             s.source == dorobot_studio_core::api::dora_factory::ScenarioSource::ActiveStudioTask
         });
@@ -502,10 +513,15 @@ impl Panel {
             } else {
                 "Live External Arena (127.0.0.1:8766)".to_owned()
             };
-            if meta.run_source.is_empty() {
-                format!("Nano · {scene_task}")
+            let engine_badge = if meta.engine.to_ascii_lowercase().contains("mujoco") {
+                "MuJoCo 3.11"
             } else {
-                format!("Nano · {scene_task} · {}", meta.run_source)
+                "Nexus 3D"
+            };
+            if meta.run_source.is_empty() {
+                format!("{engine_badge} · Nano · {scene_task}")
+            } else {
+                format!("{engine_badge} · Nano · {scene_task} · {}", meta.run_source)
             }
         } else if let Some(sc) = selected_sc.as_ref() {
             let friendly = dorobot_studio_core::api::skill_registry::friendly_scenario_title(

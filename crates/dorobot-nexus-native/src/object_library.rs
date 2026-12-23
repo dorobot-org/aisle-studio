@@ -1021,9 +1021,9 @@ fn sample_cloth_grid(cols: usize, rows: usize, nodes: &[[f32; 3]], u: f32, v: f3
     out
 }
 
-/// Skins a live `LiveClothState` (`3×3` Nexus articulated cloth nodes) into a smooth double-sided
-/// world-space triangle mesh `(positions_xyz, normals_xyz, indices)` ready for Metal GPU upload
-/// or software camera rasterization.
+/// Skins a live `LiveClothState` (`3×3` Nexus articulated cloth or dense `11×11` MuJoCo FEM
+/// `flexcomp` cloth vertices) into a smooth double-sided world-space triangle mesh
+/// `(positions_xyz, normals_xyz, indices)` ready for Metal GPU upload or software camera rendering.
 pub fn skin_draped_cloth_mesh(
     cloth: &LiveClothState,
     subdiv: usize,
@@ -1033,16 +1033,24 @@ pub fn skin_draped_cloth_mesh(
     if cloth.nodes.len() < cols * rows {
         return None;
     }
-    let nx = ((cols - 1) * subdiv.max(2)) + 1;
-    let ny = ((rows - 1) * subdiv.max(2)) + 1;
-    let mut grid_pts = vec![[0.0f32; 3]; nx * ny];
-    for j in 0..ny {
-        let v = j as f32 / (ny - 1) as f32;
-        for i in 0..nx {
-            let u = i as f32 / (nx - 1) as f32;
-            grid_pts[j * nx + i] = sample_cloth_grid(cols, rows, &cloth.nodes, u, v);
+    // Dense FEM cloth grids (e.g. MuJoCo 11x11 flexcomp) render exact simulated vertices directly
+    // to preserve crisp real fabric creases; coarse grids (3x3/4x4) use smoothstep subdivision.
+    let (nx, ny, grid_pts) = if cols >= 8 || rows >= 8 {
+        (cols, rows, cloth.nodes[..cols * rows].to_vec())
+    } else {
+        let sub = subdiv.max(2);
+        let nx = ((cols - 1) * sub) + 1;
+        let ny = ((rows - 1) * sub) + 1;
+        let mut pts = vec![[0.0f32; 3]; nx * ny];
+        for j in 0..ny {
+            let v = j as f32 / (ny - 1) as f32;
+            for i in 0..nx {
+                let u = i as f32 / (nx - 1) as f32;
+                pts[j * nx + i] = sample_cloth_grid(cols, rows, &cloth.nodes, u, v);
+            }
         }
-    }
+        (nx, ny, pts)
+    };
     // Compute smooth per-vertex normals on the subdivided sheet
     let mut grid_nrm = vec![[0.0f32, 0.0, 1.0]; nx * ny];
     for j in 0..ny {
