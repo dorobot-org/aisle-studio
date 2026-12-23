@@ -86,7 +86,16 @@ impl Suggestion {
         for f in &self.fields {
             let valid = |value: &str| match f.field.as_str() {
                 "name" => !value.trim().is_empty() && value.chars().count() <= 100,
-                "shape" => matches!(value, "box" | "four_leg_table"),
+                "shape" => matches!(
+                    value,
+                    "box"
+                        | "four_leg_table"
+                        | "cylinder"
+                        | "sphere"
+                        | "capsule"
+                        | "hollow_bin"
+                        | "soft_cloth"
+                ),
                 key => {
                     self.flat_reference
                         .as_ref()
@@ -159,7 +168,14 @@ impl Asset {
                     self.physics.shape = match value.as_str() {
                         "box" => Shape::Box,
                         "four_leg_table" => Shape::FourLegTable,
-                        _ => anyhow::bail!("Use box or four_leg_table"),
+                        "cylinder" => Shape::Cylinder,
+                        "sphere" => Shape::Sphere,
+                        "capsule" => Shape::Capsule,
+                        "hollow_bin" => Shape::HollowBin,
+                        "soft_cloth" => Shape::SoftCloth,
+                        _ => anyhow::bail!(
+                            "Use box, four_leg_table, cylinder, sphere, capsule, hollow_bin, or soft_cloth"
+                        ),
                     };
                     self.shape_origin = Some(origin);
                 }

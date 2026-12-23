@@ -1732,9 +1732,10 @@ pub fn fetch_arena_live_frame(
     }
     let raw_env_id = v["env_id"].as_u64().unwrap_or(1);
     let env_arc = if v["env"].is_object() {
-        let parsed: dorobot_nexus_native::NexusEnvironment =
+        let mut parsed: dorobot_nexus_native::NexusEnvironment =
             serde_json::from_value(v["env"].clone())
                 .map_err(|e| format!("Invalid env JSON: {e}"))?;
+        dorobot_nexus_native::hydrate_environment(&mut parsed, None);
         let arc = std::sync::Arc::new(parsed);
         *cached_env = Some((raw_env_id, std::sync::Arc::clone(&arc)));
         arc
@@ -1812,6 +1813,10 @@ pub fn fetch_arena_live_frame(
         .flatten()
         .filter_map(|s| s.as_str().map(str::to_owned))
         .collect();
+    let cloth_states: Vec<dorobot_nexus_native::LiveClothState> = v
+        .get("cloth_states")
+        .and_then(|c| serde_json::from_value(c.clone()).ok())
+        .unwrap_or_default();
     const ARENA_ENV_ID_MASK: u64 = 1u64 << 62;
     Ok(dorobot_nexus_native::LiveSceneFrame {
         tick: v["tick"].as_u64().unwrap_or(0),
@@ -1822,6 +1827,7 @@ pub fn fetch_arena_live_frame(
         base_quat: parse_4(&v["base_quat"], [0.0, 0.0, 0.0, 1.0]),
         link_poses: parse_poses(&v["link_poses"]),
         dynamic_poses: parse_poses(&v["dynamic_poses"]),
+        cloth_states,
         env: env_arc,
         env_id: raw_env_id | ARENA_ENV_ID_MASK,
         contacted,

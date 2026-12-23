@@ -109,6 +109,11 @@ pub enum Shape {
     #[default]
     Box,
     FourLegTable,
+    Cylinder,
+    Sphere,
+    Capsule,
+    HollowBin,
+    SoftCloth,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -297,7 +302,30 @@ impl Asset {
             })
         };
         match self.physics.shape {
-            Shape::Box => add("body", [0., 0., h / 2.], [w, d, h]),
+            Shape::Box | Shape::Cylinder | Shape::Sphere | Shape::Capsule | Shape::SoftCloth => {
+                add("body", [0., 0., h / 2.], [w, d, h]);
+            }
+            Shape::HollowBin => {
+                let wall_t = 0.022f64.min(w * 0.18).min(d * 0.18).max(0.008);
+                let floor_t = wall_t.min(h * 0.25);
+                let wall_h = (h - floor_t).max(0.02);
+                let wall_cz = floor_t + wall_h * 0.5;
+                let inner_w = (w - 2.0 * wall_t).max(0.02);
+                add("bin_floor", [0., 0., floor_t * 0.5], [w, d, floor_t]);
+                add("wall_north", [0., (d - wall_t) * 0.5, wall_cz], [w, wall_t, wall_h]);
+                add("wall_south", [0., -(d - wall_t) * 0.5, wall_cz], [w, wall_t, wall_h]);
+                add("wall_east", [(w - wall_t) * 0.5, 0., wall_cz], [wall_t, inner_w, wall_h]);
+                add("wall_west", [-(w - wall_t) * 0.5, 0., wall_cz], [wall_t, inner_w, wall_h]);
+                geometry.surfaces.push(Surface {
+                    name: if self.physics.surface_name.value.trim().is_empty() {
+                        "bin_interior".into()
+                    } else {
+                        self.physics.surface_name.value.trim().into()
+                    },
+                    center_m: [0., 0., floor_t],
+                    size_m: [(w - 2.0 * wall_t).max(0.02), (d - 2.0 * wall_t).max(0.02)],
+                });
+            }
             Shape::FourLegTable => {
                 let slab = self.physics.top_thickness_m.value;
                 let leg = self.physics.leg_width_m.value;

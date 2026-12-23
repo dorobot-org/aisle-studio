@@ -121,6 +121,7 @@ pub struct NanoSimSession {
     link_body_by_name: HashMap<String, usize>,
     body_edges: Vec<(usize, usize, bool)>,
     dynamic_body_by_name: HashMap<String, usize>,
+    cloth_body_grids: Vec<(String, [u8; 2], f32, Vec<usize>)>,
     initial_dyn_positions: HashMap<String, [f64; 3]>,
     max_dyn_z: HashMap<String, f64>,
     fixed_env_body_names: HashMap<usize, String>,
@@ -213,6 +214,7 @@ pub fn default_demo_env(seed: u64) -> NexusEnvironment {
                 friction: 0.9,
                 color: Some("#C89B6E".to_owned()),
                 colliders: Vec::new(),
+                ..Default::default()
             },
             NexusEnvObject {
                 id: "red_cube".to_owned(),
@@ -224,6 +226,7 @@ pub fn default_demo_env(seed: u64) -> NexusEnvironment {
                 friction: 0.9,
                 color: Some("#EE221C".to_owned()),
                 colliders: Vec::new(),
+                ..Default::default()
             },
             NexusEnvObject {
                 id: "green_cube".to_owned(),
@@ -235,6 +238,7 @@ pub fn default_demo_env(seed: u64) -> NexusEnvironment {
                 friction: 0.9,
                 color: Some("#20DC28".to_owned()),
                 colliders: Vec::new(),
+                ..Default::default()
             },
             NexusEnvObject {
                 id: "blue_cube".to_owned(),
@@ -246,6 +250,7 @@ pub fn default_demo_env(seed: u64) -> NexusEnvironment {
                 friction: 0.9,
                 color: Some("#1C4CF0".to_owned()),
                 colliders: Vec::new(),
+                ..Default::default()
             },
         ],
         ..Default::default()
@@ -289,26 +294,34 @@ impl NanoSimSession {
 
     pub fn new_with_start(
         urdf_path: &Path,
-        env: NexusEnvironment,
+        mut env: NexusEnvironment,
         explicit_dynamic: Option<Vec<String>>,
         robot_start: [f64; 3],
         cam_width: u32,
         cam_height: u32,
     ) -> io::Result<Self> {
+        crate::object_library::hydrate_environment(&mut env, urdf_path.parent());
         let (backend, backend_name) = select_nexus_backend();
         let backend_name = *backend_name;
 
         let dynamic_names = infer_dynamic_object_names(&env, explicit_dynamic.as_deref());
         let dynamic_set: HashSet<String> = dynamic_names.iter().cloned().collect();
 
+        // GROUP_1 = static/rigid env, GROUP_2 = robot, GROUP_3 = articulated soft cloth patches
+        // (cloth patches collide with floor/bins/robot, NOT with sibling cloth patches).
         let env_groups = rp::InteractionGroups::new(
             rp::Group::GROUP_1,
-            rp::Group::GROUP_1 | rp::Group::GROUP_2,
+            rp::Group::GROUP_1 | rp::Group::GROUP_2 | rp::Group::GROUP_3,
             rp::InteractionTestMode::And,
         );
         let robot_groups = rp::InteractionGroups::new(
             rp::Group::GROUP_2,
-            rp::Group::GROUP_1,
+            rp::Group::GROUP_1 | rp::Group::GROUP_3,
+            rp::InteractionTestMode::And,
+        );
+        let cloth_groups = rp::InteractionGroups::new(
+            rp::Group::GROUP_3,
+            rp::Group::GROUP_1 | rp::Group::GROUP_2,
             rp::InteractionTestMode::And,
         );
 
@@ -374,8 +387,21 @@ impl NanoSimSession {
         };
         let gravity_vec = [0.0f32, gravity_z, 0.0f32];
 
-        let collisions_budget = (128u32 + dynamic_set.len() as u32 * 8).clamp(128, 256);
-        let mut state = NexusState::new(single_env_nexus_capacities(collisions_budget, 6));
+        let cloth_count = env
+            .objects
+            .iter()
+            .filter(|o| o.shape == crate::NexusObjectShape::SoftCloth)
+            .count() as u32;
+        let hollow_count = env
+            .objects
+            .iter()
+            .filter(|o| o.shape == crate::NexusObjectShape::HollowBin)
+            .count() as u32;
+        let collisions_budget =
+            (144u32 + dynamic_set.len() as u32 * 10 + cloth_count * 40 + hollow_count * 8)
+                .clamp(144, 512);
+        let solver_colors = if cloth_count > 0 { 10 } else { 6 };
+        let mut state = NexusState::new(single_env_nexus_capacities(collisions_budget, solver_colors));
         {
             let floor_pose = pose_z2y(rp::Pose::translation(0.0, 0.0, -0.05));
             let floor_body = rp::RigidBodyBuilder::fixed().pose(floor_pose).build();
@@ -388,6 +414,8 @@ impl NanoSimSession {
         }
 
         let mut dynamic_handles: Vec<(String, rp::RigidBodyHandle)> = Vec::new();
+        let mut cloth_handle_grids: Vec<(String, [u8; 2], f32, Vec<rp::RigidBodyHandle>)> =
+            Vec::new();
         let mut fixed_env_handles: Vec<(String, rp::RigidBodyHandle)> = Vec::new();
         let mut max_cube_w = 0.04f64;
 
@@ -398,14 +426,93 @@ impl NanoSimSession {
             let px = obj.position_m[0] as f32;
             let py = obj.position_m[1] as f32;
             let pz = obj.position_m[2] as f32;
-            let dx = (obj.dimensions_m[0] as f32).max(0.02);
-            let dy = (obj.dimensions_m[1] as f32).max(0.02);
-            let dz = (obj.dimensions_m[2] as f32).max(0.02);
+            let dx = (obj.dimensions_m[0] as f32).max(0.015);
+            let dy = (obj.dimensions_m[1] as f32).max(0.015);
+            let dz = (obj.dimensions_m[2] as f32).max(0.010);
             let yaw_rad = (obj.yaw_deg as f32).to_radians();
-            if dynamic_set.contains(&obj.name) {
+            let is_dyn = dynamic_set.contains(&obj.name)
+                || obj.shape == crate::NexusObjectShape::SoftCloth;
+            if is_dyn && obj.shape == crate::NexusObjectShape::SoftCloth {
+                // Articulated deformable cloth: cols x rows light thin patches connected by
+                // compliant spherical joints (real 2-way gripper <-> fabric contact & gravity drape).
+                let grid = obj.cloth_grid.unwrap_or([3, 3]);
+                let cols = (grid[0].clamp(2, 4)) as usize;
+                let rows = (grid[1].clamp(2, 4)) as usize;
+                let step_x = dx / (cols as f32);
+                let step_y = dy / (rows as f32);
+                let patch_dx = (step_x * 0.86).max(0.014);
+                let patch_dy = (step_y * 0.86).max(0.014);
+                let patch_dz = dz.clamp(0.012, 0.022);
+                let patch_w = patch_dx.max(patch_dy) as f64;
+                if patch_w <= crate::kinematics::NANO_MAX_JAW_OPENING_M {
+                    max_cube_w = max_cube_w.max(patch_w);
+                }
+                let total_mass = obj.mass_kg.unwrap_or(0.09).clamp(0.03, 0.45);
+                let per_patch_mass = (total_mass / ((cols * rows) as f32)).max(0.004);
+                let z_init = pz.max(0.0) + patch_dz * 0.5 + 0.002;
+                let (sy, cy) = yaw_rad.sin_cos();
+                let mut patch_handles = Vec::with_capacity(cols * rows);
+                for r in 0..rows {
+                    let ly = (r as f32 - (rows as f32 - 1.0) * 0.5) * step_y;
+                    for c in 0..cols {
+                        let lx = (c as f32 - (cols as f32 - 1.0) * 0.5) * step_x;
+                        let wx = px + lx * cy - ly * sy;
+                        let wy = py + lx * sy + ly * cy;
+                        let p_pose = pose_z2y(rp::Pose::from_parts(
+                            rp::Vector::new(wx, wy, z_init),
+                            rp::Rotation::from_rotation_z(yaw_rad),
+                        ));
+                        let body = rp::RigidBodyBuilder::dynamic()
+                            .pose(p_pose)
+                            .linear_damping(1.6)
+                            .angular_damping(2.0)
+                            .build();
+                        let col = rp::ColliderBuilder::cuboid(
+                            patch_dx * 0.5,
+                            patch_dy * 0.5,
+                            patch_dz * 0.5,
+                        )
+                        .mass(per_patch_mass)
+                        .friction(obj.friction.clamp(0.8, 2.0))
+                        .restitution(0.0)
+                        .collision_groups(cloth_groups)
+                        .build();
+                        let h = state.insert_rigid_body(body, col);
+                        patch_handles.push(h);
+                    }
+                }
+                // Connect adjacent cloth patches with spherical joints (zero inter-patch collision)
+                for r in 0..rows {
+                    for c in 0..cols {
+                        let h_a = patch_handles[r * cols + c];
+                        if c + 1 < cols {
+                            let h_b = patch_handles[r * cols + (c + 1)];
+                            let j = rp::SphericalJointBuilder::new()
+                                .local_anchor1(rp::Vector::new(step_x * 0.5, 0.0, 0.0))
+                                .local_anchor2(rp::Vector::new(-step_x * 0.5, 0.0, 0.0))
+                                .contacts_enabled(false);
+                            state.insert_impulse_joint(h_a, h_b, j);
+                        }
+                        if r + 1 < rows {
+                            let h_b = patch_handles[(r + 1) * cols + c];
+                            let j = rp::SphericalJointBuilder::new()
+                                .local_anchor1(rp::Vector::new(0.0, step_y * 0.5, 0.0))
+                                .local_anchor2(rp::Vector::new(0.0, -step_y * 0.5, 0.0))
+                                .contacts_enabled(false);
+                            state.insert_impulse_joint(h_a, h_b, j);
+                        }
+                    }
+                }
+                let center_h = patch_handles[(rows / 2) * cols + (cols / 2)];
+                dynamic_handles.push((obj.name.clone(), center_h));
+                cloth_handle_grids.push((
+                    obj.name.clone(),
+                    [cols as u8, rows as u8],
+                    patch_dz,
+                    patch_handles,
+                ));
+            } else if is_dyn {
                 let obj_w = obj.dimensions_m[0].max(obj.dimensions_m[1]);
-                // Keep gripper cheek spacing matched to graspable objects (<= 8.5 cm jaw opening)
-                // so co-present wide push-crates do not loosen small-cube grasp cheeks.
                 if obj_w <= crate::kinematics::NANO_MAX_JAW_OPENING_M {
                     max_cube_w = max_cube_w.max(obj_w);
                 }
@@ -414,19 +521,92 @@ impl NanoSimSession {
                     rp::Vector::new(px, py, z_init),
                     rp::Rotation::from_rotation_z(yaw_rad),
                 ));
+                let ang_damp = match obj.shape {
+                    crate::NexusObjectShape::Sphere | crate::NexusObjectShape::Capsule => 0.45,
+                    _ => 0.12,
+                };
                 let body = rp::RigidBodyBuilder::dynamic()
                     .pose(obj_pose)
-                    .linear_damping(0.05)
-                    .angular_damping(0.10)
+                    .linear_damping(0.06)
+                    .angular_damping(ang_damp)
                     .build();
-                let col = rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5)
-                    .density(120.0)
-                    .friction(0.9)
-                    .restitution(0.0)
-                    .collision_groups(env_groups)
-                    .build();
-                let h = state.insert_rigid_body(body, col);
-                dynamic_handles.push((obj.name.clone(), h));
+                let fric = obj.friction.clamp(0.25, 2.0);
+                if obj.shape == crate::NexusObjectShape::HollowBin && !obj.colliders.is_empty() {
+                    // Pushable dynamic hollow crate: single dynamic RigidBody with 5 thin wall colliders!
+                    let world = state.rbd_world_mut(0);
+                    let rb_h = world.bodies.insert(body);
+                    let sub_mass = obj.mass_kg.unwrap_or(0.35) / (obj.colliders.len() as f32);
+                    for sub in &obj.colliders {
+                        let c = rp::ColliderBuilder::cuboid(
+                            (sub.size_m[0] as f32 * 0.5).max(0.005),
+                            (sub.size_m[1] as f32 * 0.5).max(0.005),
+                            (sub.size_m[2] as f32 * 0.5).max(0.005),
+                        )
+                        .position(rp::Pose::translation(
+                            sub.center_m[0] as f32,
+                            sub.center_m[1] as f32,
+                            sub.center_m[2] as f32 - dz * 0.5,
+                        ))
+                        .mass(sub_mass.max(0.02))
+                        .friction(fric)
+                        .restitution(0.0)
+                        .collision_groups(env_groups)
+                        .build();
+                        world.colliders.insert_with_parent(c, rb_h, &mut world.bodies);
+                    }
+                    dynamic_handles.push((obj.name.clone(), rb_h));
+                } else {
+                    let mut col_b = match obj.shape {
+                        crate::NexusObjectShape::Cylinder => {
+                            // Rapier cylinder axis is local +Y; rotate +90° around X so it stands upright along local +Z.
+                            rp::ColliderBuilder::cylinder(dz * 0.5, dx.min(dy) * 0.5).position(
+                                rp::Pose::from_parts(
+                                    rp::Vector::ZERO,
+                                    rp::Rotation::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                                ),
+                            )
+                        }
+                        crate::NexusObjectShape::Sphere => {
+                            rp::ColliderBuilder::ball(dx.min(dy).min(dz) * 0.5)
+                        }
+                        crate::NexusObjectShape::Capsule => {
+                            let rad = (dy.min(dz) * 0.5).max(0.008);
+                            let half_seg = ((dx * 0.5) - rad).max(0.002);
+                            rp::ColliderBuilder::capsule_x(half_seg, rad)
+                        }
+                        crate::NexusObjectShape::Mesh => {
+                            let m_opt = env
+                                .meshes
+                                .get(&obj.id)
+                                .or_else(|| env.meshes.get(&obj.name));
+                            if let Some(m) = m_opt.filter(|m| m.vertices.len() >= 4) {
+                                let pts: Vec<rp::Vector> = m
+                                    .vertices
+                                    .iter()
+                                    .map(|v| rp::Vector::new(v[0], v[1], v[2]))
+                                    .collect();
+                                rp::ColliderBuilder::convex_hull(&pts).unwrap_or_else(|| {
+                                    rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5)
+                                })
+                            } else {
+                                rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5)
+                            }
+                        }
+                        _ => rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5),
+                    };
+                    if let Some(m_kg) = obj.mass_kg.filter(|m| *m > 0.005) {
+                        col_b = col_b.mass(m_kg);
+                    } else {
+                        col_b = col_b.density(120.0);
+                    }
+                    let col = col_b
+                        .friction(fric)
+                        .restitution(0.0)
+                        .collision_groups(env_groups)
+                        .build();
+                    let h = state.insert_rigid_body(body, col);
+                    dynamic_handles.push((obj.name.clone(), h));
+                }
             } else if !obj.colliders.is_empty() {
                 let (sy, cy) = yaw_rad.sin_cos();
                 for sub in &obj.colliders {
@@ -458,7 +638,27 @@ impl NanoSimSession {
                     rp::Rotation::from_rotation_z(yaw_rad),
                 ));
                 let body = rp::RigidBodyBuilder::fixed().pose(obj_pose).build();
-                let col = rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5)
+                let col_b = if obj.shape == crate::NexusObjectShape::Mesh {
+                    let m_opt = env
+                        .meshes
+                        .get(&obj.id)
+                        .or_else(|| env.meshes.get(&obj.name));
+                    if let Some(m) = m_opt.filter(|m| !m.triangles.is_empty()) {
+                        let verts: Vec<rp::Vector> = m
+                            .vertices
+                            .iter()
+                            .map(|v| rp::Vector::new(v[0], v[1], v[2]))
+                            .collect();
+                        rp::ColliderBuilder::trimesh(verts, m.triangles.clone()).unwrap_or_else(
+                            |_| rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5),
+                        )
+                    } else {
+                        rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5)
+                    }
+                } else {
+                    rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5)
+                };
+                let col = col_b
                     .friction(obj.friction.clamp(0.2, 2.0))
                     .restitution(0.0)
                     .collision_groups(env_groups)
@@ -632,6 +832,16 @@ impl NanoSimSession {
         for (name, h) in &dynamic_handles {
             if let Some(&idx) = body_index_by_handle.get(h) {
                 dynamic_body_by_name.insert(name.clone(), idx);
+            }
+        }
+        let mut cloth_body_grids = Vec::new();
+        for (name, grid, thick, hs) in &cloth_handle_grids {
+            let idxs: Vec<usize> = hs
+                .iter()
+                .filter_map(|h| body_index_by_handle.get(h).copied())
+                .collect();
+            if idxs.len() == (grid[0] as usize) * (grid[1] as usize) {
+                cloth_body_grids.push((name.clone(), *grid, *thick, idxs));
             }
         }
         let mut fixed_env_body_names = HashMap::new();
@@ -829,6 +1039,7 @@ impl NanoSimSession {
             link_body_by_name,
             body_edges,
             dynamic_body_by_name,
+            cloth_body_grids,
             initial_dyn_positions: HashMap::new(),
             max_dyn_z: HashMap::new(),
             fixed_env_body_names,
@@ -1032,10 +1243,36 @@ impl NanoSimSession {
         }
     }
 
+    pub fn cloth_states(&self) -> Vec<crate::LiveClothState> {
+        self.cloth_body_grids
+            .iter()
+            .filter_map(|(name, grid, thick, idxs)| {
+                let mut nodes = Vec::with_capacity(idxs.len());
+                for &bidx in idxs {
+                    let p = self.body_poses.get(bidx)?;
+                    if !p.translation.x.is_finite()
+                        || !p.translation.y.is_finite()
+                        || !p.translation.z.is_finite()
+                    {
+                        return None;
+                    }
+                    nodes.push([p.translation.x, p.translation.y, p.translation.z]);
+                }
+                Some(crate::LiveClothState {
+                    name: name.clone(),
+                    grid: *grid,
+                    thickness_m: *thick,
+                    nodes,
+                })
+            })
+            .collect()
+    }
+
     /// Returns a lightweight native Metal GPU `LiveSceneFrame` JSON snapshot (~2 KB when
     /// `include_env` is false, zero CPU rasterization!) for real-time Retina 3D rendering in Studio.
     pub fn scene_frame_json(&self, include_env: bool) -> Value {
         let dyn_poses = self.dynamic_poses_map();
+        let cloth_states = self.cloth_states();
         let frame = crate::LiveSceneFrame::from_nexus(
             &self.body_poses,
             &self.link_bindings,
@@ -1061,6 +1298,7 @@ impl NanoSimSession {
             "base_quat": frame.base_quat,
             "link_poses": frame.link_poses,
             "dynamic_poses": frame.dynamic_poses,
+            "cloth_states": cloth_states,
             "contacted": frame.contacted,
             "hud_note": frame.hud_note,
             "scenario_id": self.run_meta.scenario_id,
@@ -1132,7 +1370,7 @@ impl NanoSimSession {
             return Ok(());
         }
         let dyn_poses = self.dynamic_poses_map();
-        let gpu_frame = crate::LiveSceneFrame::from_nexus(
+        let mut gpu_frame = crate::LiveSceneFrame::from_nexus(
             &self.body_poses,
             &self.link_bindings,
             Arc::new(NexusEnvironment::default()),
@@ -1145,6 +1383,7 @@ impl NanoSimSession {
             self.env_id,
             Some(self.last_hud_note.clone()),
         );
+        gpu_frame.cloth_states = self.cloth_states();
         let Some(rec) = self.video.as_mut() else {
             return Ok(());
         };
@@ -1647,7 +1886,8 @@ impl NanoSimSession {
             world_from_cam.rot[2][1] as f32,
         ];
         let dyn_poses = self.dynamic_poses_map();
-        Ok(renderer::render_onboard_camera_rgb(
+        let cloth_states = self.cloth_states();
+        Ok(renderer::render_onboard_camera_rgb_with_cloth(
             w,
             h,
             eye,
@@ -1661,6 +1901,7 @@ impl NanoSimSession {
             &self.robot_render_model,
             &self.env,
             &dyn_poses,
+            &cloth_states,
         ))
     }
 
@@ -1687,13 +1928,15 @@ impl NanoSimSession {
                     _ => SimViewWindow::Operator,
                 };
                 let dyn_poses = self.dynamic_poses_map();
-                let rgb = renderer::render_sim_frame_rgb(
+                let cloth_states = self.cloth_states();
+                let rgb = renderer::render_sim_frame_rgb_with_cloth(
                     &self.body_poses,
                     &self.body_edges,
                     &self.link_bindings,
                     &self.robot_render_model,
                     &self.env,
                     &dyn_poses,
+                    &cloth_states,
                     &self.last_frame_contacts,
                     "Nano",
                     self.backend_name,
@@ -2061,10 +2304,16 @@ impl NanoSimSession {
         let (sy, cy) = (-surf.yaw_deg.to_radians()).sin_cos();
         let lx = dx * cy - dy * sy;
         let ly = dx * sy + dy * cy;
-        lx.abs() <= surf.dimensions_m[0] * 0.5
-            && ly.abs() <= surf.dimensions_m[1] * 0.5
-            && (pos[2] - top_z) >= 0.006
-            && (pos[2] - top_z) <= 0.095
+        let in_xy = lx.abs() <= surf.dimensions_m[0] * 0.5 && ly.abs() <= surf.dimensions_m[1] * 0.5;
+        if !in_xy {
+            return false;
+        }
+        if surf.shape == crate::NexusObjectShape::HollowBin {
+            // Inside an open-top hollow basket/bin: valid anywhere from interior floor up to rim!
+            pos[2] >= surf.position_m[2] + 0.008 && pos[2] <= top_z + 0.095
+        } else {
+            (pos[2] - top_z) >= 0.006 && (pos[2] - top_z) <= 0.095
+        }
     }
 
     fn object_live_pose(&self, name: &str) -> Option<[f64; 3]> {
@@ -3271,6 +3520,7 @@ mod tests {
             friction: 0.9,
             color: Some("#C89B6E".to_owned()),
             colliders: Vec::new(),
+            ..Default::default()
         };
         // Center on top of table
         assert!(NanoSimSession::point_on_rotated_surface(
@@ -3334,5 +3584,165 @@ mod tests {
         assert_eq!(with_env["tick"], 120);
         assert_eq!(with_env["env"]["gravity_z"], -9.81);
         assert_eq!(with_env["run_source"], "Dora L2 · codex · Trial 1/3");
+    }
+
+    #[test]
+    fn multishape_objects_drop_into_hollow_bin_cleanly() {
+        let urdf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/adora_nano/adora_nano.urdf");
+        if !urdf.exists() {
+            return;
+        }
+        let mut env = NexusEnvironment::default();
+        env.objects = vec![
+            NexusEnvObject {
+                id: "basket".into(),
+                name: "Seagrass Basket".into(),
+                shape: crate::NexusObjectShape::HollowBin,
+                asset_id: Some("laundry_basket".into()),
+                position_m: [0.0, 1.15, 0.0],
+                dimensions_m: [0.54, 0.44, 0.28],
+                movable: false,
+                friction: 0.9,
+                color: Some("#CCA370".into()),
+                ..Default::default()
+            },
+            NexusEnvObject {
+                id: "can".into(),
+                name: "Soda Can".into(),
+                shape: crate::NexusObjectShape::Cylinder,
+                asset_id: Some("soda_can".into()),
+                position_m: [-0.08, 1.15, 0.34],
+                dimensions_m: [0.066, 0.066, 0.122],
+                movable: true,
+                friction: 0.85,
+                color: Some("#D92626".into()),
+                ..Default::default()
+            },
+            NexusEnvObject {
+                id: "ball".into(),
+                name: "Pet Ball".into(),
+                shape: crate::NexusObjectShape::Sphere,
+                asset_id: Some("pet_ball".into()),
+                position_m: [0.08, 1.15, 0.36],
+                dimensions_m: [0.064, 0.064, 0.064],
+                movable: true,
+                friction: 0.85,
+                color: Some("#A33EE6".into()),
+                ..Default::default()
+            },
+            NexusEnvObject {
+                id: "sock".into(),
+                name: "Rolled Sock".into(),
+                shape: crate::NexusObjectShape::Capsule,
+                asset_id: Some("rolled_sock".into()),
+                position_m: [0.0, 1.06, 0.35],
+                dimensions_m: [0.10, 0.056, 0.056],
+                movable: true,
+                friction: 0.9,
+                color: Some("#3872E0".into()),
+                ..Default::default()
+            },
+        ];
+        let mut sim = NanoSimSession::new(&urdf, env, None, 320, 200)
+            .expect("spawn multi-shape hollow bin session");
+        for _ in 0..95 {
+            sim.step_one_tick([0.0, 0.0, 0.0]).expect("step");
+        }
+        let basket = sim
+            .env
+            .objects
+            .iter()
+            .find(|o| o.name == "Seagrass Basket")
+            .unwrap()
+            .clone();
+        let dyn_poses = sim.dynamic_poses_map();
+        for name in ["Soda Can", "Pet Ball", "Rolled Sock"] {
+            let pose = dyn_poses
+                .get(name)
+                .unwrap_or_else(|| panic!("missing live pose for {name}"));
+            let p = [
+                pose.translation.x as f64,
+                pose.translation.y as f64,
+                pose.translation.z as f64,
+            ];
+            assert!(
+                p.iter().all(|v| v.is_finite()),
+                "{name} pose became non-finite: {p:?}"
+            );
+            // Must have dropped INSIDE the hollow basket (below the 0.28 m rim!)
+            assert!(
+                p[2] < 0.22 && p[2] > 0.02,
+                "{name} did not drop inside hollow bin interior (z={:.3} m)",
+                p[2]
+            );
+            assert!(
+                NanoSimSession::point_on_rotated_surface(p, &basket),
+                "{name} at {p:?} should satisfy HollowBin interior containment"
+            );
+        }
+    }
+
+    #[test]
+    fn soft_cloth_drapes_over_ledge_under_gravity() {
+        let urdf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/adora_nano/adora_nano.urdf");
+        if !urdf.exists() {
+            return;
+        }
+        let mut env = NexusEnvironment::default();
+        env.objects = vec![
+            NexusEnvObject {
+                id: "stool".into(),
+                name: "Laundry Stool".into(),
+                position_m: [-0.90, 0.25, 0.0],
+                dimensions_m: [0.34, 0.34, 0.24],
+                movable: false,
+                friction: 0.95,
+                color: Some("#8E7A66".into()),
+                ..Default::default()
+            },
+            // Cloth overhangs the +X edge of the 0.24 m stool (stool ends at x = -0.73)
+            NexusEnvObject {
+                id: "tshirt".into(),
+                name: "White Cotton T-Shirt".into(),
+                shape: crate::NexusObjectShape::SoftCloth,
+                asset_id: Some("tshirt_cloth".into()),
+                cloth_grid: Some([3, 3]),
+                position_m: [-0.71, 0.25, 0.252],
+                dimensions_m: [0.30, 0.24, 0.012],
+                movable: true,
+                friction: 0.95,
+                color: Some("#EFF4FA".into()),
+                ..Default::default()
+            },
+        ];
+        let mut sim = NanoSimSession::new(&urdf, env, None, 320, 200)
+            .expect("spawn soft cloth session");
+        for _ in 0..85 {
+            sim.step_one_tick([0.0, 0.0, 0.0]).expect("step");
+        }
+        let cloths = sim.cloth_states();
+        assert_eq!(cloths.len(), 1);
+        let cloth = &cloths[0];
+        assert_eq!(cloth.nodes.len(), 9);
+        let mut min_z = f32::INFINITY;
+        let mut max_z = f32::NEG_INFINITY;
+        for n in &cloth.nodes {
+            assert!(n.iter().all(|v| v.is_finite()), "NaN in cloth node: {n:?}");
+            min_z = min_z.min(n[2]);
+            max_z = max_z.max(n[2]);
+        }
+        let drape_span = max_z - min_z;
+        assert!(
+            drape_span >= 0.020,
+            "SoftCloth should visibly drape over the stool edge (drape_span={drape_span:.4} m, min_z={min_z:.3}, max_z={max_z:.3})"
+        );
+        // Also verify skinning and RGB rendering succeed with zero panics
+        let skinned = crate::object_library::skin_draped_cloth_mesh(cloth, 3)
+            .expect("skin draped cloth mesh");
+        assert!(!skinned.0.is_empty() && !skinned.2.is_empty());
+        let png = sim.render_camera_png("observer", Some(320), Some(200)).expect("render cloth observer png");
+        assert!(png.len() > 1000);
     }
 }

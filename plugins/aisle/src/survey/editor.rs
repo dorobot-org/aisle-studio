@@ -160,6 +160,11 @@ impl SurveyPane {
             match a.physics.shape {
                 Shape::Box => "Shape · box",
                 Shape::FourLegTable => "Shape · table",
+                Shape::Cylinder => "Shape · cylinder",
+                Shape::Sphere => "Shape · sphere",
+                Shape::Capsule => "Shape · capsule",
+                Shape::HollowBin => "Shape · hollow bin",
+                Shape::SoftCloth => "Shape · soft cloth",
             },
         );
         self.view.button(cx, ids!(graspable)).set_text(
@@ -529,10 +534,14 @@ impl SurveyPane {
         if clicked(ids!(asset_shape)) {
             self.editor.asset.shape_origin = Some(Origin::Operator);
             let p = &mut self.editor.asset.physics;
-            p.shape = if p.shape == Shape::Box {
-                Shape::FourLegTable
-            } else {
-                Shape::Box
+            p.shape = match p.shape {
+                Shape::Box => Shape::FourLegTable,
+                Shape::FourLegTable => Shape::Cylinder,
+                Shape::Cylinder => Shape::Sphere,
+                Shape::Sphere => Shape::Capsule,
+                Shape::Capsule => Shape::HollowBin,
+                Shape::HollowBin => Shape::SoftCloth,
+                Shape::SoftCloth => Shape::Box,
             };
             self.editor.dirty = true;
             self.editor_labels(cx);

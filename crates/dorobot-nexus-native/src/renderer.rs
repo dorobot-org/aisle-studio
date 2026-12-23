@@ -1113,6 +1113,40 @@ pub fn render_sim_frame_rgb(
     view: SimViewWindow,
     hud_note: Option<&str>,
 ) -> Vec<u8> {
+    render_sim_frame_rgb_with_cloth(
+        poses,
+        edges,
+        link_bindings,
+        robot_model,
+        env,
+        dynamic_env_poses,
+        &[],
+        contacted,
+        robot,
+        backend_name,
+        step,
+        view,
+        hud_note,
+    )
+}
+
+/// Renders a studio observer RGB24 frame (`640x400`), including live articulated `SoftCloth` meshes.
+#[allow(clippy::too_many_arguments)]
+pub fn render_sim_frame_rgb_with_cloth(
+    poses: &[nexus3d::rbd::math::Pose],
+    edges: &[(usize, usize, bool)],
+    link_bindings: &[LinkBodyBinding],
+    robot_model: &RobotRenderModel,
+    env: &NexusEnvironment,
+    dynamic_env_poses: &HashMap<String, nexus3d::rbd::math::Pose>,
+    cloth_states: &[crate::LiveClothState],
+    contacted: &HashSet<String>,
+    robot: &str,
+    backend_name: &str,
+    step: usize,
+    view: SimViewWindow,
+    hud_note: Option<&str>,
+) -> Vec<u8> {
     let w = FRAME_WIDTH;
     let h = FRAME_HEIGHT;
     let is_g1 = robot.eq_ignore_ascii_case("G1");
@@ -1134,6 +1168,7 @@ pub fn render_sim_frame_rgb(
         robot_model,
         env,
         dynamic_env_poses,
+        cloth_states,
         contacted,
         is_g1,
         floor_z,
@@ -1176,6 +1211,43 @@ pub fn render_onboard_camera_rgb(
     env: &NexusEnvironment,
     dynamic_env_poses: &HashMap<String, nexus3d::rbd::math::Pose>,
 ) -> Vec<u8> {
+    render_onboard_camera_rgb_with_cloth(
+        w,
+        h,
+        eye,
+        fwd,
+        up_hint,
+        fov_y_deg,
+        skip_link,
+        poses,
+        edges,
+        link_bindings,
+        robot_model,
+        env,
+        dynamic_env_poses,
+        &[],
+    )
+}
+
+/// Renders a rectified onboard pinhole camera RGB24 buffer including live draped `SoftCloth` meshes
+/// and multi-shape procedural/external meshes for pure-RGB vision perception.
+#[allow(clippy::too_many_arguments)]
+pub fn render_onboard_camera_rgb_with_cloth(
+    w: u32,
+    h: u32,
+    eye: [f32; 3],
+    fwd: [f32; 3],
+    up_hint: [f32; 3],
+    fov_y_deg: f32,
+    skip_link: Option<&str>,
+    poses: &[nexus3d::rbd::math::Pose],
+    edges: &[(usize, usize, bool)],
+    link_bindings: &[LinkBodyBinding],
+    robot_model: &RobotRenderModel,
+    env: &NexusEnvironment,
+    dynamic_env_poses: &HashMap<String, nexus3d::rbd::math::Pose>,
+    cloth_states: &[crate::LiveClothState],
+) -> Vec<u8> {
     let cam = Camera3D::pinhole(w, h, eye, fwd, up_hint, fov_y_deg, 0.015);
     let mut fb = Framebuffer::new(w, h, SimViewWindow::RobotHead);
     let empty_contacts = HashSet::new();
@@ -1188,6 +1260,7 @@ pub fn render_onboard_camera_rgb(
         robot_model,
         env,
         dynamic_env_poses,
+        cloth_states,
         &empty_contacts,
         false,
         0.0,
@@ -1207,6 +1280,7 @@ fn render_world_scene(
     robot_model: &RobotRenderModel,
     env: &NexusEnvironment,
     dynamic_env_poses: &HashMap<String, nexus3d::rbd::math::Pose>,
+    cloth_states: &[crate::LiveClothState],
     contacted: &HashSet<String>,
     is_g1: bool,
     floor_z: f32,
@@ -1262,8 +1336,12 @@ fn render_world_scene(
         );
     }
 
+    let cloth_names: HashSet<&str> = cloth_states.iter().map(|c| c.name.as_str()).collect();
     for obj in &env.objects {
         if is_floor_support_object(obj, floor_z) {
+            continue;
+        }
+        if cloth_names.contains(obj.name.as_str()) {
             continue;
         }
         if view == Some(SimViewWindow::TopDown) && obj.position_m[2] as f32 >= 1.70 {
@@ -1284,7 +1362,36 @@ fn render_world_scene(
             parse_env_color(obj.color.as_deref())
         };
         let live_pose = dynamic_env_poses.get(&obj.name);
-        draw_env_box(fb, cam, obj, live_pose, col, is_hit, false);
+        let static_hollow = obj.shape == crate::NexusObjectShape::HollowBin
+            && live_pose.is_none()
+            && !obj.colliders.is_empty();
+        let mesh_opt = if static_hollow {
+            None
+        } else {
+            (!obj.id.is_empty())
+                .then(|| env.meshes.get(&obj.id))
+                .flatten()
+                .or_else(|| env.meshes.get(&obj.name))
+        };
+        if let Some(mesh) = mesh_opt {
+            draw_env_mesh(fb, cam, mesh, obj, live_pose, col, is_hit);
+        } else {
+            draw_env_box(fb, cam, obj, live_pose, col, is_hit, false);
+        }
+    }
+
+    for cloth in cloth_states {
+        let is_hit = contacted.contains(&cloth.name);
+        let col = if is_hit {
+            [236, 68, 62]
+        } else {
+            env.objects
+                .iter()
+                .find(|o| o.name == cloth.name)
+                .map(|o| parse_env_color(o.color.as_deref()))
+                .unwrap_or([232, 236, 244])
+        };
+        draw_cloth_mesh(fb, cam, cloth, col);
     }
 
     let mut rendered_robot_tris = 0usize;
@@ -1332,6 +1439,89 @@ fn render_world_scene(
     }
 }
 
+fn draw_env_mesh(
+    fb: &mut Framebuffer,
+    cam: &Camera3D,
+    mesh: &crate::NexusEnvMesh,
+    obj: &NexusEnvObject,
+    live_pose: Option<&nexus3d::rbd::math::Pose>,
+    fallback_color: [u8; 3],
+    is_hit: bool,
+) {
+    let (t, q) = if let Some(pose) = live_pose.filter(|p| {
+        p.translation.x.is_finite() && p.translation.y.is_finite() && p.translation.z.is_finite()
+    }) {
+        (
+            [pose.translation.x, pose.translation.y, pose.translation.z],
+            [
+                pose.rotation.x,
+                pose.rotation.y,
+                pose.rotation.z,
+                pose.rotation.w,
+            ],
+        )
+    } else {
+        let half = (obj.yaw_deg as f32).to_radians() * 0.5;
+        let dz = obj.dimensions_m[2].max(0.005) as f32;
+        (
+            [
+                obj.position_m[0] as f32,
+                obj.position_m[1] as f32,
+                obj.position_m[2] as f32 + dz * 0.5,
+            ],
+            [0.0, 0.0, half.sin(), half.cos()],
+        )
+    };
+    let spec = if obj.movable { 0.14 } else { 0.05 };
+    for (ti, &[i0, i1, i2]) in mesh.triangles.iter().enumerate() {
+        let (Some(&v0), Some(&v1), Some(&v2)) = (
+            mesh.vertices.get(i0 as usize),
+            mesh.vertices.get(i1 as usize),
+            mesh.vertices.get(i2 as usize),
+        ) else {
+            continue;
+        };
+        let p0 = add(quat_rotate(q, v0), t);
+        let p1 = add(quat_rotate(q, v1), t);
+        let p2 = add(quat_rotate(q, v2), t);
+        let n = normalize(cross(sub(p1, p0), sub(p2, p0)));
+        if dot(n, n) < 1e-8 {
+            continue;
+        }
+        let col = if is_hit {
+            fallback_color
+        } else {
+            mesh.colors.get(ti).copied().unwrap_or(fallback_color)
+        };
+        fb.draw_world_tri(cam, p0, p1, p2, n, col, true, spec, 0.0);
+    }
+}
+
+fn draw_cloth_mesh(
+    fb: &mut Framebuffer,
+    cam: &Camera3D,
+    cloth: &crate::LiveClothState,
+    color: [u8; 3],
+) {
+    let Some((pos, _nrm, idx)) = crate::object_library::skin_draped_cloth_mesh(cloth, 2) else {
+        return;
+    };
+    for tri in idx.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize * 3, tri[1] as usize * 3, tri[2] as usize * 3);
+        if i0 + 2 >= pos.len() || i1 + 2 >= pos.len() || i2 + 2 >= pos.len() {
+            continue;
+        }
+        let p0 = [pos[i0], pos[i0 + 1], pos[i0 + 2]];
+        let p1 = [pos[i1], pos[i1 + 1], pos[i1 + 2]];
+        let p2 = [pos[i2], pos[i2 + 1], pos[i2 + 2]];
+        let n = normalize(cross(sub(p1, p0), sub(p2, p0)));
+        if dot(n, n) < 1e-8 {
+            continue;
+        }
+        fb.draw_world_tri(cam, p0, p1, p2, n, color, true, 0.04, 0.0);
+    }
+}
+
 fn draw_env_box(
     fb: &mut Framebuffer,
     cam: &Camera3D,
@@ -1355,7 +1545,14 @@ fn draw_env_box(
             let wy = cy + lx * sy + ly * cy_rot;
             let sz = sub.size_m[2] as f32;
             let wz_bot = pz + lz - sz * 0.5;
-            let sub_col = if !is_hit && sub.name.to_ascii_lowercase().contains("leg") {
+            let sub_lower = sub.name.to_ascii_lowercase();
+            let sub_col = if !is_hit && sub_lower.contains("bin_floor") {
+                [
+                    ((color[0] as u16 * 68) / 100) as u8,
+                    ((color[1] as u16 * 68) / 100) as u8,
+                    ((color[2] as u16 * 68) / 100) as u8,
+                ]
+            } else if !is_hit && sub_lower.contains("leg") {
                 [
                     ((color[0] as u16 * 84) / 100) as u8,
                     ((color[1] as u16 * 84) / 100) as u8,

@@ -3199,6 +3199,7 @@ mod pickup_target_tests {
             friction: 0.85,
             color: Some(color.into()),
             colliders: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -3233,6 +3234,7 @@ mod pickup_target_tests {
                 friction: 0.85,
                 color: Some("wood".into()),
                 colliders: Vec::new(),
+                ..Default::default()
             },
         ];
         let (targets, surface) = resolve_pickup_targets(&ctrl, &objs, 0.0);
@@ -3260,6 +3262,7 @@ mod pickup_target_tests {
                 friction: 0.85,
                 color: Some("red".into()),
                 colliders: Vec::new(),
+                ..Default::default()
             },
             NexusEnvObject {
                 id: "tb".into(),
@@ -3271,6 +3274,7 @@ mod pickup_target_tests {
                 friction: 0.85,
                 color: Some("blue".into()),
                 colliders: Vec::new(),
+                ..Default::default()
             },
         ];
         let targets = vec![&all[0], &all[1], &all[2]];

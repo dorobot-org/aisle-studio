@@ -1,0 +1,236 @@
+{
+  "id": "tidybot_09_multishape_cloth_demo",
+  "title": "Princeton TidyBot Multi-Shape & Soft Cloth Showcase (Hollow Bins, Cans, Bottles, Fruit & Deformable Garments)",
+  "max_rounds": 4,
+  "timeout_s": 1200,
+  "robot_start": [0.0, 0.0, 0.0],
+  "dynamic_objects": [
+    "White Cotton T-Shirt",
+    "Folded Coral Towel",
+    "Red Soda Can",
+    "Sky Water Bottle",
+    "Ceramic Coffee Mug",
+    "Fresh Red Apple",
+    "Purple Pet Ball",
+    "Rolled Wool Sock",
+    "Navy Hardcover Book",
+    "Running Sneaker",
+    "Yellow Storage Crate"
+  ],
+  "scene": {
+    "gravity_z": -9.81,
+    "friction": 0.9,
+    "objects": [
+      {
+        "id": "seagrass_laundry_basket",
+        "name": "Seagrass Laundry Basket",
+        "shape": "hollow_bin",
+        "asset_id": "laundry_basket",
+        "position_m": [-0.58, 1.12, 0.0],
+        "dimensions_m": [0.56, 0.44, 0.28],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#CCA370"
+      },
+      {
+        "id": "blue_recycling_bin",
+        "name": "Blue Recycling Bin",
+        "shape": "hollow_bin",
+        "asset_id": "recycling_bin",
+        "position_m": [0.58, 1.12, 0.0],
+        "dimensions_m": [0.46, 0.40, 0.30],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#2E73C8"
+      },
+      {
+        "id": "coffee_table",
+        "name": "Coffee Table",
+        "position_m": [1.32, 0.05, 0.0],
+        "dimensions_m": [0.54, 0.86, 0.42],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#C69462",
+        "colliders": [
+          { "name": "top", "center_m": [0.0, 0.0, 0.40], "size_m": [0.54, 0.86, 0.04] },
+          { "name": "leg-fl", "center_m": [0.23, 0.39, 0.19], "size_m": [0.05, 0.05, 0.38] },
+          { "name": "leg-fr", "center_m": [0.23, -0.39, 0.19], "size_m": [0.05, 0.05, 0.38] },
+          { "name": "leg-bl", "center_m": [-0.23, 0.39, 0.19], "size_m": [0.05, 0.05, 0.38] },
+          { "name": "leg-br", "center_m": [-0.23, -0.39, 0.19], "size_m": [0.05, 0.05, 0.38] }
+        ]
+      },
+      {
+        "id": "laundry_stool",
+        "name": "Laundry Stool",
+        "position_m": [-0.88, 0.25, 0.0],
+        "dimensions_m": [0.34, 0.34, 0.24],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#8E7A66"
+      },
+      {
+        "id": "white_tshirt",
+        "name": "White Cotton T-Shirt",
+        "shape": "soft_cloth",
+        "asset_id": "tshirt_cloth",
+        "cloth_grid": [3, 3],
+        "position_m": [-0.80, 0.25, 0.25],
+        "dimensions_m": [0.28, 0.24, 0.012],
+        "yaw_deg": 8.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#EFF4FA"
+      },
+      {
+        "id": "coral_towel",
+        "name": "Folded Coral Towel",
+        "shape": "soft_cloth",
+        "asset_id": "towel_cloth",
+        "cloth_grid": [3, 3],
+        "position_m": [-0.46, 0.42, 0.0],
+        "dimensions_m": [0.24, 0.18, 0.014],
+        "yaw_deg": -22.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#F06458"
+      },
+      {
+        "id": "red_soda_can",
+        "name": "Red Soda Can",
+        "shape": "cylinder",
+        "asset_id": "soda_can",
+        "position_m": [0.44, 0.42, 0.0],
+        "dimensions_m": [0.066, 0.066, 0.122],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.85,
+        "color": "#D92626"
+      },
+      {
+        "id": "sky_water_bottle",
+        "name": "Sky Water Bottle",
+        "shape": "cylinder",
+        "asset_id": "water_bottle",
+        "position_m": [0.58, 0.28, 0.0],
+        "dimensions_m": [0.068, 0.068, 0.205],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.85,
+        "color": "#48A8E8"
+      },
+      {
+        "id": "ceramic_mug",
+        "name": "Ceramic Coffee Mug",
+        "shape": "cylinder",
+        "asset_id": "ceramic_mug",
+        "position_m": [1.26, 0.22, 0.42],
+        "dimensions_m": [0.088, 0.082, 0.095],
+        "yaw_deg": 25.0,
+        "movable": true,
+        "friction": 0.85,
+        "color": "#F2EDE4"
+      },
+      {
+        "id": "fresh_apple",
+        "name": "Fresh Red Apple",
+        "shape": "sphere",
+        "asset_id": "apple",
+        "position_m": [1.24, -0.14, 0.42],
+        "dimensions_m": [0.074, 0.074, 0.074],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.85,
+        "color": "#E23028"
+      },
+      {
+        "id": "purple_pet_ball",
+        "name": "Purple Pet Ball",
+        "shape": "sphere",
+        "asset_id": "pet_ball",
+        "position_m": [-0.36, -0.44, 0.0],
+        "dimensions_m": [0.066, 0.066, 0.066],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "friction": 0.85,
+        "color": "#A33EE6"
+      },
+      {
+        "id": "rolled_sock",
+        "name": "Rolled Wool Sock",
+        "shape": "capsule",
+        "asset_id": "rolled_sock",
+        "position_m": [-0.42, 0.05, 0.0],
+        "dimensions_m": [0.11, 0.058, 0.058],
+        "yaw_deg": 32.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#3872E0"
+      },
+      {
+        "id": "navy_book",
+        "name": "Navy Hardcover Book",
+        "asset_id": "hardcover_book",
+        "position_m": [1.34, -0.32, 0.42],
+        "dimensions_m": [0.21, 0.15, 0.032],
+        "yaw_deg": -12.0,
+        "movable": true,
+        "friction": 0.88,
+        "color": "#264E8A"
+      },
+      {
+        "id": "running_sneaker",
+        "name": "Running Sneaker",
+        "asset_id": "sneaker",
+        "position_m": [0.26, -0.58, 0.0],
+        "dimensions_m": [0.24, 0.095, 0.095],
+        "yaw_deg": 18.0,
+        "movable": true,
+        "friction": 0.9,
+        "color": "#2C8E68"
+      },
+      {
+        "id": "yellow_storage_crate",
+        "name": "Yellow Storage Crate",
+        "shape": "hollow_bin",
+        "asset_id": "storage_crate",
+        "position_m": [0.56, -0.46, 0.0],
+        "dimensions_m": [0.16, 0.14, 0.11],
+        "yaw_deg": -10.0,
+        "movable": true,
+        "friction": 0.78,
+        "color": "#F5D022"
+      }
+    ]
+  },
+  "instruction": "Multi-shape & articulated soft-cloth Princeton TidyBot showcase: sort recyclable cans & bottles into the open-top Blue Recycling Bin, place soft cloth garments & rolled socks inside the Seagrass Laundry Basket, and keep the Coffee Table items tidy with zero furniture collisions.",
+  "judge_predicates": [
+    {
+      "name": "soda_can_in_recycling_bin",
+      "type": "object_on_surface",
+      "object": "Red Soda Can",
+      "surface": "Blue Recycling Bin",
+      "min_lift_m": 0.05
+    },
+    {
+      "name": "towel_in_seagrass_basket",
+      "type": "object_on_surface",
+      "object": "Folded Coral Towel",
+      "surface": "Seagrass Laundry Basket",
+      "min_lift_m": 0.05
+    },
+    {
+      "name": "zero_furniture_contacts",
+      "type": "zero_contacts",
+      "allow": []
+    },
+    {
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "max_tilt_deg": 5.0
+    }
+  ]
+}

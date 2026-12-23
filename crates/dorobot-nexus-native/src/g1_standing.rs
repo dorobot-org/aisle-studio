@@ -689,6 +689,7 @@ pub fn run_g1_standing_simulation(
             friction: 0.45,
             color: Some("orange".into()),
             colliders: Vec::new(),
+            ..Default::default()
         });
     }
 

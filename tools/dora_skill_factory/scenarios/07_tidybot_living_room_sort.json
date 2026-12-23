@@ -78,6 +78,7 @@
       {
         "id": "red_toy_block",
         "name": "Red Toy Block",
+        "asset_id": "toy_block",
         "position_m": [0.42, 0.24, 0.0],
         "dimensions_m": [0.04, 0.04, 0.04],
         "yaw_deg": 0.0,
@@ -88,6 +89,7 @@
       {
         "id": "blue_toy_block",
         "name": "Blue Toy Block",
+        "asset_id": "toy_block",
         "position_m": [-0.45, 0.26, 0.0],
         "dimensions_m": [0.04, 0.04, 0.04],
         "yaw_deg": 0.0,
@@ -98,8 +100,10 @@
       {
         "id": "green_snack_tin",
         "name": "Green Snack Tin",
+        "shape": "cylinder",
+        "asset_id": "snack_tin",
         "position_m": [0.54, -0.22, 0.0],
-        "dimensions_m": [0.04, 0.04, 0.04],
+        "dimensions_m": [0.046, 0.046, 0.068],
         "yaw_deg": 0.0,
         "movable": true,
         "friction": 0.9,
@@ -108,6 +112,8 @@
       {
         "id": "yellow_laundry_crate",
         "name": "Yellow Laundry Crate",
+        "shape": "hollow_bin",
+        "asset_id": "storage_crate",
         "position_m": [0.38, -0.78, 0.0],
         "dimensions_m": [0.11, 0.11, 0.10],
         "yaw_deg": 0.0,
@@ -118,8 +124,10 @@
       {
         "id": "purple_pet_toy",
         "name": "Purple Pet Toy",
+        "shape": "sphere",
+        "asset_id": "pet_ball",
         "position_m": [-0.58, -0.42, 0.0],
-        "dimensions_m": [0.04, 0.04, 0.04],
+        "dimensions_m": [0.052, 0.052, 0.052],
         "yaw_deg": 0.0,
         "movable": true,
         "friction": 0.9,

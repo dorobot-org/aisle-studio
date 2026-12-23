@@ -21,11 +21,17 @@ pub mod evidence_json;
 pub mod g1_standing;
 pub mod kinematics;
 pub mod navigation;
+pub mod object_library;
 pub mod pickup;
 pub mod renderer;
 pub mod sim_server;
 pub mod trainers;
 pub mod vision;
+
+pub use object_library::{
+    hydrate_environment, synthesize_initial_cloth_states, LiveClothState, NexusObjectShape,
+    ObjectLibraryPreset, BUILTIN_OBJECT_LIBRARY,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JointLimitSummary {
@@ -99,7 +105,7 @@ fn default_friction() -> f32 {
     0.65
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NexusBoxCollider {
     #[serde(default)]
     pub name: String,
@@ -109,7 +115,7 @@ pub struct NexusBoxCollider {
     pub size_m: [f64; 3],
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NexusEnvObject {
     #[serde(default)]
     pub id: String,
@@ -126,9 +132,24 @@ pub struct NexusEnvObject {
     pub friction: f32,
     #[serde(default)]
     pub color: Option<String>,
-    /// Optional multi-box sub-colliders (e.g. 5-collider four-legged table: 1 top + 4 legs).
+    /// Optional multi-box sub-colliders (e.g. 5-collider four-legged table or hollow bin).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colliders: Vec<NexusBoxCollider>,
+    /// Physical & visual geometry primitive (`box`, `cylinder`, `sphere`, `capsule`, `hollow_bin`, `mesh`, `soft_cloth`).
+    #[serde(default)]
+    pub shape: object_library::NexusObjectShape,
+    /// Optional preset ID from `BUILTIN_OBJECT_LIBRARY` (e.g. `soda_can`, `tshirt_cloth`, `laundry_basket`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    /// Optional external `.glb`/`.gltf`/`.obj` file path (YCB / GSO / Objaverse rigid body).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_path: Option<String>,
+    /// Optional explicit total mass in kg.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass_kg: Option<f32>,
+    /// Articulated grid resolution `[cols, rows]` for `SoftCloth` (default `[3, 3]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloth_grid: Option<[u8; 2]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -268,6 +289,8 @@ pub struct LiveSceneFrame {
     pub link_poses: Vec<(String, [f32; 3], [f32; 4])>,
     /// Live world poses `(object_name, center_pos_m, quat_xyzw)` for movable scene objects.
     pub dynamic_poses: Vec<(String, [f32; 3], [f32; 4])>,
+    /// Live articulated cloth node grids for `SoftCloth` garments (skinned smoothly in Metal & RGB).
+    pub cloth_states: Vec<LiveClothState>,
     /// Static environment geometry shared across all frames of a run.
     pub env: Arc<NexusEnvironment>,
     /// Monotonic identity per run/environment so GPU meshes only upload once per run.
@@ -338,6 +361,7 @@ impl LiveSceneFrame {
             base_quat,
             link_poses,
             dynamic_poses,
+            cloth_states: Vec::new(),
             env,
             env_id,
             contacted,
@@ -356,6 +380,8 @@ pub struct RecordedGpuFrame {
     pub link_poses: Vec<(String, [f32; 3], [f32; 4])>,
     #[serde(default)]
     pub dynamic_poses: Vec<(String, [f32; 3], [f32; 4])>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cloth_states: Vec<LiveClothState>,
     #[serde(default)]
     pub contacted: Vec<String>,
     #[serde(default)]
@@ -420,6 +446,7 @@ impl GpuReplayRecorder {
             base_quat: frame.base_quat,
             link_poses: frame.link_poses.clone(),
             dynamic_poses: frame.dynamic_poses.clone(),
+            cloth_states: frame.cloth_states.clone(),
             contacted: frame.contacted.clone(),
             hud_note: frame.hud_note.clone(),
         });
@@ -458,8 +485,10 @@ impl GpuReplayRecorder {
 pub fn load_gpu_replay_frames(path: &Path) -> io::Result<(Vec<LiveSceneFrame>, u32)> {
     static NEXT_LOADED_ENV_ID: AtomicU64 = AtomicU64::new(50_000);
     let raw = fs::read_to_string(path)?;
-    let doc: GpuReplayDocument = serde_json::from_str(&raw)
+    let mut doc: GpuReplayDocument = serde_json::from_str(&raw)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("gpu_frames.json: {e}")))?;
+    object_library::hydrate_environment(&mut doc.env, path.parent());
+    let fallback_cloth = object_library::synthesize_initial_cloth_states(&doc.env);
     let env = Arc::new(doc.env);
     let env_id = NEXT_LOADED_ENV_ID.fetch_add(1, Ordering::AcqRel);
     let fps = doc.fps.clamp(1, 60);
@@ -476,6 +505,11 @@ pub fn load_gpu_replay_frames(path: &Path) -> io::Result<(Vec<LiveSceneFrame>, u
             base_quat: f.base_quat,
             link_poses: f.link_poses,
             dynamic_poses: f.dynamic_poses,
+            cloth_states: if f.cloth_states.is_empty() {
+                fallback_cloth.clone()
+            } else {
+                f.cloth_states
+            },
             env: Arc::clone(&env),
             env_id,
             contacted: f.contacted,
@@ -1136,6 +1170,7 @@ pub fn nexus_environment_from_bound_task_value(doc: &Value) -> NexusEnvironment 
     let (objects, meshes) = bound_scene_objects_with_meshes(doc, env.friction);
     env.objects = objects;
     env.meshes = meshes;
+    object_library::hydrate_environment(&mut env, None);
     env
 }
 
@@ -1226,10 +1261,17 @@ fn bound_scene_objects_with_meshes(
             v.clone()
         }
     };
-    // Build lookup from asset (id, revision) -> (dimensions_m, appearance, friction, movable, colliders)
+    // Build lookup from asset (id, revision) -> (dimensions_m, appearance, friction, movable, colliders, shape)
     let mut asset_dims: std::collections::HashMap<
         (String, u64),
-        ([f64; 3], Option<String>, f32, bool, Vec<NexusBoxCollider>),
+        (
+            [f64; 3],
+            Option<String>,
+            f32,
+            bool,
+            Vec<NexusBoxCollider>,
+            object_library::NexusObjectShape,
+        ),
     > = std::collections::HashMap::new();
     let mut asset_meshes: std::collections::HashMap<(String, u64), NexusEnvMesh> =
         std::collections::HashMap::new();
@@ -1303,7 +1345,14 @@ fn bound_scene_objects_with_meshes(
                     }
                 }
             }
-            asset_dims.insert((id.clone(), rev), (dims, col, friction, movable, colliders));
+            let asset_shape = a["physics"]["shape"]
+                .as_str()
+                .and_then(object_library::NexusObjectShape::from_str_loose)
+                .unwrap_or_default();
+            asset_dims.insert(
+                (id.clone(), rev),
+                (dims, col, friction, movable, colliders, asset_shape),
+            );
             if let Some(m) = a.get("mesh").and_then(parse_asset_env_mesh) {
                 asset_meshes.insert((id, rev), m);
             }
@@ -1332,7 +1381,7 @@ fn bound_scene_objects_with_meshes(
             .unwrap_or_else(|| format!("Object {}", idx + 1));
         let aid = inst["asset"]["id"].as_str().unwrap_or("").to_owned();
         let arev = inst["asset"]["revision"].as_u64().unwrap_or(1);
-        let (dims, color, friction, movable, colliders) =
+        let (dims, color, friction, movable, colliders, asset_shape) =
             if let Some(d) = inst.get("dimensions_m").and_then(Value::as_array) {
                 (
                     [
@@ -1344,11 +1393,19 @@ fn bound_scene_objects_with_meshes(
                     default_friction,
                     false,
                     Vec::new(),
+                    object_library::NexusObjectShape::Box,
                 )
             } else if let Some(found) = asset_dims.get(&(aid.clone(), arev)) {
                 found.clone()
             } else {
-                ([0.25, 0.25, 0.25], None, default_friction, false, Vec::new())
+                (
+                    [0.25, 0.25, 0.25],
+                    None,
+                    default_friction,
+                    false,
+                    Vec::new(),
+                    object_library::NexusObjectShape::Box,
+                )
             };
         // A sampled trial layout may set the friction of one instance (`materials`).
         let friction = inst["id"]
@@ -1364,6 +1421,13 @@ fn bound_scene_objects_with_meshes(
         if let Some(m) = asset_meshes.get(&(aid, arev)) {
             meshes.insert(mesh_key, m.clone());
         }
+        let shape = inst["shape"]
+            .as_str()
+            .and_then(object_library::NexusObjectShape::from_str_loose)
+            .unwrap_or(asset_shape);
+        let asset_id = inst["asset_id"].as_str().map(str::to_owned);
+        let mesh_path = inst["mesh_path"].as_str().map(str::to_owned);
+        let mass_kg = inst["mass_kg"].as_f64().map(|v| v as f32);
         objects.push(NexusEnvObject {
             id: obj_id,
             name,
@@ -1374,6 +1438,11 @@ fn bound_scene_objects_with_meshes(
             friction,
             color,
             colliders,
+            shape,
+            asset_id,
+            mesh_path,
+            mass_kg,
+            cloth_grid: None,
         });
     }
     (objects, meshes)
@@ -3478,7 +3547,8 @@ mod tests {
                 friction: 0.75,
                 color: Some("red".into()),
                 colliders: Vec::new(),
-            }],
+                        ..Default::default()
+        }],
             ..Default::default()
         };
         fs::write(&env_file, serde_json::to_vec_pretty(&blocked_env).unwrap()).unwrap();
@@ -3531,7 +3601,8 @@ mod tests {
                 friction: 0.75,
                 color: Some("red".into()),
                 colliders: Vec::new(),
-            }],
+                        ..Default::default()
+        }],
             ..Default::default()
         };
         fs::write(&env_file, serde_json::to_vec_pretty(&clear_env).unwrap()).unwrap();
@@ -3697,7 +3768,8 @@ mod tests {
             friction: 0.65,
             color: Some("light gray".into()),
             colliders: Vec::new(),
-        };
+                ..Default::default()
+    };
         let floor_cube = NexusEnvObject {
             id: "c1".into(),
             name: "Red floor cube".into(),
@@ -3708,7 +3780,8 @@ mod tests {
             friction: 0.65,
             color: Some("red".into()),
             colliders: Vec::new(),
-        };
+                ..Default::default()
+    };
         let pillar = NexusEnvObject {
             id: "obs-1".into(),
             name: "Steel pillar".into(),
@@ -3719,7 +3792,8 @@ mod tests {
             friction: 0.75,
             color: Some("red".into()),
             colliders: Vec::new(),
-        };
+                ..Default::default()
+    };
         assert!(is_floor_support_object(&floor_slab, 0.0));
         assert!(is_floor_support_object(&floor_slab, -0.78));
         assert!(!is_floor_support_object(&floor_cube, 0.0));
@@ -3766,7 +3840,8 @@ mod tests {
                     friction: 0.65,
                     color: Some("light gray".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "w1".into(),
                     name: "Left wall front".into(),
@@ -3777,7 +3852,8 @@ mod tests {
                     friction: 0.65,
                     color: Some("white".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "b1".into(),
                     name: "Student lab pedestal 1".into(),
@@ -3788,7 +3864,8 @@ mod tests {
                     friction: 0.65,
                     color: Some("blue".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 floor_cube,
             ],
             ..Default::default()
@@ -3891,7 +3968,8 @@ mod tests {
                     friction: 0.85,
                     color: Some("light gray".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "table-1".into(),
                     name: "Workbench table".into(),
@@ -3902,7 +3980,8 @@ mod tests {
                     friction: 0.85,
                     color: Some("wood".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "cube-red".into(),
                     name: "Red floor cube".into(),
@@ -3913,7 +3992,8 @@ mod tests {
                     friction: 1.2,
                     color: Some("red".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
             ],
             ..Default::default()
         };
@@ -4014,7 +4094,8 @@ mod tests {
                     friction: 0.85,
                     color: Some("light gray".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "table-1".into(),
                     name: "Workbench table".into(),
@@ -4025,7 +4106,8 @@ mod tests {
                     friction: 0.85,
                     color: Some("wood".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "cube-red".into(),
                     name: "Red floor cube".into(),
@@ -4036,7 +4118,8 @@ mod tests {
                     friction: 1.2,
                     color: Some("red".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "cube-blue".into(),
                     name: "Blue floor cube".into(),
@@ -4047,7 +4130,8 @@ mod tests {
                     friction: 1.2,
                     color: Some("blue".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
             ],
             ..Default::default()
         };
@@ -4153,7 +4237,8 @@ mod tests {
                     friction: 0.65,
                     color: Some("light gray".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "f2".into(),
                     name: "Lab floor front right".into(),
@@ -4164,7 +4249,8 @@ mod tests {
                     friction: 0.65,
                     color: Some("light gray".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "f3".into(),
                     name: "Lab floor back left".into(),
@@ -4175,7 +4261,8 @@ mod tests {
                     friction: 0.65,
                     color: Some("light gray".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "f4".into(),
                     name: "Lab floor back right".into(),
@@ -4186,7 +4273,8 @@ mod tests {
                     friction: 0.65,
                     color: Some("light gray".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "table-center".into(),
                     name: "Center table placement surface".into(),
@@ -4197,7 +4285,8 @@ mod tests {
                     friction: 0.65,
                     color: Some("wood".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "cube-red".into(),
                     name: "Red floor cube".into(),
@@ -4208,7 +4297,8 @@ mod tests {
                     friction: 0.65,
                     color: Some("red".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
             ],
             ..Default::default()
         };
@@ -4596,7 +4686,8 @@ mod tests {
                     friction: 0.85,
                     color: Some("light gray".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "table-coffee".into(),
                     name: "Coffee table".into(),
@@ -4633,7 +4724,8 @@ mod tests {
                             size_m: [leg, leg, leg_h],
                         },
                     ],
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "cube-red".into(),
                     name: "Red wood cube".into(),
@@ -4644,7 +4736,8 @@ mod tests {
                     friction: 0.75,
                     color: Some("red".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
             ],
             ..Default::default()
         };
@@ -4736,7 +4829,8 @@ mod tests {
                     friction: 0.85,
                     color: Some("light gray".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "table-dining".into(),
                     name: "Dining table".into(),
@@ -4773,7 +4867,8 @@ mod tests {
                             size_m: [leg, leg, leg_h],
                         },
                     ],
-                },
+                                ..Default::default()
+            },
                 NexusEnvObject {
                     id: "cube-red-1".into(),
                     name: "Red Cube 1".into(),
@@ -4784,7 +4879,8 @@ mod tests {
                     friction: 0.75,
                     color: Some("red".into()),
                     colliders: Vec::new(),
-                },
+                                ..Default::default()
+            },
             ],
             ..Default::default()
         };

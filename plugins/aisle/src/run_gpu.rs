@@ -4,9 +4,10 @@
 
 use super::*;
 use dorobot_nexus_native::{
-    is_floor_support_object,
+    hydrate_environment, is_floor_support_object, object_library,
     renderer::{is_architectural_wall, parse_env_color, segment_intersects_env_obj},
-    LiveSceneFrame, NexusEnvMesh, NexusEnvObject, SimViewWindow,
+    synthesize_initial_cloth_states, LiveClothState, LiveSceneFrame, NexusEnvMesh, NexusEnvObject,
+    NexusObjectShape, SimViewWindow,
 };
 use makepad_urdf_player::robot_view::{ExternalItem, RobotView};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -20,6 +21,7 @@ use std::time::{Duration, Instant};
 
 const UNIT_BOX_KEY: u64 = 1;
 const CUSTOM_MESH_BASE_KEY: u64 = 100;
+const CLOTH_MESH_BASE_KEY: u64 = 10_000;
 const ARENA_ENV_ID_MASK: u64 = 0xA2E4_0000_0000_0000;
 const PREVIEW_ENV_ID_MASK: u64 = 0x5CE4_0000_0000_0000;
 
@@ -58,6 +60,8 @@ pub(crate) fn preview_frame_from_scenario_json(
             obj.yaw_deg += yaw_deg_delta;
         }
     }
+    hydrate_environment(&mut env, path.parent());
+    let cloth_states = synthesize_initial_cloth_states(&env);
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in id.as_bytes() {
         hash ^= *b as u64;
@@ -77,6 +81,7 @@ pub(crate) fn preview_frame_from_scenario_json(
         base_quat: [0.0, 0.0, 0.0, 1.0],
         link_poses: Vec::new(),
         dynamic_poses: Vec::new(),
+        cloth_states,
         env: Arc::new(env),
         env_id,
         contacted: Vec::new(),
@@ -140,8 +145,9 @@ pub(crate) fn fetch_scene_frame_with_meta_http(
     }
     let raw_env_id = v["env_id"].as_u64().unwrap_or(1);
     let env_arc = if v["env"].is_object() {
-        let parsed: dorobot_nexus_native::NexusEnvironment =
+        let mut parsed: dorobot_nexus_native::NexusEnvironment =
             serde_json::from_value(v["env"].clone()).ok()?;
+        hydrate_environment(&mut parsed, None);
         let arc = Arc::new(parsed);
         *cached_env = Some((raw_env_id, Arc::clone(&arc)));
         arc
@@ -219,6 +225,10 @@ pub(crate) fn fetch_scene_frame_with_meta_http(
         .flatten()
         .filter_map(|s| s.as_str().map(str::to_owned))
         .collect();
+    let cloth_states: Vec<LiveClothState> = v
+        .get("cloth_states")
+        .and_then(|c| serde_json::from_value(c.clone()).ok())
+        .unwrap_or_default();
     let step = v["step"].as_u64().unwrap_or(0) as usize;
     let frame = LiveSceneFrame {
         tick: v["tick"].as_u64().unwrap_or(0),
@@ -229,6 +239,7 @@ pub(crate) fn fetch_scene_frame_with_meta_http(
         base_quat: parse_4(&v["base_quat"], [0.0, 0.0, 0.0, 1.0]),
         link_poses: parse_poses(&v["link_poses"]),
         dynamic_poses: parse_poses(&v["dynamic_poses"]),
+        cloth_states,
         env: env_arc,
         env_id: raw_env_id | ARENA_ENV_ID_MASK,
         contacted,
@@ -378,6 +389,7 @@ pub(crate) struct LiveGpuState {
     uploaded_env_id: Option<u64>,
     mesh_keys: HashMap<String, u64>,
     last_frame_key: Option<(u64, u64)>,
+    last_cloth_key: Option<(u64, u64, usize)>,
     last_camera_key: Option<(u64, SimViewWindow)>,
     last_eye_key: Option<([i32; 3], SimViewWindow)>,
     fps_samples: VecDeque<Instant>,
@@ -387,6 +399,7 @@ pub(crate) struct LiveGpuState {
 impl LiveGpuState {
     pub(crate) fn reset_pose_cache(&mut self) {
         self.last_frame_key = None;
+        self.last_cloth_key = None;
         self.last_camera_key = None;
     }
 
@@ -819,8 +832,13 @@ fn build_external_items(
         .map(|(n, p, q)| (n.as_str(), (*p, *q)))
         .collect();
     let contacted: HashSet<&str> = frame.contacted.iter().map(String::as_str).collect();
+    let cloth_names: HashSet<&str> = frame
+        .cloth_states
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
 
-    let mut items = Vec::with_capacity(frame.env.objects.len() + 6);
+    let mut items = Vec::with_capacity(frame.env.objects.len() + frame.cloth_states.len() + 6);
     let mut has_floor = false;
 
     for obj in &frame.env.objects {
@@ -884,6 +902,9 @@ fn build_external_items(
         if is_floor_support_object(obj, frame.floor_z) {
             continue;
         }
+        if cloth_names.contains(obj.name.as_str()) {
+            continue;
+        }
         if win == SimViewWindow::TopDown && obj.position_m[2] as f32 >= 1.70 {
             continue;
         }
@@ -902,8 +923,12 @@ fn build_external_items(
         };
         let live_pose = dyn_map.get(obj.name.as_str()).copied();
         let mesh_key = resolve_obj_mesh_key(obj, mesh_keys);
+        let static_hollow = obj.shape == NexusObjectShape::HollowBin
+            && live_pose.is_none()
+            && !obj.colliders.is_empty();
 
-        if live_pose.is_none() && mesh_key.is_none() && !obj.colliders.is_empty() {
+        if live_pose.is_none() && (mesh_key.is_none() || static_hollow) && !obj.colliders.is_empty()
+        {
             let cx = obj.position_m[0] as f32;
             let cy = obj.position_m[1] as f32;
             let pz = obj.position_m[2] as f32;
@@ -917,7 +942,14 @@ fn build_external_items(
                 let wx = cx + lx * cy_rot - ly * sy;
                 let wy = cy + lx * sy + ly * cy_rot;
                 let wz = pz + lz;
-                let sub_col = if !is_hit && sub.name.to_ascii_lowercase().contains("leg") {
+                let sub_lower = sub.name.to_ascii_lowercase();
+                let sub_col = if !is_hit && sub_lower.contains("bin_floor") {
+                    [
+                        ((base_col[0] as u16 * 66) / 100) as u8,
+                        ((base_col[1] as u16 * 66) / 100) as u8,
+                        ((base_col[2] as u16 * 66) / 100) as u8,
+                    ]
+                } else if !is_hit && sub_lower.contains("leg") {
                     [
                         ((base_col[0] as u16 * 84) / 100) as u8,
                         ((base_col[1] as u16 * 84) / 100) as u8,
@@ -927,22 +959,24 @@ fn build_external_items(
                     base_col
                 };
                 let lower_name = obj.name.to_ascii_lowercase();
-                let style = if lower_name.contains("table")
+                let (roughness, style) = if obj.shape == NexusObjectShape::HollowBin {
+                    (0.74, 4.0)
+                } else if lower_name.contains("table")
                     || lower_name.contains("desk")
                     || lower_name.contains("wood")
                     || lower_name.contains("bench")
                     || lower_name.contains("cabinet")
                     || lower_name.contains("shelf")
                 {
-                    2.0
+                    (0.56, 2.0)
                 } else if lower_name.contains("chair")
                     || lower_name.contains("sofa")
                     || lower_name.contains("stool")
                     || lower_name.contains("couch")
                 {
-                    4.0
+                    (0.76, 4.0)
                 } else {
-                    0.0
+                    (0.56, 0.0)
                 };
                 items.push(ExternalItem {
                     mesh_key: UNIT_BOX_KEY,
@@ -953,8 +987,8 @@ fn build_external_items(
                         sub.size_m[2].max(0.005) as f32,
                     ],
                     color: rgb_u8_to_f4(sub_col),
-                    roughness: 0.56,
-                    metallic: 0.04,
+                    roughness,
+                    metallic: 0.03,
                     cast_shadow: true,
                     surface_style: style,
                 });
@@ -977,7 +1011,7 @@ fn build_external_items(
         };
         let final_col = if is_hit && obj.name != "disturbance_block" {
             base_col
-        } else if mesh_key.is_some() {
+        } else if mesh_key.is_some() && obj.color.is_none() {
             frame
                 .env
                 .meshes
@@ -990,26 +1024,47 @@ fn build_external_items(
         };
         let is_wall = is_architectural_wall(obj);
         let lower_name = obj.name.to_ascii_lowercase();
-        let (roughness, metallic, cast_shadow, surface_style) = if obj.movable {
-            (0.32, 0.06, true, 0.0)
-        } else if is_wall {
-            (0.92, 0.0, false, 3.0)
-        } else if lower_name.contains("table")
-            || lower_name.contains("desk")
-            || lower_name.contains("wood")
-            || lower_name.contains("bench")
-            || lower_name.contains("cabinet")
-        {
-            (0.52, 0.04, true, 2.0)
-        } else if lower_name.contains("chair")
-            || lower_name.contains("sofa")
-            || lower_name.contains("stool")
-            || lower_name.contains("couch")
-        {
-            (0.84, 0.02, true, 4.0)
-        } else {
-            (0.62, 0.04, true, 0.0)
-        };
+        let asset_lower = obj
+            .asset_id
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let (roughness, metallic, cast_shadow, surface_style) =
+            if matches!(asset_lower.as_str(), "soda_can" | "snack_tin") {
+                (0.24, 0.55, true, 0.0)
+            } else if matches!(
+                asset_lower.as_str(),
+                "water_bottle" | "ceramic_mug" | "bowl" | "apple" | "pet_ball"
+            ) {
+                (0.22, 0.06, true, 0.0)
+            } else if matches!(
+                asset_lower.as_str(),
+                "rolled_sock" | "sneaker" | "hardcover_book"
+            ) || obj.shape == NexusObjectShape::Capsule
+            {
+                (0.78, 0.02, true, 4.0)
+            } else if obj.shape == NexusObjectShape::HollowBin {
+                (0.68, 0.03, true, 4.0)
+            } else if obj.movable {
+                (0.32, 0.06, true, 0.0)
+            } else if is_wall {
+                (0.92, 0.0, false, 3.0)
+            } else if lower_name.contains("table")
+                || lower_name.contains("desk")
+                || lower_name.contains("wood")
+                || lower_name.contains("bench")
+                || lower_name.contains("cabinet")
+            {
+                (0.52, 0.04, true, 2.0)
+            } else if lower_name.contains("chair")
+                || lower_name.contains("sofa")
+                || lower_name.contains("stool")
+                || lower_name.contains("couch")
+            {
+                (0.84, 0.02, true, 4.0)
+            } else {
+                (0.62, 0.04, true, 0.0)
+            };
         items.push(ExternalItem {
             mesh_key: mesh_key.unwrap_or(UNIT_BOX_KEY),
             transform: mat4_from_pos_quat(center, q),
@@ -1023,6 +1078,32 @@ fn build_external_items(
             metallic,
             cast_shadow,
             surface_style,
+        });
+    }
+
+    // Live articulated deformable SoftCloth garments skinned in world space
+    for (ci, cloth) in frame.cloth_states.iter().enumerate() {
+        let is_hit = contacted.contains(cloth.name.as_str());
+        let cloth_col = if is_hit {
+            [236, 68, 62]
+        } else {
+            frame
+                .env
+                .objects
+                .iter()
+                .find(|o| o.name == cloth.name)
+                .map(|o| parse_env_color(o.color.as_deref()))
+                .unwrap_or([232, 236, 244])
+        };
+        items.push(ExternalItem {
+            mesh_key: CLOTH_MESH_BASE_KEY + ci as u64,
+            transform: mat4_from_pos_quat([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+            scale: [1.0, 1.0, 1.0],
+            color: rgb_u8_to_f4(cloth_col),
+            roughness: 0.88,
+            metallic: 0.01,
+            cast_shadow: true,
+            surface_style: 4.0,
         });
     }
 
@@ -1051,6 +1132,29 @@ fn ensure_env_meshes_uploaded(
         }
     }
     state.uploaded_env_id = Some(frame.env_id);
+    state.last_cloth_key = None;
+}
+
+fn ensure_cloth_meshes_uploaded(
+    cx: &mut Cx,
+    viewer: &mut RobotView,
+    state: &mut LiveGpuState,
+    frame: &LiveSceneFrame,
+) -> bool {
+    if frame.cloth_states.is_empty() {
+        return false;
+    }
+    let key = (frame.env_id, frame.tick, frame.cloth_states.len());
+    if state.last_cloth_key == Some(key) {
+        return false;
+    }
+    for (ci, cloth) in frame.cloth_states.iter().enumerate() {
+        if let Some((pos, nrm, idx)) = object_library::skin_draped_cloth_mesh(cloth, 3) {
+            viewer.upsert_external_mesh(cx, CLOTH_MESH_BASE_KEY + ci as u64, &pos, &nrm, &idx);
+        }
+    }
+    state.last_cloth_key = Some(key);
+    true
 }
 
 pub(crate) fn init_studio_light(cx: &mut Cx, viewer: &mut RobotView) {
@@ -1070,6 +1174,7 @@ pub(crate) fn apply_live_scene_frame(
     win: SimViewWindow,
 ) {
     ensure_env_meshes_uploaded(cx, viewer, state, frame);
+    let cloth_changed = ensure_cloth_meshes_uploaded(cx, viewer, state, frame);
 
     let frame_key = (frame.env_id, frame.tick);
     let tick_changed = state.last_frame_key != Some(frame_key);
@@ -1130,7 +1235,7 @@ pub(crate) fn apply_live_scene_frame(
         state.record_tick(frame.tick);
     }
 
-    if tick_changed || cam_preset_changed || eye_changed {
+    if tick_changed || cam_preset_changed || eye_changed || cloth_changed {
         let items = build_external_items(frame, win, eye_now, target_now, &state.mesh_keys);
         viewer.set_external_items(cx, items);
         state.last_eye_key = Some(eye_key);

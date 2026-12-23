@@ -503,6 +503,11 @@ impl SceneStore {
             .as_str()
         {
             "four_leg_table" | "table" => Shape::FourLegTable,
+            "cylinder" | "can" | "bottle" | "mug" => Shape::Cylinder,
+            "sphere" | "ball" | "apple" => Shape::Sphere,
+            "capsule" | "sock" | "pill" => Shape::Capsule,
+            "hollow_bin" | "bin" | "basket" | "crate" => Shape::HollowBin,
+            "soft_cloth" | "cloth" | "garment" | "towel" | "shirt" => Shape::SoftCloth,
             _ => Shape::Box,
         };
         let phys_v = args.get("physics").unwrap_or(&Value::Null);
@@ -1620,8 +1625,13 @@ impl AgentControllable for SurveyStore {
                     self.draft.category = cat.trim().to_owned();
                 }
                 if let Some(shape) = fields.get("shape").and_then(Value::as_str) {
-                    self.draft.physics.shape = match shape {
+                    self.draft.physics.shape = match shape.to_ascii_lowercase().as_str() {
                         "four_leg_table" | "table" => Shape::FourLegTable,
+                        "cylinder" | "can" | "bottle" | "mug" => Shape::Cylinder,
+                        "sphere" | "ball" | "apple" => Shape::Sphere,
+                        "capsule" | "sock" | "pill" => Shape::Capsule,
+                        "hollow_bin" | "bin" | "basket" | "crate" => Shape::HollowBin,
+                        "soft_cloth" | "cloth" | "garment" | "towel" | "shirt" => Shape::SoftCloth,
                         _ => Shape::Box,
                     };
                 }
