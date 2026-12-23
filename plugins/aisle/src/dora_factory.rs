@@ -407,20 +407,20 @@ script_mod! {
     }
 
     let TableRowBg = mod.widgets.nx.NxBtn {
-        width: Fill height: 42 min_height: 42
+        width: Fill height: 46 min_height: 46
         draw_text +: { get_color: fn() { return vec4(0.0, 0.0, 0.0, 0.0) } }
         draw_bg +: {
             light: mod.widgets.ux.LIGHT
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                sdf.box(0.5, 1.0, self.rect_size.x - 1.0, self.rect_size.y - 2.0, 5.0)
-                let idle = mix(#x1D2026, #xFFFFFF, self.light)
-                let hov = mix(#x262B35, #xF0F6FF, self.light)
-                let sel = mix(#x173252, #xE2EFFF, self.light)
+                sdf.box(0.5, 1.0, self.rect_size.x - 1.0, self.rect_size.y - 2.0, 6.5)
+                let idle = mix(#x1C1E24, #xFFFFFF, self.light)
+                let hov = mix(#x242832, #xF0F5FC, self.light)
+                let sel = mix(#x17314D, #xE2EFFF, self.light)
                 sdf.fill_keep(mix(mix(idle, hov, self.hover), sel, self.on))
-                let e0 = mix(#x2B303B, #xE5E9F0, self.light)
+                let e0 = mix(#x292D37, #xE6E9F0, self.light)
                 let e1 = mix(#x0A84FF, #x1E6DF8, self.light)
-                sdf.stroke(mix(e0, e1, self.on), mix(0.8, 1.2, self.on))
+                sdf.stroke(mix(e0, e1, self.on * 0.75), 0.75)
                 return sdf.result
             }
         }
@@ -569,16 +569,16 @@ script_mod! {
                         exp_table_list := PortalList {
                             width: Fill height: Fill
                             ExpRow := View {
-                                width: Fill height: 44 flow: Overlay
+                                width: Fill height: 48 flow: Overlay
                                 row_bg := TableRowBg{}
-                                Bar { width: Fill height: Fill padding: Inset{left: 8 right: 8 top: 0 bottom: 0} spacing: 6 align: Align{y: 0.5}
-                                    View { width: Fill height: Fit flow: Down spacing: 1
+                                Bar { width: Fill height: Fill padding: Inset{left: 9 right: 9 top: 2 bottom: 2} spacing: 6 align: Align{y: 0.5}
+                                    View { width: Fill height: Fit flow: Down spacing: 2
                                         e_name := Label{
-                                            width: Fill max_lines: 1 text_overflow: Ellipsis
+                                            width: Fill height: Fit padding: 0 max_lines: 1 text_overflow: Ellipsis
                                             draw_text +: { light: mod.widgets.ux.LIGHT text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.3} get_color: fn(){ return mix(#xF3F4F6, #x111827, self.light) } }
                                             text: ""
                                         }
-                                        e_sub := Section{width: Fill max_lines: 1 text_overflow: Ellipsis text: ""}
+                                        e_sub := Section{width: Fill height: Fit padding: 0 max_lines: 1 text_overflow: Ellipsis text: ""}
                                     }
                                     View { width: 62 height: Fit flow: Down spacing: 2
                                         e_rate_lbl := ToneLabel{width: Fill text: "0%"}

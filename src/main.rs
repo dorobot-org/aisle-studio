@@ -940,7 +940,7 @@ impl App {
             "aisle_robot.robot_menu",
             "aisle_task.task_menu",
             "aisle_run.run_menu",
-            "aisle_run.run_ribbon_tree",
+            "aisle_run.stage_sidebar_toggle",
             "aisle_evidence.ev_menu",
             "aisle_scene.next_task",
             "aisle_scene.create_bound_task",
@@ -6145,7 +6145,7 @@ impl App {
                         "aisle_robot.robot_menu",
             "aisle_task.task_menu",
             "aisle_run.run_menu",
-            "aisle_run.run_ribbon_tree",
+            "aisle_run.stage_sidebar_toggle",
             "aisle_evidence.ev_menu",
             "aisle_scene.next_task",
                         "aisle_run.check_robot",
@@ -6254,7 +6254,7 @@ impl App {
                         "aisle_robot.robot_menu",
             "aisle_task.task_menu",
             "aisle_run.run_menu",
-            "aisle_run.run_ribbon_tree",
+            "aisle_run.stage_sidebar_toggle",
             "aisle_evidence.ev_menu",
             "aisle_scene.next_task",
             "aisle_scene.create_bound_task",
@@ -7811,15 +7811,13 @@ impl App {
                     }
                     "aisle_run" => {
                         candidates.extend([
-                            // Unified Scene + Task Browser & Run Ribbon
+                            // Unified Scene + Task Navigator & Run Ribbon
                             (ids!(aisle_run.run_menu) as &[LiveId], "仿真运行菜单：切换仿真管理、启动/停止、刷新历史、导出数据集", "Run menu: switch Sim Manager, start/stop, refresh history, export", TooltipPosition::Bottom),
-                            (ids!(aisle_run.run_ribbon_tree), "展开或折叠左侧统一「场景 · 任务浏览器」", "Toggle unified left Scene · Task Browser", TooltipPosition::Bottom),
-                            (ids!(aisle_run.scene_browser.stb_collapse), "折叠左侧「场景 · 任务浏览器」以全宽显示工作区", "Collapse Scene · Task Browser for full-width workspace", TooltipPosition::Right),
-                            (ids!(aisle_run.scene_browser.stb_expand), "展开「场景 · 任务浏览器」切换场景与任务", "Expand Scene · Task Browser to switch scenes & tasks", TooltipPosition::Right),
-                            (ids!(aisle_run.scene_browser.stb_on_air_btn), "当前有仿真或自进化任务正在运行，点击立刻观看实时 3D 画面", "Simulation or training is live — click to watch ON AIR 3D stream", TooltipPosition::Bottom),
-                            (ids!(aisle_run.scene_browser.stb_refresh), "刷新场景任务库、技能状态与物理引擎连接", "Refresh scene/task browser, skills & physics arena", TooltipPosition::Bottom),
-                            (ids!(aisle_run.scene_browser.stb_import_btn), "从本地打开/导入已保存的场景、任务或 Scenario JSON 文件", "Open/Load a saved Scene, Task, or Scenario JSON file", TooltipPosition::Bottom),
-                            (ids!(aisle_run.scene_browser.stb_edit_task_btn), "跳转到「3 任务 → 场景与任务」新建或编辑任务", "Jump to Task -> Scene & task to create/edit tasks", TooltipPosition::Bottom),
+                            (ids!(aisle_run.stage_sidebar_toggle), "展开左侧「场景与任务」边栏 (⌘\\)", "Show Scene & Task Navigator (⌘\\)", TooltipPosition::Bottom),
+                            (ids!(aisle_run.scene_browser.stb_collapse), "收起「场景与任务」边栏，全宽显示仿真画面 (⌘\\)", "Collapse Scene & Task Navigator (⌘\\)", TooltipPosition::Bottom),
+                            (ids!(aisle_run.scene_browser.stb_refresh), "刷新场景任务库、技能状态与物理引擎连接", "Refresh scene/task list, skills & physics arena", TooltipPosition::Bottom),
+                            (ids!(aisle_run.scene_browser.stb_import_btn), "打开/导入本地场景、任务或 Scenario JSON 文件", "Open/Load a saved Scene, Task, or Scenario JSON file", TooltipPosition::Bottom),
+                            (ids!(aisle_run.scene_browser.stb_edit_task_btn), "前往「3 任务」新建或编辑场景任务", "Jump to Task -> Scene & task to create/edit tasks", TooltipPosition::Bottom),
                             (ids!(aisle_run.scene_browser.stb_check_arena), "检测全局 3D 物理仿真引擎连接状态", "Probe global 3D physics arena health", TooltipPosition::Top),
                             (ids!(aisle_run.scene_browser.stb_start_arena), "启动全局 3D 物理仿真引擎（在线时已自动就绪）", "Start global 3D physics arena", TooltipPosition::Top),
                             (ids!(aisle_run.scene_browser.stb_arena_cfg_btn), "展开或隐藏物理引擎连接地址配置", "Show/hide arena URL setting", TooltipPosition::Top),

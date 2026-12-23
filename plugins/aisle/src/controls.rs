@@ -148,64 +148,64 @@ script_mod! {
     }
 
     mod.widgets.RibbonMenu = DropDownFlat{
-        width: Fit height: 28 min_height: 28
+        width: Fit height: 27 min_height: 27
         padding: Inset{left: 9 right: 20 top: 0 bottom: 0}
         margin: 0.0
         popup_menu_position: #(dorobot_studio_plugin::drop_down::PopupMenuPosition::BelowInput)
         popup_menu: PopupMenu{
             width: Fit{max: FitBound.Rel{base: Base.Full factor: 0.94}}
-            padding: 4 draw_bg.border_radius: 5.0
+            padding: 4 draw_bg.border_radius: 7.0
             menu_item: PopupMenuItem{
                 padding: Inset{left: 14 right: 14 top: 5 bottom: 5}
-                draw_bg.border_radius: 3.0
+                draw_bg.border_radius: 4.0
             }
         }
         draw_bg +: {
             light: mod.widgets.ux.LIGHT
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 4.0)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 6.0)
                 let base = mix(#x202227, #xF6F7F9, self.light)
-                let hov = mix(#x2F333D, #xE7ECF4, self.light)
-                let act = mix(#x19334D, #xDCEBFF, self.light)
+                let hov = mix(#x2B2F39, #xEAEFF6, self.light)
+                let act = mix(#x19314A, #xE2EEFF, self.light)
                 let face = mix(mix(base, hov, self.hover), act, self.active)
                 sdf.fill_keep(face)
-                let edge0 = mix(#x2F333D, #xDCE0E8, self.light)
+                let edge0 = mix(#x2D313B, #xDCE0E8, self.light)
                 let acc = mix(#x0A84FF, #x007AFF, self.light)
-                sdf.stroke(mix(edge0, acc, max(self.focus, self.active)), 1.0)
+                sdf.stroke(mix(edge0, acc, max(self.focus, self.active)), 0.75)
                 let x = self.rect_size.x - 10.5
                 let y = self.rect_size.y * 0.5
-                sdf.move_to(x - 3.0, y - 1.3)
-                sdf.line_to(x, y + 1.6)
-                sdf.line_to(x + 3.0, y - 1.3)
-                sdf.stroke(mix(#xC8CFD9, #x4B525E, self.light), 1.25)
+                sdf.move_to(x - 2.8, y - 1.2)
+                sdf.line_to(x, y + 1.5)
+                sdf.line_to(x + 2.8, y - 1.2)
+                sdf.stroke(mix(#xB8C0CE, #x4B525E, self.light), 1.1)
                 return sdf.result
             }
         }
         draw_text +: {
             light: mod.widgets.ux.LIGHT
-            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.5}
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.4}
             get_color: fn() {
-                return mix(#xEEF1F6, #x1C222B, self.light)
+                return mix(#xE5E9F0, #x1C222B, self.light)
             }
         }
     }
 
     mod.widgets.RibbonBtn = mod.widgets.nx.NxBtn{
-        width: Fit height: 28 min_height: 28
+        width: Fit height: 27 min_height: 27
         margin: 0.0
         spacing: 5.0
         align: Align{x: 0.5 y: 0.5}
         padding: Inset{left: 8 right: 9 top: 0 bottom: 0}
-        icon_walk: Walk{width: 14 height: 14}
+        icon_walk: Walk{width: 13.5 height: 13.5}
         draw_icon +: { color: #xC8CFD9 }
         draw_text +: {
             light: mod.widgets.ux.LIGHT
-            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.5}
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.4}
             get_color: fn() {
-                let idle = mix(#xD4DAE4, #x374151, self.light)
+                let idle = mix(#xC4CBD6, #x4B5563, self.light)
                 let active = mix(#x64B5FF, #x0066CC, self.light)
-                let hov = mix(#xFFFFFF, #x111827, self.light)
+                let hov = mix(#xF3F4F6, #x111827, self.light)
                 let c = mix(mix(idle, hov, self.hover * 0.8), active, self.on)
                 return mix(c, mix(#x6E7480, #x9CA3AF, self.light), self.disabled)
             }
@@ -214,16 +214,16 @@ script_mod! {
             light: mod.widgets.ux.LIGHT
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 4.0)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 6.0)
                 let clear = vec4(0.0, 0.0, 0.0, 0.0)
-                let hov = mix(#x2E323C, #xE7ECF4, self.light)
-                let act = mix(#x19334D, #xDCEBFF, self.light)
-                let dn = mix(#x234263, #xCFE2FA, self.light)
+                let hov = mix(#x2A2E37, #xECEFF5, self.light)
+                let act = mix(#x19314A, #xE2EEFF, self.light)
+                let dn = mix(#x213E5E, #xD4E5FA, self.light)
                 let idle = mix(mix(clear, hov, self.hover * (1.0 - self.disabled)), act, self.on)
                 sdf.fill_keep(mix(idle, dn, self.down * (1.0 - self.disabled)))
                 let acc = mix(#x0A84FF, #x007AFF, self.light)
-                let edge = mix(clear, acc, max(self.on * 0.65, self.focus))
-                sdf.stroke(edge, 1.0)
+                let edge = mix(clear, acc, max(self.on * 0.25, self.focus * 0.8))
+                sdf.stroke(edge, 0.75)
                 return sdf.result
             }
         }

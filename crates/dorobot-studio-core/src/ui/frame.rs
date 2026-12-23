@@ -76,14 +76,14 @@ script_mod! {
             light: mod.widgets.ux.LIGHT
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                let base = mix(#x2B2E35, #xFFFFFF, self.light)
+                let base = mix(#x272A31, #xFFFFFF, self.light)
                 let tint = mix(#x19334D, #xE5F0FF, self.light)
-                let fill = mix(base, tint, max(self.on, self.hover * 0.5))
+                let fill = mix(base, tint, max(self.on, self.hover * 0.45))
                 let pressed = mix(#x234263, #xD5E5F9, self.light)
-                let edge = mix(#x3E424B, #xD1D1D6, self.light)
-                sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, 4.0)
-                sdf.fill_keep(mix(mix(fill, pressed, self.down), mix(#x23252A, #xF0F1F4, self.light), self.disabled))
-                sdf.stroke(mix(edge, mix(#x0A84FF, #x007AFF, self.light), max(self.focus, self.on * 0.7)), 1.0)
+                let edge = mix(#x343842, #xD8DCE4, self.light)
+                sdf.box(0.5, 0.5, self.rect_size.x-1.0, self.rect_size.y-1.0, 5.5)
+                sdf.fill_keep(mix(mix(fill, pressed, self.down), mix(#x212328, #xF0F1F4, self.light), self.disabled))
+                sdf.stroke(mix(edge, mix(#x0A84FF, #x007AFF, self.light), max(self.focus, self.on * 0.6)), 0.75)
                 return sdf.result
             }
         }
@@ -344,15 +344,15 @@ script_mod! {
         show_bg: true
         draw_bg +: {
             light: instance(0.0)
-            border_size: 1.0
-            border_radius: 8.0
+            border_size: 0.75
+            border_radius: 9.0
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                let fill = mix(#x22242A, #xFFFFFF, self.light)
-                let edge = mix(#x30343D, #xD9DDE5, self.light)
+                let fill = mix(#x1F2127, #xFFFFFF, self.light)
+                let edge = mix(#x2C303A, #xE2E6EE, self.light)
                 sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, self.border_radius)
                 sdf.fill_keep(fill)
-                sdf.stroke(edge, 1.0)
+                sdf.stroke(edge, 0.75)
                 return sdf.result
             }
         }

@@ -1,24 +1,36 @@
 
-// Resolve the installed face through the OS; no Apple font files are bundled.
-// Inter remains available on platforms without PingFang. The framework appends
-// its normal symbol, CJK and emoji fallback chain after these primary faces.
+// Native macOS typography cascade: San Francisco (system-ui) for crisp Latin &
+// numerals, PingFang SC for refined CJK strokes, Inter as cross-platform
+// fallback. Uses macOS fine weight ladder (300 Light / 500 Medium; 400 Regular
+// is defined in tokens.rs as FONT_M) to counteract dark-mode SDF halation and
+// match native macOS desktop app elegance.
 use mod.text.*
 use mod.res.*
 mod.theme.font_regular = mod.theme.font_regular{
     font_family: FontFamily{
-        pingfang := FontMember{system: "PingFang SC" weight: 400.0}
-        latin := FontMember{res: crate_resource("self:resources/Inter.ttf") weight: 400.0}
+        sf := FontMember{system: "system-ui" weight: 300.0}
+        pingfang := FontMember{system: "PingFang SC" weight: 300.0}
+        latin := FontMember{res: crate_resource("self:resources/Inter.ttf") weight: 300.0}
     }
 }
 mod.theme.font_label = mod.theme.font_label{
     font_family: FontFamily{
+        sf := FontMember{system: "system-ui" weight: 300.0}
+        pingfang := FontMember{system: "PingFang SC" weight: 300.0}
+        latin := FontMember{res: crate_resource("self:resources/Inter.ttf") weight: 300.0}
+    }
+}
+mod.theme.font_medium = mod.theme.font_regular{
+    font_family: FontFamily{
+        sf := FontMember{system: "system-ui" weight: 400.0}
         pingfang := FontMember{system: "PingFang SC" weight: 400.0}
         latin := FontMember{res: crate_resource("self:resources/Inter.ttf") weight: 400.0}
     }
 }
 mod.theme.font_bold = mod.theme.font_bold{
     font_family: FontFamily{
-        pingfang := FontMember{system: "PingFang SC" weight: 600.0}
-        latin := FontMember{res: crate_resource("self:resources/Inter.ttf") weight: 600.0}
+        sf := FontMember{system: "system-ui" weight: 500.0}
+        pingfang := FontMember{system: "PingFang SC" weight: 500.0}
+        latin := FontMember{res: crate_resource("self:resources/Inter.ttf") weight: 500.0}
     }
 }

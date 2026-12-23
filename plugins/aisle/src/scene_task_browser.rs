@@ -26,7 +26,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::mpsc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 const MAX_RUN_LEAVES_PER_SCENARIO: usize = 8;
@@ -89,47 +89,80 @@ script_mod! {
     use mod.widgets.*
     mod.widgets.SceneTaskBrowserBase = #(SceneTaskBrowser::register_widget(vm))
 
-    let Card = mod.widgets.ux.Card{padding:10.0 spacing:6.0 flow:Down draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:6.0}}
-    let Bar = View{width:Fill height:Fit flow:Right spacing:5 align:Align{y:0.5}}
-    let Body = Label{width:Fill max_lines:0 text:"" draw_text +:{light:mod.widgets.ux.LIGHT}}
-    let Tool = mod.widgets.ux.ToolButton{height:27 min_height:27}
-    let IconBtn = mod.widgets.ux.IconButton{width:24 height:24 min_height:24}
+    let SidebarPanel = View {
+        width: 248 height: Fill flow: Down spacing: 7
+        margin: Inset{right: 10}
+        padding: Inset{left: 8 right: 8 top: 9 bottom: 6}
+        show_bg: true
+        draw_bg +: {
+            light: mod.widgets.ux.LIGHT
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 9.0)
+                let fill = mix(#x191B20, #xF5F6F9, self.light)
+                let edge = mix(#x2A2E38, #xE2E5EC, self.light)
+                sdf.fill_keep(fill)
+                sdf.stroke(edge, 0.75)
+                return sdf.result
+            }
+        }
+    }
+    let Bar = View{width:Fill height:Fit flow:Right spacing:4 align:Align{y:0.5}}
+    let Body = Label{width:Fill max_lines:0 text:"" draw_text +:{light:mod.widgets.ux.LIGHT text_style:mod.widgets.ux.FONT_REGULAR{font_size:10.8}}}
+    let GhostIconBtn = mod.widgets.ux.IconButton{
+        width: 22 height: 22 min_height: 22
+        padding: 0.0 spacing: 0.0
+        icon_walk: Walk{width: 13.0 height: 13.0}
+        draw_bg +: {
+            light: mod.widgets.ux.LIGHT
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 5.0)
+                let hov = mix(#x292D37, #xE6EAF2, self.light)
+                let dn = mix(#x1F3550, #xD7E6FA, self.light)
+                let base = vec4(hov.rgb, self.hover * 0.9 * (1.0 - self.disabled))
+                let fill = mix(base, dn, self.down * (1.0 - self.disabled))
+                sdf.fill(fill)
+                return sdf.result
+            }
+        }
+    }
 
     let Field = TextInput{
-        width: Fill height: 28 min_height: 0 margin: 0
-        padding: Inset{left: 8 right: 8 top: 4 bottom: 4}
+        width: Fill height: 26 min_height: 0 margin: 0
+        padding: Inset{left: 8 right: 8 top: 3 bottom: 3}
         draw_bg +: {
             light: uniform(mod.widgets.ux.LIGHT)
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 4.0)
-                let base = mix(#x1A1C21, #xFFFFFF, self.light)
-                let hov = mix(#x22252C, #xF7F9FC, self.light)
-                let edge = mix(#x3A3E48, #xC7CCD4, self.light)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 6.5)
+                let base = mix(#x131519, #xEAECEF, self.light)
+                let hov = mix(#x171A20, #xE4E7EC, self.light)
                 let acc = mix(#x0A84FF, #x007AFF, self.light)
-                sdf.fill_keep(mix(base, hov, self.hover * 0.65))
-                sdf.stroke(mix(edge, acc, self.focus), 1.0)
+                let edge_idle = vec4(0.0, 0.0, 0.0, 0.0)
+                sdf.fill_keep(mix(base, hov, self.hover * 0.6))
+                sdf.stroke(mix(edge_idle, acc, self.focus * 0.85), 0.85)
                 return sdf.result
             }
         }
         draw_text +: {
             light: uniform(mod.widgets.ux.LIGHT)
-            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 11.2}
+            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 10.8}
             get_color: fn() {
-                let normal = mix(#xF3F4F6, #x1C1C1E, self.light)
-                let empty = mix(#x717888, #x8E95A2, self.light)
+                let normal = mix(#xECEFF4, #x1C1C1E, self.light)
+                let empty = mix(#x6B7280, #x8E95A2, self.light)
                 return mix(normal, empty, self.empty)
             }
         }
     }
 
     let ScenarioRowBg = mod.widgets.nx.NxBtn {
-        width: Fill height: 46 min_height: 46
+        width: Fill height: 38 min_height: 38
         align: Align{x: 0.0 y: 0.0}
-        padding: Inset{left: 10 right: 10 top: 3 bottom: 3}
+        padding: Inset{left: 8 right: 8 top: 2 bottom: 2}
         draw_text +: {
             light: mod.widgets.ux.LIGHT
-            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.3}
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.2}
             max_lines: 1 text_overflow: Ellipsis
             get_color: fn() { return vec4(0.0, 0.0, 0.0, 0.0) }
         }
@@ -138,59 +171,62 @@ script_mod! {
             tone: instance(0.0)
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                sdf.box(0.5, 1.0, self.rect_size.x - 1.0, self.rect_size.y - 2.0, 5.0)
-                let idle = mix(#x1D2026, #xF8FAFC, self.light)
-                let hov = mix(#x272B35, #xECF3FC, self.light)
-                let sel = mix(#x163454, #xDDEEFF, self.light)
-                let face = mix(mix(idle, hov, self.hover), sel, self.on)
-                let edge_idle = mix(#x2A2E38, #xE4E7EC, self.light)
-                let edge_sel = mix(#x0A84FF, #x007AFF, self.light)
-                sdf.fill_keep(face)
-                sdf.stroke(mix(edge_idle, edge_sel, self.on), mix(0.8, 1.2, self.on))
-
-                let is_ok = step(0.5, self.tone) * step(self.tone, 1.5)
-                let is_warn = step(1.5, self.tone) * step(self.tone, 2.5)
-                let is_fail = step(2.5, self.tone)
-                let c_none = mix(#x4A5160, #xCBD5E1, self.light)
-                let c_ok = mix(#x22C55E, #x16A34A, self.light)
-                let c_warn = mix(#xF59E0B, #xD97706, self.light)
-                let c_fail = mix(#xEF4444, #xDC2626, self.light)
-                let bar_c = mix(mix(mix(c_none, c_ok, is_ok), c_warn, is_warn), c_fail, is_fail)
-                sdf.box(2.0, 6.0, 3.0, self.rect_size.y - 12.0, 1.5)
-                sdf.fill(bar_c)
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 6.0)
+                let idle = vec4(0.0, 0.0, 0.0, 0.0)
+                let hov = mix(#x23262E, #xECEFF5, self.light)
+                let sel = mix(#x19314C, #xE2EEFF, self.light)
+                let face = mix(mix(idle, hov, self.hover * 0.9), sel, self.on)
+                sdf.fill(face)
                 return sdf.result
             }
         }
     }
 
     let FoldChevronBtn = mod.widgets.nx.NxBtn {
-        width: 22 height: 22 min_height: 22
+        width: 18 height: 18 min_height: 18
         padding: 0
         align: Align{x: 0.5 y: 0.5}
+        text: ""
         draw_bg +: {
             light: mod.widgets.ux.LIGHT
+            expanded: instance(0.0)
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                sdf.box(1.0, 1.0, self.rect_size.x - 2.0, self.rect_size.y - 2.0, 4.0)
-                let hov = mix(#x303644, #xDBE6F6, self.light)
-                sdf.fill(vec4(hov.rgb, self.hover * 0.85))
+                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 4.0)
+                let hov = mix(#x2D323E, #xDFE6F2, self.light)
+                sdf.fill(vec4(hov.rgb, self.hover * 0.8))
+
+                // Razor-crisp native macOS Finder/Xcode disclosure chevron
+                let cx = self.rect_size.x * 0.5
+                let cy = self.rect_size.y * 0.5
+                let col_idle = mix(#x7D8596, #x6B7280, self.light)
+                let col_hov = mix(#xD4DAE4, #x1F2937, self.light)
+                let col = mix(col_idle, col_hov, self.hover)
+                if self.expanded > 0.5 {
+                    sdf.move_to(cx - 3.3, cy - 1.5)
+                    sdf.line_to(cx, cy + 2.0)
+                    sdf.line_to(cx + 3.3, cy - 1.5)
+                } else {
+                    sdf.move_to(cx - 1.5, cy - 3.3)
+                    sdf.line_to(cx + 2.0, cy)
+                    sdf.line_to(cx - 1.5, cy + 3.3)
+                }
+                sdf.stroke(col, 1.25)
                 return sdf.result
             }
         }
         draw_text +: {
-            light: mod.widgets.ux.LIGHT
-            text_style: mod.widgets.ux.FONT_BOLD{font_size: 11.5}
-            get_color: fn() { return mix(#x9CA3AF, #x4B5563, self.light) }
+            get_color: fn() { return vec4(0.0, 0.0, 0.0, 0.0) }
         }
     }
 
     let ChildLeafBg = mod.widgets.nx.NxBtn {
-        width: Fill height: 28 min_height: 28
+        width: Fill height: 24 min_height: 24
         align: Align{x: 0.0 y: 0.5}
-        padding: Inset{left: 26 right: 8 top: 0 bottom: 0}
+        padding: Inset{left: 24 right: 6 top: 0 bottom: 0}
         draw_text +: {
             light: mod.widgets.ux.LIGHT
-            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 10.9}
+            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 10.6}
             max_lines: 1 text_overflow: Ellipsis
             get_color: fn() { return vec4(0.0, 0.0, 0.0, 0.0) }
         }
@@ -198,22 +234,18 @@ script_mod! {
             light: mod.widgets.ux.LIGHT
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                // Subtle IDE vertical tree guide line
-                let guide = mix(#x303542, #xDCE2EC, self.light)
-                sdf.rect(12.0, 0.0, 1.0, self.rect_size.y)
-                sdf.fill(guide)
-                sdf.rect(13.0, self.rect_size.y * 0.5, 7.0, 1.0)
+                // Ultra-fine vertical macOS outline guide
+                let guide = mix(#x282C36, #xE0E5EE, self.light)
+                sdf.rect(13.0, 0.0, 0.75, self.rect_size.y)
                 sdf.fill(guide)
 
-                // Pill background for hovered / active child leaf
-                sdf.box(21.0, 1.0, self.rect_size.x - 22.0, self.rect_size.y - 2.0, 4.0)
+                // Soft borderless pill for hover / active leaf
+                sdf.box(19.0, 1.0, self.rect_size.x - 20.0, self.rect_size.y - 2.0, 5.0)
                 let idle = vec4(0.0, 0.0, 0.0, 0.0)
-                let hov = mix(#x252A34, #xEFF4FC, self.light)
-                let sel = mix(#x193759, #xE2EFFF, self.light)
-                let face = mix(mix(idle, hov, self.hover), sel, self.on)
-                sdf.fill_keep(face)
-                let edge = mix(#x0A84FF, #x1E6DF8, self.light)
-                sdf.stroke(vec4(edge.rgb, self.on * 0.75), 1.0)
+                let hov = mix(#x232730, #xECEFF5, self.light)
+                let sel = mix(#x1A3452, #xE2EEFF, self.light)
+                let face = mix(mix(idle, hov, self.hover * 0.9), sel, self.on)
+                sdf.fill(face)
                 return sdf.result
             }
         }
@@ -224,10 +256,10 @@ script_mod! {
         draw_text +: {
             light: mod.widgets.ux.LIGHT
             on: instance(0.0)
-            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.4}
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.3}
             get_color: fn() {
-                let idle = mix(#xE5E9F0, #x1B222C, self.light)
-                let sel = mix(#xFFFFFF, #x004EA8, self.light)
+                let idle = mix(#xE5E9F0, #x1D2430, self.light)
+                let sel = mix(#xFFFFFF, #x0055B8, self.light)
                 return mix(idle, sel, self.on)
             }
         }
@@ -239,12 +271,12 @@ script_mod! {
             light: mod.widgets.ux.LIGHT
             on: instance(0.0)
             tone: instance(0.0)
-            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 10.8}
+            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 10.6}
             get_color: fn() {
                 let is_ok = step(0.5, self.tone) * step(self.tone, 1.5)
                 let is_warn = step(1.5, self.tone) * step(self.tone, 2.5)
                 let is_fail = step(2.5, self.tone)
-                let c_none = mix(#xC6CDD8, #x334155, self.light)
+                let c_none = mix(#xB8C0CE, #x3B4657, self.light)
                 let c_ok = mix(#x4ADE80, #x15803D, self.light)
                 let c_warn = mix(#xFBBF24, #xB45309, self.light)
                 let c_fail = mix(#xF87171, #xDC2626, self.light)
@@ -259,8 +291,8 @@ script_mod! {
         width: Fill height: Fit padding: 0 max_lines: 1 text_overflow: Ellipsis
         draw_text +: {
             light: mod.widgets.ux.LIGHT
-            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 10.0}
-            get_color: fn() { return mix(#x8B93A3, #x64748B, self.light) }
+            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 9.7}
+            get_color: fn() { return mix(#x798294, #x6B7280, self.light) }
         }
     }
 
@@ -269,30 +301,45 @@ script_mod! {
         draw_text +: {
             light: mod.widgets.ux.LIGHT
             tone: instance(0.0)
-            text_style: mod.widgets.ux.FONT_BOLD{font_size: 10.0}
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 9.6}
             get_color: fn() {
                 let is_ok = step(0.5, self.tone) * step(self.tone, 1.5)
                 let is_warn = step(1.5, self.tone) * step(self.tone, 2.5)
                 let is_fail = step(2.5, self.tone)
-                let c_none = mix(#x8B93A3, #x6B7280, self.light)
-                let c_ok = mix(#x4ADE80, #x15803D, self.light)
-                let c_warn = mix(#xFBBF24, #xB45309, self.light)
+                let c_none = mix(#x737B8C, #x808796, self.light)
+                let c_ok = mix(#x4ADE80, #x16A34A, self.light)
+                let c_warn = mix(#xF59E0B, #xB45309, self.light)
                 let c_fail = mix(#xF87171, #xDC2626, self.light)
                 return mix(mix(mix(c_none, c_ok, is_ok), c_warn, is_warn), c_fail, is_fail)
             }
         }
     }
 
-    let FilterPill = mod.widgets.nx.NxBtn {
-        width: Fit height: 24 min_height: 24
-        padding: Inset{left: 6 right: 6 top: 0 bottom: 0}
+    let SegTrack = View {
+        width: Fill height: 24 flow: Right spacing: 1 align: Align{y: 0.5}
+        padding: 2.0
+        show_bg: true
+        draw_bg +: {
+            light: mod.widgets.ux.LIGHT
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 6.5)
+                sdf.fill(mix(#x131519, #xE7EBF1, self.light))
+                return sdf.result
+            }
+        }
+    }
+
+    let SegTab = mod.widgets.nx.NxBtn {
+        width: Fill height: 20 min_height: 20
+        padding: Inset{left: 3 right: 3 top: 0 bottom: 0}
         align: Align{x: 0.5 y: 0.5}
         draw_text +: {
             light: mod.widgets.ux.LIGHT
-            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 10.5}
+            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 10.1}
             get_color: fn() {
-                let idle = mix(#xAEB6C4, #x4B5563, self.light)
-                let sel = mix(#x64B5FF, #x0066CC, self.light)
+                let idle = mix(#x8A93A4, #x5B6372, self.light)
+                let sel = mix(#xF3F5F8, #x111827, self.light)
                 return mix(idle, sel, self.on)
             }
         }
@@ -300,31 +347,29 @@ script_mod! {
             light: mod.widgets.ux.LIGHT
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 4.0)
-                let idle = mix(#x242831, #xEFF2F7, self.light)
-                let hov = mix(#x2E333F, #xE2E9F5, self.light)
-                let sel = mix(#x19334D, #xDCEBFF, self.light)
-                sdf.fill_keep(mix(mix(idle, hov, self.hover), sel, self.on))
-                let edge_i = mix(#x343844, #xD6DCE6, self.light)
-                let edge_s = mix(#x0A84FF, #x007AFF, self.light)
-                sdf.stroke(mix(edge_i, edge_s, self.on), 1.0)
+                sdf.box(0.25, 0.25, self.rect_size.x - 0.5, self.rect_size.y - 0.5, 4.8)
+                let clear = vec4(0.0, 0.0, 0.0, 0.0)
+                let hov = mix(#x1F222A, #xEEF1F6, self.light)
+                let sel = mix(#x2B2F39, #xFFFFFF, self.light)
+                let face = mix(mix(clear, hov, self.hover * 0.7), sel, self.on)
+                sdf.fill_keep(face)
+                let edge_s = mix(#x3A3F4B, #xD5DCE6, self.light)
+                sdf.stroke(vec4(edge_s.rgb, self.on * 0.7), 0.5)
                 return sdf.result
             }
         }
     }
 
-    let SubBanner = View {
+    let FooterBar = View {
         width: Fill height: Fit flow: Down spacing: 4
-        padding: Inset{left: 8 right: 8 top: 6 bottom: 6}
+        padding: Inset{left: 2 right: 0 top: 6 bottom: 1}
         show_bg: true
         draw_bg +: {
             light: mod.widgets.ux.LIGHT
             pixel: fn() {
-                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 5.0)
-                sdf.fill_keep(mix(#x1B1E24, #xF4F6FA, self.light))
-                sdf.stroke(mix(#x2D313B, #xDCE1EA, self.light), 1.0)
-                return sdf.result
+                let line = mix(#x282C36, #xE2E6EE, self.light)
+                let is_top = step(self.pos.y * self.rect_size.y, 0.75)
+                return vec4(line.rgb, is_top)
             }
         }
     }
@@ -332,101 +377,37 @@ script_mod! {
     mod.widgets.SceneTaskBrowser = set_type_default() do mod.widgets.SceneTaskBrowserBase {
         width: Fit height: Fill flow: Right spacing: 0
 
-        stb_collapsed := Card {
-            visible: false
-            width: 38 height: Fill
-            padding: Inset{left: 5 right: 5 top: 8 bottom: 8}
-            flow: Down align: Align{x: 0.5} spacing: 8
-            stb_expand := Tool{width: 28 height: 28 min_height: 28 padding: 0 text: "›"}
-            stb_count_mini := CardSubLabel{width: Fit text: "0"}
-            stb_collapsed_on_air := mod.widgets.nx.NxBtn {
-                visible: false
-                width: 26 height: 26 min_height: 26 padding: 0 align: Align{x: 0.5 y: 0.5}
-                text: "●"
-                draw_bg +: {
-                    pulse: instance(0.5)
-                    pixel: fn() {
-                        let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                        sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 5.0)
-                        sdf.fill_keep(mix(#x991B1B, #xEF4444, 0.35 + 0.65 * self.pulse))
-                        sdf.stroke(#xFCA5A5, 1.0)
-                        return sdf.result
-                    }
-                }
-                draw_text +: {
-                    text_style: mod.widgets.ux.FONT_BOLD{font_size: 11.0}
-                    get_color: fn() { return #xFFFFFF }
-                }
-            }
-            View{width: 1 height: Fill}
-            stb_collapsed_arena_btn := mod.widgets.nx.NxBtn {
-                width: 26 height: 26 min_height: 26
-                padding: 0 align: Align{x: 0.5 y: 0.5}
-                text: "●"
-                draw_bg +: {
-                    light: mod.widgets.ux.LIGHT
-                    pixel: fn() {
-                        let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                        sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 5.0)
-                        let base = mix(#x1F242D, #xEEF2F7, self.light)
-                        let hov = mix(#x2B313E, #xE2E8F0, self.light)
-                        sdf.fill_keep(mix(base, hov, self.hover))
-                        sdf.stroke(mix(#x333945, #xCBD5E1, self.light), 1.0)
-                        return sdf.result
-                    }
-                }
-                draw_text +: {
-                    light: mod.widgets.ux.LIGHT
-                    online: instance(0.0)
-                    text_style: mod.widgets.ux.FONT_BOLD{font_size: 12.0}
-                    get_color: fn() {
-                        let off = mix(#xF59E0B, #xB45309, self.light)
-                        let on = mix(#x4ADE80, #x16A34A, self.light)
-                        return mix(off, on, self.online)
-                    }
-                }
-            }
-        }
-
-        stb_expanded := Card {
-            width: 278 height: Fill
-            padding: Inset{left: 10 right: 10 top: 10 bottom: 8}
-            spacing: 6
-
-            // Header
-            Bar{spacing: 4
+        stb_expanded := SidebarPanel {
+            // Native macOS sidebar header (title + quiet count + borderless ghost icons)
+            Bar{height: 24 spacing: 3 padding: Inset{left: 2 right: 0 top: 0 bottom: 0}
                 stb_title := Label{
                     width: Fit height: Fit max_lines: 1
                     draw_text +: {
                         light: mod.widgets.ux.LIGHT
-                        text_style: mod.widgets.ux.FONT_BOLD{font_size: 12.2}
-                        get_color: fn() { return mix(#xF3F4F6, #x111827, self.light) }
+                        text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.6}
+                        get_color: fn() { return mix(#xDCE0E8, #x1F2937, self.light) }
                     }
-                    text: "Scene · Task Browser"
+                    text: "Scenes & Tasks"
                 }
                 stb_summary := CardSubLabel{width: Fill align: Align{x: 1.0 y: 0.5} text: ""}
-                stb_refresh := IconBtn{a11y_name: "Refresh tasks & skills" draw_icon.svg: crate_resource("self:resources/modeling/refresh.svg")}
-                stb_collapse := Tool{width: 24 height: 24 min_height: 24 padding: 0 text: "‹"}
+                stb_edit_task_btn := GhostIconBtn{a11y_name: "New or edit task" draw_icon.svg: crate_resource("self:resources/modeling/plus.svg")}
+                stb_import_btn := GhostIconBtn{a11y_name: "Open or import scene/task JSON" draw_icon.svg: crate_resource("self:resources/modeling/folder.svg")}
+                stb_refresh := GhostIconBtn{a11y_name: "Refresh tasks & skills" draw_icon.svg: crate_resource("self:resources/modeling/refresh.svg")}
+                stb_collapse := GhostIconBtn{a11y_name: "Collapse sidebar (Cmd+\\)" draw_icon.svg: crate_resource("self:resources/modeling/sidebar-left.svg")}
             }
 
-            // Open / Load saved Scene+Task from disk + Create/Edit in Task page
-            Bar{spacing: 5
-                stb_import_btn := Tool{width: Fill text: "Open / Load…"}
-                stb_edit_task_btn := Tool{width: Fill text: "+ New / Edit"}
+            // Recessed macOS search bar
+            stb_search := Field{height: 26 text: "" empty_text: "Search scene, task, object…"}
+
+            // Unified macOS NSSegmentedControl filter capsule
+            stb_seg_track := SegTrack {
+                stb_flt_all := SegTab{text: "All"}
+                stb_flt_mine := SegTab{text: "Mine"}
+                stb_flt_verified := SegTab{text: "Pass"}
+                stb_flt_pending := SegTab{text: "Todo"}
             }
 
-            // Instant search
-            stb_search := Field{height: 28 text: "" empty_text: "Search scene, task, object…"}
-
-            // Filter pills
-            Bar{spacing: 4
-                stb_flt_all := FilterPill{width: Fill text: "All"}
-                stb_flt_mine := FilterPill{width: Fill text: "Mine"}
-                stb_flt_verified := FilterPill{width: Fill text: "Pass"}
-                stb_flt_pending := FilterPill{width: Fill text: "Todo"}
-            }
-
-            // Foldable IDE-style Scene+Task+Runs File Tree
+            // Borderless Finder/Xcode foldable outline tree
             View{width: Fill height: Fill flow: Overlay
                 stb_empty := Body{
                     visible: false
@@ -436,33 +417,33 @@ script_mod! {
                 stb_scenario_list := PortalList{
                     width: Fill height: Fill
                     ScenarioRow := View{
-                        width: Fill height: 50 flow: Overlay
-                        padding: Inset{top: 2 bottom: 2}
+                        width: Fill height: 40 flow: Overlay
+                        padding: Inset{top: 1 bottom: 1}
                         row_btn := ScenarioRowBg{}
                         View{
                             width: Fill height: Fill flow: Right
-                            padding: Inset{left: 6 right: 8 top: 4 bottom: 4}
-                            spacing: 4 align: Align{y: 0.5}
+                            padding: Inset{left: 4 right: 7 top: 3 bottom: 3}
+                            spacing: 3 align: Align{y: 0.5}
                             fold_btn := FoldChevronBtn{text: "▸"}
                             View{
                                 width: Fill height: Fill flow: Down
-                                spacing: 2 align: Align{y: 0.5}
-                                Bar{height: 17 spacing: 5 align: Align{y: 0.5}
+                                spacing: 1 align: Align{y: 0.5}
+                                Bar{height: 16 spacing: 5 align: Align{y: 0.5}
                                     title_lbl := CardTitleLabel{text: ""}
                                     badge := CardBadgeLabel{text: ""}
                                 }
-                                sub := CardSubLabel{height: 14 text: ""}
+                                sub := CardSubLabel{height: 13 text: ""}
                             }
                         }
                     }
                     ChildRow := View{
-                        width: Fill height: 28 flow: Overlay
+                        width: Fill height: 24 flow: Overlay
                         padding: Inset{top: 0 bottom: 0}
                         leaf_btn := ChildLeafBg{}
                         Bar{
                             width: Fill height: Fill
-                            padding: Inset{left: 28 right: 8 top: 0 bottom: 0}
-                            spacing: 5 align: Align{y: 0.5}
+                            padding: Inset{left: 25 right: 7 top: 0 bottom: 0}
+                            spacing: 4 align: Align{y: 0.5}
                             leaf_lbl := LeafTitleLabel{text: ""}
                             leaf_badge := CardBadgeLabel{text: ""}
                         }
@@ -470,15 +451,15 @@ script_mod! {
                 }
             }
 
-            // Pinned Global Physics Engine Footer
-            stb_arena_footer := SubBanner{spacing: 5
-                Bar{spacing: 4
+            // Quiet hairline-separated physics engine status bar
+            stb_arena_footer := FooterBar{
+                Bar{spacing: 2
                     stb_arena_status := Label{
                         width: Fill height: Fit max_lines: 1 text_overflow: Ellipsis
                         draw_text +: {
                             light: mod.widgets.ux.LIGHT
                             online: instance(0.0)
-                            text_style: mod.widgets.ux.FONT_MEDIUM{font_size: 11.0}
+                            text_style: mod.widgets.ux.FONT_REGULAR{font_size: 10.4}
                             get_color: fn() {
                                 let off = mix(#xF59E0B, #xB45309, self.light)
                                 let on = mix(#x4ADE80, #x15803D, self.light)
@@ -487,12 +468,12 @@ script_mod! {
                         }
                         text: "● Checking arena…"
                     }
-                    stb_check_arena := IconBtn{a11y_name: "Check physics arena health" draw_icon.svg: crate_resource("self:resources/modeling/pulse.svg")}
-                    stb_start_arena := IconBtn{a11y_name: "Start physics arena" draw_icon.svg: crate_resource("self:resources/modeling/play.svg")}
-                    stb_arena_cfg_btn := IconBtn{a11y_name: "Configure arena URL" draw_icon.svg: crate_resource("self:resources/modeling/gear.svg")}
+                    stb_check_arena := GhostIconBtn{a11y_name: "Check physics arena health" draw_icon.svg: crate_resource("self:resources/modeling/pulse.svg")}
+                    stb_start_arena := GhostIconBtn{a11y_name: "Start physics arena" draw_icon.svg: crate_resource("self:resources/modeling/play.svg")}
+                    stb_arena_cfg_btn := GhostIconBtn{a11y_name: "Configure arena URL" draw_icon.svg: crate_resource("self:resources/modeling/gear.svg")}
                 }
                 stb_arena_url_row := Bar{visible: false
-                    stb_arena_url := Field{height: 26 text: "http://127.0.0.1:8766" empty_text: "http://127.0.0.1:8766"}
+                    stb_arena_url := Field{height: 24 text: "http://127.0.0.1:8766" empty_text: "http://127.0.0.1:8766"}
                 }
             }
         }
@@ -813,19 +794,13 @@ impl SceneTaskBrowser {
         let theme_rev = frame::theme_revision();
         if self.theme_rev != theme_rev {
             for (id, kind) in [
-                (ids!(stb_collapsed) as &[LiveId], Themed::Bg),
-                (ids!(stb_expanded), Themed::Bg),
+                (ids!(stb_expanded) as &[LiveId], Themed::Bg),
+                (ids!(stb_seg_track), Themed::Bg),
                 (ids!(stb_arena_footer), Themed::Bg),
                 (ids!(stb_title), Themed::Text),
                 (ids!(stb_summary), Themed::Text),
-                (ids!(stb_count_mini), Themed::Text),
                 (ids!(stb_empty), Themed::Text),
                 (ids!(stb_arena_status), Themed::Text),
-                (ids!(stb_expand), Themed::Both),
-                (ids!(stb_collapsed_arena_btn), Themed::Both),
-                (ids!(stb_collapse), Themed::Both),
-                (ids!(stb_import_btn), Themed::Both),
-                (ids!(stb_edit_task_btn), Themed::Both),
                 (ids!(stb_flt_all), Themed::Both),
                 (ids!(stb_flt_mine), Themed::Both),
                 (ids!(stb_flt_verified), Themed::Both),
@@ -844,7 +819,10 @@ impl SceneTaskBrowser {
                 }
             }
             for id in [
-                ids!(stb_refresh) as &[LiveId],
+                ids!(stb_edit_task_btn) as &[LiveId],
+                ids!(stb_import_btn),
+                ids!(stb_refresh),
+                ids!(stb_collapse),
                 ids!(stb_check_arena),
                 ids!(stb_start_arena),
                 ids!(stb_arena_cfg_btn),
@@ -944,9 +922,6 @@ impl SceneTaskBrowser {
         }
 
         self.view
-            .widget(cx, ids!(stb_collapsed))
-            .set_visible(cx, self.collapsed);
-        self.view
             .widget(cx, ids!(stb_expanded))
             .set_visible(cx, !self.collapsed);
 
@@ -958,50 +933,25 @@ impl SceneTaskBrowser {
         self.view.label(cx, ids!(stb_title)).set_text(
             cx,
             if zh {
-                "场景 · 任务树"
+                "场景与任务"
             } else {
-                "Scene · Task Tree"
+                "Scenes & Tasks"
             },
         );
         self.view
             .label(cx, ids!(stb_summary))
-            .set_text(cx, &format!("{verified_n}/{total_n} ✓"));
-        self.view
-            .label(cx, ids!(stb_count_mini))
-            .set_text(cx, &total_n.to_string());
-        self.view
-            .button(cx, ids!(stb_import_btn))
-            .set_text(cx, if zh { "打开 / 导入…" } else { "Open / Load…" });
-        self.view
-            .button(cx, ids!(stb_edit_task_btn))
-            .set_text(cx, if zh { "+ 新建 / 编辑" } else { "+ New / Edit" });
+            .set_text(cx, &format!("{verified_n}/{total_n}"));
         if let Some(mut search_in) = self.view.text_input(cx, ids!(stb_search)).borrow_mut() {
             let ph = if zh {
-                "搜索场景、任务或物体…"
+                "搜索场景或任务…"
             } else {
-                "Search scene, task, object…"
+                "Search scenes or tasks…"
             };
             if search_in.empty_text() != ph {
                 search_in.set_empty_text(cx, ph.to_owned());
             }
         }
-
-        // Only show the collapsed mini pulsing indicator when sidebar is collapsed (eliminates
-        // duplicate red ON AIR banner alongside the right-side primary status pill).
-        self.view
-            .widget(cx, ids!(stb_collapsed_on_air))
-            .set_visible(cx, is_on_air);
-        if is_on_air {
-            let secs = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
-            let pulse = 0.5 + 0.5 * (secs * std::f64::consts::TAU * 0.9).sin();
-            let mut air_col = self.view.widget(cx, ids!(stb_collapsed_on_air));
-            script_apply_eval!(cx, air_col, {
-                draw_bg +: { pulse: #(pulse) }
-            });
-        }
+        let _ = is_on_air;
 
         let filter_specs: [(&[LiveId], BrowserFilter, String); 4] = [
             (
@@ -1110,14 +1060,6 @@ impl SceneTaskBrowser {
         self.view
             .label(cx, ids!(stb_arena_status))
             .set_text(cx, &arena_lbl);
-        let mut col_dot = self.view.widget(cx, ids!(stb_collapsed_arena_btn));
-        script_apply_eval!(cx, col_dot, {
-            draw_bg +: { light: #(light) }
-            draw_text +: { light: #(light) online: #(online_f) }
-        });
-        self.view
-            .button(cx, ids!(stb_collapsed_arena_btn))
-            .set_text(cx, if online_f > 0.5 { "●" } else { "○" });
         self.view
             .button(cx, ids!(stb_start_arena))
             .set_enabled(cx, !arena_online && !job_running);
@@ -1129,33 +1071,6 @@ impl SceneTaskBrowser {
         if self.view.button(cx, ids!(stb_collapse)).clicked(actions) {
             self.collapsed = true;
             self.pending_action = Some(SceneTaskBrowserAction::ToggledCollapse(true));
-            self.view.redraw(cx);
-        } else if self.view.button(cx, ids!(stb_expand)).clicked(actions) {
-            self.collapsed = false;
-            self.pending_action = Some(SceneTaskBrowserAction::ToggledCollapse(false));
-            self.view.redraw(cx);
-        } else if self
-            .view
-            .button(cx, ids!(stb_collapsed_arena_btn))
-            .clicked(actions)
-        {
-            self.collapsed = false;
-            self.arena_cfg_open = true;
-            self.pending_action = Some(SceneTaskBrowserAction::ToggledCollapse(false));
-            self.view.redraw(cx);
-        } else if self
-            .view
-            .button(cx, ids!(stb_collapsed_on_air))
-            .clicked(actions)
-        {
-            if let Some(sid) = self.on_air_scenario_id.clone() {
-                if let Some(pos) = self.scenarios.iter().position(|s| s.id == sid) {
-                    self.selected = pos;
-                    self.expanded_scenarios.insert(sid);
-                    self.rebuild_tree_rows();
-                }
-            }
-            self.pending_action = Some(SceneTaskBrowserAction::ClickOnAir);
             self.view.redraw(cx);
         }
 
@@ -1386,6 +1301,16 @@ impl Widget for SceneTaskBrowser {
         if !self.view.visible {
             return;
         }
+        // Native macOS Cmd+\ (or Ctrl+\) toggles the Scene & Task Navigator cleanly
+        if let Event::KeyDown(k) = event {
+            if k.key_code == KeyCode::Backslash && (k.modifiers.logo || k.modifiers.control) {
+                self.collapsed = !self.collapsed;
+                let uid = self.widget_uid();
+                cx.widget_action(uid, SceneTaskBrowserAction::ToggledCollapse(self.collapsed));
+                self.view.redraw(cx);
+                return;
+            }
+        }
         self.drain_arena_probe();
         let uid = self.widget_uid();
         let actions = cx.capture_actions(|cx| self.view.handle_event(cx, event, scope));
@@ -1482,12 +1407,10 @@ impl Widget for SceneTaskBrowser {
                                 } else {
                                     format!("{origin} · {} objs{runs_part}", sc.object_count)
                                 };
-                                let chev = if *expanded { "▾" } else { "▸" };
+                                let exp_f = if *expanded { 1.0 } else { 0.0 };
                                 let mut fold = view.widget(cx, ids!(fold_btn));
-                                fold.set_text(cx, chev);
                                 script_apply_eval!(cx, fold, {
-                                    draw_bg +: { light: #(light) }
-                                    draw_text +: { light: #(light) }
+                                    draw_bg +: { light: #(light) expanded: #(exp_f) }
                                 });
                                 let mut btn = view.widget(cx, ids!(row_btn));
                                 btn.set_text(cx, &friendly);

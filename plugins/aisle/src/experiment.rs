@@ -1710,12 +1710,12 @@ impl ExperimentPaneRef {
                     }
                 } else if zh {
                     format!(
-                        "左侧已选：{friendly}（{} 物体）  ·  本地批量控制器：{cur_ctx}  ·  提示：扰动批量验收请直接切到「自动学习与验收」",
+                        "关联场景：{friendly}（{} 物体）  ·  本地批量控制器：{cur_ctx}  ·  提示：扰动门禁进化请使用「自进化实验」",
                         sc.object_count
                     )
                 } else {
                     format!(
-                        "Selected: {friendly} ({} objs)  ·  Local batch controller: {cur_ctx}  ·  Tip: use Learn & Verify for Dora Gate perturbations",
+                        "Scenario: {friendly} ({} objs)  ·  Local batch controller: {cur_ctx}  ·  Tip: use RSI Experiments for Dora Gate perturbations",
                         sc.object_count
                     )
                 };

@@ -172,13 +172,17 @@ script_mod! {
     mod.widgets.Button.draw_text.ink_centered = true
 
     // ----------------------------------------------------------------- type --
-    // Inherit the app's PingFang iOS sheet and the framework's fallbacks.
+    // Fine 3-tier macOS weight ladder: 300 Light (body/meta), 400 Regular
+    // (buttons/nav/labels), 500 Medium (titles/emphasis) — avoids heavy
+    // 600 Semibold bloom on dark Retina surfaces.
     mod.widgets.nx.FONT_R = mod.theme.font_regular{line_spacing: 1.4}
-    mod.widgets.nx.FONT_M = mod.theme.font_bold{line_spacing: 1.4}
+    mod.widgets.nx.FONT_M = mod.theme.font_medium{line_spacing: 1.4}
     mod.widgets.nx.FONT_B = mod.theme.font_bold{line_spacing: 1.4}
     mod.widgets.nx.FONT_MONO = TextStyle{
         font_family: FontFamily{
+            menlo := FontMember{system: "Menlo" weight: 400.0}
             latin := FontMember{res: crate_resource("self:resources/fonts/RobotoMono-Regular.ttf") asc: 0.0 desc: 0.0}
+            pingfang := FontMember{system: "PingFang SC" weight: 300.0}
             chinese := FontMember{res: crate_resource("self:resources/fonts/NotoSansSC-Regular.ttf") asc: 0.0 desc: 0.0}
             symbols := FontMember{res: crate_resource("self:resources/fonts/DejaVuSans.ttf") asc: 0.0 desc: 0.0}
         }

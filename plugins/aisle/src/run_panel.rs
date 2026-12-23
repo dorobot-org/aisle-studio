@@ -280,9 +280,9 @@ impl Panel {
         let in_replay_mode =
             !self.run_live_mode && !w.running_local_trial() && !w.workers_open && w.selected.is_some();
 
-        // Show the left IDE foldable Scene+Task+Runs Tree in Live Simulation and Batch Experiments,
-        // NOT in RSI Experiments (which is a dedicated full-width Experiment Dashboard).
-        let show_browser = !w.workers_open && !self.dora_factory_open;
+        // Show the left macOS Scene & Task Navigator ONLY in Simulation Manager (`normal`),
+        // never in RSI Experiments, Batch Experiments, or Remote Worker view.
+        let show_browser = normal && !w.workers_open;
         self.root
             .widget(cx, ids!(scene_browser))
             .set_visible(cx, show_browser);
@@ -309,22 +309,21 @@ impl Panel {
             .scene_task_browser(cx, ids!(scene_browser))
             .arena_url(cx);
 
-        self.root.widget(cx, ids!(run_ribbon_tree)).set_visible(cx, show_browser);
-        self.root.widget(cx, ids!(run_ribbon_tree_sep)).set_visible(cx, show_browser);
-        let browser_open = !self
+        let browser_collapsed = self
             .root
             .scene_task_browser(cx, ids!(scene_browser))
             .is_collapsed();
-        self.root.button(cx, ids!(run_ribbon_tree)).set_text(
-            cx,
-            if zh_nav { "场景任务树" } else { "Task Tree" },
-        );
-        controls::sync_ribbon_btn(
-            cx,
-            &self.root.widget(cx, ids!(run_ribbon_tree)),
-            browser_open,
-            light_nav,
-        );
+        let show_stage_toggle = show_browser && browser_collapsed;
+        self.root
+            .widget(cx, ids!(stage_sidebar_toggle))
+            .set_visible(cx, show_stage_toggle);
+        if show_stage_toggle {
+            frame::sync_icon_button(
+                cx,
+                &self.root.widget(cx, ids!(stage_sidebar_toggle)),
+                light_nav,
+            );
+        }
 
         self.root
             .button(cx, ids!(local_run))
@@ -373,16 +372,10 @@ impl Panel {
         self.label(
             cx,
             ids!(run_heading),
-            if self.dora_factory_open {
-                if zh_nav { "自进化实验" } else { "RSI Experiments" }
-            } else if self.experiment_open {
-                if zh_nav { "批量实验" } else { "Batch Experiments" }
-            } else if w.workers_open {
+            if w.workers_open {
                 if zh_nav { "远程计算节点" } else { "Remote worker" }
-            } else if zh_nav {
-                "仿真管理"
             } else {
-                "Simulation Manager"
+                ""
             },
         );
         if self.dora_factory_open {

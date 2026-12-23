@@ -651,8 +651,6 @@ script_mod! {
         sub_bar := RibbonBar{
             run_menu := RibbonMenu{labels:["Run" "Switch to Sim Manager" "Start local simulation" "Stop simulation" "Refresh run history" "Open selected run folder" "Export LeRobot episode"]}
             RibbonSep{}
-            run_ribbon_tree := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/collection.svg") text:"Browser"}
-            run_ribbon_tree_sep := RibbonSep{}
             ModeBar{
                 local_run := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"Sim Manager"}
                 dora_mode := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/loop.svg") text:"RSI Experiments"}
@@ -664,7 +662,7 @@ script_mod! {
         }
         context_label := Section{visible:false}
         PageBody{
-        run_shell := View{width:Fill height:Fill flow:Right spacing:10
+        run_shell := View{width:Fill height:Fill flow:Right spacing:0
         scene_browser := SceneTaskBrowser{}
         run_workspace := View{width:Fill height:Fill flow:Down spacing:0
         experiment_pane := ExperimentPane{visible:false}
@@ -686,7 +684,27 @@ script_mod! {
                 prepare_run := mod.widgets.ux.PrimaryButton{height:44 min_height:44 text:"Open Task"}
             }
         }
-        sim_control_bar := Card{width:Fill height:Fit padding:Inset{left:12 right:12 top:8 bottom:8} spacing:8 flow:Right align:Align{y:0.5}
+        sim_control_bar := Card{width:Fill height:Fit padding:Inset{left:10 right:12 top:7 bottom:7} spacing:8 flow:Right align:Align{y:0.5}
+            stage_sidebar_toggle := mod.widgets.ux.IconButton{
+                visible: false
+                width: 26 height: 26 min_height: 26
+                padding: 0.0 spacing: 0.0
+                a11y_name: "Show Scene & Task Navigator (Cmd+\\)"
+                icon_walk: Walk{width: 14.5 height: 14.5}
+                draw_icon.svg: crate_resource("self:resources/modeling/sidebar-left.svg")
+                draw_bg +: {
+                    light: mod.widgets.ux.LIGHT
+                    pixel: fn() {
+                        let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                        sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 5.5)
+                        let hov = mix(#x2B303B, #xE8ECF4, self.light)
+                        let dn = mix(#x1F3550, #xD7E6FA, self.light)
+                        let base = vec4(hov.rgb, self.hover * 0.9)
+                        sdf.fill(mix(base, dn, self.down))
+                        return sdf.result
+                    }
+                }
+            }
             sim_state_chip := mod.widgets.ux.MockupChip{
                 draw_bg +:{tone:0.0}
                 chip_text +:{text:"Ready" draw_text +:{tone:0.0}}
@@ -1957,7 +1975,7 @@ impl PluginPanel for Panel {
                     _ => {}
                 }
             }
-            if self.root.button(cx, ids!(run_ribbon_tree)).clicked(actions) {
+            if self.root.button(cx, ids!(stage_sidebar_toggle)).clicked(actions) {
                 self.root
                     .scene_task_browser(cx, ids!(scene_browser))
                     .toggle_collapsed(cx);
