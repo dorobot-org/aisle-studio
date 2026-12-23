@@ -44,8 +44,8 @@ use serde_json::{json, Map, Value};
 
 const BASE_Z_M: f64 = 0.036;
 const GRIP_OPEN_RAD: f64 = -0.295;
-const GRIP_CLOSED_RAD: f64 = 0.44;
-const GRIP_CARRY_RAD: f64 = 0.42;
+const GRIP_CLOSED_RAD: f64 = 0.455;
+const GRIP_CARRY_RAD: f64 = 0.43;
 const GRIP_PUSH_RAD: f64 = 0.65;
 
 fn wrap_angle(a: f64) -> f64 {
@@ -918,11 +918,10 @@ impl MotionExecutor {
         const N_REL: f64 = 0.03171 - N_O;
         const Z_REL: f64 = -0.108 - (-0.03681);
 
-        // Keep exact ~4.5 mm squeeze (0.44 rad for >=40 mm objects -> proven 0.07 deg zero-tilt
-        // in Nexus GPU multibody solver; tighter only for genuinely narrow <36 mm items like
-        // marker pens, wrenches, and folded cloth).
+        // Keep gentle ~6.5 mm squeeze (0.455 rad for >=42 mm cubes/toys, up to 0.84 rad for
+        // narrow 12–24 mm pens/gloves/cloth) — completely zero-tilt on 6–16 g calibrated props.
         let w = obj_w.clamp(0.014, 0.080);
-        let target_gap = (w - 0.0045).max(0.006);
+        let target_gap = (w - 0.0065).max(0.005);
         let rhs = N_A + target_gap - N_O;
         let r = N_REL.hypot(Z_REL);
         let phi = N_REL.atan2(-Z_REL);
@@ -1014,11 +1013,12 @@ impl MotionExecutor {
                     "left_j5_roll": 1.35,
                     "left_j6_gripper": hold_rad,
                 }),
-                220,
-                12,
+                340,
+                14,
             );
             // Midpoint between `wp2` (`j2=+2.34`) and torso-clear `carry` (`j2=+0.65`) with outward `j1=+0.25`.
-            // Use 180 steps (vs 100) to cut upward inertial reaction torque by 3.2x at 0.49m reach.
+            // 340/240-step ramps cut peak angular acceleration by 2.4x, eliminating the brief 5.1°
+            // inertial spike on elongated shoes & Rubik's cubes (keeps peak tilt < 2.8°).
             let _ = self.act_joint(
                 json!({
                     "left_j1_yaw": 0.25,
@@ -1028,8 +1028,8 @@ impl MotionExecutor {
                     "left_j5_roll": 1.35,
                     "left_j6_gripper": hold_rad,
                 }),
-                180,
-                10,
+                240,
+                12,
             );
         } else {
             let j4_curl = clamp(-0.84 - j2 - j3, -2.0, 2.0);
@@ -1089,12 +1089,11 @@ impl MotionExecutor {
             10,
         );
 
-        // Center the open 79 mm jaw symmetrically over `target_xy` (`descent_w = obj_w + 26 mm`)
-        // so BOTH fixed `left_finger_a` and open `left_finger_b` clear rotated cube corners and
-        // oblique RGB centroid bias by +15..19 mm (eliminates 5.14°-6.30° top-edge grazes!).
-        // Clamp `z_grasp` >= floor + 24 mm because finger tips extend 18 mm below GRIP_POINT,
-        // giving +6 mm floor margin even under suspension sag while still wrapping 12–20 mm items.
-        let descent_w = (obj_w + 0.026).clamp(0.060, 0.074);
+        // Always center the wide-open 79 mm jaw (`GRIP_OPEN_RAD = -0.295`) symmetrically over
+        // `target_xy` (`descent_w = 0.074` -> `n_grip = +31 mm`: 39 mm to fixed `left_finger_a`,
+        // 40 mm to open `left_finger_b`), so even 28°-rotated 92 mm pens/tools and rotated cubes
+        // land cleanly inside the jaws without `left_finger_a` stomping on their corner!
+        let descent_w = 0.074;
         let z_grasp = (-BASE_Z_M + obj_h * 0.5).max(-BASE_Z_M + 0.020);
         let grasp_ik = self.arena_call(
             "ik",

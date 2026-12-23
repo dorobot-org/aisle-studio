@@ -773,8 +773,8 @@ impl NanoSimSession {
                     let mut cheek_pts = Vec::with_capacity(12);
                     for &(n, t_in) in &[
                         (-0.022f32, cheek_in),
-                        (0.008, cheek_in),
-                        (0.018, cheek_in + 0.0040),
+                        (0.016, cheek_in),
+                        (0.026, cheek_in + 0.0040),
                     ] {
                         for t in [side * t_in, side * (cheek_in + 0.0055)] {
                             for z in [-0.124f32, -0.088] {
