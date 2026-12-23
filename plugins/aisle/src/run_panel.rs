@@ -1545,28 +1545,19 @@ impl Panel {
         self.label(cx, ids!(run_report_title), &report_title);
         self.label(cx, ids!(run_report_detail), &report_body);
 
+        let run_failed = w.evidence["task_success"].as_bool() == Some(false)
+            || w.evidence["passed"].as_bool() == Some(false);
+        self.root
+            .widget(cx, ids!(run_diagnose_btn))
+            .set_visible(cx, run_failed);
         self.root.button(cx, ids!(run_diagnose_btn)).set_text(
             cx,
             if zh { "✦ 智能体诊断修复" } else { "✦ Diagnose & Fix" },
         );
-        self.root.button(cx, ids!(run_export_btn)).set_text(
-            cx,
-            if w.dataset.is_some() {
-                if zh { "打开数据集回放" } else { "Open in Replay" }
-            } else if zh {
-                "导出数据集片段"
-            } else {
-                "Export episode"
-            },
-        );
-        let can_export = w.dataset.is_some() || w.evidence["recording"] == true;
-        self.root
-            .widget(cx, ids!(run_export_btn))
-            .set_visible(cx, can_export);
-        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(run_export_btn)), !w.busy());
         frame::sync_icon_button(cx, &self.root.widget(cx, ids!(run_open_folder_btn)), light);
 
-        // Load Metal 3D frames (gpu_frames.json) or legacy PNG frames for this selected run.
+        // Load Metal 3D frames (gpu_frames.json) + real multi-joint telemetry (`recording.json`)
+        // or legacy PNG frames for this selected run.
         let replay_view = self.root.metal_replay_view(cx, ids!(run_replay_view));
         let video_disabled = w.evidence["video_trace"].as_bool() == Some(false);
         if self.run_stage_video_dir != w.selected {
@@ -1574,6 +1565,8 @@ impl Panel {
             replay_view.clear_gpu_frames();
             self.run_stage_video_frames.clear();
             self.run_stage_video_shown = None;
+            self.run_stage_recording = selected_dir
+                .and_then(dorobot_studio_core::api::aisle::load_recording_channels);
             if let Some(dir) = selected_dir {
                 let gpu_path = dir.join("gpu_frames.json");
                 let loaded = if !video_disabled && gpu_path.is_file() {
@@ -1665,38 +1658,122 @@ impl Panel {
             replay_view.clear(cx);
         }
 
-        // Sync Replay 2×2 Telemetry Curve panel when quad mode is active.
+        // Sync Replay 2×2 Telemetry Curve panel when quad mode is active (preferring real
+        // multi-joint `recording.json` channels, falling back to `w.trace`).
         if self.run_quad_mode {
-            let trace: Vec<f64> = w.trace.iter().map(|&x| x as f64).collect();
-            self.label(
-                cx,
-                ids!(run_replay_curve_title),
-                if zh {
-                    "历史运行遥测曲线（与 3D 进度条联动）"
+            let has_rec = self.run_stage_recording.is_some();
+            for (idx, id, lbl_zh, lbl_en) in [
+                (0usize, ids!(rc_ch_err) as &[LiveId], "追踪误差", "Track Err"),
+                (1, ids!(rc_ch_grip), "左夹爪", "Gripper"),
+                (2, ids!(rc_ch_arm), "左臂肩", "Arm Pitch"),
+                (3, ids!(rc_ch_wheel), "底盘轮", "Wheels"),
+            ] {
+                self.root.widget(cx, id).set_visible(cx, has_rec);
+                self.root.button(cx, id).set_text(cx, if zh { lbl_zh } else { lbl_en });
+                frame::sync_nav_button(
+                    cx,
+                    &self.root.widget(cx, id),
+                    self.run_replay_channel == idx,
+                    light,
+                );
+            }
+            let (title, trace_owned, tone, unit): (String, Vec<f64>, u8, &str) =
+                if let Some(rec) = self.run_stage_recording.as_ref() {
+                    match self.run_replay_channel {
+                        1 => (
+                            if zh {
+                                format!("左夹爪开合角 ({} 关节采集)", rec.joint_count)
+                            } else {
+                                format!("Left Gripper Angle ({} joints)", rec.joint_count)
+                            },
+                            rec.left_gripper.clone(),
+                            1,
+                            "rad",
+                        ),
+                        2 => (
+                            if zh {
+                                "左臂肩俯仰角 (left_j2_pitch)".into()
+                            } else {
+                                "Left Arm Shoulder Pitch".into()
+                            },
+                            rec.left_arm_pitch.clone(),
+                            3,
+                            "rad",
+                        ),
+                        3 => (
+                            if zh {
+                                "全向底盘轮速指令均值".into()
+                            } else {
+                                "Omni-Base Wheel Activity".into()
+                            },
+                            rec.wheel_activity.clone(),
+                            2,
+                            "rad/s",
+                        ),
+                        _ => (
+                            if zh {
+                                format!("全关节追踪误差 ‖action-state‖ ({} 关节)", rec.joint_count)
+                            } else {
+                                format!("Joint Tracking Error ‖a-s‖ ({} joints)", rec.joint_count)
+                            },
+                            rec.tracking_err.clone(),
+                            3,
+                            "rad",
+                        ),
+                    }
                 } else {
-                    "Recorded Telemetry Curve (synced with 3D scrubber)"
-                },
-            );
-            let cursor_idx = (!trace.is_empty()).then(|| {
+                    (
+                        if zh {
+                            "历史运行遥测曲线（与 3D 进度条联动）".into()
+                        } else {
+                            "Recorded Telemetry Curve (synced with 3D scrubber)".into()
+                        },
+                        w.trace.iter().map(|&x| x as f64).collect(),
+                        3,
+                        "rad",
+                    )
+                };
+            self.label(cx, ids!(run_replay_curve_title), &title);
+            let cursor_idx = (!trace_owned.is_empty()).then(|| {
                 if frame_count > 1 {
-                    (self.run_stage_replay_cursor.index * (trace.len() - 1)) / (frame_count - 1)
+                    (self.run_stage_replay_cursor.index * (trace_owned.len() - 1)) / (frame_count - 1)
                 } else {
-                    trace.len() - 1
+                    trace_owned.len() - 1
                 }
             });
-            let goal = w.evidence["requested_delta"].as_f64();
+            let goal = (!has_rec)
+                .then(|| w.evidence["requested_delta"].as_f64())
+                .flatten();
             let spark = self.root.spark(cx, ids!(run_replay_spark));
-            spark.set(cx, &trace, goal, 3, light as f32);
+            spark.set(cx, &trace_owned, goal, tone, light as f32);
             spark.set_cursor(cx, cursor_idx);
-            let (s0, s1) = if let (Some(a), Some(b)) = (trace.first(), trace.last()) {
-                (
-                    format!("Start {a:+.3}"),
-                    format!("End {b:+.3} · {} pts", trace.len()),
-                )
+            let (s0, s1) = if !trace_owned.is_empty() {
+                let cur_val = cursor_idx
+                    .and_then(|i| trace_owned.get(i).copied())
+                    .unwrap_or_else(|| *trace_owned.last().unwrap_or(&0.0));
+                let peak = trace_owned
+                    .iter()
+                    .copied()
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let low = trace_owned
+                    .iter()
+                    .copied()
+                    .fold(f64::INFINITY, f64::min);
+                if zh {
+                    (
+                        format!("当前 {cur_val:+.3} {unit} · 区间 [{low:+.3}, {peak:+.3}]"),
+                        format!("{} 帧 · {} fps", trace_owned.len(), video_fps),
+                    )
+                } else {
+                    (
+                        format!("Now {cur_val:+.3} {unit} · range [{low:+.3}, {peak:+.3}]"),
+                        format!("{} pts · {} fps", trace_owned.len(), video_fps),
+                    )
+                }
             } else if zh {
-                ("该历史运行无标量曲线数据（仅含 3D 轨迹）".into(), String::new())
+                ("该历史运行未录制关节遥测文件（recording.json）".into(), String::new())
             } else {
-                ("No scalar trace stored for this run (3D frames only)".into(), String::new())
+                ("No recording.json telemetry trace found for this run".into(), String::new())
             };
             self.label(cx, ids!(run_replay_scale_start), &s0);
             self.label(cx, ids!(run_replay_scale_end), &s1);

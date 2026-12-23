@@ -7244,19 +7244,65 @@ impl MatchEvent for App {
                 .backend
                 .aisle()
                 .is_some_and(|w| w.evidence["task_success"].as_bool() == Some(false));
-            let has_obstacle_contact = self.backend.aisle().is_some_and(|w| {
-                w.evidence["environment_contacts"]
-                    .as_object()
-                    .is_some_and(|m| !m.is_empty())
+            let is_dora = self.backend.aisle().is_some_and(|w| {
+                w.evidence["kind"].as_str() == Some("dora-gate")
+                    || w.selected
+                        .as_deref()
+                        .is_some_and(|d| d.join("gate_report.json").is_file() || d.join("dora.log").is_file())
             });
-            let prompt = if failed && has_obstacle_contact {
-                "Diagnose the obstacle contact failure from last_run contacts and nexus_env, reposition the colliding obstacle safely out of the robot's path using move_object, and re-run using start_simulation."
-            } else if failed {
-                "Diagnose why the last trial failed from its telemetry (check kp, kd, fixture, tracking error) and repair & re-run the controller using repair_and_rerun so it passes."
+            let prompt = if is_dora {
+                let (sid, failed_checks, dir_str) = self
+                    .backend
+                    .aisle()
+                    .map(|w| {
+                        let sid = w.evidence["scenario_id"]
+                            .as_str()
+                            .unwrap_or("unknown")
+                            .to_owned();
+                        let checks: Vec<String> = w.evidence["checks"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|c| c["passed"].as_bool() == Some(false))
+                            .map(|c| {
+                                format!(
+                                    "{}: {}",
+                                    c["name"].as_str().unwrap_or("check"),
+                                    c["detail"].as_str().unwrap_or("failed")
+                                )
+                            })
+                            .collect();
+                        let dir = w
+                            .selected
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_default();
+                        (sid, checks, dir)
+                    })
+                    .unwrap_or_default();
+                let fail_list = if failed_checks.is_empty() {
+                    "See gate_report.json / dora.log".to_owned()
+                } else {
+                    failed_checks.join("; ")
+                };
+                format!(
+                    "Diagnose the failed Dora skill run for scenario `{sid}` (evidence dir: `{dir_str}`). Failed judge checks: [{fail_list}]. Inspect gate_report.json, dora.log, and plan.json, explain the root cause clearly, and propose concrete L2 plan or RSI strategy fixes."
+                )
             } else {
-                "Diagnose the last trial telemetry and suggest any controller or scene improvements."
+                let has_obstacle_contact = self.backend.aisle().is_some_and(|w| {
+                    w.evidence["environment_contacts"]
+                        .as_object()
+                        .is_some_and(|m| !m.is_empty())
+                });
+                if failed && has_obstacle_contact {
+                    "Diagnose the obstacle contact failure from last_run contacts and nexus_env, reposition the colliding obstacle safely out of the robot's path using move_object, and re-run using start_simulation.".to_owned()
+                } else if failed {
+                    "Diagnose why the last trial failed from its telemetry (check kp, kd, fixture, tracking error) and repair & re-run the controller using repair_and_rerun so it passes.".to_owned()
+                } else {
+                    "Diagnose the last trial telemetry and suggest any controller or scene improvements.".to_owned()
+                }
             };
-            self.submit_agent_prompt(cx, prompt.into());
+            self.submit_agent_prompt(cx, prompt);
             self.sync(cx);
             return;
         }

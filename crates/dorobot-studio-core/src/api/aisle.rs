@@ -15,6 +15,107 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[derive(Clone, Debug, Default)]
+pub struct RecordingChannels {
+    pub joint_count: usize,
+    pub fps: u32,
+    /// L2 joint tracking error `||action - state||_2` across all joints per sample (rad).
+    pub tracking_err: Vec<f64>,
+    /// Left gripper (`left_j6_gripper`) measured angle (rad).
+    pub left_gripper: Vec<f64>,
+    /// Left arm shoulder pitch (`left_j2_pitch`) measured angle (rad).
+    pub left_arm_pitch: Vec<f64>,
+    /// Mean omnidirectional wheel drive magnitude `(|w1|+|w2|+|w3|)/3`.
+    pub wheel_activity: Vec<f64>,
+}
+
+/// Loads real captured multi-joint time series from a trial's `recording.json` (used by
+/// Dora Gate runs and Nexus recordings so 2×2 replay and Evidence curves never show empty
+/// when `trajectory.json` is absent).
+pub fn load_recording_channels(trial_dir: &Path) -> Option<RecordingChannels> {
+    let raw = fs::read(trial_dir.join("recording.json")).ok()?;
+    let doc: Value = serde_json::from_slice(&raw).ok()?;
+    let samples = doc["samples"].as_array()?;
+    if samples.is_empty() {
+        return None;
+    }
+    let joints: Vec<&str> = doc["joints"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+        .collect();
+    let find_j = |pat: &str, fallback: usize| -> usize {
+        joints
+            .iter()
+            .position(|j| j.contains(pat))
+            .unwrap_or(fallback)
+    };
+    let idx_grip = find_j("left_j6_gripper", 15);
+    let idx_arm = find_j("left_j2_pitch", 6);
+    let wheel_idxs: Vec<usize> = joints
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j.contains("wheel"))
+        .map(|(i, _)| i)
+        .collect();
+    let wheel_idxs = if wheel_idxs.is_empty() {
+        vec![0, 1, 2]
+    } else {
+        wheel_idxs
+    };
+
+    let n = samples.len();
+    let mut out = RecordingChannels {
+        joint_count: joints.len(),
+        fps: doc["fps"].as_u64().unwrap_or(10) as u32,
+        tracking_err: Vec::with_capacity(n),
+        left_gripper: Vec::with_capacity(n),
+        left_arm_pitch: Vec::with_capacity(n),
+        wheel_activity: Vec::with_capacity(n),
+    };
+    for s in samples {
+        let state = s["state"].as_array();
+        let action = s["action"].as_array();
+        let mut sq_err = 0.0_f64;
+        if let (Some(st), Some(ac)) = (state, action) {
+            for (ji, (sv, av)) in st.iter().zip(ac.iter()).enumerate() {
+                // Skip continuous wheel joints: their action is angular velocity (rad/s) while
+                // state is cumulative wheel angle (rad), so subtracting them is meaningless.
+                if wheel_idxs.contains(&ji) {
+                    continue;
+                }
+                let d = av.as_f64().unwrap_or(0.0) - sv.as_f64().unwrap_or(0.0);
+                sq_err += d * d;
+            }
+        }
+        out.tracking_err.push(sq_err.sqrt());
+        let g = state
+            .and_then(|st| st.get(idx_grip))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        out.left_gripper.push(g);
+        let a = state
+            .and_then(|st| st.get(idx_arm))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        out.left_arm_pitch.push(a);
+        let w = action
+            .or(state)
+            .map(|arr| {
+                let sum: f64 = wheel_idxs
+                    .iter()
+                    .filter_map(|&i| arr.get(i).and_then(|v| v.as_f64()))
+                    .map(f64::abs)
+                    .sum();
+                sum / (wheel_idxs.len().max(1) as f64)
+            })
+            .unwrap_or(0.0);
+        out.wheel_activity.push(w);
+    }
+    Some(out)
+}
+
 pub fn python_command(studio: &Path) -> io::Result<Command> {
     let resources = crate::runtime::resources();
     let python = std::env::var_os("DOROBOT_AISLE_PYTHON")
@@ -1701,7 +1802,7 @@ impl Workbench {
                 Some(self.evidence["measured_delta"].as_f64()? - v["measured_delta"].as_f64()?)
             });
         let is_transfer = self.evidence["kind"] == "table-transfer";
-        self.trace = read(&path, "trajectory.json")
+        let mut trace: Vec<f32> = read(&path, "trajectory.json")
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default()
             .iter()
@@ -1720,6 +1821,12 @@ impl Workbench {
                 .map(|x| x as f32)
             })
             .collect();
+        if trace.is_empty() {
+            if let Some(ch) = load_recording_channels(&path) {
+                trace = ch.tracking_err.into_iter().map(|v| v as f32).collect();
+            }
+        }
+        self.trace = trace;
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
             let temporary = self
                 .root

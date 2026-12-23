@@ -159,6 +159,8 @@ impl StudioPlugin for AislePlugin {
             run_stage_video_dir: None,
             run_stage_video_frames: Vec::new(),
             run_stage_video_shown: None,
+            run_stage_recording: None,
+            run_replay_channel: 0,
             run_preview_key: None,
             run_preview_frame: None,
             user_selected_browser_scenario: false,
@@ -741,7 +743,13 @@ script_mod! {
                     run_replay_view := MetalReplayView{width:Fill height:Fill show_scrubber:true compact_cam_labels:true}
                 }
                 run_replay_curve_card := Card{visible:false width:Fill height:Fill spacing:6 padding:10
-                    run_replay_curve_title := Section{width:Fill max_lines:1 text:"Telemetry Curve"}
+                    Bar{spacing:4
+                        run_replay_curve_title := Section{width:Fill max_lines:1 text_overflow:Ellipsis text:"Telemetry Curve"}
+                        rc_ch_err := mod.widgets.ux.ToolButton{height:24 min_height:24 padding:Inset{left:6 right:6 top:0 bottom:0} text:"追踪误差"}
+                        rc_ch_grip := mod.widgets.ux.ToolButton{height:24 min_height:24 padding:Inset{left:6 right:6 top:0 bottom:0} text:"左夹爪"}
+                        rc_ch_arm := mod.widgets.ux.ToolButton{height:24 min_height:24 padding:Inset{left:6 right:6 top:0 bottom:0} text:"左臂肩"}
+                        rc_ch_wheel := mod.widgets.ux.ToolButton{height:24 min_height:24 padding:Inset{left:6 right:6 top:0 bottom:0} text:"底盘轮"}
+                    }
                     run_replay_spark := Spark{width:Fill height:Fill}
                     Bar{
                         run_replay_scale_start := Section{width:Fill text:""}
@@ -752,10 +760,9 @@ script_mod! {
             run_report_card := Card{width:Fill height:Fit padding:Inset{left:12 right:12 top:8 bottom:8} spacing:6
                 Bar{
                     run_report_title := FormTitle{width:Fill max_lines:1 text_overflow:Ellipsis text:""}
-                    run_rerun_btn := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"▶ Re-run"}
-                    run_diagnose_btn := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"✦ Diagnose & Fix"}
+                    run_diagnose_btn := mod.widgets.ux.ToolButton{visible:false height:28 min_height:28 text:"✦ Diagnose & Fix"}
                     run_open_folder_btn := mod.widgets.ux.IconButton{width:30 height:28 min_height:28 a11y_name:"Open run folder" draw_icon.svg:crate_resource("self:resources/modeling/folder.svg")}
-                    run_export_btn := mod.widgets.ux.PrimaryButton{height:28 min_height:28 text:"Export episode"}
+                    run_rerun_btn := mod.widgets.ux.PrimaryButton{height:28 min_height:28 text:"▶ Re-run"}
                 }
                 run_report_scroll := ScrollYView{width:Fill height:96 flow:Down
                     scroll_bars +:{scroll_bar_y +:{bar_size:8.0 bar_side_margin:2.0}}
@@ -1071,6 +1078,8 @@ struct Panel {
     run_stage_video_dir: Option<PathBuf>,
     run_stage_video_frames: Vec<PathBuf>,
     run_stage_video_shown: Option<(PathBuf, usize)>,
+    run_stage_recording: Option<dorobot_studio_core::api::aisle::RecordingChannels>,
+    run_replay_channel: usize,
     run_preview_key: Option<PathBuf>,
     run_preview_frame: Option<std::sync::Arc<dorobot_nexus_native::LiveSceneFrame>>,
     user_selected_browser_scenario: bool,
@@ -1248,6 +1257,10 @@ impl PluginPanel for Panel {
                     (ids!(live_aux_cam_head), Themed::Both),
                     (ids!(quad_open_rsi_btn), Themed::Both),
                     (ids!(run_rerun_btn), Themed::Both),
+                    (ids!(rc_ch_err), Themed::Both),
+                    (ids!(rc_ch_grip), Themed::Both),
+                    (ids!(rc_ch_arm), Themed::Both),
+                    (ids!(rc_ch_wheel), Themed::Both),
                     (ids!(live_compact_telemetry), Themed::Text),
                     (ids!(live_aux_title), Themed::Text),
                     (ids!(live_curve_title), Themed::Text),
@@ -1263,7 +1276,6 @@ impl PluginPanel for Panel {
                     (ids!(run_report_card), Themed::Bg),
                     (ids!(run_diagnose_btn), Themed::Both),
                     (ids!(run_open_folder_btn), Themed::Both),
-                    (ids!(run_export_btn), Themed::Both),
                     (ids!(switch_to_live_btn), Themed::Both),
                     (ids!(sim_state_chip), Themed::Bg),
                     (ids!(sim_state_chip.chip_text), Themed::Text),
@@ -2046,13 +2058,17 @@ impl PluginPanel for Panel {
                 b.dispatch(Intent::Aisle(Action::Open));
                 return true;
             }
-            if self.root.button(cx, ids!(run_export_btn)).clicked(actions) {
-                if let Some(path) = b.aisle().and_then(|w| w.dataset.clone()) {
-                    b.dispatch(Intent::OpenFolder(path));
-                } else {
-                    b.dispatch(Intent::Aisle(Action::Export));
+            for (idx, id) in [
+                (0usize, ids!(rc_ch_err) as &[LiveId]),
+                (1, ids!(rc_ch_grip)),
+                (2, ids!(rc_ch_arm)),
+                (3, ids!(rc_ch_wheel)),
+            ] {
+                if self.root.button(cx, id).clicked(actions) {
+                    self.run_replay_channel = idx;
+                    self.root.redraw(cx);
+                    return true;
                 }
-                return true;
             }
             match self
                 .root

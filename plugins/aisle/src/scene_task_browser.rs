@@ -1516,9 +1516,9 @@ impl Widget for SceneTaskBrowser {
                                 let on = if active { 1.0 } else { 0.0 };
                                 let tone = if is_live_sc { 3.0 } else { 1.0 };
                                 let lbl = if zh {
-                                    "● 实时运行台"
+                                    "● 实时 3D 视图"
                                 } else {
-                                    "● Live Stage"
+                                    "● Live 3D View"
                                 };
                                 let badge = if is_live_sc { "LIVE" } else { "" };
                                 let mut btn = view.widget(cx, ids!(leaf_btn));
