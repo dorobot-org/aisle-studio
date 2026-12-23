@@ -148,6 +148,40 @@ impl Panel {
                 _ => {}
             }
         }
+        if let Some(dora_act) = dorobot_studio_core::studio_state::take_pending_dora_action() {
+            let arena_url = self
+                .root
+                .scene_task_browser(cx, ids!(scene_browser))
+                .arena_url(cx);
+            match dora_act {
+                dorobot_studio_core::studio_state::PendingDoraAction::RerunLiveSkill {
+                    scenario_id,
+                } => {
+                    self.dora_factory_open = false;
+                    self.experiment_open = false;
+                    self.run_live_mode = true;
+                    self.user_pinned_replay = false;
+                    self.user_selected_browser_scenario = false;
+                    let browser = self.root.scene_task_browser(cx, ids!(scene_browser));
+                    browser.refresh_catalog(cx, Some(&scenario_id));
+                    browser.select_by_id(cx, &scenario_id);
+                    if let Some(sc) = browser.selected_scenario() {
+                        self.root
+                            .dora_factory_pane(cx, ids!(dora_factory_pane))
+                            .start_live_skill_run(cx, &sc, &arena_url);
+                    }
+                }
+                dorobot_studio_core::studio_state::PendingDoraAction::LaunchRsiExperiment {
+                    spec,
+                } => {
+                    self.dora_factory_open = true;
+                    self.experiment_open = false;
+                    self.root
+                        .dora_factory_pane(cx, ids!(dora_factory_pane))
+                        .launch_experiment_spec(cx, spec, &arena_url);
+                }
+            }
+        }
         let normal = !self.experiment_open && !self.dora_factory_open;
         self.root.widget(cx, ids!(normal_run)).set_visible(cx, normal);
         self.root.widget(cx, ids!(experiment_pane)).set_visible(cx, self.experiment_open);
@@ -440,6 +474,9 @@ impl Panel {
             .set_visible(cx, false);
         self.root
             .widget(cx, ids!(switch_to_live_btn))
+            .set_visible(cx, false);
+        self.root
+            .widget(cx, ids!(run_rerun_btn))
             .set_visible(cx, false);
 
         let is_active_studio_task = selected_sc.as_ref().is_none_or(|s| {
@@ -1440,7 +1477,10 @@ impl Panel {
         self.root.widget(cx, ids!(sim_control_bar)).set_visible(cx, true);
         self.root.widget(cx, ids!(live_transport)).set_visible(cx, false);
         self.root.widget(cx, ids!(readiness)).set_visible(cx, false);
-        self.root.widget(cx, ids!(switch_to_live_btn)).set_visible(cx, true);
+        // Only show "Watch Live · ON AIR" when a live simulation is actively streaming;
+        // otherwise keep the top bar focused on the single primary CTA: "▶ 重新仿真".
+        self.root.widget(cx, ids!(switch_to_live_btn)).set_visible(cx, on_air);
+        self.root.widget(cx, ids!(run_rerun_btn)).set_visible(cx, true);
         self.root.widget(cx, ids!(open_evidence)).set_visible(cx, false);
         self.root.widget(cx, ids!(run_replay_wrap)).set_visible(cx, true);
 
@@ -1465,32 +1505,24 @@ impl Panel {
             if zh { "▶ 重新仿真" } else { "▶ Re-run" },
         );
 
-        self.root.button(cx, ids!(switch_to_live_btn)).set_text(
-            cx,
-            if on_air {
-                if zh { "返回实时画面 · ON AIR" } else { "Watch Live · ON AIR" }
-            } else if zh {
-                "返回实时画面"
-            } else {
-                "Back to Live"
-            },
-        );
-        let pulse = if on_air {
+        if on_air {
+            self.root.button(cx, ids!(switch_to_live_btn)).set_text(
+                cx,
+                if zh { "● 观看实时 · ON AIR" } else { "● Watch Live · ON AIR" },
+            );
             let secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0);
-            0.5 + 0.5 * (secs * std::f64::consts::TAU * 0.9).sin()
-        } else {
-            0.0
-        };
-        controls::sync_ribbon_on_air(
-            cx,
-            &self.root.widget(cx, ids!(switch_to_live_btn)),
-            on_air,
-            pulse,
-            light,
-        );
+            let pulse = 0.5 + 0.5 * (secs * std::f64::consts::TAU * 0.9).sin();
+            controls::sync_ribbon_on_air(
+                cx,
+                &self.root.widget(cx, ids!(switch_to_live_btn)),
+                true,
+                pulse,
+                light,
+            );
+        }
         self.root.button(cx, ids!(open_evidence)).set_text(
             cx,
             if zh { "导出与签核 →" } else { "Export & Sign-off →" },

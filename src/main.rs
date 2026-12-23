@@ -77,6 +77,8 @@ fn native_action_tier(op: &str) -> SafetyTier {
         | "start_simulation"
         | "stop_simulation"
         | "repair_and_rerun"
+        | "patch_dora_plan_and_rerun"
+        | "launch_rsi_repair"
         | "run_aisle_loop" => SafetyTier::ComputeJob,
         "hardware_preflight" => SafetyTier::RequiresHumanApproval,
         _ => SafetyTier::DraftMutation,
@@ -120,6 +122,8 @@ fn is_known_native_op(op: &str) -> bool {
                 | "stop_simulation"
                 | "highlight_joint"
                 | "repair_and_rerun"
+                | "patch_dora_plan_and_rerun"
+                | "launch_rsi_repair"
                 | "diagnose_evidence"
         )
 }
@@ -3707,6 +3711,8 @@ impl App {
                  AISLE_ACTION: {\"op\":\"stop_simulation\"}\n\
                  AISLE_ACTION: {\"op\":\"start_simulation\"}\n\
                  AISLE_ACTION: {\"op\":\"repair_and_rerun\"}\n\
+                 AISLE_ACTION: {\"op\":\"patch_dora_plan_and_rerun\",\"scenario_id\":\"<id>\",\"plan\":{...},\"summary\":\"<fix>\"}\n\
+                 AISLE_ACTION: {\"op\":\"launch_rsi_repair\",\"scenario_id\":\"<id>\",\"rounds\":2,\"gate_trials\":3,\"perturb_xy_m\":0.02,\"warm_start\":true,\"summary\":\"<why>\"}\n\
                  AISLE_ACTION: {\"op\":\"highlight_joint\",\"joint\":\"left_j2_pitch\"}\n\
                  AISLE_ACTION: {\"op\":\"diagnose_evidence\"}\n\
                  AISLE_ACTION: {\"op\":\"hardware_preflight\",\"endpoint\":\"en0@0\"}"
@@ -4887,6 +4893,189 @@ impl App {
                 "highlight_joint" => {
                     self.navigate("aisle_robot");
                     self.backend.dispatch(Intent::Aisle(AisleAction::Inspect));
+                    return;
+                }
+                "patch_dora_plan_and_rerun" => {
+                    let sid = act["scenario_id"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            self.backend
+                                .aisle()
+                                .and_then(|w| w.evidence["scenario_id"].as_str())
+                                .map(str::to_owned)
+                        })
+                        .unwrap_or_default();
+                    if sid.is_empty() {
+                        self.agent_feed.push(AgentFeedItem::Tool {
+                            name: "aisle.patch_dora_plan_and_rerun()".into(),
+                            detail: "missing scenario_id".into(),
+                            warn: true,
+                        });
+                        return;
+                    }
+                    let summary = act["summary"]
+                        .as_str()
+                        .unwrap_or("patched L2 plan.json")
+                        .to_owned();
+                    let aisle_root = dorobot_studio_core::runtime::user_data().join("aisle");
+                    let user_skill_dir = aisle_root
+                        .join("dora_skill_factory")
+                        .join("skills")
+                        .join(&sid);
+                    // If the frozen skill currently lives only in the workspace repo, clone its
+                    // directory into user_data first so patching overrides cleanly without dirtying git.
+                    if !user_skill_dir.is_dir() {
+                        let repo_skill_dir = dorobot_studio_core::runtime::root()
+                            .join("tools")
+                            .join("dora_skill_factory")
+                            .join("skills")
+                            .join(&sid);
+                        let _ = std::fs::create_dir_all(&user_skill_dir);
+                        if repo_skill_dir.is_dir() {
+                            if let Ok(entries) = std::fs::read_dir(&repo_skill_dir) {
+                                for e in entries.flatten() {
+                                    let p = e.path();
+                                    if p.is_file() {
+                                        if let Some(name) = p.file_name() {
+                                            let _ = std::fs::copy(&p, user_skill_dir.join(name));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let mut wrote_plan = false;
+                    let plan_val: Option<serde_json::Value> = if act["plan"].is_object() {
+                        Some(act["plan"].clone())
+                    } else if let Some(pp) = act["plan_path"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        std::fs::read_to_string(pp)
+                            .ok()
+                            .and_then(|s| serde_json::from_str(&s).ok())
+                    } else {
+                        None
+                    };
+                    if let Some(pv) = plan_val {
+                        let _ = std::fs::create_dir_all(&user_skill_dir);
+                        let plan_path = user_skill_dir.join("plan.json");
+                        if plan_path.is_file() {
+                            let _ = std::fs::copy(&plan_path, user_skill_dir.join("plan.before_fix.json"));
+                        }
+                        if let Ok(pretty) = serde_json::to_string_pretty(&pv) {
+                            if std::fs::write(&plan_path, pretty).is_ok() {
+                                wrote_plan = true;
+                            }
+                        }
+                    }
+                    dorobot_studio_core::studio_state::request_dora_action(
+                        dorobot_studio_core::studio_state::PendingDoraAction::RerunLiveSkill {
+                            scenario_id: sid.clone(),
+                        },
+                    );
+                    self.navigate("aisle_run");
+                    self.agent_feed.push(AgentFeedItem::Tool {
+                        name: "aisle.patch_dora_plan_and_rerun()".into(),
+                        detail: if self.language == Language::Chinese {
+                            if wrote_plan {
+                                format!("{sid} · 已写入修复版 plan.json（{summary}）并启动实时 3D 复测")
+                            } else {
+                                format!("{sid} · 已启动实时 3D 复测（{summary}）")
+                            }
+                        } else if wrote_plan {
+                            format!("{sid} · patched plan.json ({summary}) and started live 3D re-run")
+                        } else {
+                            format!("{sid} · started live 3D re-run ({summary})")
+                        },
+                        warn: false,
+                    });
+                    return;
+                }
+                "launch_rsi_repair" => {
+                    let sid = act["scenario_id"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            self.backend
+                                .aisle()
+                                .and_then(|w| w.evidence["scenario_id"].as_str())
+                                .map(str::to_owned)
+                        })
+                        .unwrap_or_default();
+                    if sid.is_empty() {
+                        self.agent_feed.push(AgentFeedItem::Tool {
+                            name: "aisle.launch_rsi_repair()".into(),
+                            detail: "missing scenario_id".into(),
+                            warn: true,
+                        });
+                        return;
+                    }
+                    let rounds = act["rounds"].as_u64().unwrap_or(2).clamp(1, 8) as usize;
+                    let gate_trials = act["gate_trials"].as_u64().unwrap_or(3).clamp(1, 10) as usize;
+                    let perturb_xy = act["perturb_xy_m"].as_f64().unwrap_or(0.02).clamp(0.0, 0.08);
+                    let warm_start = act["warm_start"].as_bool().unwrap_or(true);
+                    let summary = act["summary"]
+                        .as_str()
+                        .unwrap_or("warm-started RSI repair")
+                        .to_owned();
+                    let now_ms = dorobot_studio_core::api::rsi_experiments::now_unix_ms();
+                    let spec_id = dorobot_studio_core::api::rsi_experiments::sanitize_exp_id(
+                        &format!("fix_{sid}_{}", (now_ms / 1000) % 10000),
+                    );
+                    let spec = dorobot_studio_core::api::rsi_experiments::RsiExperimentSpec {
+                        schema: dorobot_studio_core::api::rsi_experiments::EXPERIMENT_SPEC_SCHEMA.to_owned(),
+                        id: spec_id.clone(),
+                        name: if self.language == Language::Chinese {
+                            format!("AI 修复 · {sid}")
+                        } else {
+                            format!("AI Repair · {sid}")
+                        },
+                        created_at_ms: now_ms,
+                        updated_at_ms: now_ms,
+                        is_template: false,
+                        scenarios: vec![sid.clone()],
+                        architecture: "l2".to_owned(),
+                        outer_agent: match self.agent_profile.runtime {
+                            RuntimeKind::Antigravity => "agy".to_owned(),
+                            RuntimeKind::ClaudeCode => "claude".to_owned(),
+                            RuntimeKind::Octos => "octos".to_owned(),
+                            RuntimeKind::Codex => "codex".to_owned(),
+                        },
+                        reasoning_effort: "high".to_owned(),
+                        distill_mode: "auto".to_owned(),
+                        perception_mode: "rust".to_owned(),
+                        execution_target: "sim".to_owned(),
+                        max_rounds: rounds,
+                        explore_rounds: 1,
+                        warm_start,
+                        curriculum: true,
+                        gate_trials,
+                        gate_ratio: 0.67,
+                        perturb_xy_m: perturb_xy,
+                        perturb_yaw_deg: 3.0,
+                        early_stop: true,
+                        record_mp4: false,
+                        auto_freeze: true,
+                        max_workers: 1,
+                    };
+                    dorobot_studio_core::studio_state::request_dora_action(
+                        dorobot_studio_core::studio_state::PendingDoraAction::LaunchRsiExperiment {
+                            spec,
+                        },
+                    );
+                    self.navigate("aisle_run");
+                    self.agent_feed.push(AgentFeedItem::Tool {
+                        name: "aisle.launch_rsi_repair()".into(),
+                        detail: if self.language == Language::Chinese {
+                            format!("{sid} · 已投递自进化修复实验 {spec_id}（R{rounds} × T{gate_trials} · {summary}）")
+                        } else {
+                            format!("{sid} · dispatched RSI repair {spec_id} (R{rounds} × T{gate_trials} · {summary})")
+                        },
+                        warn: false,
+                    });
                     return;
                 }
                 "repair_and_rerun" => {
@@ -7223,83 +7412,231 @@ impl MatchEvent for App {
         if self.ui.button(cx, ids!(aisle_evidence.diagnose_ev)).clicked(actions)
             || self.ui.button(cx, ids!(aisle_run.run_diagnose_btn)).clicked(actions)
         {
-            let has_trial = self
-                .backend
-                .aisle()
-                .is_some_and(|w| w.evidence["task_success"].is_boolean());
+            let zh = self.language == Language::Chinese;
+            self.set_agent_open(cx, true, false);
+            let has_trial = self.backend.aisle().is_some_and(|w| {
+                w.evidence["task_success"].is_boolean()
+                    || w.evidence["passed"].is_boolean()
+                    || w.selected.is_some()
+            });
             if !has_trial {
-                self.agent_open_override = Some(true);
                 self.agent_feed.push(AgentFeedItem::Assistant {
                     speaker: "Studio Agent".into(),
-                    text: if self.language == Language::Chinese {
-                        "当前还没有已完成的仿真记录，无法诊断。请先在「任务」页准备控制器并在「运行」页执行仿真（或直接让我启动仿真）。".into()
+                    text: if zh {
+                        "当前还没有已完成的仿真记录，无法诊断。请先选中一次历史仿真记录或执行新仿真。".into()
                     } else {
-                        "No completed simulation trial to diagnose yet. Prepare a controller in Task and run Nexus 3D first (or ask me to start simulation).".into()
+                        "No completed simulation trial to diagnose yet. Select a historical run or start a simulation first.".into()
                     },
                 });
                 self.sync(cx);
                 return;
             }
-            let failed = self
-                .backend
-                .aisle()
-                .is_some_and(|w| w.evidence["task_success"].as_bool() == Some(false));
+            let failed = self.backend.aisle().is_some_and(|w| {
+                w.evidence["task_success"].as_bool() == Some(false)
+                    || w.evidence["passed"].as_bool() == Some(false)
+            });
             let is_dora = self.backend.aisle().is_some_and(|w| {
                 w.evidence["kind"].as_str() == Some("dora-gate")
                     || w.selected
                         .as_deref()
                         .is_some_and(|d| d.join("gate_report.json").is_file() || d.join("dora.log").is_file())
             });
-            let prompt = if is_dora {
-                let (sid, failed_checks, dir_str) = self
-                    .backend
-                    .aisle()
-                    .map(|w| {
-                        let sid = w.evidence["scenario_id"]
-                            .as_str()
-                            .unwrap_or("unknown")
-                            .to_owned();
-                        let checks: Vec<String> = w.evidence["checks"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter(|c| c["passed"].as_bool() == Some(false))
-                            .map(|c| {
-                                format!(
-                                    "{}: {}",
-                                    c["name"].as_str().unwrap_or("check"),
-                                    c["detail"].as_str().unwrap_or("failed")
-                                )
-                            })
-                            .collect();
-                        let dir = w
-                            .selected
-                            .as_ref()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_default();
-                        (sid, checks, dir)
-                    })
-                    .unwrap_or_default();
-                let fail_list = if failed_checks.is_empty() {
-                    "See gate_report.json / dora.log".to_owned()
-                } else {
-                    failed_checks.join("; ")
-                };
-                format!(
-                    "Diagnose the failed Dora skill run for scenario `{sid}` (evidence dir: `{dir_str}`). Failed judge checks: [{fail_list}]. Inspect gate_report.json, dora.log, and plan.json, explain the root cause clearly, and propose concrete L2 plan or RSI strategy fixes."
-                )
+            let aisle_root = dorobot_studio_core::runtime::user_data().join("aisle");
+            let studio_root = dorobot_studio_core::runtime::root();
+
+            let report_title_ui = self.ui.label(cx, ids!(aisle_run.run_report_title)).text();
+            let (sid, title, dir_str, failed_checks, contacts_n, peak_tilt, sim_time_s, plan_path_str) = self
+                .backend
+                .aisle()
+                .map(|w| {
+                    let sid = w.evidence["scenario_id"]
+                        .as_str()
+                        .or_else(|| w.evidence["scene_name"].as_str())
+                        .or_else(|| w.evidence["fixture"].as_str())
+                        .unwrap_or("local_run")
+                        .to_owned();
+                    let raw_title = w.evidence["title"]
+                        .as_str()
+                        .or_else(|| w.evidence["scenario_title"].as_str())
+                        .or_else(|| w.evidence["task_title"].as_str())
+                        .or_else(|| w.evidence["task"].as_str())
+                        .or_else(|| w.plan["task"].as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let title = if !raw_title.is_empty() {
+                        raw_title.to_owned()
+                    } else if !report_title_ui.trim().is_empty() {
+                        report_title_ui
+                            .trim()
+                            .trim_start_matches("运行报告 · ")
+                            .trim_start_matches("验收报告 · ")
+                            .to_owned()
+                    } else {
+                        sid.clone()
+                    };
+                    let mut checks: Vec<String> = w.evidence["checks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|c| c["passed"].as_bool() == Some(false))
+                        .map(|c| {
+                            format!(
+                                "{}: {}",
+                                c["name"].as_str().unwrap_or("check"),
+                                c["detail"].as_str().unwrap_or("failed")
+                            )
+                        })
+                        .collect();
+                    if checks.is_empty() {
+                        if let Some(cubes) = w.evidence["cubes"].as_object() {
+                            for (cname, cval) in cubes {
+                                if cval["passed"].as_bool() == Some(false) {
+                                    checks.push(format!("{cname}: not settled on target"));
+                                }
+                            }
+                        }
+                    }
+                    let dir = w
+                        .selected
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    let contacts = w.evidence["contacts_count"].as_u64().unwrap_or_else(|| {
+                        w.evidence["environment_contacts"]
+                            .as_object()
+                            .map(|m| m.len() as u64)
+                            .unwrap_or(0)
+                    });
+                    let tilt = w.evidence["peak_tilt_deg"].as_f64().unwrap_or(0.0);
+                    let sim_t = w.evidence["sim_time_s"]
+                        .as_f64()
+                        .or_else(|| w.evidence["duration_s"].as_f64())
+                        .or_else(|| w.evidence["elapsed_s"].as_f64())
+                        .or_else(|| w.evidence["steps"].as_f64().map(|s| s * 0.001))
+                        .unwrap_or(0.0);
+
+                    // Locate the active L2 plan.json (user frozen -> repo frozen -> latest run dir)
+                    let mut plan_path = String::new();
+                    let candidates = [
+                        aisle_root.join("dora_skill_factory/skills").join(&sid).join("plan.json"),
+                        studio_root.join("tools/dora_skill_factory/skills").join(&sid).join("plan.json"),
+                        aisle_root.join("dora_skill_factory/runs").join(format!("{sid}_l2_r1")).join("plan.json"),
+                    ];
+                    for p in candidates {
+                        if p.is_file() {
+                            plan_path = p.display().to_string();
+                            break;
+                        }
+                    }
+                    (sid, title, dir, checks, contacts, tilt, sim_t, plan_path)
+                })
+                .unwrap_or_default();
+
+            let fail_summary = if failed_checks.is_empty() {
+                if zh { "见 gate_report.json / result.json".to_owned() } else { "see gate_report.json / result.json".to_owned() }
             } else {
-                let has_obstacle_contact = self.backend.aisle().is_some_and(|w| {
-                    w.evidence["environment_contacts"]
-                        .as_object()
-                        .is_some_and(|m| !m.is_empty())
-                });
-                if failed && has_obstacle_contact {
-                    "Diagnose the obstacle contact failure from last_run contacts and nexus_env, reposition the colliding obstacle safely out of the robot's path using move_object, and re-run using start_simulation.".to_owned()
-                } else if failed {
-                    "Diagnose why the last trial failed from its telemetry (check kp, kd, fixture, tracking error) and repair & re-run the controller using repair_and_rerun so it passes.".to_owned()
+                failed_checks.join("；")
+            };
+
+            // Immediate visible tool feedback on frame 1 so operator always sees the action connected
+            self.agent_feed.push(AgentFeedItem::Tool {
+                name: "aisle.inspect_failed_run()".into(),
+                detail: format!("{title} · 碰撞 {contacts_n} · 倾角 {peak_tilt:.2}° · 失败项 {}", failed_checks.len()),
+                warn: failed,
+            });
+
+            // If no coding agent is connected, provide a REAL local diagnostic summary right in-place
+            // (instead of kicking the user away to the Evidence page!).
+            if !self.agent_profile.connected {
+                let log_hint = if !dir_str.is_empty() {
+                    let log_p = std::path::PathBuf::from(&dir_str).join("dora.log");
+                    std::fs::read_to_string(log_p)
+                        .ok()
+                        .map(|txt| {
+                            txt.lines()
+                                .filter(|l| {
+                                    l.contains("ERROR")
+                                        || l.contains("error")
+                                        || l.contains("failed")
+                                        || l.contains("no collision-free")
+                                        || l.contains("wheel_guard")
+                                        || l.contains("exit code")
+                                })
+                                .rev()
+                                .take(3)
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .unwrap_or_default()
                 } else {
-                    "Diagnose the last trial telemetry and suggest any controller or scene improvements.".to_owned()
+                    String::new()
+                };
+                let body = if zh {
+                    format!(
+                        "离线诊断报告（{title}）：\n• 仿真时长：{sim_time_s:.1}s · 障碍碰撞：{contacts_n} 次 · 峰值倾角：{peak_tilt:.2}°\n• 未通过判据：{fail_summary}\n{}\n\n如需自动修改 L2 plan.json 并触发实时复测/自进化修复，请点击右上角 ⚙ 连接 Codex 或 Antigravity 智能体。",
+                        if log_hint.is_empty() { String::new() } else { format!("• 关键报错日志：\n{log_hint}") }
+                    )
+                } else {
+                    format!(
+                        "Local Failure Diagnosis ({title}):\n• Sim time: {sim_time_s:.1}s · Contacts: {contacts_n} · Peak tilt: {peak_tilt:.2}°\n• Failed checks: {fail_summary}\n{}\n\nConnect Codex or Antigravity in ⚙ Agent setup to patch L2 plan.json and trigger automated repair re-runs.",
+                        if log_hint.is_empty() { String::new() } else { format!("• Key log errors:\n{log_hint}") }
+                    )
+                };
+                self.agent_feed.push(AgentFeedItem::Assistant {
+                    speaker: "Studio Agent".into(),
+                    text: body,
+                });
+                self.persist_agent_session();
+                self.sync(cx);
+                return;
+            }
+
+            let prompt = if is_dora {
+                let plan_clause = if plan_path_str.is_empty() {
+                    String::new()
+                } else if zh {
+                    format!("当前激活的 L2 plan.json 路径：`{plan_path_str}`。")
+                } else {
+                    format!("Active L2 plan.json path: `{plan_path_str}`.")
+                };
+                if zh {
+                    format!(
+                        "请用中文诊断并实际修复失败的 Dora 技能运行（场景 `{sid}`，标题「{title}」，证据目录：`{dir_str}`）。{plan_clause} 未通过判据：[{fail_summary}]（碰撞 {contacts_n} 次，峰值倾角 {peak_tilt:.2}°，时长 {sim_time_s:.1}s）。请先读取 gate_report.json、dora.log 与 plan.json，简明给出根因，然后**直接执行闭环修复**（二选一，必须在回复末尾单行压缩 JSON 输出标准指令）：\n1) 若可通过调整 L2 规则顺序/障碍列表/停靠偏移修复，直接输出完整单行修复 plan JSON（或先改文件再传 plan_path）并触发实时 3D 复测：\nAISLE_ACTION: {{\"op\":\"patch_dora_plan_and_rerun\",\"scenario_id\":\"{sid}\",\"plan\":{{...单行压缩 plan.json...}},\"summary\":\"简述修复内容\"}}\n2) 若需要多轮扰动门禁自动进化修复，直接发起热启动自进化实验：\nAISLE_ACTION: {{\"op\":\"launch_rsi_repair\",\"scenario_id\":\"{sid}\",\"rounds\":2,\"gate_trials\":3,\"perturb_xy_m\":0.02,\"warm_start\":true,\"summary\":\"简述修复策略\"}}"
+                    )
+                } else {
+                    format!(
+                        "Diagnose and execute a real repair for the failed Dora skill run on scenario `{sid}` (`{title}`, evidence dir: `{dir_str}`). {plan_clause} Failed checks: [{fail_summary}] (contacts={contacts_n}, peak_tilt={peak_tilt:.2}deg, sim_time={sim_time_s:.1}s). Inspect gate_report.json, dora.log, and plan.json, state the root cause concisely, and immediately execute ONE closed-loop repair directive as compact single-line JSON on its own line:\n1) Patch L2 plan.json (inline compact `plan` object or `plan_path`) and immediately re-run live in 3D:\nAISLE_ACTION: {{\"op\":\"patch_dora_plan_and_rerun\",\"scenario_id\":\"{sid}\",\"plan\":{{...compact single-line plan.json...}},\"summary\":\"concise fix\"}}\n2) Or dispatch a warm-started RSI repair experiment:\nAISLE_ACTION: {{\"op\":\"launch_rsi_repair\",\"scenario_id\":\"{sid}\",\"rounds\":2,\"gate_trials\":3,\"perturb_xy_m\":0.02,\"warm_start\":true,\"summary\":\"concise strategy\"}}"
+                    )
+                }
+            } else {
+                let has_obstacle_contact = contacts_n > 0;
+                if failed && has_obstacle_contact {
+                    if zh {
+                        format!(
+                            "请用中文诊断本地仿真失败原因并直接修复重测（任务「{title}」，目录 `{dir_str}`，障碍碰撞 {contacts_n} 次，峰值倾角 {peak_tilt:.2}°，时长 {sim_time_s:.1}s，未通过项：[{fail_summary}]）。请结合 contacts 与 nexus_env 判断碰撞障碍，使用 move_object 调整障碍物位置后直接执行 start_simulation 重新仿真验证。"
+                        )
+                    } else {
+                        format!(
+                            "Diagnose the obstacle contact failure for `{title}` (dir: `{dir_str}`, contacts={contacts_n}, peak_tilt={peak_tilt:.2}deg, sim_time={sim_time_s:.1}s, failed=[{fail_summary}]). Reposition the colliding obstacle safely out of the robot's path using move_object and immediately re-run with start_simulation."
+                        )
+                    }
+                } else if failed {
+                    if zh {
+                        format!(
+                            "请用中文诊断本地仿真失败原因并修复重测（任务「{title}」，目录 `{dir_str}`，峰值倾角 {peak_tilt:.2}°，时长 {sim_time_s:.1}s，未通过项：[{fail_summary}]）。检查遥测与控制器参数后执行 repair_and_rerun 修复并重测。"
+                        )
+                    } else {
+                        format!(
+                            "Diagnose why `{title}` failed (dir: `{dir_str}`, peak_tilt={peak_tilt:.2}deg, sim_time={sim_time_s:.1}s, failed=[{fail_summary}]), then repair and re-run using repair_and_rerun."
+                        )
+                    }
+                } else if zh {
+                    format!("请用中文分析本次仿真（{title}，时长 {sim_time_s:.1}s，峰值倾角 {peak_tilt:.2}°）的遥测表现并给出优化建议。")
+                } else {
+                    format!("Analyze the telemetry for `{title}` (sim_time={sim_time_s:.1}s, peak_tilt={peak_tilt:.2}deg) and suggest controller or scene improvements.")
                 }
             };
             self.submit_agent_prompt(cx, prompt);
@@ -7826,8 +8163,9 @@ impl App {
                             (ids!(aisle_run.goto_learn_btn), "保持当前场景与任务上下文，切到「自动学习与验收」训练或复测技能", "Switch to Learn & Verify for this exact Scene+Task", TooltipPosition::Bottom),
                             (ids!(aisle_run.stop_live_skill_btn), "停止当前正在运行的实时技能进程", "Stop active live skill run", TooltipPosition::Bottom),
                             (ids!(aisle_run.scene_runs_live_pill), "切回当前场景的实时 3D 视口", "Switch back to Live 3D viewport for this scenario", TooltipPosition::Bottom),
-                            (ids!(aisle_run.switch_to_live_btn), "返回实时 3D 视口", "Back to Live 3D viewport", TooltipPosition::Bottom),
-                            (ids!(aisle_run.run_diagnose_btn), "让智能体分析本次仿真结果并自动修复控制器或场景", "Let Agent diagnose this run and propose a fix", TooltipPosition::Top),
+                            (ids!(aisle_run.switch_to_live_btn), "当前有实时仿真正在运行，点击立刻观看实时 3D 画面", "Simulation is live ON AIR — click to watch 3D stream", TooltipPosition::Bottom),
+                            (ids!(aisle_run.run_rerun_btn), "立即针对当前场景与策略重新发起一次实时 3D 仿真", "Re-run this scenario live in the 3D physics arena", TooltipPosition::Bottom),
+                            (ids!(aisle_run.run_diagnose_btn), "让智能体分析失败日志与 plan.json，并直接写入修复后重新仿真或发起自进化修复", "Diagnose failure logs & plan.json, patch/repair, and re-run automatically", TooltipPosition::Top),
                             (ids!(aisle_run.run_open_folder_btn), "在 Finder 中打开本次运行目录", "Open run folder in Finder", TooltipPosition::Top),
                             (ids!(aisle_run.run_export_btn), "导出为 LeRobot 数据集片段用于策略训练", "Export as LeRobot dataset episode", TooltipPosition::Top),
                             (ids!(aisle_run.start_run), "开始 / 重新运行本地物理仿真", "Start or re-run local physics simulation", TooltipPosition::Bottom),

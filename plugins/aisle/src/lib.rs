@@ -749,7 +749,8 @@ script_mod! {
                 goto_learn_btn := mod.widgets.ux.ToolButton{height:30 min_height:30 padding:Inset{left:10 right:10 top:0 bottom:0} text:"✦ RSI Experiments →"}
                 stop_live_skill_btn := mod.widgets.ux.StopIconButton{visible:false width:30 height:30 min_height:30 a11y_name:"Stop live skill run" draw_icon.svg:crate_resource("self:resources/modeling/stop.svg")}
             }
-            switch_to_live_btn := RibbonPrimary{visible:false draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"▶ New simulation"}
+            switch_to_live_btn := RibbonPrimary{visible:false draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"● Watch Live · ON AIR"}
+            run_rerun_btn := mod.widgets.ux.PrimaryButton{visible:false height:28 min_height:28 padding:Inset{left:11 right:11 top:0 bottom:0} text:"▶ Re-run"}
             readiness := Bar{width:Fit check_robot := FormButton{height:30 min_height:30 text:"Review robot"} check_scene := FormButton{height:30 min_height:30 text:"Review scene"}}
             open_evidence := RibbonBtn{visible:false draw_icon.svg:crate_resource("self:resources/modeling/export.svg") text:"Export & Sign-off →"}
         }
@@ -813,7 +814,6 @@ script_mod! {
                     run_report_title := FormTitle{width:Fill max_lines:1 text_overflow:Ellipsis text:""}
                     run_diagnose_btn := mod.widgets.ux.ToolButton{visible:false height:28 min_height:28 text:"✦ Diagnose & Fix"}
                     run_open_folder_btn := mod.widgets.ux.IconButton{width:30 height:28 min_height:28 a11y_name:"Open run folder" draw_icon.svg:crate_resource("self:resources/modeling/folder.svg")}
-                    run_rerun_btn := mod.widgets.ux.PrimaryButton{height:28 min_height:28 text:"▶ Re-run"}
                 }
                 run_report_scroll := ScrollYView{width:Fill height:96 flow:Down
                     scroll_bars +:{scroll_bar_y +:{bar_size:8.0 bar_side_margin:2.0}}

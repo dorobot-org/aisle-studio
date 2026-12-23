@@ -3168,6 +3168,26 @@ impl DoraFactoryPaneRef {
         }
     }
 
+    pub fn launch_experiment_spec(
+        &self,
+        cx: &mut Cx,
+        spec: RsiExperimentSpec,
+        arena_url: &str,
+    ) {
+        if let Some(mut inner) = self.borrow_mut() {
+            if !arena_url.trim().is_empty() {
+                inner.primary_arena_url = arena_url.trim().to_owned();
+            }
+            if inner.catalog.is_empty() {
+                let root = inner.studio_root();
+                let aisle = inner.aisle_root();
+                inner.catalog = dora_factory::list_unified_tasks_and_demos(&root, &aisle)
+                    .unwrap_or_default();
+            }
+            inner.launch_spec(cx, spec);
+        }
+    }
+
     pub fn stop_active_job(&self) {
         if let Some(mut inner) = self.borrow_mut() {
             inner.worker_pool.stop_all();

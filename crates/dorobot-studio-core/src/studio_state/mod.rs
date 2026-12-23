@@ -578,6 +578,19 @@ static PENDING_RUN_SUB_MODE: std::sync::OnceLock<Mutex<Option<String>>> =
 static PENDING_DORA_FACTORY_SCENARIO: std::sync::OnceLock<Mutex<Option<String>>> =
     std::sync::OnceLock::new();
 
+#[derive(Clone, Debug)]
+pub enum PendingDoraAction {
+    /// Immediately select `scenario_id` in `仿真管理` and execute its frozen/patched Dora skill live.
+    RerunLiveSkill { scenario_id: String },
+    /// Immediately persist `spec`, switch to `自进化实验`, and dispatch it into the W1–W4 worker pool.
+    LaunchRsiExperiment {
+        spec: crate::api::rsi_experiments::RsiExperimentSpec,
+    },
+}
+
+static PENDING_DORA_ACTION: std::sync::OnceLock<Mutex<Option<PendingDoraAction>>> =
+    std::sync::OnceLock::new();
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveSceneRef {
     pub id: String,
@@ -633,5 +646,19 @@ pub fn request_dora_factory_scenario(scenario_id: Option<&str>) {
 /// Drains any pending Dora Skill Factory scenario pre-selection.
 pub fn take_pending_dora_factory_scenario() -> Option<String> {
     let slot = PENDING_DORA_FACTORY_SCENARIO.get_or_init(|| Mutex::new(None));
+    slot.lock().ok().and_then(|mut g| g.take())
+}
+
+/// Queues a host-dispatched Dora skill live re-run or RSI repair experiment for `4 Run`.
+pub fn request_dora_action(action: PendingDoraAction) {
+    let slot = PENDING_DORA_ACTION.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = slot.lock() {
+        *g = Some(action);
+    }
+}
+
+/// Drains any pending Dora live re-run or RSI repair experiment request.
+pub fn take_pending_dora_action() -> Option<PendingDoraAction> {
+    let slot = PENDING_DORA_ACTION.get_or_init(|| Mutex::new(None));
     slot.lock().ok().and_then(|mut g| g.take())
 }
