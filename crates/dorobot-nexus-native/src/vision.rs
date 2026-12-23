@@ -440,6 +440,28 @@ pub fn fuse_cube_observations(
     if accepted.is_empty() {
         return None;
     }
+    // Spatial consistency guard: never synthesize a phantom midpoint from disagreeing cameras
+    // (> 0.14 m apart, e.g., when a wrist camera sees a distant background highlight). Anchor on
+    // the head camera (or closest/largest observation) and keep only agreeing observations.
+    let anchor = accepted
+        .iter()
+        .find(|o| o.camera == "head")
+        .or_else(|| accepted.iter().max_by_key(|o| o.area_px))
+        .cloned()
+        .unwrap();
+    let consistent: Vec<CubeObservation> = accepted
+        .into_iter()
+        .filter(|o| {
+            let dx = o.base_xy_m[0] - anchor.base_xy_m[0];
+            let dy = o.base_xy_m[1] - anchor.base_xy_m[1];
+            (dx * dx + dy * dy).sqrt() <= 0.14
+        })
+        .collect();
+    let accepted = if consistent.is_empty() {
+        vec![anchor]
+    } else {
+        consistent
+    };
     // Median across agreeing cameras (prefer largest area metadata).
     let mut xs: Vec<f64> = accepted.iter().map(|o| o.base_xy_m[0]).collect();
     let mut ys: Vec<f64> = accepted.iter().map(|o| o.base_xy_m[1]).collect();
@@ -608,12 +630,34 @@ pub fn fuse_object_observations(
     if accepted.is_empty() {
         // If head saw a clear dominant blob while another camera saw noise, use head's largest blob.
         if let Some((_, head_obs)) = per_camera.iter().find(|(c, _)| *c == OnboardCameraId::Head) {
-            if let Some(best) = head_obs.first() {
+            if let Some(best) = head_obs.iter().max_by_key(|o| o.area_px) {
                 return Some(best.clone());
             }
         }
         return None;
     }
+
+    // Spatial consistency guard: anchor on head camera (or largest detection) and reject any
+    // other-camera outlier > 0.14 m away so background fixtures never pull the fused midpoint.
+    let anchor = accepted
+        .iter()
+        .find(|o| o.camera == "head")
+        .or_else(|| accepted.iter().max_by_key(|o| o.area_px))
+        .cloned()
+        .unwrap();
+    let consistent: Vec<ObjectObservation> = accepted
+        .into_iter()
+        .filter(|o| {
+            let dx = o.base_xy_m[0] - anchor.base_xy_m[0];
+            let dy = o.base_xy_m[1] - anchor.base_xy_m[1];
+            (dx * dx + dy * dy).sqrt() <= 0.14
+        })
+        .collect();
+    let accepted = if consistent.is_empty() {
+        vec![anchor]
+    } else {
+        consistent
+    };
 
     let mut xs: Vec<f64> = accepted.iter().map(|o| o.base_xy_m[0]).collect();
     let mut ys: Vec<f64> = accepted.iter().map(|o| o.base_xy_m[1]).collect();

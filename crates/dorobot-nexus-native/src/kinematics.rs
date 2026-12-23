@@ -64,15 +64,14 @@ pub fn left_grip_closed_rad_for_cube(cube_width_m: f64) -> f64 {
     const N_O: f64 = 0.01253;
     const N_REL: f64 = 0.03171 - N_O;
     const Z_REL: f64 = -0.108 - (-0.03681);
-    const BASELINE_CLOSED: f64 = 0.43;
 
     let w = cube_width_m.clamp(0.015, 0.080);
-    let target_gap = (w - 0.0045).max(0.008);
+    let target_gap = (w - 0.0050).max(0.005);
     let rhs = N_A + target_gap - N_O;
     let r = N_REL.hypot(Z_REL);
     let phi = N_REL.atan2(-Z_REL);
     let dq = phi - (rhs / r).clamp(-1.0, 1.0).asin();
-    (Q_REF + dq).clamp(BASELINE_CLOSED, 0.84)
+    (Q_REF + dq).clamp(0.10, 0.84)
 }
 
 /// Rigid 3D transform `R * p + t` with `rot` stored row-major `[[r00,r01,r02], ...]`.
@@ -1914,13 +1913,13 @@ mod tests {
         for &w in &[0.020, 0.025, 0.030, 0.035, 0.040, 0.050] {
             let q = left_grip_closed_rad_for_cube(w);
             assert!(
-                (0.43..=0.84).contains(&q),
+                (0.10..=0.84).contains(&q),
                 "closed angle out of safe URDF range for w={w}: {q}"
             );
             let gap = jaw_gap_at(q);
             assert!(
-                gap <= w - 0.0040,
-                "jaw gap {gap:.4}m must firmly pinch cube width {w:.4}m (q={q:.3})"
+                gap <= w - 0.0040 && gap >= w - 0.0065,
+                "jaw gap {gap:.4}m must gently pinch cube width {w:.4}m without over-closure (q={q:.3})"
             );
         }
         // 3 cm cube must close well past the old hardcoded 0.43 rad (~0.58 rad)

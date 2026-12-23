@@ -381,9 +381,9 @@ pub fn audit_l2_plan(plan: &L2Plan) -> Vec<String> {
                             r.color, rec.dock_standoff_m
                         ));
                     }
-                    if rec.height_m <= 0.05 || rec.height_m > 1.2 {
+                    if rec.height_m <= 0.05 || rec.height_m > 0.54 {
                         issues.push(format!(
-                            "Rule #{idx} ('{}') invalid receptacle height_m={:.3}",
+                            "Rule #{idx} ('{}') invalid/unreachable receptacle height_m={:.3} (must be in 0.05..=0.54m; for bookshelf/sofa/chair/drawer use the reachable middle shelf, seat cushion, or open tray height, NOT roof/backrest)",
                             r.color, rec.height_m
                         ));
                     }

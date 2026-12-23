@@ -294,7 +294,7 @@ pub fn exec_safe_nav_corridor(
         return Ok(());
     }
     let mut path = Vec::new();
-    for clr in [clearance_m.max(0.31), 0.295, 0.275, 0.245] {
+    for clr in [clearance_m.max(0.31), 0.295, 0.275, 0.245, 0.220] {
         if let Ok(wps) = nav_plan(c, start, goal_xy, obstacles, clr) {
             if !wps.is_empty() {
                 path = wps;
@@ -304,7 +304,14 @@ pub fn exec_safe_nav_corridor(
     }
     if path.is_empty() {
         // Fallback when tiny dynamic-object proxy boxes (half <= 0.01m) crowd a staging pose:
-        // keep full safety clearance around all real static furniture obstacles.
+        // first keep a modest 0.20 m buffer around remaining floor objects before ignoring them.
+        if let Ok(wps) = nav_plan(c, start, goal_xy, obstacles, 0.195) {
+            if !wps.is_empty() {
+                path = wps;
+            }
+        }
+    }
+    if path.is_empty() {
         let static_only: Vec<L2Obstacle> = obstacles
             .iter()
             .filter(|o| o.half[0] > 0.02 || o.half[1] > 0.02)
@@ -457,6 +464,8 @@ pub fn scan_for_color(
         (-0.24, 0.60),
         (0.40, 0.56),
         (-0.40, 0.56),
+        (0.68, 0.54),
+        (-0.68, 0.54),
     ] {
         let _ = c.call_manip("head_look", json!({ "pan_rad": pan, "tilt_rad": tilt, "steps": 28 }))?;
         if let Some(hit) = perceive_floor_color(c, color, obj_h, reference_world)? {

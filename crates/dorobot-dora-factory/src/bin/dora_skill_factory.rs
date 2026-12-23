@@ -94,6 +94,7 @@ Constraints:
 - `primitive` is `"place"`, `"toss"`, or `"push"` (for `"push"`, omit `receptacle` and provide `"push_params": [push_yaw_deg, push_dist_m, target_min_along_m]`).
 - Add untouched floor items (e.g. Pet Toy) to `obstacles` with `"half": [0.07, 0.07]`.
 - `dock_standoff_m` and `reach_x_m` default automatically in `l2_graph` (`0.365 m` standoff, `0.455 m` place / `0.460 m` toss); if overridden, keep `dock_standoff_m >= 0.355`.
+- For multi-tier furniture (`bookshelf`, `sofa`, `bedroom_chair`, `wooden_drawer`), ALWAYS set `height_m` to the reachable interior placement tier (`<= 0.52 m`, e.g., bookshelf middle shelf `0.355 m`, drawer tray `0.33 m`, sofa/chair seat `0.38–0.40 m`) — NEVER the full `0.68–0.80 m` roof/backrest height!
 - Do not reference `/debug/*` or localhost URLs (enforced by static anti-cheat audit).
 "#;
 

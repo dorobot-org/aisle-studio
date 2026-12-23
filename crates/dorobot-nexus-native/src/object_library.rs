@@ -2232,8 +2232,8 @@ pub fn generate_procedural_mesh(
             let deck_col = shade(col, 0.80);
             let arm_col = shade(col, 0.88);
             let back_col = shade(col, 1.06);
-            let pillow_a = [212, 128, 86];
-            let pillow_b = [110, 146, 170];
+            let pillow_a = [172, 144, 122];
+            let pillow_b = [138, 148, 158];
             // 4 solid wood sofa feet
             let fx = dx * 0.5 - arm_w * 0.6;
             let fy = dy * 0.5 - 0.07;
@@ -2362,7 +2362,7 @@ pub fn generate_procedural_mesh(
             let tw = 0.018;
             let face_col = shade(col, 0.92);
             let birch_in = [226, 200, 162];
-            let brass = [222, 184, 74];
+            let brass = [148, 124, 98];
             // Cabinet outer shell
             push_box_to_mesh(&mut mesh, [cab_cx, 0.0, -dz * 0.5 + lower_h * 0.5], [cab_w, dy, lower_h], col);
             push_box_to_mesh(&mut mesh, [cab_cx, 0.0, dz * 0.5 - top_t * 0.5], [cab_w, dy, top_t], shade(col, 1.06));

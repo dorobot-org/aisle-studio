@@ -44,8 +44,8 @@ use serde_json::{json, Map, Value};
 
 const BASE_Z_M: f64 = 0.036;
 const GRIP_OPEN_RAD: f64 = -0.295;
-const GRIP_CLOSED_RAD: f64 = 0.455;
-const GRIP_CARRY_RAD: f64 = 0.43;
+const GRIP_CLOSED_RAD: f64 = 0.43;
+const GRIP_CARRY_RAD: f64 = 0.415;
 const GRIP_PUSH_RAD: f64 = 0.65;
 
 fn wrap_angle(a: f64) -> f64 {
@@ -909,8 +909,9 @@ impl MotionExecutor {
 
     /// Exact `left_j6_gripper` closed joint angle (rad) to firmly pinch an object of width `obj_w`
     /// (matching Adora Nano's finger-pad pivot kinematics in `dorobot-nexus-native::kinematics`).
-    /// Keeps the proven `GRIP_CLOSED_RAD` (0.44 rad) baseline for `>= 4 cm` objects while closing
-    /// snugly onto thin tools, marker pens, plush limbs, and soft garments (`1.5–3.6 cm`, up to 0.84 rad).
+    /// Applies a uniform +5.0 mm (~+0.07 rad) gentle squeeze past contact across ALL widths
+    /// (14 mm cloth/pens/gloves up to 58 mm apples/caps/toys) — matching the proven 0.43 rad
+    /// zero-tilt baseline on 40 mm cubes WITHOUT over-closing wider 44–54 mm shapes!
     fn grip_pinch_rad(obj_w: f64) -> f64 {
         const Q_REF: f64 = 0.36;
         const N_A: f64 = -0.00971;
@@ -918,25 +919,19 @@ impl MotionExecutor {
         const N_REL: f64 = 0.03171 - N_O;
         const Z_REL: f64 = -0.108 - (-0.03681);
 
-        // Keep gentle ~6.5 mm squeeze (0.455 rad for >=42 mm cubes/toys, up to 0.84 rad for
-        // narrow 12–24 mm pens/gloves/cloth) — completely zero-tilt on 6–16 g calibrated props.
         let w = obj_w.clamp(0.014, 0.080);
-        let target_gap = (w - 0.0065).max(0.005);
+        let target_gap = (w - 0.0050).max(0.005);
         let rhs = N_A + target_gap - N_O;
         let r = N_REL.hypot(Z_REL);
         let phi = N_REL.atan2(-Z_REL);
         let dq = phi - (rhs / r).clamp(-1.0, 1.0).asin();
-        (Q_REF + dq).clamp(GRIP_CLOSED_RAD, 0.84)
+        (Q_REF + dq).clamp(0.10, 0.84)
     }
 
-    /// Carry-phase gripper angle: relaxes to proven `GRIP_CARRY_RAD` (0.42) for `>= 38 mm` objects
-    /// so `wp1 -> wp2 -> carry` runs at `0.07°` tilt, while keeping thin `< 38 mm` items pinched.
+    /// Carry-phase gripper angle: relaxes 0.015 rad (~1 mm) past pinch so wrist-roll & travel run
+    /// smoothly with zero floating-base solver kicks across all widths.
     fn grip_carry_rad(obj_w: f64) -> f64 {
-        if obj_w <= 0.038 {
-            (Self::grip_pinch_rad(obj_w) - 0.015).max(GRIP_CARRY_RAD)
-        } else {
-            GRIP_CARRY_RAD
-        }
+        (Self::grip_pinch_rad(obj_w) - 0.015).clamp(0.08, 0.82)
     }
 
     fn cradle_carry_lift(&mut self, cube_width_m: f64) -> Value {
@@ -1089,11 +1084,9 @@ impl MotionExecutor {
             10,
         );
 
-        // Always center the wide-open 79 mm jaw (`GRIP_OPEN_RAD = -0.295`) symmetrically over
-        // `target_xy` (`descent_w = 0.074` -> `n_grip = +31 mm`: 39 mm to fixed `left_finger_a`,
-        // 40 mm to open `left_finger_b`), so even 28°-rotated 92 mm pens/tools and rotated cubes
-        // land cleanly inside the jaws without `left_finger_a` stomping on their corner!
-        let descent_w = 0.074;
+        // Center the open jaw over `target_xy` with ample symmetric clearance while limiting
+        // horizontal floor-sweep distance for thin 20 mm pens/wrenches so they never squirt out.
+        let descent_w = (obj_w + 0.032).clamp(0.062, 0.074);
         let z_grasp = (-BASE_Z_M + obj_h * 0.5).max(-BASE_Z_M + 0.020);
         let grasp_ik = self.arena_call(
             "ik",
@@ -1187,8 +1180,11 @@ impl MotionExecutor {
         cube_width_m: f64,
     ) -> Value {
         let carry_rad = Self::grip_carry_rad(cube_width_m);
-        let place_z = clamp((surface_z_m + cube_width_m * 0.5 + 0.106) - BASE_Z_M, 0.29, 0.58);
-        let hover_z = clamp(place_z + 0.030, 0.33, 0.61);
+        // +0.148 m vertical clearance keeps adaptive wide-span cheeks (up to 62 mm) completely
+        // contact-free above shelves, chair cushions, sofa seats, and tables during `j5_roll=-1.00`,
+        // while staying cleanly below bookshelf roofs (`0.653 m`).
+        let place_z = clamp((surface_z_m + cube_width_m * 0.5 + 0.148) - BASE_Z_M, 0.29, 0.585);
+        let hover_z = clamp(place_z + 0.028, 0.33, 0.612);
         let raise_z = clamp(hover_z, 0.54, 0.62);
 
         let r1 = self.move_arm_ik([0.22, 0.21, raise_z], "supported", cube_width_m, 55, 8, Some(carry_rad));
@@ -1212,7 +1208,7 @@ impl MotionExecutor {
             20,
         );
         self.move_arm_ik(
-            [(reach_x_m - 0.14).max(0.20), reach_y_m, (place_z + 0.06).min(0.60)],
+            [(reach_x_m - 0.14).max(0.20), reach_y_m, (place_z + 0.02).min(0.60)],
             "free",
             cube_width_m,
             45,
