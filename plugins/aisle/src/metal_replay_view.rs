@@ -334,11 +334,26 @@ impl MetalReplayViewRef {
     }
 
     /// Clear loaded GPU frames without touching legacy RGB texture.
+    /// No-op when already empty so repeated sync ticks during single-frame preview
+    /// or live ON AIR streaming never wipe the operator's zoom/orbit camera state.
     pub fn clear_gpu_frames(&self) {
         if let Some(mut inner) = self.borrow_mut() {
+            if inner.gpu_source_path.is_none()
+                && inner.gpu_frames.is_empty()
+                && inner.gpu_fps == 0
+            {
+                return;
+            }
             inner.gpu_source_path = None;
             inner.gpu_frames.clear();
             inner.gpu_fps = 0;
+            inner.gpu_state.reset_pose_cache();
+        }
+    }
+
+    /// Explicitly reset cached camera/pose framing (e.g. when switching to a different scenario).
+    pub fn reset_camera_cache(&self) {
+        if let Some(mut inner) = self.borrow_mut() {
             inner.gpu_state.reset_pose_cache();
         }
     }

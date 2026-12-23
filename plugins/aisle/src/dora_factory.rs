@@ -938,7 +938,12 @@ impl DoraFactoryPane {
             self.shown_frame = None;
             self.pinned_keyframe = None;
             self.cursor_key = None;
-            self.view.metal_replay_view(cx, ids!(df_replay)).clear_gpu_frames();
+            if !self.running {
+                self.status_note.clear();
+            }
+            let replay = self.view.metal_replay_view(cx, ids!(df_replay));
+            replay.clear_gpu_frames();
+            replay.reset_camera_cache();
             self.view.redraw(cx);
         } else if old_runs != new_runs || old_passed != new_passed {
             self.runs_scenario_id = None;
@@ -2155,8 +2160,9 @@ impl DoraFactoryPane {
             self.view.widget(cx, ids!(df_kf_bar)).set_visible(cx, false);
             self.view.widget(cx, ids!(df_video_hint)).set_visible(cx, false);
             replay.clear_gpu_frames();
-            replay.clear_legacy_rgb(cx);
-            self.shown_frame = None;
+            if self.shown_frame.take().is_some() {
+                replay.clear_legacy_rgb(cx);
+            }
             if let Some(frame) = self.live_gpu_frame.as_ref() {
                 replay.show_single_frame(cx, frame, light);
                 let meta_col = if light > 0.5 { vec4(0.86, 0.15, 0.15, 1.0) } else { vec4(0.98, 0.35, 0.35, 1.0) };
@@ -2475,8 +2481,9 @@ impl DoraFactoryPane {
 
         self.view.widget(cx, ids!(df_kf_bar)).set_visible(cx, false);
         replay.clear_gpu_frames();
-        replay.clear_legacy_rgb(cx);
-        self.shown_frame = None;
+        if self.shown_frame.take().is_some() {
+            replay.clear_legacy_rgb(cx);
+        }
 
         if let Some((frame, is_live)) = preview_frame {
             replay.show_single_frame(cx, &frame, light);

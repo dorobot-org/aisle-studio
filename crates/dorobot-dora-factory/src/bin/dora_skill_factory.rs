@@ -2421,15 +2421,37 @@ fn main() {
                     }
                 }
             } else {
-                match compile_scenario_to_l2_plan(
-                    &scenario,
-                    cli.perception_mode,
-                    cli.execution_target,
-                ) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        eprintln!("[l2] {e}");
-                        std::process::exit(1);
+                let frozen_candidates = [
+                    factory_dir.join("skills").join(sid).join("plan.json"),
+                    builtin_factory_dir.join("skills").join(sid).join("plan.json"),
+                ];
+                let loaded_frozen = frozen_candidates.iter().find_map(|cand| {
+                    if !cand.is_file() {
+                        return None;
+                    }
+                    let raw = fs::read_to_string(cand).ok()?;
+                    let mut p = serde_json::from_str::<L2Plan>(&raw).ok()?;
+                    p.perception_mode = cli.perception_mode;
+                    p.execution_target = cli.execution_target;
+                    println!(
+                        "[l2] Loaded frozen verified plan: {}",
+                        cand.display()
+                    );
+                    Some(p)
+                });
+                if let Some(p) = loaded_frozen {
+                    p
+                } else {
+                    match compile_scenario_to_l2_plan(
+                        &scenario,
+                        cli.perception_mode,
+                        cli.execution_target,
+                    ) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            eprintln!("[l2] {e}");
+                            std::process::exit(1);
+                        }
                     }
                 }
             };
