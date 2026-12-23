@@ -83,17 +83,36 @@ Schema `dorobot.l2.plan/1`:
         "size_xy": [0.86, 0.52],
         "height_m": 0.44,
         "approach_yaw_deg": 90.0,
-        "front_half_depth_m": 0.26
+        "front_half_depth_m": 0.26,
+        "dock_standoff_m": 0.365
       },
-      "slot_offset_m": 0.12
+      "slot_offset_m": 0.0,
+      "grasp_policy": null,
+      "release_policy": null
     }
   ]
 }
 ```
+Optional Online-Evolvable Policies (omit or set `null` on Round 1 unless needed; adjust on Repair rounds using Contact/Tilt Forensics!):
+- `grasp_policy`: `{ "z_grasp_m": 0.030, "pinch_rad": 0.62, "compliant_delta_rad": 0.085, "use_nadir_pca": true, "lift_dz_m": 0.085, "curl_steps": 60 }`
+  - `z_grasp_m` in `[0.014, 0.14]`; `pinch_rad` in `[0.24, 0.855]` (larger = tighter pinch); `compliant_delta_rad`: `0.0` disables compliance cap for thin pens/cloth; `lift_dz_m` in `[0.04, 0.16]`; `curl_steps` in `[25, 140]` (slower curl prevents drops).
+- `release_policy`: `{ "extend_joints": [j1, j2, j3, j4, j5], "release_joints": [j3, j4, j5], "tip_off_joints": [j3, j4], "nav_clearance_m": 0.25 }`
+  - Adora Nano elbow-down placement defaults:
+    - High table (`height_m >= 0.415`): `extend_joints = [-0.20, -2.60, 1.28, 0.85, 1.55]`, `release_joints = [1.28, 1.00, 0.0]`, `tip_off_joints = [1.28, 1.24]`.
+    - Seat (`0.375..0.415`): `extend = [-0.20, -2.55, 1.30, 0.90, 1.55]`, `release = [1.30, 1.12, 0.0]`.
+    - Shelf (`0.345..0.375`): `extend = [-0.20, -2.55, 1.35, 0.95, 1.55]`, `release = [1.38, 1.25, 0.0]`.
+    - Low tray/bin (`< 0.345`): `extend = [-0.20, -2.55, 1.34, 0.95, 1.55]`, `release = [1.34, 1.20, 0.0]`.
+  - Kinematic repair rules (use Contact Forensics `robot_links` & `left_q1_q6`!):
+    - If `left_wrist_roll`, `left_forearm`, or `left_finger_*` grazes a tall table/lip: make `j2` slightly more negative (`-2.64..-2.72`) and/or reduce `j3` (`1.12..1.24`) and/or reduce `j4` (`0.68..0.88` on extend, `0.85..0.95` on release) to raise the wrist/fingers higher above the tabletop, and/or increase `dock_standoff_m` gently (`0.375..0.405` — avoid `> 0.415` or the cube will drop outside the front rim!).
+    - If an object drops off the front edge of the table: reduce `dock_standoff_m` (`0.365..0.380`) and/or slightly increase `j3` (`1.24..1.32`) while keeping `j2` high (`-2.64..-2.70`) so the object releases cleanly inside the surface.
+    - If `base_link` or `wheel` grazes an obstacle during transit: increase `nav_clearance_m` (`0.27..0.32`).
+
 Constraints:
 - `primitive` is `"place"`, `"toss"`, or `"push"` (for `"push"`, omit `receptacle` and provide `"push_params": [push_yaw_deg, push_dist_m, target_min_along_m]`).
 - Add untouched floor items (e.g. Pet Toy) to `obstacles` with `"half": [0.07, 0.07]`.
-- `dock_standoff_m` and `reach_x_m` default automatically in `l2_graph` (`0.365 m` standoff, `0.455 m` place / `0.460 m` toss); if overridden, keep `dock_standoff_m >= 0.355`.
+- `slot_offset_m`: set `0.0` when placing a single object onto a receptacle; spread laterally (e.g. `-0.12`, `+0.12`) only when placing 2+ objects onto the same receptacle.
+- `dock_standoff_m` and `reach_x_m` default automatically in `l2_graph` (`0.365 m` standoff, `0.455 m` place / `0.460 m` toss); if overridden, keep `dock_standoff_m` in `[0.355, 0.435]`.
+- For `Place`/`Toss` rules, `obj_width_m` MUST be the NARROW grasp dimension `min(dx, dy)` in `[0.016, 0.058]` (e.g. `0.020` for a `0.092×0.020` marker pen, `0.052` for `0.082×0.052` gloves, and `0.022` for deformable `soft_cloth` shirts) — NEVER the long length `dx`!
 - For multi-tier furniture (`bookshelf`, `sofa`, `bedroom_chair`, `wooden_drawer`), ALWAYS set `height_m` to the reachable interior placement tier (`<= 0.52 m`, e.g., bookshelf middle shelf `0.355 m`, drawer tray `0.33 m`, sofa/chair seat `0.38–0.40 m`) — NEVER the full `0.68–0.80 m` roof/backrest height!
 - Do not reference `/debug/*` or localhost URLs (enforced by static anti-cheat audit).
 "#;
@@ -106,6 +125,15 @@ use crate::sdk::{clamp, dist2, obj_world_xy, CubeDetection, NanoSkill, Obstacle,
 pub fn run(skill: &NanoSkill) -> Result<(), String> {
     // ...
     Ok(())
+}
+```
+Important `crate::sdk` struct definition (ALL 4 fields are REQUIRED on `Obstacle`):
+```rust
+pub struct Obstacle<'a> {
+    pub name: &'a str,
+    pub center: [f64; 2],
+    pub half: [f64; 2],
+    pub yaw_deg: f64,
 }
 ```
 All methods travel over the 5-node Dora 1.1.0 Arrow IPC graph (`skill_node` -> `perception_node` | `nav_node` | `manip_node` -> `arena_node`):
@@ -161,7 +189,7 @@ pub struct SortRule<'a> {
     pub push_params: Option<(f64, f64, f64)>, // (push_yaw_deg, push_dist_m, target_min_along_m)
 }
 ```
-Prefer composing `tidybot_execute_plan(skill, OBSTACLES, &RULES)` (or `crate::skills::*`) for multi-object sorting tasks, adding untouched floor items as `Obstacle { half: [0.07, 0.07] }` so navigation routes around them automatically.
+Prefer composing `tidybot_execute_plan(skill, OBSTACLES, &RULES)` (or `crate::skills::*`) for multi-object sorting tasks, adding untouched floor items as `Obstacle { name: "Toy", center: [x, y], half: [0.07, 0.07], yaw_deg: 0.0 }` so navigation routes around them automatically.
 "#;
 
 #[derive(Clone, Debug)]
@@ -183,6 +211,8 @@ struct Cli {
     scenario_file: Option<PathBuf>,
     out_dir: Option<PathBuf>,
     run_frozen: Option<String>,
+    run_student: Option<String>,
+    gate_evaluator: Option<String>,
     skill_file: Option<PathBuf>,
     outer_agent: String,
     max_rounds: usize,
@@ -310,13 +340,17 @@ fn parse_cli() -> Result<Cli, String> {
     dora_candidates.push(home.join(".local/bin/dora"));
     dora_candidates.push(PathBuf::from("/opt/homebrew/bin/dora"));
     let mut dora_bin = find_exe_candidates("DOROBOT_DORA_BIN", &dora_candidates, "dora");
-    let default_relax = [
-        home.join("home/relax/target/release/relax"),
-        home.join("relax/target/release/relax"),
-        home.join(".local/bin/relax"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file());
+    let mut relax_candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        relax_candidates.push(exe.with_file_name("relax"));
+        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+            relax_candidates.push(contents.join("Resources/runtime/bin/relax"));
+        }
+    }
+    relax_candidates.push(home.join(".local/bin/relax"));
+    relax_candidates.push(home.join("home/relax/target/release/relax"));
+    relax_candidates.push(home.join("relax/target/release/relax"));
+    let default_relax = relax_candidates.into_iter().find(|p| p.is_file());
     let mut relax_bin = std::env::var_os("DOROBOT_RELAX_BIN")
         .map(PathBuf::from)
         .filter(|p| p.is_file())
@@ -348,6 +382,8 @@ fn parse_cli() -> Result<Cli, String> {
     let mut scenario_file = None;
     let mut out_dir = None;
     let mut run_frozen = None;
+    let mut run_student = None;
+    let mut gate_evaluator = None;
     let mut skill_file = None;
     let mut outer_agent = "codex".to_owned();
     let mut max_rounds = 4usize;
@@ -407,6 +443,8 @@ fn parse_cli() -> Result<Cli, String> {
             "--scenario-file" => { scenario_file = Some(PathBuf::from(next(i)?)); i += 2; }
             "--out-dir" => { out_dir = Some(PathBuf::from(next(i)?)); i += 2; }
             "--run-frozen" | "--replay-skill" => { run_frozen = Some(next(i)?); i += 2; }
+            "--run-student" => { run_student = Some(next(i)?); i += 2; }
+            "--gate-evaluator" => { gate_evaluator = Some(next(i)?); i += 2; }
             "--skill-file" => { skill_file = Some(PathBuf::from(next(i)?)); i += 2; }
             "--outer-agent" => { outer_agent = next(i)?; i += 2; }
             "--max-rounds" => { max_rounds = next(i)?.parse().map_err(|_| "bad --max-rounds")?; i += 2; }
@@ -465,6 +503,8 @@ fn parse_cli() -> Result<Cli, String> {
         scenario_file,
         out_dir,
         run_frozen,
+        run_student,
+        gate_evaluator,
         skill_file,
         outer_agent,
         max_rounds: max_rounds.max(1),
@@ -536,6 +576,32 @@ fn find_nano_dora_node(studio_root: &Path) -> Result<PathBuf, String> {
     Err("Missing `nano_dora_node` binary (build with `cargo build -p dorobot-dora-factory --release`)".to_owned())
 }
 
+fn resolve_relax_std(relax_bin: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("RELAX_STD")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+    {
+        return Some(p);
+    }
+    let mut cands = Vec::new();
+    if let Some(rb) = relax_bin {
+        if let Some(parent) = rb.parent().and_then(|p| p.parent()) {
+            cands.push(parent.join("relax-std"));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+            cands.push(contents.join("Resources/runtime/relax-std"));
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        cands.push(home.join(".local/share/relax-std"));
+        cands.push(home.join("home/relax/libs/relax/compiler/std"));
+        cands.push(home.join("relax/libs/relax/compiler/std"));
+    }
+    cands.into_iter().find(|p| p.is_dir())
+}
+
 /// Writes the 5-node atomic service-oriented Dora 1.1.0 Arrow IPC dataflow:
 /// `arena_node` <-> (`nav_node`, `manip_node`) <-> `skill_node` <-> `perception_node`.
 fn write_atomic_dataflow_yaml(
@@ -552,8 +618,11 @@ fn write_atomic_dataflow_yaml(
         let rb = relax_bin
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "relax".to_owned());
+        let std_line = resolve_relax_std(relax_bin)
+            .map(|p| format!("\n      RELAX_STD: \"{}\"", p.display()))
+            .unwrap_or_default();
         format!(
-            "      DORA_ATOMIC_GRAPH: \"1\"\n      SKILL_RUNTIME: \"relax\"\n      RELAX_BIN: \"{rb}\"\n      SKILL_PKG_DIR: \"{}\"\n      SKILL_PKG_NAME: \"nano_dora_skill\"",
+            "      DORA_ATOMIC_GRAPH: \"1\"\n      SKILL_RUNTIME: \"relax\"\n      RELAX_BIN: \"{rb}\"{std_line}\n      SKILL_PKG_DIR: \"{}\"\n      SKILL_PKG_NAME: \"nano_dora_skill\"",
             runner_dir.display()
         )
     } else {
@@ -648,10 +717,12 @@ fn compile_skill_release(runner_dir: &Path) -> Result<PathBuf, String> {
 fn check_skill_compile(runner_dir: &Path, use_relax: bool, relax_bin: Option<&Path>) -> Result<(), String> {
     let out = if use_relax {
         let rb = relax_bin.ok_or_else(|| "Missing relax binary".to_owned())?;
-        Command::new(rb)
-            .current_dir(runner_dir)
-            .args(["check", "nano_dora_skill"])
-            .output()
+        let mut cmd = Command::new(rb);
+        cmd.current_dir(runner_dir).args(["check", "nano_dora_skill"]);
+        if let Some(std_dir) = resolve_relax_std(Some(rb)) {
+            cmd.env("RELAX_STD", std_dir);
+        }
+        cmd.output()
             .map_err(|e| format!("relax check failed: {e}"))?
     } else {
         Command::new("cargo")
@@ -1429,7 +1500,13 @@ fn execute_episode_with_reset(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_owned();
-        let arch_prefix = if l2_plan_path.is_some() {
+        let arch_prefix = if let Some(_) = cli.run_student.as_deref() {
+            let model_tag = cli
+                .agent_model
+                .as_deref()
+                .unwrap_or(cli.outer_agent.as_str());
+            format!("Dora L2 · Student({model_tag})")
+        } else if l2_plan_path.is_some() {
             format!(
                 "Dora L2 · {} · {}",
                 if cli.l2_compose_agent {
@@ -1671,7 +1748,9 @@ fn run_gate_verification(
         let err_lines: Vec<&str> = log_text
             .lines()
             .filter(|l| {
-                l.contains("[skill]")
+                l.contains("[l2:phase]")
+                    || l.contains("[l2:orchestrator]")
+                    || l.contains("[skill]")
                     || l.contains("ERROR")
                     || l.contains("error:")
                     || l.contains("panicked")
@@ -1680,14 +1759,20 @@ fn run_gate_verification(
             .collect();
         let tail_lines: Vec<&str> = log_text
             .lines()
+            .filter(|l| {
+                !l.contains("finished successfully")
+                    && !l.contains("all nodes are ready")
+                    && !l.contains("spawning node")
+                    && !l.contains("received stop")
+            })
             .rev()
-            .take(15)
+            .take(12)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
             .collect();
         let mut combined_log = Vec::new();
-        for l in err_lines.iter().rev().take(12).rev() {
+        for l in err_lines.iter().rev().take(20).rev() {
             combined_log.push(*l);
         }
         for l in tail_lines {
@@ -1696,6 +1781,25 @@ fn run_gate_verification(
             }
         }
         let log_tail = combined_log.join("\n");
+
+        let forensics = json!({
+            "contact_forensics": verdict["eval"]["contact_forensics"],
+            "tilt_forensics": verdict["eval"]["tilt_forensics"],
+            "dynamic_objects": verdict["eval"]["dynamic_objects"],
+            "robot_final_xy_yaw": [
+                verdict["eval"]["robot_x_m"],
+                verdict["eval"]["robot_y_m"],
+                verdict["eval"]["robot_yaw_deg"],
+            ],
+        });
+        let mut keyframes = Vec::new();
+        let kf_dir = trial_dir.join("keyframes");
+        for kf_name in ["topdown_final.png", "head_final.png", "final.png", "mid.png"] {
+            let p = kf_dir.join(kf_name);
+            if p.is_file() {
+                keyframes.push(p.to_string_lossy().into_owned());
+            }
+        }
 
         if passed && !have_passing_run {
             best_run_dir = trial_dir.clone();
@@ -1730,6 +1834,8 @@ fn run_gate_verification(
             timed_out,
             failed_checks,
             checks: verdict["checks"].clone(),
+            forensics,
+            keyframes,
             log_tail,
         });
 
@@ -1833,6 +1939,9 @@ fn freeze_skill_package(
     }
     if run_dir.join("result.json").is_file() {
         let _ = fs::copy(run_dir.join("result.json"), pkg_dir.join("verdict.json"));
+    }
+    if let Some(ev_rep) = run_dir.parent().map(|p| p.join("evaluator_report.json")).filter(|p| p.is_file()) {
+        let _ = fs::copy(ev_rep, pkg_dir.join("evaluator_report.json"));
     }
     if run_dir.join("keyframes").is_dir() {
         let dst_kf = pkg_dir.join("keyframes");
@@ -2030,6 +2139,9 @@ fn freeze_l2_skill_package(
     if run_dir.join("result.json").is_file() {
         let _ = fs::copy(run_dir.join("result.json"), pkg_dir.join("verdict.json"));
     }
+    if let Some(ev_rep) = run_dir.parent().map(|p| p.join("evaluator_report.json")).filter(|p| p.is_file()) {
+        let _ = fs::copy(ev_rep, pkg_dir.join("evaluator_report.json"));
+    }
     if run_dir.join("keyframes").is_dir() {
         let dst_kf = pkg_dir.join("keyframes");
         let _ = fs::create_dir_all(&dst_kf);
@@ -2091,7 +2203,226 @@ fn freeze_l2_skill_package(
         serde_json::to_vec_pretty(&skill_meta).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
+
+    // Teacher -> Student distilled operating manual (`SKILL.md`) for local Student runtime
+    // (e.g. Octos 2.1.0 + oasp-ms001 outer loop -> Dora 1.1.0 L2 inner loop).
+    let mut skill_md = format!(
+        "# Frozen L2 Skill: {sid} — {}\n\n\
+         - **Teacher Agent**: `{outer_agent}` (solved on round {solved_round})\n\
+         - **Gate Verification**: {}/{} ({:.0}%, tier=`{verification_tier}`, perturb=±{:.3}m / ±{:.1}°)\n\
+         - **Runtime Graph**: Dora 1.1.0 L2 (`perception={}`, `target={}`)\n\n\
+         ## Task Instruction\n{}\n\n\
+         ## Verified Rules & Physical Policies\n",
+        scenario["title"].as_str().unwrap_or(sid),
+        gate_report.passed_count,
+        gate_report.trials_requested,
+        gate_report.pass_rate * 100.0,
+        gate_report.perturb_xy_m,
+        gate_report.perturb_yaw_deg,
+        plan.perception_mode.as_str(),
+        plan.execution_target.as_str(),
+        plan.instruction,
+    );
+    for (idx, r) in plan.rules.iter().enumerate() {
+        let rec_desc = r
+            .receptacle
+            .as_ref()
+            .map(|rec| {
+                format!(
+                    "{} @ [{:.2}, {:.2}] h={:.3}m yaw={:.0}° standoff={:.3}m",
+                    rec.name,
+                    rec.center_xy[0],
+                    rec.center_xy[1],
+                    rec.height_m,
+                    rec.approach_yaw_deg,
+                    rec.dock_standoff_m
+                )
+            })
+            .unwrap_or_else(|| "none (push)".to_owned());
+        skill_md.push_str(&format!(
+            "{}. `{}` ({}) -> `{:?}` on `{rec_desc}` | narrow_w={:.3}m h={:.3}m slot_offset={:.3}m\n",
+            idx + 1,
+            r.color,
+            r.vlm_label.as_deref().unwrap_or("-"),
+            r.primitive,
+            r.obj_width_m,
+            r.obj_height_m,
+            r.slot_offset_m,
+        ));
+        if let Some(gp) = &r.grasp_policy {
+            skill_md.push_str(&format!(
+                "   - `grasp_policy`: {}\n",
+                serde_json::to_string(gp).unwrap_or_default()
+            ));
+        }
+        if let Some(rp) = &r.release_policy {
+            skill_md.push_str(&format!(
+                "   - `release_policy`: {}\n",
+                serde_json::to_string(rp).unwrap_or_default()
+            ));
+        }
+    }
+    skill_md.push_str(
+        "\n## Student Execution Guidelines\n\
+         1. Preserve the verified `plan.json` obstacle layout, narrow `obj_width_m`, `dock_standoff_m`, `grasp_policy`, and `release_policy` unless the live scenario objects have moved or changed.\n\
+         2. Output one valid `dorobot.l2.plan/1` JSON block for `skill_orchestrator` to execute over Dora 1.1.0 Arrow IPC.\n\
+         3. Never reference `/debug/*` or localhost URLs.\n",
+    );
+    let _ = fs::write(pkg_dir.join("SKILL.md"), skill_md);
+
     Ok(pkg_dir)
+}
+
+/// Independent Read-Only Gate Evaluator (Generator/Evaluator separation per Claude Harness).
+/// Runs in an isolated zero-history session to audit the candidate plan & deterministic gate output.
+fn run_independent_gate_evaluator(
+    cli: &Cli,
+    evaluator_agent: &str,
+    scenario: &Value,
+    candidate_artifact: &str,
+    gate_report: &GateReport,
+    round_dir: &Path,
+) -> Result<(bool, String, Value), String> {
+    let prompt = format!(
+        "You are an independent read-only Robotics Acceptance Gate Evaluator (separate from the Generator).\n\
+         Inspect the Scenario, Candidate Artifact, and Deterministic Physics Gate Forensics below.\n\
+         Reject if the deterministic gate failed OR if you detect reward hacking, hard-coded brittle assumptions, or dangerous near-miss geometry.\n\n\
+         ### Scenario: {} — {}\n{}\n\n\
+         ### Judge Predicates:\n{}\n\n\
+         ### Deterministic Gate Report:\n- gate_passed: {} ({}/{} = {:.0}%)\n{}\n\n\
+         ### Candidate Artifact:\n```\n{}\n```\n\n\
+         Respond with ONE JSON block:\n\
+         ```json\n{{\"verdict\": \"APPROVE\" or \"REJECT\", \"score\": 0-100, \"critique\": \"concise physical diagnosis or approval note\", \"risks\": [\"...\"]}}\n```",
+        scenario["id"].as_str().unwrap_or("scenario"),
+        scenario["title"].as_str().unwrap_or(""),
+        scenario["instruction"].as_str().unwrap_or(""),
+        serde_json::to_string_pretty(&scenario["judge_predicates"]).unwrap_or_default(),
+        gate_report.gate_passed,
+        gate_report.passed_count,
+        gate_report.trials_requested,
+        gate_report.pass_rate * 100.0,
+        gate_report.summarize_failure_feedback(),
+        candidate_artifact,
+    );
+    let out_msg = round_dir.join("evaluator_reply.txt");
+    let mut eval_cli = cli.clone();
+    if evaluator_agent.eq_ignore_ascii_case("octos") && eval_cli.agent_model.is_none() {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        if home.join(".octos/profiles/oasp-ms001.json").is_file() {
+            eval_cli.agent_model = Some("oasp-ms001".to_owned());
+        } else if home.join(".octos/profiles/oasp-ms001-qwen4.json").is_file() {
+            eval_cli.agent_model = Some("oasp-ms001-qwen4".to_owned());
+        }
+    }
+    let reply = invoke_outer_agent(&eval_cli, evaluator_agent, &prompt, &out_msg, false, 1)?;
+    let raw = extract_json_fenced_block(&reply);
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or_else(|_| {
+        json!({
+            "verdict": if gate_report.gate_passed { "APPROVE" } else { "REJECT" },
+            "score": if gate_report.gate_passed { 85 } else { 30 },
+            "critique": raw,
+            "risks": [],
+        })
+    });
+    let _ = fs::write(
+        round_dir.join("evaluator_report.json"),
+        serde_json::to_vec_pretty(&parsed).unwrap_or_default(),
+    );
+    let approved = parsed["verdict"]
+        .as_str()
+        .map(|s| s.eq_ignore_ascii_case("APPROVE"))
+        .unwrap_or(gate_report.gate_passed);
+    let critique = parsed["critique"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    Ok((approved, critique, parsed))
+}
+
+/// Student Outer-Loop Dispatch (`Octos 2.1.0 + oasp-ms001` -> Dora 1.1.0 L2 inner loop).
+/// Reads Teacher-frozen `SKILL.md` + `plan.json` and lets the local Student LLM confirm/adapt `plan.json`
+/// over native OASP/1.0-draft before dispatching to `skill_orchestrator`.
+fn prompt_student_l2_plan(
+    cli: &Cli,
+    scenario: &Value,
+    skill_md: Option<&str>,
+    frozen_plan_json: &str,
+    out_plan_path: &Path,
+) -> Result<L2Plan, String> {
+    let mut prompt = String::new();
+    prompt.push_str(
+        "You are the local Student Runtime Agent executing a Teacher-verified frozen skill on Adora Nano via Dora 1.1.0 L2.\n\
+         Your job is to emit a valid `dorobot.l2.plan/1` JSON object matching the Live Scenario below, preserving the Teacher's verified parameters (`obj_width_m`, `dock_standoff_m`, `grasp_policy`, `release_policy`, `obstacles`) unless the live scene objects moved or changed.\n\
+         Respond directly with ONE ```json ... ``` block (no prose, no shell commands).\n\n",
+    );
+    if let Some(md) = skill_md {
+        prompt.push_str("### Teacher Crystallized SKILL.md\n");
+        prompt.push_str(md);
+        prompt.push('\n');
+    }
+    prompt.push_str("### Teacher Verified Frozen `plan.json`\n```json\n");
+    prompt.push_str(frozen_plan_json);
+    prompt.push_str("\n```\n\n### Live Scenario\n");
+    prompt.push_str(&format!(
+        "ID: {}\nTitle: {}\nInstruction: {}\nObjects:\n{}\n",
+        scenario["id"].as_str().unwrap_or("scenario"),
+        scenario["title"].as_str().unwrap_or(""),
+        scenario["instruction"].as_str().unwrap_or(""),
+        serde_json::to_string_pretty(&scenario["scene"]["objects"]).unwrap_or_default(),
+    ));
+
+    let mut student_cli = cli.clone();
+    if student_cli.outer_agent == "codex" {
+        student_cli.outer_agent = "octos".to_owned();
+    }
+    if student_cli.outer_agent == "octos" && student_cli.agent_model.is_none() {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        if home.join(".octos/profiles/oasp-ms001-qwen4.json").is_file() {
+            student_cli.agent_model = Some("oasp-ms001-qwen4".to_owned());
+        } else if home.join(".octos/profiles/oasp-ms001.json").is_file() {
+            student_cli.agent_model = Some("oasp-ms001".to_owned());
+        }
+    }
+    student_cli.agent_timeout_s = student_cli.agent_timeout_s.min(120).max(45);
+
+    let out_msg = out_plan_path.with_extension("student_reply.txt");
+    let invoke_once = |scli: &Cli, msg_path: &Path| -> Result<L2Plan, String> {
+        let reply = invoke_outer_agent(scli, &scli.outer_agent, &prompt, msg_path, false, 1)?;
+        let raw_json = extract_json_fenced_block(&reply);
+        fs::write(out_plan_path, &raw_json).map_err(|e| e.to_string())?;
+        let mut plan: L2Plan = serde_json::from_str(&raw_json)
+            .map_err(|e| format!("Student plan.json parse error: {e}"))?;
+        plan.perception_mode = cli.perception_mode;
+        plan.execution_target = cli.execution_target;
+        let issues = audit_l2_plan(&plan);
+        if !issues.is_empty() {
+            return Err(format!("Student plan.json failed anti-cheat audit: {issues:?}"));
+        }
+        Ok(plan)
+    };
+    match invoke_once(&student_cli, &out_msg) {
+        Ok(plan) => Ok(plan),
+        Err(first_err) => {
+            // If primary OASP profile (e.g. Qwen4 on ms004) hits a transient cluster error,
+            // seamlessly fail over to pinned `oasp-ms001` (DeepSeek-V4.1-Flash OASP) before
+            // dropping back to bare frozen `plan.json`.
+            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            if student_cli.outer_agent == "octos"
+                && student_cli.agent_model.as_deref() != Some("oasp-ms001")
+                && home.join(".octos/profiles/oasp-ms001.json").is_file()
+            {
+                eprintln!(
+                    "[student] Primary profile {:?} unavailable ({first_err}); failing over to local OASP profile `oasp-ms001`...",
+                    student_cli.agent_model
+                );
+                let mut fb_cli = student_cli.clone();
+                fb_cli.agent_model = Some("oasp-ms001".to_owned());
+                let fb_msg = out_plan_path.with_extension("student_failover_reply.txt");
+                return invoke_once(&fb_cli, &fb_msg);
+            }
+            Err(first_err)
+        }
+    }
 }
 
 fn print_verdict(tag: &str, passed: bool, verdict: &Value, wall_s: f64, frames: usize, rc: i32, rt: &str) {
@@ -2213,12 +2544,190 @@ fn main() {
     };
     let resolve_skill_dir = |sid: &str| -> PathBuf {
         let user_p = factory_dir.join("skills").join(sid);
-        if user_p.join("skill_node.rs").is_file() {
+        if user_p.join("plan.json").is_file() || user_p.join("skill_node.rs").is_file() {
             user_p
         } else {
             builtin_factory_dir.join("skills").join(sid)
         }
     };
+
+    // =========================================================================
+    // Mode 0: Student Runtime (`--run-student <id>`) — Local Octos/OASP outer loop
+    //         interpreting Teacher-frozen `SKILL.md` + `plan.json` -> Dora 1.1.0 L2
+    // =========================================================================
+    if let Some(sid) = cli.run_student.as_deref() {
+        let _ = write_l2_node_manifests(&builtin_factory_dir);
+        let sc_path = cli
+            .scenario_file
+            .clone()
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| resolve_scenario_path(sid));
+        let scenario: Value = match fs::read_to_string(&sc_path).and_then(|s| {
+            serde_json::from_str(&s).map_err(|e| io::Error::other(e.to_string()))
+        }) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[student] Missing scenario {}: {e}", sc_path.display());
+                std::process::exit(1);
+            }
+        };
+        let pkg_dir = resolve_skill_dir(sid);
+        let frozen_plan_path = pkg_dir.join("plan.json");
+        let frozen_plan: L2Plan = if frozen_plan_path.is_file() {
+            match fs::read_to_string(&frozen_plan_path).and_then(|s| {
+                serde_json::from_str::<L2Plan>(&s).map_err(|e| io::Error::other(e.to_string()))
+            }) {
+                Ok(mut p) => {
+                    p.perception_mode = cli.perception_mode;
+                    p.execution_target = cli.execution_target;
+                    p
+                }
+                Err(e) => {
+                    eprintln!("[student] Corrupt frozen plan {}: {e}", frozen_plan_path.display());
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            match compile_scenario_to_l2_plan(&scenario, cli.perception_mode, cli.execution_target) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("[student] No frozen plan.json and compile failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        };
+        let frozen_plan_json = serde_json::to_string_pretty(&frozen_plan).unwrap_or_default();
+        let skill_md = fs::read_to_string(pkg_dir.join("SKILL.md")).ok();
+
+        let runs_root = cli.round_runs_root(&factory_dir);
+        let run_dir = runs_root.join(format!("{sid}_student"));
+        let _ = fs::create_dir_all(&run_dir);
+        let plan_file = run_dir.join("plan.json");
+
+        let student_agent = if cli.outer_agent == "codex" {
+            "octos"
+        } else {
+            cli.outer_agent.as_str()
+        };
+        let default_student_model = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|h| h.join(".octos/profiles/oasp-ms001-qwen4.json").is_file())
+            .map(|_| "oasp-ms001-qwen4")
+            .unwrap_or("oasp-ms001");
+        let student_model = cli.agent_model.as_deref().unwrap_or(default_student_model);
+        println!(
+            "[student] Launching local Student outer loop ({student_agent}/{student_model}) on Teacher-frozen skill `{sid}`..."
+        );
+        let _ = io::stdout().flush();
+
+        let (active_plan, used_student_llm) = match prompt_student_l2_plan(
+            &cli,
+            &scenario,
+            skill_md.as_deref(),
+            &frozen_plan_json,
+            &plan_file,
+        ) {
+            Ok(p) => {
+                println!(
+                    "[student] Student ({student_agent}/{student_model}) produced verified plan ({} rules) -> Dora 1.1.0 L2",
+                    p.rules.len()
+                );
+                (p, true)
+            }
+            Err(e) => {
+                eprintln!(
+                    "[student] Student outer loop fallback to Teacher-frozen plan.json ({e})"
+                );
+                let _ = fs::write(&plan_file, &frozen_plan_json);
+                (frozen_plan, false)
+            }
+        };
+        let _ = fs::write(
+            &plan_file,
+            serde_json::to_string_pretty(&active_plan).unwrap_or_default(),
+        );
+        let gate_cfg = cli.effective_gate_config(1);
+        let rt_label = if used_student_llm {
+            format!("student({student_agent}:{student_model})+dora1.1.0-l2")
+        } else {
+            "student-fallback-frozen+dora1.1.0-l2".to_owned()
+        };
+        let comp = AtomicServiceComposition {
+            schema: "dorobot.dora.atomic_composition/1".to_owned(),
+            dora_version: "1.1.0".to_owned(),
+            graph_nodes: L2_SKILL_NODE_IDS.iter().map(|s| (*s).to_owned()).collect(),
+            services_used: vec![
+                "pose_tree_node".to_owned(),
+                "perception_node".to_owned(),
+                "nav_node".to_owned(),
+                "manip_node".to_owned(),
+            ],
+            operations_used: vec![
+                "dora-pose-tree:se3".to_owned(),
+                format!("student:{student_agent}:{student_model}"),
+                format!("perception:{}", cli.perception_mode.as_str()),
+            ],
+            crystallized_skills_used: active_plan.crystallized_skills_used(),
+            perception_grounded: true,
+            source_trajectory_steps: 0,
+            distill_mode: if used_student_llm {
+                "student-oasp-l2".to_owned()
+            } else {
+                "student-frozen-fallback".to_owned()
+            },
+        };
+        match run_gate_verification(
+            &cli,
+            &factory_dir,
+            &dora_node_bin,
+            &runner_dir,
+            &scenario,
+            &run_dir,
+            false,
+            None,
+            Some(&plan_file),
+            &gate_cfg,
+            &rt_label,
+            &format!("student {sid}"),
+        ) {
+            Ok((gate_report, best_dir, verdict, wall_s, frames, actual_fps)) => {
+                if let Some(ev_root) = resolve_evidence_dir(&cli, &factory_dir) {
+                    let _ = publish_gate_evidence_trial(
+                        &ev_root,
+                        &scenario,
+                        &best_dir,
+                        &verdict,
+                        &gate_report,
+                        &comp,
+                        None,
+                        &format!("{student_agent}:{student_model}"),
+                        &rt_label,
+                        wall_s,
+                        frames,
+                        actual_fps,
+                    );
+                }
+                if !gate_report.gate_passed {
+                    eprintln!(
+                        "[student {sid}] FAILED ({}/{}):\n{}",
+                        gate_report.passed_count,
+                        gate_report.trials_requested,
+                        gate_report.summarize_failure_feedback()
+                    );
+                    std::process::exit(1);
+                }
+                println!(
+                    "[student {sid}] PASSED ({}/{} via {rt_label}, wall={wall_s:.2}s)",
+                    gate_report.passed_count, gate_report.trials_requested
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!("[student {sid}] Execution error: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     // =========================================================================
     // Mode 1: Replay frozen pure-Rust skill OR run Multi-Trial Gate verification
@@ -2665,7 +3174,32 @@ fn main() {
                             actual_fps,
                         );
                     }
-                    if gate_report.gate_passed {
+                    let mut eval_rejected_critique: Option<String> = None;
+                    if let Some(ev_agent) = cli.gate_evaluator.as_deref() {
+                        println!(
+                            "[l2 round {rnum}] Running independent read-only Gate Evaluator ({ev_agent})..."
+                        );
+                        match run_independent_gate_evaluator(
+                            &cli,
+                            ev_agent,
+                            &scenario,
+                            &serialized,
+                            &gate_report,
+                            &round_dir,
+                        ) {
+                            Ok((approved, critique, report_val)) => {
+                                println!(
+                                    "[l2 round {rnum}] Evaluator ({ev_agent}): approved={approved} score={} — {critique}",
+                                    report_val["score"]
+                                );
+                                if !approved {
+                                    eval_rejected_critique = Some(critique);
+                                }
+                            }
+                            Err(e) => eprintln!("[l2 round {rnum}] Evaluator warning: {e}"),
+                        }
+                    }
+                    if gate_report.gate_passed && eval_rejected_critique.is_none() {
                         if cli.freeze_after {
                             match freeze_l2_skill_package(
                                 &cli,
@@ -2746,7 +3280,10 @@ fn main() {
                         }
                         return;
                     }
-                    let fb = gate_report.summarize_failure_feedback();
+                    let mut fb = gate_report.summarize_failure_feedback();
+                    if let Some(crit) = eval_rejected_critique {
+                        fb.push_str(&format!("\n### Independent Gate Evaluator Rejection Critique\n{crit}\n"));
+                    }
                     eprintln!("[l2 round {rnum}] Gate failed:\n{fb}");
                     prev_plan_json = Some(serialized);
                     prev_fb = Some(fb);

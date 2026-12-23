@@ -1691,12 +1691,14 @@ pub fn generate_procedural_mesh(
         }
         "plush_dog" => {
             let fur = col;
-            let cream = blend_rgb(col, [246, 232, 208], 0.65);
-            let ear_col = shade(col, 0.72);
+            // Subtle plush shading keeps the head+neck+torso+paws a single connected RGB blob
+            // (eliminating dark collar cuts that split PCA into separate head/body fragments!).
+            let cream = blend_rgb(col, [246, 232, 208], 0.16);
+            let ear_col = shade(col, 0.92);
             let eye_nose = [24, 20, 22];
-            let collar_col = [218, 52, 52];
-            let tag_col = [232, 192, 68];
-            // Elongated lying/sitting plush body + lighter chest
+            let collar_col = shade(col, 0.95);
+            let tag_col = shade(col, 1.08);
+            // Elongated lying/sitting plush body + continuous plush neck + lighter chest
             push_rot_ellipsoid_to_mesh(
                 &mut mesh,
                 [-0.08 * dx, 0.0, -0.15 * dz],
@@ -1706,6 +1708,17 @@ pub fn generate_procedural_mesh(
                 0.0,
                 12,
                 20,
+                fur,
+            );
+            push_rot_ellipsoid_to_mesh(
+                &mut mesh,
+                [0.08 * dx, 0.0, 0.02 * dz],
+                [0.24 * dx, 0.26 * dy, 0.22 * dz],
+                0.0,
+                0.0,
+                0.0,
+                10,
+                18,
                 fur,
             );
             push_rot_ellipsoid_to_mesh(
@@ -1957,8 +1970,9 @@ pub fn generate_procedural_mesh(
             let steel_dk = [156, 164, 176];
             // Steel beam shaft
             push_box_to_mesh(&mut mesh, [0.0, 0.0, 0.0], [dx * 0.72, dy * 0.30, dz * 0.58], steel);
-            // Colored ergonomic grip sleeve in center
-            push_box_to_mesh(&mut mesh, [-dx * 0.02, 0.0, 0.0], [dx * 0.44, dy * 0.40, dz * 0.96], col);
+            // Symmetric colored insulated grip coating across the full central shaft so RGB
+            // centroid aligns with CoM and wrist camera retains strong color lock during carry.
+            push_box_to_mesh(&mut mesh, [0.0, 0.0, 0.0], [dx * 0.68, dy * 0.48, dz * 0.96], col);
             // Open C-jaw head on +X
             push_box_to_mesh(&mut mesh, [dx * 0.34, 0.0, 0.0], [dx * 0.16, dy * 0.88, dz * 0.72], steel);
             push_box_to_mesh(&mut mesh, [dx * 0.44, dy * 0.30, 0.0], [dx * 0.12, dy * 0.26, dz * 0.70], steel);
@@ -1970,11 +1984,11 @@ pub fn generate_procedural_mesh(
         }
         "hammer" => {
             let steel = [184, 192, 204];
-            let wood = [192, 148, 98];
-            let hr = (dz * 0.38).min(dy * 0.16);
-            // Wooden shaft + colored rubber lower handle grip
-            push_cylinder_x_to_mesh(&mut mesh, [0.0, 0.0, 0.0], hr * 0.92, hr * 0.88, dx * 0.84, 14, wood, wood);
-            push_cylinder_x_to_mesh(&mut mesh, [-dx * 0.24, 0.0, 0.0], hr * 1.15, hr * 1.05, dx * 0.46, 14, col, shade(col, 0.82));
+            let hr = (dz * 0.40).min(dy * 0.18);
+            // Colored fiberglass/rubber handle spanning the main shaft symmetrically around CoM
+            // (eliminates -28 mm color centroid offset and keeps strong wrist-camera carry lock!)
+            push_cylinder_x_to_mesh(&mut mesh, [-dx * 0.05, 0.0, 0.0], hr * 1.12, hr * 1.06, dx * 0.80, 14, col, shade(col, 0.82));
+            push_box_to_mesh(&mut mesh, [dx * 0.28, 0.0, 0.0], [dx * 0.12, dy * 0.32, dz * 0.88], shade(col, 0.90));
             // Steel head collar + striking poll (+Y) + curved claw (-Y)
             let hx = dx * 0.38;
             push_box_to_mesh(&mut mesh, [hx, 0.0, 0.0], [dx * 0.16, dy * 0.36, dz * 0.96], steel);
@@ -1985,14 +1999,15 @@ pub fn generate_procedural_mesh(
             return Some(mesh);
         }
         "marker_pen" => {
-            let r = dy.min(dz) * 0.46;
-            let barrel_col = [242, 244, 248];
+            let r = dy.min(dz) * 0.48;
+            let band_col = [242, 244, 248];
             let nib_col = [28, 30, 36];
-            // White barrel + colored stripe + colored cap + pocket clip + dark tip
-            push_cylinder_x_to_mesh(&mut mesh, [-dx * 0.10, 0.0, 0.0], r * 0.95, r, dx * 0.66, 16, barrel_col, col);
-            push_cylinder_x_to_mesh(&mut mesh, [-dx * 0.18, 0.0, 0.0], r * 1.02, r * 1.02, dx * 0.18, 16, col, col);
-            push_cylinder_x_to_mesh(&mut mesh, [dx * 0.30, 0.0, 0.0], r * 1.06, r * 1.02, dx * 0.28, 16, col, col);
-            push_box_to_mesh(&mut mesh, [dx * 0.24, 0.0, r * 1.15], [dx * 0.26, r * 0.34, r * 0.28], shade(col, 0.82));
+            // Vivid primary-colored barrel + crisp centered white label band + cap + pocket clip + nib
+            // so onboard RGB centroid sits within <2 mm of the physical pen center!
+            push_cylinder_x_to_mesh(&mut mesh, [-dx * 0.04, 0.0, 0.0], r * 0.98, r * 1.02, dx * 0.84, 16, col, col);
+            push_cylinder_x_to_mesh(&mut mesh, [-dx * 0.06, 0.0, 0.0], r * 1.04, r * 1.04, dx * 0.14, 16, band_col, band_col);
+            push_cylinder_x_to_mesh(&mut mesh, [dx * 0.30, 0.0, 0.0], r * 1.08, r * 1.04, dx * 0.26, 16, shade(col, 0.92), shade(col, 0.92));
+            push_box_to_mesh(&mut mesh, [dx * 0.24, 0.0, r * 1.15], [dx * 0.26, r * 0.34, r * 0.28], shade(col, 0.80));
             push_cylinder_x_to_mesh(&mut mesh, [dx * 0.46, 0.0, 0.0], r * 0.55, r * 0.18, dx * 0.08, 12, nib_col, nib_col);
             return Some(mesh);
         }

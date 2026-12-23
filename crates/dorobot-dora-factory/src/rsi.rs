@@ -718,6 +718,10 @@ pub struct GateTrialResult {
     pub failed_checks: Vec<String>,
     pub checks: Value,
     #[serde(default)]
+    pub forensics: Value,
+    #[serde(default)]
+    pub keyframes: Vec<String>,
+    #[serde(default)]
     pub log_tail: String,
 }
 
@@ -806,9 +810,61 @@ impl GateReport {
                 for fc in &tr.failed_checks {
                     out.push_str(&format!("      * {fc}\n"));
                 }
+                if let Some(cf) = tr.forensics.get("contact_forensics").and_then(|v| v.as_object()) {
+                    if !cf.is_empty() {
+                        out.push_str("      Contact Forensics (exact link, tick, base pose, left arm j1..j6):\n");
+                        for (obs, info) in cf {
+                            let links = info["robot_links"]
+                                .as_array()
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|v| v.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(",")
+                                })
+                                .unwrap_or_default();
+                            out.push_str(&format!(
+                                "        - {obs}: ticks={} (first={}..last={}) links=[{links}] base_xy_yaw={} left_q1_q6={}\n",
+                                info["ticks"],
+                                info["first_tick"],
+                                info["last_tick"],
+                                info["first_base_xy_yaw"],
+                                info["first_left_arm_q"]
+                            ));
+                        }
+                    }
+                }
+                if let Some(tf) = tr.forensics.get("tilt_forensics").filter(|v| v.is_object()) {
+                    if tf["peak_tilt_deg"].as_f64().unwrap_or(0.0) >= 1.5 {
+                        out.push_str(&format!(
+                            "      Tilt Forensics: peak={:.2}deg @tick {} base_xy_yaw={} left_q1_q6={}\n",
+                            tf["peak_tilt_deg"].as_f64().unwrap_or(0.0),
+                            tf["peak_tilt_tick"],
+                            tf["base_xy_yaw"],
+                            tf["left_arm_q"]
+                        ));
+                    }
+                }
+                if let Some(objs) = tr.forensics.get("dynamic_objects").and_then(|v| v.as_object()) {
+                    if !objs.is_empty() {
+                        out.push_str("      Object Trajectories (init -> max_z@tick -> drop_tick -> end):\n");
+                        for (name, o) in objs {
+                            let drop = o.get("drop_tick").and_then(|v| v.as_u64()).map_or("-".to_owned(), |t| t.to_string());
+                            out.push_str(&format!(
+                                "        - {name}: max_z={:.3}m (@tick {}), drop_tick={drop}, end_xyz={}\n",
+                                o["max_z_m"].as_f64().unwrap_or(0.0),
+                                o["max_z_tick"],
+                                o["xyz_m"]
+                            ));
+                        }
+                    }
+                }
+                if !tr.keyframes.is_empty() {
+                    out.push_str(&format!("      Keyframe PNGs: {}\n", tr.keyframes.join(", ")));
+                }
                 if !tr.log_tail.trim().is_empty() {
-                    out.push_str("      Log tail:\n");
-                    for line in tr.log_tail.lines().take(12) {
+                    out.push_str("      Execution phase log:\n");
+                    for line in tr.log_tail.lines().take(16) {
                         out.push_str(&format!("        {line}\n"));
                     }
                 }
@@ -3063,6 +3119,8 @@ mod tests {
                 timed_out: false,
                 failed_checks: Vec::new(),
                 checks: verdict["checks"].clone(),
+                forensics: json!({}),
+                keyframes: Vec::new(),
                 log_tail: String::new(),
             })
             .collect();

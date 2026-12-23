@@ -654,6 +654,31 @@ impl NanoKinematics {
             return Ok(vec![via1, via2, goal.to_vec()]);
         }
 
+        // Outward-curled 3-step elbow-up -> elbow-down bridge (exact collision-free reverse of
+        // `cradle_carry_lift` at outward `left_j1_yaw = -0.35`): handles any `(tx, ty, j5_roll)`
+        // floor-grasp transition without clipping the robot wings or torso.
+        if let Some(&j2_idx) = self.name_to_idx.get("left_j2_pitch") {
+            if goal[j2_idx] < -1.0 {
+                let mut out_j1 = start.to_vec();
+                if let Some(&j1_idx) = self.name_to_idx.get("left_j1_yaw") {
+                    out_j1[j1_idx] = -0.35f64.clamp(self.limits[j1_idx][0], self.limits[j1_idx][1]);
+                }
+                let b1 = set_arm_tuck(start, &out_j1, "left", 0.15, -1.40, -0.65);
+                let b2 = set_arm_tuck(&b1, &out_j1, "left", 2.10, -1.10, -1.30);
+                let b3 = set_arm_tuck(&b2, &out_j1, "left", -1.89, 1.94, -0.57);
+                if self.self_collision_report(&b1).body_margin_m >= body_tol
+                    && self.self_collision_report(&b2).body_margin_m >= body_tol
+                    && self.self_collision_report(&b3).body_margin_m >= body_tol
+                    && seg_body_clear(start, &b1)
+                    && seg_body_clear(&b1, &b2)
+                    && seg_body_clear(&b2, &b3)
+                    && seg_body_clear(&b3, goal)
+                {
+                    return Ok(vec![b1, b2, b3, goal.to_vec()]);
+                }
+            }
+        }
+
         // If start was already close/colliding, still allow safe recovery to a valid goal via the
         // best lift bridge rather than deadlocking the robot.
         if start_rep.body_margin_m < min_margin_m && goal_rep.min_margin_m >= min_margin_m {
@@ -734,6 +759,54 @@ impl NanoKinematics {
                     {
                         best_err = err;
                         best_roll = base_cand;
+                    }
+                }
+            }
+        }
+        aligned[j5] = best_roll;
+        aligned
+    }
+
+    /// Adjusts `left_j5_roll` so the downward-pointing gripper jaw's closing axis (`+n` in
+    /// `left_wrist_housing`) aligns with `close_yaw_base` in `base_link` (modulo `pi`, choosing
+    /// the branch closest to neutral `0.0` rad) — so elongated objects (shoes, cars, pens, tools,
+    /// caps, plush) are ALWAYS grasped across their narrow axis instead of their rotated diagonal!
+    pub fn align_left_jaw_to_closing_yaw_base(&self, q: &[f64], close_yaw_base: f64) -> Vec<f64> {
+        let mut aligned = q.to_vec();
+        let j5 = self.left_arm_indices[4];
+        let Ok(wrist) = self.fk("left_wrist_housing", q) else {
+            return aligned;
+        };
+        let jaw_base_yaw = |w: &Transform3| -> f64 {
+            let v = w.rotate_vec([0.971944321, 0.235211045, 0.0]);
+            v[1].atan2(v[0])
+        };
+        let half_turn_err = |a: f64, b: f64| -> f64 {
+            let mut d = (b - a).rem_euclid(std::f64::consts::PI);
+            if d > std::f64::consts::FRAC_PI_2 {
+                d -= std::f64::consts::PI;
+            }
+            d
+        };
+        let cur_yaw = jaw_base_yaw(&wrist);
+        let delta = half_turn_err(cur_yaw, close_yaw_base);
+        let [lo, hi] = self.limits[j5];
+        let mut best_err = f64::INFINITY;
+        let mut best_roll = q[j5];
+        for k in -2..=2 {
+            let step = (k as f64) * std::f64::consts::PI;
+            for cand in [q[j5] + delta + step, q[j5] - delta + step] {
+                if cand < lo + 0.05 || cand > hi - 0.05 {
+                    continue;
+                }
+                aligned[j5] = cand;
+                if let Ok(w2) = self.fk("left_wrist_housing", &aligned) {
+                    let err = half_turn_err(jaw_base_yaw(&w2), close_yaw_base).abs();
+                    if err + 0.02 < best_err
+                        || ((err - best_err).abs() <= 0.02 && cand.abs() < best_roll.abs())
+                    {
+                        best_err = err;
+                        best_roll = cand;
                     }
                 }
             }

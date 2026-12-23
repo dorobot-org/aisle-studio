@@ -1323,17 +1323,25 @@ impl Panel {
             .set_visible(cx, use_skill_bar);
         if use_skill_bar {
             let has_frozen_skill = selected_sc.as_ref().is_some_and(|s| s.frozen.is_some());
+            let external_arena_busy =
+                using_arena_live && arena_advancing && !dora_running && !w.busy();
             self.root
                 .widget(cx, ids!(run_live_skill_btn))
                 .set_visible(cx, has_frozen_skill);
             self.root.button(cx, ids!(run_live_skill_btn)).set_text(
                 cx,
-                if zh { "▶ 实时运行技能" } else { "▶ Run skill live" },
+                if external_arena_busy {
+                    if zh { "考场运行中…" } else { "Arena busy…" }
+                } else if zh {
+                    "▶ 实时运行技能"
+                } else {
+                    "▶ Run skill live"
+                },
             );
             frame::set_button_enabled(
                 cx,
                 &self.root.widget(cx, ids!(run_live_skill_btn)),
-                has_frozen_skill && !dora_running && !w.busy(),
+                has_frozen_skill && !dora_running && !w.busy() && !external_arena_busy,
             );
             self.root.button(cx, ids!(goto_learn_btn)).set_text(
                 cx,

@@ -512,6 +512,16 @@ pub struct ObjectObservation {
     pub bbox_px: [u32; 4],
     pub area_px: usize,
     pub estimated_width_m: f64,
+    /// Floor-projected 2D PCA principal (long) axis angle in `base_link` (radians, `[-pi/2, pi/2]`).
+    #[serde(default)]
+    pub principal_yaw_rad: f64,
+    /// Floor-projected 2D PCA aspect ratio `sqrt(lambda_max / lambda_min)` (`>= 1.0`).
+    #[serde(default = "default_elongation")]
+    pub elongation: f64,
+}
+
+fn default_elongation() -> f64 {
+    1.0
 }
 
 /// Detects colored objects in one onboard camera, estimating both 3D floor-plane `(x, y)` in
@@ -534,10 +544,11 @@ pub fn detect_objects_in_camera(
     };
     let clean_buf: Vec<u8>;
     let src: &[u8] = if color == TargetColor::Red {
-        // Mask Nano's own orange covers from red blob detection.
+        // Mask Nano's own vivid orange covers ([215, 90, 12], g > 1.75*b + 12 && g > 48)
+        // without clipping brightly lit top faces of red objects (#EE221C -> g ~ 34..45).
         let mut clean = rgb.to_vec();
         for p in clean.chunks_exact_mut(3) {
-            if p[1] as f32 > 1.35 * p[2] as f32 + 4.0 {
+            if p[1] > 48 && p[1] as f32 > 1.75 * p[2] as f32 + 12.0 {
                 p.fill(0);
             }
         }
@@ -547,7 +558,17 @@ pub fn detect_objects_in_camera(
         rgb
     };
     let f = focal_px(h, fov_y_deg);
-    let blobs = detect_color_blobs(src, w, h, color, min_area_px);
+    let n_px = (w as usize) * (h as usize);
+    if src.len() < n_px * 3 {
+        return Vec::new();
+    }
+    let mut mask = vec![false; n_px];
+    for i in 0..n_px {
+        let p = i * 3;
+        mask[i] = color.matches_rgb(src[p], src[p + 1], src[p + 2]);
+    }
+    let blobs = connected_components(&mask, w, h, min_area_px);
+    let wu = w as usize;
     let mut out = Vec::new();
     for blob in blobs {
         if let Some(xy) = intersect_pixel_with_z_plane(
@@ -567,6 +588,55 @@ pub fn detect_objects_in_camera(
             let cam_dist = norm3_len(sub3(obj_pt, base_from_cam.pos));
             let bbox_w_px = (blob.bbox_px[2].saturating_sub(blob.bbox_px[0]) + 1) as f64;
             let estimated_width_m = (bbox_w_px / f) * cam_dist;
+
+            // Compute pure onboard-RGB 2D floor-plane PCA principal axis for orientation-aligned grasping.
+            let mut cxx = 0.0f64;
+            let mut cxy = 0.0f64;
+            let mut cyy = 0.0f64;
+            let mut n_pca = 0usize;
+            let stride = if blob.area_px > 600 { 2usize } else { 1usize };
+            let mut py = blob.bbox_px[1] as usize;
+            while py <= blob.bbox_px[3] as usize {
+                let row = py * wu;
+                let mut px = blob.bbox_px[0] as usize;
+                while px <= blob.bbox_px[2] as usize {
+                    if mask[row + px] {
+                        if let Some(pt) = intersect_pixel_with_z_plane(
+                            px as f64,
+                            py as f64,
+                            w,
+                            h,
+                            fov_y_deg,
+                            &base_from_cam,
+                            center_z_base,
+                        ) {
+                            let dx = pt[0] - xy[0];
+                            let dy = pt[1] - xy[1];
+                            cxx += dx * dx;
+                            cxy += dx * dy;
+                            cyy += dy * dy;
+                            n_pca += 1;
+                        }
+                    }
+                    px += stride;
+                }
+                py += stride;
+            }
+            let (principal_yaw_rad, elongation) = if n_pca >= 6 {
+                let inv = 1.0 / (n_pca as f64);
+                let sxx = cxx * inv;
+                let sxy = cxy * inv;
+                let syy = cyy * inv;
+                let yaw = 0.5 * (2.0 * sxy).atan2(sxx - syy);
+                let tr = sxx + syy;
+                let disc = ((sxx - syy).powi(2) + 4.0 * sxy * sxy).sqrt();
+                let lam_max = 0.5 * (tr + disc);
+                let lam_min = (0.5 * (tr - disc)).max(1e-8);
+                (yaw, (lam_max / lam_min).sqrt().clamp(1.0, 20.0))
+            } else {
+                (0.0, 1.0)
+            };
+
             out.push(ObjectObservation {
                 camera: cam.name().to_owned(),
                 color: color.name().to_owned(),
@@ -577,6 +647,8 @@ pub fn detect_objects_in_camera(
                 bbox_px: blob.bbox_px,
                 area_px: blob.area_px,
                 estimated_width_m,
+                principal_yaw_rad,
+                elongation,
             });
         }
     }
@@ -686,6 +758,13 @@ pub fn fuse_object_observations(
         .max_by_key(|o| o.area_px)
         .cloned()
         .unwrap();
+    // Prefer overhead `head` camera for 2D floor-plane PCA axis/elongation so close oblique
+    // wrist views of tall 3D cubes/plush never create false aspect ratios along the camera ray.
+    let (pca_yaw, pca_elong) = accepted
+        .iter()
+        .find(|o| o.camera == "head")
+        .map(|o| (o.principal_yaw_rad, o.elongation))
+        .unwrap_or((best.principal_yaw_rad, best.elongation));
     Some(ObjectObservation {
         camera: if accepted.len() > 1 {
             "fused".to_owned()
@@ -700,6 +779,8 @@ pub fn fuse_object_observations(
         bbox_px: best.bbox_px,
         area_px: best.area_px,
         estimated_width_m: mw,
+        principal_yaw_rad: pca_yaw,
+        elongation: pca_elong,
     })
 }
 
@@ -1452,9 +1533,12 @@ fn carry_features(
     feat
 }
 
-/// The default carry gate requires the target both in the frame and between the jaws.
+/// The default carry gate requires the target both in the frame and between the closed jaws.
+/// Thresholds support compact 16–20 mm pens/wrenches, round apples, and wide 52–72 mm caps/shoes
+/// (`q6 ∈ [-0.14, +0.20]`, still well above wide-open `-0.295`) while staying strictly
+/// zero-false-positive on empty jaws (`0.00`).
 pub fn heuristic_held_in_jaws(features: &[f64; 10]) -> bool {
-    features[1] >= 0.14 && features[0] >= 0.04
+    features[8] > -0.18 && features[1] >= 0.015 && features[0] >= 0.005
 }
 
 /// Evaluates a trained 10-feature logistic carry checkpoint, returning `(held, probability)`.

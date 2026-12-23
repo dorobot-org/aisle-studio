@@ -170,6 +170,48 @@ impl L2ReceptacleSpec {
     }
 }
 
+/// Optional online-evolvable grasp & lift policy overrides on an `L2SortRule`.
+/// Allows outer RSI agents to repair physical drops/tilts online without modifying Rust code.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct L2GraspPolicy {
+    /// Target grasp Z height above floor (m), safely clamped to `[0.015, 0.045]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z_grasp_m: Option<f64>,
+    /// Target gripper pinch angle (rad), safely clamped to `[0.24, 0.855]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinch_rad: Option<f64>,
+    /// Compliant over-squeeze cap above settled `q6` encoder (rad); `Some(0.0)` disables cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compliant_delta_rad: Option<f64>,
+    /// Override eye-in-hand nadir PCA short-axis alignment (`Some(false)` skips PCA).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_nadir_pca: Option<bool>,
+    /// Initial vertical lift delta after pinch (m), clamped to `[0.03, 0.12]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lift_dz_m: Option<f64>,
+    /// Curl transition steps per stage, clamped to `[35, 160]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curl_steps: Option<usize>,
+}
+
+/// Optional online-evolvable docking & release policy overrides on an `L2SortRule`.
+/// Allows outer RSI agents to eliminate furniture contact or tip-hook failures online.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct L2ReleasePolicy {
+    /// Override elbow-down extend posture `[j1, j2, j3, j4, j5]` (rad).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extend_joints: Option<[f64; 5]>,
+    /// Override pre-open vertical release wrist `[j3, j4, j5]` (rad, executed while pinched).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_joints: Option<[f64; 3]>,
+    /// Optional post-open downward tip-off wrist `[j3, j4]` (rad) to clear hooked items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip_off_joints: Option<[f64; 2]>,
+    /// Override navigation corridor clearance margin (m), clamped to `[0.26, 0.42]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav_clearance_m: Option<f64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct L2SortRule {
     pub color: String,
@@ -188,6 +230,10 @@ pub struct L2SortRule {
     /// `(push_yaw_deg, push_distance_m, target_min_along_m)` for `Push`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_params: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grasp_policy: Option<L2GraspPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_policy: Option<L2ReleasePolicy>,
 }
 
 fn default_obj_dim() -> f64 {
@@ -372,23 +418,31 @@ pub fn audit_l2_plan(plan: &L2Plan) -> Vec<String> {
             issues.push(format!("Rule #{idx} ('{}') search_hint_xy out of arena bounds", r.color));
         }
         match r.primitive {
-            L2ManipPrimitive::Place | L2ManipPrimitive::Toss => match &r.receptacle {
-                None => issues.push(format!("Rule #{idx} ('{}') missing receptacle", r.color)),
-                Some(rec) => {
-                    if rec.dock_standoff_m < 0.34 {
-                        issues.push(format!(
-                            "Rule #{idx} ('{}') unsafe dock_standoff_m={:.3} < 0.34m",
-                            r.color, rec.dock_standoff_m
-                        ));
-                    }
-                    if rec.height_m <= 0.05 || rec.height_m > 0.54 {
-                        issues.push(format!(
-                            "Rule #{idx} ('{}') invalid/unreachable receptacle height_m={:.3} (must be in 0.05..=0.54m; for bookshelf/sofa/chair/drawer use the reachable middle shelf, seat cushion, or open tray height, NOT roof/backrest)",
-                            r.color, rec.height_m
-                        ));
+            L2ManipPrimitive::Place | L2ManipPrimitive::Toss => {
+                if !r.obj_width_m.is_finite() || r.obj_width_m < 0.012 || r.obj_width_m > 0.058 {
+                    issues.push(format!(
+                        "Rule #{idx} ('{}') invalid grasp obj_width_m={:.3} (must be narrow grasp axis min(dx,dy) in 0.012..=0.058m, or 0.022m for soft_cloth shirts — NEVER the long length dx)",
+                        r.color, r.obj_width_m
+                    ));
+                }
+                match &r.receptacle {
+                    None => issues.push(format!("Rule #{idx} ('{}') missing receptacle", r.color)),
+                    Some(rec) => {
+                        if rec.dock_standoff_m < 0.34 {
+                            issues.push(format!(
+                                "Rule #{idx} ('{}') unsafe dock_standoff_m={:.3} < 0.34m",
+                                r.color, rec.dock_standoff_m
+                            ));
+                        }
+                        if rec.height_m <= 0.05 || rec.height_m > 0.54 {
+                            issues.push(format!(
+                                "Rule #{idx} ('{}') invalid/unreachable receptacle height_m={:.3} (must be in 0.05..=0.54m; for bookshelf/sofa/chair/drawer use the reachable middle shelf, seat cushion, or open tray height, NOT roof/backrest)",
+                                r.color, rec.height_m
+                            ));
+                        }
                     }
                 }
-            },
+            }
             L2ManipPrimitive::Push => {
                 if r.push_params.is_none() {
                     issues.push(format!("Push rule #{idx} ('{}') missing push_params", r.color));
@@ -542,8 +596,9 @@ pub fn compile_scenario_to_l2_plan(
                 let dz = obj["dimensions_m"][2].as_f64().unwrap_or(0.04);
                 let obj_shape = obj["shape"].as_str().unwrap_or("box").to_ascii_lowercase();
                 let (obj_w, obj_h) = if obj_shape == "soft_cloth" {
-                    // Pinch-grasp deformable garments tightly near floor height.
-                    (0.022, dz.clamp(0.018, 0.032))
+                    // Pinch the central gathered cloth fold (`45 x 40 x 24 mm`, `GROUP_5`) with
+                    // gentle squeeze while the 8 surrounding patches drape via spherical joints.
+                    (0.044, (dz * 2.0).clamp(0.028, 0.032))
                 } else {
                     // Always grasp across the narrowest horizontal axis for Adora Nano's parallel jaw.
                     (dx.min(dy).clamp(0.018, 0.056), dz.clamp(0.018, 0.095))
@@ -611,7 +666,7 @@ pub fn compile_scenario_to_l2_plan(
                         height_m: surface_z,
                         approach_yaw_deg,
                         front_half_depth_m,
-                        dock_standoff_m: 0.365,
+                        dock_standoff_m: if surface_z >= 0.415 { 0.382 } else { 0.365 },
                         reach_x_m: if primitive == L2ManipPrimitive::Toss {
                             0.460
                         } else {
@@ -620,6 +675,8 @@ pub fn compile_scenario_to_l2_plan(
                     }),
                     slot_offset_m,
                     push_params: None,
+                    grasp_policy: None,
+                    release_policy: None,
                 });
             } else if ptype == "object_in_region" || ptype == "object_in_zone" {
                 let Some(obj_name) = p["object"].as_str() else { continue };
@@ -650,6 +707,8 @@ pub fn compile_scenario_to_l2_plan(
                     receptacle: None,
                     slot_offset_m: 0.0,
                     push_params: Some([push_yaw, push_dist, target_along]),
+                    grasp_policy: None,
+                    release_policy: None,
                 });
             }
         }

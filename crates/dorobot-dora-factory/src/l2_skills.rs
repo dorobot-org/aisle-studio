@@ -30,6 +30,11 @@ pub struct CubeDet {
     pub base_xy: XY,
     pub world_xy_pose_tree: Option<XY>,
     pub held_in_left_wrist: bool,
+    pub estimated_width_m: f64,
+    pub principal_yaw_rad: f64,
+    pub elongation: f64,
+    pub wrist_principal_yaw_rad: Option<f64>,
+    pub wrist_elongation: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -147,6 +152,17 @@ fn perceive_rgb(
             if held {
                 held_colors.push(cname.clone());
             }
+            let wrist_obs = val["per_camera"]["left_wrist"]
+                .as_array()
+                .and_then(|arr| {
+                    if arr.len() == 1 {
+                        arr.first()
+                    } else {
+                        arr.iter().max_by_key(|o| o["area_px"].as_u64().unwrap_or(0))
+                    }
+                });
+            let wrist_pca_yaw = wrist_obs.and_then(|w| w["principal_yaw_rad"].as_f64());
+            let wrist_elong = wrist_obs.and_then(|w| w["elongation"].as_f64());
             if let Some(f) = val.get("fused").filter(|x| !x.is_null()) {
                 if let (Some(x), Some(y)) = (
                     f["base_xy_m"][0].as_f64(),
@@ -164,6 +180,28 @@ fn perceive_rgb(
                         base_xy: [x, y],
                         world_xy_pose_tree,
                         held_in_left_wrist: held,
+                        estimated_width_m: f["estimated_width_m"].as_f64().unwrap_or(0.044),
+                        principal_yaw_rad: f["principal_yaw_rad"].as_f64().unwrap_or(0.0),
+                        elongation: f["elongation"].as_f64().unwrap_or(1.0),
+                        wrist_principal_yaw_rad: wrist_pca_yaw,
+                        wrist_elongation: wrist_elong,
+                    });
+                }
+            } else if let Some(w) = wrist_obs {
+                if let (Some(x), Some(y)) = (
+                    w["base_xy_m"][0].as_f64(),
+                    w["base_xy_m"][1].as_f64(),
+                ) {
+                    cubes.push(CubeDet {
+                        color: cname.clone(),
+                        base_xy: [x, y],
+                        world_xy_pose_tree: None,
+                        held_in_left_wrist: held,
+                        estimated_width_m: w["estimated_width_m"].as_f64().unwrap_or(0.044),
+                        principal_yaw_rad: w["principal_yaw_rad"].as_f64().unwrap_or(0.0),
+                        elongation: w["elongation"].as_f64().unwrap_or(1.0),
+                        wrist_principal_yaw_rad: wrist_pca_yaw,
+                        wrist_elongation: wrist_elong,
                     });
                 }
             }
@@ -496,7 +534,7 @@ pub fn confirm_held(c: &mut impl L2ServiceClient, color: &str, obj_h: f64) -> Re
 }
 
 fn in_sweet_grasp_zone(b: XY) -> bool {
-    (0.308..=0.326).contains(&b[0]) && (0.179..=0.193).contains(&b[1])
+    (0.308..=0.336).contains(&b[0]) && (0.186..=0.236).contains(&b[1])
 }
 
 fn visual_servo_to_grasp_zone(
@@ -524,7 +562,7 @@ fn visual_servo_to_grasp_zone(
         }
         prev_b = Some(b);
 
-        let centered = (0.309..=0.323).contains(&b[0]) && (0.180..=0.192).contains(&b[1]);
+        let centered = (0.310..=0.328).contains(&b[0]) && (0.194..=0.222).contains(&b[1]);
         if centered {
             return Ok((b, w));
         }
@@ -630,6 +668,18 @@ pub fn exec_visual_servo_grasp(
     obj_w: f64,
     obj_h: f64,
 ) -> Result<(), String> {
+    exec_visual_servo_grasp_with_policy(c, obstacles, color, search_hint_xy, obj_w, obj_h, None)
+}
+
+pub fn exec_visual_servo_grasp_with_policy(
+    c: &mut impl L2ServiceClient,
+    obstacles: &[L2Obstacle],
+    color: &str,
+    search_hint_xy: XY,
+    obj_w: f64,
+    obj_h: f64,
+    grasp_policy: Option<&Value>,
+) -> Result<(), String> {
     let _ = c.call_manip("nav_posture", json!({ "steps": 55 }))?;
     let (cur_p, _) = sense_pose(c)?;
     let (staging, staging_yaw) = pick_approach_staging(cur_p, search_hint_xy, obstacles, 0.50);
@@ -666,8 +716,8 @@ pub fn exec_visual_servo_grasp(
 
     for attempt in 0..3 {
         if attempt > 0 {
-            let _ = c.call_manip("home_posture", json!({ "steps": 55 }))?;
             let _ = c.call_manip("open_gripper", json!({ "val": -0.295 }))?;
+            let _ = c.call_manip("home_posture", json!({ "steps": 55 }))?;
             let _ = c.call_manip("nav_posture", json!({ "steps": 55 }))?;
             let _ = c.call_nav("drive_distance", json!({ "distance_m": -0.18, "speed_m_s": 0.11 }));
             let _ = c.call_manip("observe_posture", json!({ "steps": 55 }))?;
@@ -687,9 +737,9 @@ pub fn exec_visual_servo_grasp(
             }
         }
         let goal = if attempt == 0 {
-            [0.317, 0.186]
+            [0.318, 0.208]
         } else {
-            [0.318, 0.187]
+            [0.316, 0.210]
         };
         let (aligned, w) = visual_servo_to_grasp_zone(c, color, obj_h, ref_w, goal)?;
         ref_w = w;
@@ -701,14 +751,82 @@ pub fn exec_visual_servo_grasp(
             target = b2;
             ref_w = w2;
         }
-        let grasp_res = c.call_manip(
-            "grasp_floor_object",
-            json!({
-                "target_xy": target,
-                "object_width_m": obj_w,
-                "object_height_m": obj_h,
-            }),
-        );
+        // Pure onboard eye-in-hand nadir PCA: skip symmetric cubes/spheres (`obj_w >= 0.041 &&
+        // |obj_w - obj_h| <= 0.002`, e.g. Rubik's cubes/blocks/apples whose multi-color tiles split
+        // blobs) while giving wide/elongated props (`Cap`, `Gloves`, `Shoe`, `Sock`, `Car`, tools,
+        // `Plush Dog`) true `90°` nadir top-down `left_wrist` short-axis jaw alignment!
+        let symmetric_cube_or_sphere = obj_w >= 0.041 && (obj_w - obj_h).abs() <= 0.0005;
+        let allow_nadir_pca = grasp_policy
+            .and_then(|p| p.get("use_nadir_pca"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(obj_h <= 0.065 && !symmetric_cube_or_sphere);
+        let mut jaw_close_yaw_base: Option<f64> = if allow_nadir_pca {
+            let pre_det = perceive_rgb(c, &[color], obj_h, &[(color, obj_h)], false).ok();
+            let needs_nadir = pre_det
+                .as_ref()
+                .and_then(|d| d.cube(color))
+                .is_some_and(|cd| cd.estimated_width_m >= 0.062 || cd.elongation >= 1.38);
+            if needs_nadir {
+                let hov_ok = c
+                    .call_manip(
+                        "move_arm_ik",
+                        json!({
+                            "target_xyz": [target[0], target[1], 0.14],
+                            "mode": "down",
+                            "cube_width_m": 0.068,
+                            "steps": 45,
+                            "settle_steps": 6,
+                            "gripper": -0.295,
+                        }),
+                    )
+                    .ok()
+                    .and_then(|v| v["ok"].as_bool())
+                    .unwrap_or(false);
+                perceive_rgb(c, &[color], obj_h, &[(color, obj_h)], false)
+                    .ok()
+                    .and_then(|det| {
+                        det.cube(color).and_then(|cd| {
+                            let (yaw, elong) = if hov_ok {
+                                match (cd.wrist_principal_yaw_rad, cd.wrist_elongation) {
+                                    (Some(wy), Some(we)) => (wy, we),
+                                    _ => (cd.principal_yaw_rad, cd.elongation),
+                                }
+                            } else {
+                                (cd.principal_yaw_rad, cd.elongation)
+                            };
+                            let min_elong = if hov_ok && cd.wrist_elongation.is_some() {
+                                1.32
+                            } else {
+                                1.45
+                            };
+                            if elong >= min_elong {
+                                Some(yaw + std::f64::consts::FRAC_PI_2)
+                            } else {
+                                None
+                            }
+                        })
+                    })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if attempt == 1 && jaw_close_yaw_base.is_none() && obj_h <= 0.065 && obj_w >= 0.048 {
+            jaw_close_yaw_base = Some(std::f64::consts::FRAC_PI_2);
+        }
+        let mut grasp_args = json!({
+            "target_xy": target,
+            "object_width_m": obj_w,
+            "object_height_m": obj_h,
+        });
+        if let Some(yaw_rad) = jaw_close_yaw_base {
+            grasp_args["jaw_close_yaw_base"] = json!(yaw_rad);
+        }
+        if let Some(gp) = grasp_policy {
+            grasp_args["grasp_policy"] = gp.clone();
+        }
+        let grasp_res = c.call_manip("grasp_floor_object", grasp_args);
         if let Err(e) = grasp_res {
             last_err = e;
         }
@@ -764,10 +882,18 @@ fn dock_to_receptacle(
     color: &str,
     rec: &L2ReceptacleSpec,
     slot_offset_m: f64,
+    nav_clearance_override: Option<f64>,
 ) -> Result<f64, String> {
-    let target_standoff = rec.dock_standoff_m.clamp(0.355, 0.420);
+    let target_standoff = if rec.height_m >= 0.415 {
+        rec.dock_standoff_m.clamp(0.375, 0.440)
+    } else {
+        rec.dock_standoff_m.clamp(0.355, 0.440)
+    };
+    let min_safe_gap = if rec.height_m >= 0.415 { 0.372 } else { 0.345 };
+    let retreat_thresh = if rec.height_m >= 0.415 { 0.362 } else { 0.335 };
     let stage_xy = rec.base_dock_xy(0.58, slot_offset_m);
-    exec_safe_nav_corridor(c, obstacles, stage_xy, 0.31, 0.145)?;
+    let nav_clr = nav_clearance_override.unwrap_or(0.31).clamp(0.26, 0.42);
+    exec_safe_nav_corridor(c, obstacles, stage_xy, nav_clr, 0.145)?;
     exec_face_heading(c, rec.approach_yaw_deg, 0.40)?;
 
     let (p0, _) = sense_pose(c)?;
@@ -788,10 +914,10 @@ fn dock_to_receptacle(
     for _ in 0..7 {
         let (p, yaw) = sense_pose(c)?;
         let expected = rec.expected_gap(p);
-        if expected < 0.335 {
+        if expected < retreat_thresh {
             let _ = c.call_nav(
                 "drive_distance",
-                json!({ "distance_m": -(0.365 - expected).max(0.025), "speed_m_s": 0.085 }),
+                json!({ "distance_m": -(target_standoff - expected).max(0.025), "speed_m_s": 0.085 }),
             )?;
             continue;
         }
@@ -822,7 +948,9 @@ fn dock_to_receptacle(
             exec_face_heading(c, rec.approach_yaw_deg, 0.36)?;
             continue;
         }
-        if (target_standoff - 0.018..=target_standoff + 0.024).contains(&gap) && expected >= 0.345 {
+        if (target_standoff - 0.018..=target_standoff + 0.024).contains(&gap)
+            && expected >= min_safe_gap
+        {
             return Ok(detected_height);
         }
         if gap < target_standoff - 0.015 {
@@ -830,7 +958,7 @@ fn dock_to_receptacle(
             let _ = c.call_nav("drive_distance", json!({ "distance_m": -back, "speed_m_s": 0.075 }))?;
         } else {
             let step = clamp(gap - target_standoff, 0.012, 0.22);
-            let safe_step = step.min((expected - 0.348).max(0.0));
+            let safe_step = step.min((expected - (min_safe_gap + 0.003)).max(0.0));
             if safe_step < 0.008 {
                 return Ok(detected_height);
             }
@@ -840,7 +968,7 @@ fn dock_to_receptacle(
     }
 
     let (p_end, _) = sense_pose(c)?;
-    if rec.expected_gap(p_end) >= 0.340 && rec.expected_gap(p_end) <= 0.440 {
+    if rec.expected_gap(p_end) >= (min_safe_gap - 0.005) && rec.expected_gap(p_end) <= 0.440 {
         Ok(detected_height)
     } else {
         Err(format!(
@@ -880,21 +1008,48 @@ pub fn exec_visual_dock_and_place(
     cube_width_m: f64,
     obj_height_m: f64,
 ) -> Result<bool, String> {
-    let surface_h = dock_to_receptacle(c, obstacles, color, rec, slot_offset_m)?;
+    exec_visual_dock_and_place_with_policy(
+        c,
+        obstacles,
+        color,
+        rec,
+        slot_offset_m,
+        cube_width_m,
+        obj_height_m,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn exec_visual_dock_and_place_with_policy(
+    c: &mut impl L2ServiceClient,
+    obstacles: &[L2Obstacle],
+    color: &str,
+    rec: &L2ReceptacleSpec,
+    slot_offset_m: f64,
+    cube_width_m: f64,
+    obj_height_m: f64,
+    release_policy: Option<&Value>,
+) -> Result<bool, String> {
+    let nav_clr = release_policy
+        .and_then(|p| p.get("nav_clearance_m"))
+        .and_then(|v| v.as_f64());
+    let surface_h = dock_to_receptacle(c, obstacles, color, rec, slot_offset_m, nav_clr)?;
     if !confirm_held(c, color, obj_height_m)? {
         let _ = safe_retreat_from_receptacle(c, rec.approach_yaw_deg);
         return Ok(false);
     }
     let _ = c.call_manip("step", json!({ "steps": 6 }))?;
-    let _ = c.call_manip(
-        "cradle_place_on_surface",
-        json!({
-            "surface_z_m": surface_h,
-            "reach_x_m": rec.reach_x_m,
-            "reach_y_m": 0.16,
-            "cube_width_m": cube_width_m,
-        }),
-    )?;
+    let mut place_args = json!({
+        "surface_z_m": surface_h,
+        "reach_x_m": rec.reach_x_m,
+        "reach_y_m": 0.16,
+        "cube_width_m": cube_width_m,
+    });
+    if let Some(rp) = release_policy {
+        place_args["release_policy"] = rp.clone();
+    }
+    let _ = c.call_manip("cradle_place_on_surface", place_args)?;
     let _ = sense_pose(c)?;
     safe_retreat_from_receptacle(c, rec.approach_yaw_deg)?;
     Ok(true)
@@ -910,21 +1065,48 @@ pub fn exec_visual_dock_and_toss(
     cube_width_m: f64,
     obj_height_m: f64,
 ) -> Result<bool, String> {
-    let surface_h = dock_to_receptacle(c, obstacles, color, rec, slot_offset_m - 0.045)?;
+    exec_visual_dock_and_toss_with_policy(
+        c,
+        obstacles,
+        color,
+        rec,
+        slot_offset_m,
+        cube_width_m,
+        obj_height_m,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn exec_visual_dock_and_toss_with_policy(
+    c: &mut impl L2ServiceClient,
+    obstacles: &[L2Obstacle],
+    color: &str,
+    rec: &L2ReceptacleSpec,
+    slot_offset_m: f64,
+    cube_width_m: f64,
+    obj_height_m: f64,
+    release_policy: Option<&Value>,
+) -> Result<bool, String> {
+    let nav_clr = release_policy
+        .and_then(|p| p.get("nav_clearance_m"))
+        .and_then(|v| v.as_f64());
+    let surface_h = dock_to_receptacle(c, obstacles, color, rec, slot_offset_m - 0.045, nav_clr)?;
     if !confirm_held(c, color, obj_height_m)? {
         let _ = safe_retreat_from_receptacle(c, rec.approach_yaw_deg);
         return Ok(false);
     }
     let _ = c.call_manip("step", json!({ "steps": 6 }))?;
-    let _ = c.call_manip(
-        "toss_object",
-        json!({
-            "surface_z_m": surface_h,
-            "reach_x_m": (rec.reach_x_m + 0.020).min(0.490),
-            "reach_y_m": 0.16,
-            "cube_width_m": cube_width_m,
-        }),
-    )?;
+    let mut toss_args = json!({
+        "surface_z_m": surface_h,
+        "reach_x_m": (rec.reach_x_m + 0.020).min(0.490),
+        "reach_y_m": 0.16,
+        "cube_width_m": cube_width_m,
+    });
+    if let Some(rp) = release_policy {
+        toss_args["release_policy"] = rp.clone();
+    }
+    let _ = c.call_manip("toss_object", toss_args)?;
     let _ = sense_pose(c)?;
     safe_retreat_from_receptacle(c, rec.approach_yaw_deg)?;
     Ok(true)

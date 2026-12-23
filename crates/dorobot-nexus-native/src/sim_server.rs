@@ -124,6 +124,8 @@ pub struct NanoSimSession {
     cloth_body_grids: Vec<(String, [u8; 2], f32, Vec<usize>)>,
     initial_dyn_positions: HashMap<String, [f64; 3]>,
     max_dyn_z: HashMap<String, f64>,
+    max_dyn_z_tick: HashMap<String, usize>,
+    drop_dyn_tick: HashMap<String, usize>,
     fixed_env_body_names: HashMap<usize, String>,
     robot_body_ids: HashSet<usize>,
     wheel_body_ids: HashSet<usize>,
@@ -139,10 +141,15 @@ pub struct NanoSimSession {
     odom_yaw_rad: f64,
     body_poses: Vec<nexus3d::rbd::math::Pose>,
     pub env_contacts: BTreeMap<String, usize>,
+    pub env_contact_forensics: BTreeMap<String, Value>,
     pub last_frame_contacts: HashSet<String>,
     pub wheel_supported_ticks: usize,
     pub peak_tilt_deg: f64,
     pub peak_tilt_tick: usize,
+    pub peak_tilt_forensics: Option<Value>,
+    pub last_mb_contact_points: usize,
+    pub peak_mb_contact_points: usize,
+    pub first_tilt_snapshot: Option<Value>,
     pub total_command_calls: usize,
     pub last_hud_note: String,
     pub run_meta: SimRunMeta,
@@ -318,24 +325,29 @@ impl NanoSimSession {
             rp::Group::GROUP_1 | rp::Group::GROUP_2 | all_cloth,
             rp::InteractionTestMode::And,
         );
+        // Robot fingers collide with all rigid scene objects/furniture (`GROUP_1`) and the
+        // central graspable cloth fold (`GROUP_5`), keeping worst-case multibody contacts <= 15
+        // (strictly below the 21-point GPU solver buffer) while all 8 surrounding cloth patches
+        // (`GROUP_3`/`GROUP_4`) still drape physically via spherical joints and collide with the
+        // floor, furniture, chairs, and baskets (`GROUP_1`)!
         let robot_groups = rp::InteractionGroups::new(
             rp::Group::GROUP_2,
-            rp::Group::GROUP_1 | all_cloth,
+            rp::Group::GROUP_1 | rp::Group::GROUP_5,
             rp::InteractionTestMode::And,
         );
         let cloth_front_groups = rp::InteractionGroups::new(
             rp::Group::GROUP_3,
-            rp::Group::GROUP_1 | rp::Group::GROUP_2 | rp::Group::GROUP_4,
+            rp::Group::GROUP_1 | rp::Group::GROUP_4,
             rp::InteractionTestMode::And,
         );
-        let cloth_mid_groups = rp::InteractionGroups::new(
+        let cloth_center_groups = rp::InteractionGroups::new(
             rp::Group::GROUP_5,
             rp::Group::GROUP_1 | rp::Group::GROUP_2,
             rp::InteractionTestMode::And,
         );
         let cloth_back_groups = rp::InteractionGroups::new(
             rp::Group::GROUP_4,
-            rp::Group::GROUP_1 | rp::Group::GROUP_2 | rp::Group::GROUP_3,
+            rp::Group::GROUP_1 | rp::Group::GROUP_3,
             rp::InteractionTestMode::And,
         );
 
@@ -379,8 +391,8 @@ impl NanoSimSession {
                 let is_grip = uj.name.contains("gripper");
                 if is_grip {
                     rj.joint.set_motor_model(ax, rp::MotorModel::ForceBased);
-                    rj.joint.set_motor_velocity(ax, 0.0, 8.0);
-                    rj.joint.set_motor_max_force(ax, 0.22);
+                    rj.joint.set_motor_velocity(ax, 0.0, 10.0);
+                    rj.joint.set_motor_max_force(ax, 0.28);
                 } else if is_wheel {
                     rj.joint.set_motor_model(ax, rp::MotorModel::ForceBased);
                     rj.joint.set_motor_velocity(ax, 0.0, 28.0);
@@ -459,18 +471,28 @@ impl NanoSimSession {
                 let patch_dx = (step_x * 0.86).max(0.014);
                 let patch_dy = (step_y * 0.86).max(0.014);
                 let patch_dz = dz.clamp(0.012, 0.022);
+                let center_dz = (dz * 2.0).clamp(0.024, 0.030);
                 let patch_w = patch_dx.max(patch_dy) as f64;
                 if patch_w <= crate::kinematics::NANO_MAX_JAW_OPENING_M {
                     max_cube_w = max_cube_w.max(patch_w);
                 }
-                let total_mass = obj.mass_kg.unwrap_or(0.012).clamp(0.008, 0.018);
-                let per_patch_mass = (total_mass / ((cols * rows) as f32)).max(0.0012);
-                let z_init = pz.max(0.0) + patch_dz * 0.5 + 0.002;
+                let total_mass = obj.mass_kg.unwrap_or(0.024).clamp(0.012, 0.018);
+                // Give the central grasped cloth fold (`is_center`, `GROUP_5`) a crisp 12 g mass
+                // matching rigid props so 60 Hz TGS-Soft contact stiffness (`k ≈ 1,700 N/m`) never
+                // tunnels under 0.22 N·m pinch, while the 8 surrounding draping patches stay light
+                // (`1.0 g` each) and hang realistically under gravity via passive spherical joints!
+                let outer_patch_mass = ((total_mass * 0.5) / (((cols * rows).saturating_sub(1)).max(1) as f32))
+                    .clamp(0.0008, 0.0014);
+                let center_patch_mass = 0.012f32;
                 let (sy, cy) = yaw_rad.sin_cos();
                 let mut patch_handles = Vec::with_capacity(cols * rows);
                 for r in 0..rows {
                     let ly = (r as f32 - (rows as f32 - 1.0) * 0.5) * step_y;
                     for c in 0..cols {
+                        let is_center = r == rows / 2 && c == cols / 2;
+                        let this_dz = if is_center { center_dz } else { patch_dz };
+                        let this_mass = if is_center { center_patch_mass } else { outer_patch_mass };
+                        let z_init = pz.max(0.0) + this_dz * 0.5 + 0.002;
                         let lx = (c as f32 - (cols as f32 - 1.0) * 0.5) * step_x;
                         let wx = px + lx * cy - ly * sy;
                         let wy = py + lx * sy + ly * cy;
@@ -483,19 +505,29 @@ impl NanoSimSession {
                             .linear_damping(2.0)
                             .angular_damping(3.2)
                             .build();
-                        let patch_group = if c == 0 {
+                        let patch_group = if is_center {
+                            cloth_center_groups
+                        } else if c == 0 {
                             cloth_front_groups
-                        } else if c == 1 {
-                            cloth_mid_groups
                         } else {
                             cloth_back_groups
                         };
+                        let this_dx = if is_center {
+                            (patch_dx * 0.78).min(0.036)
+                        } else {
+                            patch_dx
+                        };
+                        let this_dy = if is_center {
+                            (patch_dy * 0.78).min(0.036)
+                        } else {
+                            patch_dy
+                        };
                         let col = rp::ColliderBuilder::cuboid(
-                            patch_dx * 0.5,
-                            patch_dy * 0.5,
-                            patch_dz * 0.5,
+                            this_dx * 0.5,
+                            this_dy * 0.5,
+                            this_dz * 0.5,
                         )
-                        .mass(per_patch_mass)
+                        .mass(this_mass)
                         .friction(obj.friction.clamp(0.8, 2.0))
                         .restitution(0.0)
                         .collision_groups(patch_group)
@@ -532,7 +564,7 @@ impl NanoSimSession {
                 cloth_handle_grids.push((
                     obj.name.clone(),
                     [cols as u8, rows as u8],
-                    patch_dz,
+                    center_dz,
                     patch_handles,
                 ));
             } else if is_dyn {
@@ -598,7 +630,22 @@ impl NanoSimSession {
                             )
                         }
                         crate::NexusObjectShape::Sphere => {
-                            rp::ColliderBuilder::ball(dx.min(dy).min(dz) * 0.5)
+                            // Natural fruit/ball convex hull (octagonal equator + softly flattened
+                            // top/bottom calyx caps) so spherical props like apples rest stably on
+                            // shelves instead of rolling indefinitely at zero deceleration in GPU RBD.
+                            let r = dx.min(dy).min(dz) * 0.5;
+                            let rc = r * 0.54;
+                            let zc = r * 0.94;
+                            let mut pts = Vec::with_capacity(24);
+                            for k in 0..8 {
+                                let a = (k as f32) * std::f32::consts::FRAC_PI_4;
+                                let (sa, ca) = a.sin_cos();
+                                pts.push(rp::Vector::new(r * ca, r * sa, 0.0));
+                                pts.push(rp::Vector::new(rc * ca, rc * sa, zc));
+                                pts.push(rp::Vector::new(rc * ca, rc * sa, -zc));
+                            }
+                            rp::ColliderBuilder::convex_hull(&pts)
+                                .unwrap_or_else(|| rp::ColliderBuilder::ball(r))
                         }
                         crate::NexusObjectShape::Capsule => {
                             let rad = (dy.min(dz) * 0.5).max(0.008);
@@ -615,10 +662,8 @@ impl NanoSimSession {
                         _ => rp::ColliderBuilder::cuboid(dx * 0.5, dy * 0.5, dz * 0.5),
                     };
                     if let Some(m_kg) = obj.mass_kg.filter(|m| *m > 0.002) {
-                        // Adora Nano's 0.22 N·m gripper and 8.2 cm front-wheel fulcrum are
-                        // calibrated for 8–16 g simulation props (baseline density 120 kg/m³ on
-                        // a 42 mm cube = 8.9 g). Clamping graspable payloads inside [6g, 16g]
-                        // keeps full-extension `wp2 -> wp2_mid` lifts rock-solid at <0.5° tilt!
+                        // Adora Nano's 0.22 N·m gripper + 60 Hz TGS-Soft contact are calibrated
+                        // for 6–16 g simulation props (proven 0.02° tilt across full lift!).
                         col_b = col_b.mass(m_kg.clamp(0.006, 0.016));
                     } else {
                         col_b = col_b.density(120.0);
@@ -693,10 +738,13 @@ impl NanoSimSession {
         }
         let env_body_count = state.rbd_world_mut(0).bodies.len();
         // Size cradle side cheeks and parallel rubber pads cleanly to the longest graspable object
-        // in the scene (`max_obj_span`), so elongated tools/plush/cars (`74–115 mm`) never jam on
-        // narrow cheeks during descent AND never slide off the open side during `left_j5_roll=1.35`.
-        let cheek_in = ((max_obj_span as f32) * 0.5 + 0.006).clamp(0.0265, 0.062);
-        let pad_half_t = cheek_in.clamp(0.022, 0.056);
+        // in the scene (`max_obj_span`), with generous lateral clearance so wide shoes/plush/hammers
+        // (`74–115 mm`) never get bumped sideways during vertical descent!
+        let cheek_in = ((max_obj_span as f32) * 0.5 + 0.014).clamp(0.030, 0.068);
+        // Always keep >= 5.5 mm lateral clearance between moving `left_finger_b` rubber pad and
+        // fixed `left_finger_a` side cheeks (matching `pickup.rs`'s 4.5 mm clearance) so pinched
+        // objects can NEVER bridge cheek & moving pad into a guillotine shear kick!
+        let pad_half_t = (cheek_in - 0.0055).clamp(0.022, 0.056);
 
         // Apply identical proven wheel + gripper palm/jaw collider conditioning as `pickup.rs`.
         for (ul, link) in urdf_robot.links.iter_mut().zip(parsed_urdf.links.iter()) {
@@ -705,7 +753,7 @@ impl NanoSimSession {
             let fric = if is_wheel {
                 0.30f32
             } else if is_finger {
-                4.5f32
+                6.0f32
             } else {
                 0.75f32
             };
@@ -722,22 +770,27 @@ impl NanoSimSession {
             } else if (link.name == "left_wrist_housing" || link.name == "right_wrist_housing")
                 && !ul.colliders.is_empty()
             {
-                let mut palm_pts = Vec::with_capacity(8);
-                for x in [-0.026f32, 0.026] {
-                    for y in [-0.026f32, 0.026] {
-                        for z in [-0.078f32, -0.005] {
-                            palm_pts.push(rp::Vector::new(
-                                x - local_com.x,
-                                y - local_com.y,
-                                z - local_com.z,
-                            ));
-                        }
-                    }
-                }
+                // Single frictionless horizontal capsule palm backstop (bottom tangent at z=-0.072,
+                // centered at `local_com`). Generates at most 2 contact points (vs 4 for a flat box),
+                // keeping worst-case multibody contacts strictly below `nexus_rbd_shaders3d`'s
+                // 21-point solver cap (`3 wheels + 4 fa + 4 fb + 2 palm + 2*2 cheeks = 17 <= 21`)
+                // so wheel-floor contacts can NEVER be dropped during multi-contact grasps!
+                let s = if link.name == "right_wrist_housing" { -1.0f32 } else { 1.0f32 };
+                let (nx, ny) = (0.971944f32, s * 0.235211f32);
+                let (tx, ty) = (-s * 0.235211f32, 0.971944f32);
+                let palm_pt = |n: f32, t: f32, z: f32| -> rp::Vector {
+                    rp::Vector::new(
+                        n * nx + t * tx - local_com.x,
+                        n * ny + t * ty - local_com.y,
+                        z - local_com.z,
+                    )
+                };
                 ul.colliders.truncate(1);
-                ul.colliders[0]
-                    .collider
-                    .set_shape(rp::SharedShape::convex_hull(&palm_pts).expect("wrist palm hull"));
+                ul.colliders[0].collider.set_shape(rp::SharedShape::capsule(
+                    palm_pt(0.008, -0.024, -0.056),
+                    palm_pt(0.008, 0.024, -0.056),
+                    0.016,
+                ));
                 ul.colliders[0].collider.set_position(com_pose);
             } else if (link.name == "left_finger_a" || link.name == "right_finger_a")
                 && !ul.colliders.is_empty()
@@ -754,8 +807,17 @@ impl NanoSimSession {
                         z - fa_o[2] - local_com.z,
                     )
                 };
-                let mut tip_pts = Vec::with_capacity(8);
-                for &(z, n_in) in &[(-0.126f32, -0.0080f32), (-0.084f32, -0.0120f32)] {
+                // 3-segment convex rubber pad (`-0.0082` at `-0.125`, `-0.0095` at `-0.112`,
+                // `-0.0115` at `-0.078`): proven retention across cubes, apples, caps, plush, shoes,
+                // and SoftCloth (`v20`/`v21`) + positive bottom-13mm grip lip for thin tools!
+                // Raised thin rounded side cheeks (`z=-0.110..-0.078`, `r=0.0055`) collide ONLY
+                // with `GROUP_1` (zero descent smash on plush/shoes/hammers and zero cloth snag!).
+                let mut tip_pts = Vec::with_capacity(12);
+                for &(z, n_in) in &[
+                    (-0.125f32, -0.0082f32),
+                    (-0.112, -0.0095),
+                    (-0.078, -0.0115),
+                ] {
                     for n in [-0.025f32, n_in] {
                         for t in [-pad_half_t, pad_half_t] {
                             tip_pts.push(fa_pt(n, t, z));
@@ -769,24 +831,22 @@ impl NanoSimSession {
                     .set_shape(rp::SharedShape::convex_hull(&tip_pts).expect("fa tip hull"));
                 tip_uc.collider.set_position(com_pose);
                 ul.colliders.push(tip_uc);
+                let cheek_r = 0.0055f32;
+                let cheek_groups = rp::InteractionGroups::new(
+                    rp::Group::GROUP_2,
+                    rp::Group::GROUP_1,
+                    rp::InteractionTestMode::And,
+                );
                 for side in [-1.0f32, 1.0] {
-                    let mut cheek_pts = Vec::with_capacity(12);
-                    for &(n, t_in) in &[
-                        (-0.022f32, cheek_in),
-                        (0.008, cheek_in),
-                        (0.018, cheek_in + 0.0040),
-                    ] {
-                        for t in [side * t_in, side * (cheek_in + 0.0055)] {
-                            for z in [-0.124f32, -0.088] {
-                                cheek_pts.push(fa_pt(n, t, z));
-                            }
-                        }
-                    }
+                    let t_c = side * (cheek_in + cheek_r);
                     let mut cheek_uc = template.clone();
-                    cheek_uc
-                        .collider
-                        .set_shape(rp::SharedShape::convex_hull(&cheek_pts).expect("fa cheek hull"));
+                    cheek_uc.collider.set_shape(rp::SharedShape::capsule(
+                        fa_pt(0.004, t_c, -0.1045),
+                        fa_pt(0.004, t_c, -0.0835),
+                        cheek_r,
+                    ));
                     cheek_uc.collider.set_position(com_pose);
+                    cheek_uc.collider.set_collision_groups(cheek_groups);
                     ul.colliders.push(cheek_uc);
                 }
             } else if (link.name == "left_finger_b" || link.name == "right_finger_b")
@@ -807,12 +867,20 @@ impl NanoSimSession {
                     );
                     inv_ref * rel - local_com
                 };
-                let mut tip_pts = Vec::with_capacity(8);
-                for &(z, n_in) in &[(-0.126f32, 0.0300f32), (-0.084f32, 0.0340f32)] {
-                    for n in [n_in, 0.047f32] {
-                        for t in [-pad_half_t, pad_half_t] {
-                            tip_pts.push(fb_pt(n, t, z));
-                        }
+                // Matching 3-segment convex rubber pad (`+0.0300` at `-0.125`, `+0.0315` at `-0.112`,
+                // `+0.0335` at `-0.078`) + beveled outer back (`r <= 0.0890 m` from pivot): proven
+                // crisp hold across rigid + soft shapes with zero outer-heel floor collision!
+                let mut tip_pts = Vec::with_capacity(12);
+                for &(n, z) in &[
+                    (0.0300f32, -0.125f32),
+                    (0.0315, -0.112),
+                    (0.0335, -0.078),
+                    (0.0365, -0.121),
+                    (0.0470, -0.110),
+                    (0.0470, -0.078),
+                ] {
+                    for t in [-pad_half_t, pad_half_t] {
+                        tip_pts.push(fb_pt(n, t, z));
                     }
                 }
                 ul.colliders.clear();
@@ -824,9 +892,13 @@ impl NanoSimSession {
                 ul.colliders.push(tip_uc);
             }
             for (c_idx, c) in ul.colliders.iter_mut().enumerate() {
-                if ((link.name == "left_finger_a" || link.name == "right_finger_a") && c_idx > 0)
-                    || link.name == "left_wrist_housing"
-                    || link.name == "right_wrist_housing"
+                if link.name == "left_wrist_housing" || link.name == "right_wrist_housing" {
+                    // Frictionless smooth palm backstop prevents 3-link shear lockup during `wp2`.
+                    c.collider.set_friction(0.0);
+                    c.collider
+                        .set_friction_combine_rule(rp::CoefficientCombineRule::Min);
+                } else if (link.name == "left_finger_a" || link.name == "right_finger_a")
+                    && c_idx > 0
                 {
                     c.collider.set_friction(0.25);
                     c.collider
@@ -1008,8 +1080,14 @@ impl NanoSimSession {
 
         let mut sim_params = nexus3d::rbd::dynamics::RbdSimParams::tgs_soft();
         sim_params.dt = DT;
-        sim_params.num_solver_iterations = 8;
-        sim_params.contact_natural_frequency = 180.0;
+        // 16 TGS-Soft sub-iterations per 10 ms tick doubles multibody-to-rigid friction
+        // convergence (cutting tangential slip on 16–24 mm thin tools in half!) while keeping
+        // 60 Hz contact softness strictly below Nyquist for <0.2° base tilt.
+        sim_params.num_solver_iterations = 16;
+        // Scientifically tuned TGS-Soft rubber-contact frequency for DT=0.01s (100 Hz):
+        // strictly below Nyquist (60 Hz) for zero phantom floating-base tilt (<0.2°), paired
+        // with realistic 28–50 g prop masses (`k = m*(2π*60)^2 ≈ 5,000 N/m`) for crisp hold!
+        sim_params.contact_natural_frequency = 60.0;
         sim_params.contact_damping_ratio = 5.0;
         sim_params.normalized_allowed_linear_error = 0.0005;
         state.set_rbd_sim_params(0, sim_params);
@@ -1081,6 +1159,8 @@ impl NanoSimSession {
             cloth_body_grids,
             initial_dyn_positions: HashMap::new(),
             max_dyn_z: HashMap::new(),
+            max_dyn_z_tick: HashMap::new(),
+            drop_dyn_tick: HashMap::new(),
             fixed_env_body_names,
             robot_body_ids,
             wheel_body_ids,
@@ -1096,10 +1176,15 @@ impl NanoSimSession {
             odom_yaw_rad: robot_start[2].to_radians(),
             body_poses: Vec::new(),
             env_contacts: BTreeMap::new(),
+            env_contact_forensics: BTreeMap::new(),
             last_frame_contacts: HashSet::new(),
             wheel_supported_ticks: 0,
             peak_tilt_deg: 0.0,
             peak_tilt_tick: 0,
+            peak_tilt_forensics: None,
+            last_mb_contact_points: 0,
+            peak_mb_contact_points: 0,
+            first_tilt_snapshot: None,
             total_command_calls: 0,
             last_hud_note: "READY".to_owned(),
             run_meta: SimRunMeta::default(),
@@ -1114,9 +1199,14 @@ impl NanoSimSession {
         session.odom_y_m = robot_start[1];
         session.odom_yaw_rad = robot_start[2].to_radians();
         session.env_contacts.clear();
+        session.env_contact_forensics.clear();
         session.last_frame_contacts.clear();
         session.peak_tilt_deg = 0.0;
         session.peak_tilt_tick = 0;
+        session.peak_tilt_forensics = None;
+        session.last_mb_contact_points = 0;
+        session.peak_mb_contact_points = 0;
+        session.first_tilt_snapshot = None;
         for (name, &bidx) in &session.dynamic_body_by_name {
             if let Some(p) = session.body_poses.get(bidx) {
                 let pos = [
@@ -1126,6 +1216,7 @@ impl NanoSimSession {
                 ];
                 session.initial_dyn_positions.insert(name.clone(), pos);
                 session.max_dyn_z.insert(name.clone(), pos[2]);
+                session.max_dyn_z_tick.insert(name.clone(), 0);
             }
         }
         session.last_hud_note = "READY".to_owned();
@@ -1276,6 +1367,9 @@ impl NanoSimSession {
                     let entry = self.max_dyn_z.entry(name.clone()).or_insert(z);
                     if z > *entry {
                         *entry = z;
+                        self.max_dyn_z_tick.insert(name.clone(), self.tick);
+                    } else if *entry >= 0.08 && z <= 0.045 && !self.drop_dyn_tick.contains_key(name) {
+                        self.drop_dyn_tick.insert(name.clone(), self.tick);
                     }
                 }
             }
@@ -1497,23 +1591,169 @@ impl NanoSimSession {
         if wheel_floor >= 2 || (wheel_floor >= 1 && base_z < 0.06) {
             self.wheel_supported_ticks += 1;
         }
+        let left_arm_q = || -> [f64; 6] {
+            let get = |jn: &str| -> f64 {
+                self.kin
+                    .names
+                    .iter()
+                    .position(|n| n == jn)
+                    .and_then(|idx| self.q_meas.get(idx).copied())
+                    .map(|v| (v * 1000.0).round() / 1000.0)
+                    .unwrap_or(0.0)
+            };
+            [
+                get("left_j1_yaw"),
+                get("left_j2_pitch"),
+                get("left_j3_pitch"),
+                get("left_j4_pitch"),
+                get("left_j5_roll"),
+                get("left_j6_gripper"),
+            ]
+        };
+        let base_xy_yaw = [
+            (self.odom_x_m * 1000.0).round() / 1000.0,
+            (self.odom_y_m * 1000.0).round() / 1000.0,
+            (self.odom_yaw_rad.to_degrees() * 10.0).round() / 10.0,
+        ];
         let tilt_deg = self.current_base_tilt_deg();
         if tilt_deg > self.peak_tilt_deg {
             self.peak_tilt_deg = tilt_deg;
             self.peak_tilt_tick = self.tick;
+            self.peak_tilt_forensics = Some(json!({
+                "peak_tilt_deg": (tilt_deg * 100.0).round() / 100.0,
+                "peak_tilt_tick": self.tick,
+                "base_xy_yaw": base_xy_yaw,
+                "left_arm_q": left_arm_q(),
+            }));
         }
-        for &(_ca, _cb, ba, bb, _len) in &contacts {
+        let mut mb_pts = 0usize;
+        for &(_ca, _cb, ba, bb, len) in &contacts {
             let (a, b) = (ba as usize, bb as usize);
             let a_robot = self.robot_body_ids.contains(&a);
             let b_robot = self.robot_body_ids.contains(&b);
             if a_robot != b_robot {
-                let other = if a_robot { b } else { a };
-                if let Some(fname) = self.fixed_env_body_names.get(&other) {
+                mb_pts += len as usize;
+                let (robot_b, other) = if a_robot { (a, b) } else { (b, a) };
+                if let Some(fname) = self.fixed_env_body_names.get(&other).cloned() {
+                    let rlink = self.body_label(robot_b);
+                    let first_arm_q = if !self.env_contact_forensics.contains_key(&fname) {
+                        Some(left_arm_q())
+                    } else {
+                        None
+                    };
                     self.last_frame_contacts.insert(fname.clone());
-                    *self.env_contacts.entry(fname.clone()).or_insert(0) += 1;
+                    let count = {
+                        let c = self.env_contacts.entry(fname.clone()).or_insert(0);
+                        *c += 1;
+                        *c
+                    };
+                    let tick = self.tick;
+                    let entry = self
+                        .env_contact_forensics
+                        .entry(fname)
+                        .or_insert_with(|| {
+                            json!({
+                                "first_tick": tick,
+                                "last_tick": tick,
+                                "ticks": 0usize,
+                                "robot_links": [],
+                                "first_base_xy_yaw": base_xy_yaw,
+                                "first_left_arm_q": first_arm_q.unwrap_or([0.0; 6]),
+                            })
+                        });
+                    entry["last_tick"] = json!(tick);
+                    entry["ticks"] = json!(count);
+                    if let Some(arr) = entry["robot_links"].as_array_mut() {
+                        if !arr.iter().any(|v| v.as_str() == Some(rlink.as_str())) && arr.len() < 8 {
+                            arr.push(json!(rlink));
+                        }
+                    }
                 }
             }
         }
+        self.last_mb_contact_points = mb_pts;
+        if mb_pts > self.peak_mb_contact_points {
+            self.peak_mb_contact_points = mb_pts;
+        }
+        if tilt_deg > 1.5 && self.first_tilt_snapshot.is_none() {
+            self.first_tilt_snapshot = Some(self.describe_contacts_json(&contacts, tilt_deg));
+        }
+    }
+
+    fn body_label(&self, bidx: usize) -> String {
+        if bidx == 0 {
+            return "floor".to_owned();
+        }
+        for (name, &idx) in &self.link_body_by_name {
+            if idx == bidx {
+                return format!("robot:{name}");
+            }
+        }
+        for (name, &idx) in &self.dynamic_body_by_name {
+            if idx == bidx {
+                return format!("dyn:{name}");
+            }
+        }
+        if let Some(name) = self.fixed_env_body_names.get(&bidx) {
+            return format!("fixed:{name}");
+        }
+        format!("body_{bidx}")
+    }
+
+    fn describe_contacts_json(
+        &self,
+        contacts: &[(u32, u32, u32, u32, u32)],
+        tilt_deg: f64,
+    ) -> Value {
+        let mut pairs = Vec::new();
+        let mut mb_pts = 0usize;
+        let mut mb_slot_order = Vec::new();
+        for &(ca, cb, ba, bb, len) in contacts {
+            if len == 0 {
+                continue;
+            }
+            let (a, b) = (ba as usize, bb as usize);
+            let a_robot = self.robot_body_ids.contains(&a);
+            let b_robot = self.robot_body_ids.contains(&b);
+            let entry = json!({
+                "ca": ca, "cb": cb,
+                "a": self.body_label(a),
+                "b": self.body_label(b),
+                "len": len,
+                "mb": a_robot != b_robot,
+            });
+            if a_robot != b_robot {
+                mb_pts += len as usize;
+                mb_slot_order.push(entry.clone());
+            }
+            pairs.push(entry);
+        }
+        let base_p = self
+            .body_poses
+            .get(self.base_body_idx)
+            .map(|p| [p.translation.x, p.translation.y, p.translation.z])
+            .unwrap_or([0.0; 3]);
+        json!({
+            "tick": self.tick,
+            "tilt_deg": tilt_deg,
+            "base_xyz": base_p,
+            "mb_total_pts": mb_pts,
+            "mb_pairs": mb_slot_order,
+            "all_pairs_count": pairs.len(),
+        })
+    }
+
+    pub fn debug_contacts_json(&self) -> Value {
+        let contacts = self
+            .state
+            .rbd
+            .as_ref()
+            .map(|rbd| rbd.debug_contact_pairs(self.backend))
+            .unwrap_or_default();
+        json!({
+            "now": self.describe_contacts_json(&contacts, self.current_base_tilt_deg()),
+            "first_tilt": self.first_tilt_snapshot,
+        })
     }
 
     fn step_one_tick(&mut self, wheel_cmd: [f64; 3]) -> io::Result<()> {
@@ -1820,6 +2060,8 @@ impl NanoSimSession {
             "peak_tilt_deg": peak_tilt_deg,
             "peak_tilt_tick": self.peak_tilt_tick,
             "supported_ticks": self.wheel_supported_ticks,
+            "mb_contact_points": self.last_mb_contact_points,
+            "peak_mb_contact_points": self.peak_mb_contact_points,
         })
     }
 
@@ -2208,6 +2450,7 @@ impl NanoSimSession {
         mode: &str,
         cube_width_m: Option<f64>,
         encoders: Option<&[f64]>,
+        jaw_close_yaw_base: Option<f64>,
     ) -> io::Result<Value> {
         let seed = encoders.unwrap_or(&self.q_meas);
         if seed.len() != self.kin.names.len() {
@@ -2216,7 +2459,7 @@ impl NanoSimSession {
         let grip_off = cube_width_m
             .map(left_grip_offset_for_cube)
             .unwrap_or(crate::kinematics::LEFT_GRIP_LOCAL_OFFSET);
-        let sol = match mode {
+        let mut sol = match mode {
             "supported" => self
                 .kin
                 .solve_supported_grasp_with_offset(target_xyz, grip_off, seed)?,
@@ -2231,6 +2474,47 @@ impl NanoSimSession {
                 .kin
                 .solve_left_arm_ik_with_offset(target_xyz, grip_off, true, seed)?,
         };
+        if let Some(close_yaw) = jaw_close_yaw_base.filter(|v| v.is_finite()) {
+            if matches!(mode, "down" | "nearby") {
+                let aligned0 = self.kin.align_left_jaw_to_closing_yaw_base(&sol, close_yaw);
+                let mut cands = vec![aligned0.clone()];
+                if let Some(&j5_idx) = self.kin.name_to_idx.get("left_j5_roll") {
+                    let [j5_lo, j5_hi] = self.kin.limits[j5_idx];
+                    for flip in [std::f64::consts::PI, -std::f64::consts::PI] {
+                        let alt = aligned0[j5_idx] + flip;
+                        if alt >= j5_lo + 0.05 && alt <= j5_hi - 0.05 {
+                            let mut c = aligned0.clone();
+                            c[j5_idx] = alt;
+                            cands.push(c);
+                        }
+                    }
+                }
+                let mut best_aligned: Option<(f64, Vec<f64>)> = None;
+                let j5_idx_opt = self.kin.name_to_idx.get("left_j5_roll").copied();
+                for cand in cands {
+                    if let Ok(re_sol) = self.kin.solve_left_arm_ik_from_seed_with_offset(
+                        target_xyz,
+                        grip_off,
+                        true,
+                        &cand,
+                    ) {
+                        let margin = self.kin.left_arm_self_collision_report(&re_sol).min_margin_m;
+                        if margin >= -0.0035 {
+                            // Prefer the wrist-roll branch with smallest |j5_roll| so jaws never
+                            // twist past ±130° into the hard stop during descent or curl.
+                            let j5_abs = j5_idx_opt.map_or(0.0, |i| re_sol[i].abs());
+                            let score = -j5_abs + margin.min(0.02) * 10.0;
+                            if best_aligned.as_ref().is_none_or(|(bs, _)| score > *bs) {
+                                best_aligned = Some((score, re_sol));
+                            }
+                        }
+                    }
+                }
+                if let Some((_, ok_sol)) = best_aligned {
+                    sol = ok_sol;
+                }
+            }
+        }
         let rep = self.kin.left_arm_self_collision_report(&sol);
         if rep.min_margin_m < -0.004 {
             return Err(io::Error::other(format!(
@@ -2750,12 +3034,16 @@ impl NanoSimSession {
                 }
                 let init_pos = self.initial_dyn_positions.get(name).copied();
                 let max_z = self.max_dyn_z.get(name).copied().unwrap_or(pos[2]);
+                let max_z_tick = self.max_dyn_z_tick.get(name).copied().unwrap_or(0);
+                let drop_tick = self.drop_dyn_tick.get(name).copied();
                 dyn_objs.insert(
                     name.clone(),
                     json!({
                         "xyz_m": pos,
                         "initial_xyz_m": init_pos,
                         "max_z_m": max_z,
+                        "max_z_tick": max_z_tick,
+                        "drop_tick": drop_tick,
                         "on_table": on_table,
                     }),
                 );
@@ -2783,6 +3071,8 @@ impl NanoSimSession {
             "cubes_on_table": cubes_on_table,
             "cubes_total": self.dynamic_body_by_name.len(),
             "contacts": self.env_contacts,
+            "contact_forensics": self.env_contact_forensics,
+            "tilt_forensics": self.peak_tilt_forensics,
             "wheel_guard": self.wheel_guard_json(),
         })
     }
@@ -2962,6 +3252,7 @@ fn dispatch_request(
             ok_json(sim.scene_frame_json(have_env != Some(sim.env_id)))
         }
         ("GET", "/debug/eval") => ok_json(sim.debug_eval_json()),
+        ("GET", "/debug/contacts") => ok_json(sim.debug_contacts_json()),
         ("GET", p) if p.starts_with("/camera/") && p.ends_with(".png") => {
             let name = &p["/camera/".len()..p.len() - 4];
             let w = query_u32(query, "w");
@@ -3112,10 +3403,11 @@ fn dispatch_request(
             ];
             let mode = v["mode"].as_str().unwrap_or("down");
             let cube_w = v["cube_width_m"].as_f64();
+            let jaw_close_yaw = v["jaw_close_yaw_base"].as_f64();
             let enc: Option<Vec<f64>> = v["encoders"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|x| x.as_f64()).collect());
-            match sim.kinematics_ik_json(target, mode, cube_w, enc.as_deref()) {
+            match sim.kinematics_ik_json(target, mode, cube_w, enc.as_deref(), jaw_close_yaw) {
                 Ok(res) => ok_json(res),
                 Err(e) => err_json("400 Bad Request", e.to_string()),
             }

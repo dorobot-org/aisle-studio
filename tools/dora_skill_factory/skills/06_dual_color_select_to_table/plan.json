@@ -1,0 +1,95 @@
+{
+  "schema": "dorobot.l2.plan/1",
+  "scenario_id": "06_dual_color_select_to_table",
+  "title": "Multi-Color Selective Pick-and-Place: Green Cube to Table (Red & Blue Distractors)",
+  "instruction": "Use only onboard RGB perception and Dora motion primitives to locate the Green Cube. Align it within the left-arm grasp zone at x [0.292, 0.328] m and y [0.152, 0.188] m. Grasp the Green Cube and verify carry using left wrist RGB. Turn toward +Y, detect the Wood Table edge using head RGB, align perpendicular to the edge, and dock at 0.365 m standoff. Cradle-place the Green Cube onto the tabletop while maintaining elevated wrist housing and finger clearance during extension, release, tip-off, and withdrawal. Leave the Red Cube and Blue Cube completely untouched. Maintain zero robot-table contacts and upright wheel support throughout.",
+  "perception_mode": "rust",
+  "execution_target": "sim",
+  "obstacles": [
+    {
+      "name": "Wood Table",
+      "center": [
+        0.22,
+        0.98
+      ],
+      "half": [
+        0.38,
+        0.25
+      ],
+      "yaw_deg": 0.0
+    },
+    {
+      "name": "Red Cube",
+      "center": [
+        0.52,
+        -0.26
+      ],
+      "half": [
+        0.07,
+        0.07
+      ],
+      "yaw_deg": 0.0
+    },
+    {
+      "name": "Blue Cube",
+      "center": [
+        0.8,
+        0.28
+      ],
+      "half": [
+        0.07,
+        0.07
+      ],
+      "yaw_deg": 0.0
+    }
+  ],
+  "rules": [
+    {
+      "color": "green",
+      "vlm_label": "Green Cube",
+      "primitive": "place",
+      "search_hint_xy": [
+        0.58,
+        0.14
+      ],
+      "obj_width_m": 0.04,
+      "obj_height_m": 0.04,
+      "receptacle": {
+        "name": "Wood Table",
+        "center_xy": [
+          0.22,
+          0.98
+        ],
+        "size_xy": [
+          0.76,
+          0.5
+        ],
+        "height_m": 0.44,
+        "approach_yaw_deg": 90.0,
+        "front_half_depth_m": 0.25,
+        "dock_standoff_m": 0.365,
+        "reach_x_m": 0.455
+      },
+      "slot_offset_m": 0.0,
+      "release_policy": {
+        "extend_joints": [
+          -0.2,
+          -2.72,
+          1.18,
+          0.72,
+          1.55
+        ],
+        "release_joints": [
+          1.18,
+          0.85,
+          0.0
+        ],
+        "tip_off_joints": [
+          1.18,
+          0.95
+        ],
+        "nav_clearance_m": 0.25
+      }
+    }
+  ]
+}

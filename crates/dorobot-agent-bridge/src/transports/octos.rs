@@ -450,6 +450,8 @@ impl OctosStdioSession {
     }
 
     /// Opens or resumes a specific OUP session ID with an explicit `OctosPermissionProfile`.
+    /// Calls `session/open` BEFORE `permission/profile/set` because Octos 2.1.0+ strictly validates
+    /// that the session exists (`-32100 unknown_session` otherwise).
     pub fn open_session_with_options(
         &mut self,
         profile_id: &str,
@@ -462,7 +464,6 @@ impl OctosStdioSession {
         } else {
             "default"
         };
-        self.set_permission_profile(session_id, permission)?;
         let cwd_str = cwd.to_string_lossy().into_owned();
         let open_with_cwd = self.rpc_call_str_id(
             "session/open",
@@ -485,6 +486,7 @@ impl OctosStdioSession {
                 return Err(err);
             }
         }
+        self.set_permission_profile(session_id, permission)?;
         Ok(session_id.to_owned())
     }
 

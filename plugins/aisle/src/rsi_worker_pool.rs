@@ -336,8 +336,38 @@ impl RsiWorkerPool {
             .frozen
             .as_ref()
             .is_some_and(|f| f.architecture.contains("l2"));
+        let student_profile: Option<&str> = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .and_then(|h| {
+                if h.join(".octos/profiles/oasp-ms001-qwen4.json").is_file() {
+                    Some("oasp-ms001-qwen4")
+                } else if h.join(".octos/profiles/oasp-ms001.json").is_file() {
+                    Some("oasp-ms001")
+                } else {
+                    None
+                }
+            });
         let mut extra = Vec::new();
-        if is_l2 {
+        let agent_tag = if let (true, Some(prof)) = (is_l2, student_profile) {
+            extra.extend([
+                "--run-student".to_owned(),
+                sc.id.clone(),
+                "--outer-agent".to_owned(),
+                "octos".to_owned(),
+                "--model".to_owned(),
+                prof.to_owned(),
+                "--scenario-file".to_owned(),
+                sc.scenario_path.to_string_lossy().into_owned(),
+                "--gate-trials".to_owned(),
+                "1".to_owned(),
+                "--gate-perturb-xy".to_owned(),
+                "0.0".to_owned(),
+                "--gate-perturb-yaw-deg".to_owned(),
+                "0.0".to_owned(),
+                "--no-freeze".to_owned(),
+            ]);
+            format!("octos {prof}")
+        } else if is_l2 {
             extra.extend([
                 "--l2".to_owned(),
                 "--scenario".to_owned(),
@@ -352,6 +382,7 @@ impl RsiWorkerPool {
                 "0.0".to_owned(),
                 "--no-freeze".to_owned(),
             ]);
+            "live-skill".to_owned()
         } else {
             extra.extend([
                 "--run-frozen".to_owned(),
@@ -362,7 +393,8 @@ impl RsiWorkerPool {
                 "1".to_owned(),
                 "--no-freeze".to_owned(),
             ]);
-        }
+            "live-skill".to_owned()
+        };
         let title = dorobot_studio_core::api::skill_registry::friendly_scenario_title(
             &sc.id, &sc.title, zh,
         );
@@ -373,7 +405,7 @@ impl RsiWorkerPool {
             scenario_id: sc.id.clone(),
             scenario_title: title,
             arch_tag: if is_l2 { "L2".into() } else { "L1".into() },
-            agent_tag: "live-skill".into(),
+            agent_tag,
             max_rounds: 1,
             gate_trials: 1,
             extra_args: extra,

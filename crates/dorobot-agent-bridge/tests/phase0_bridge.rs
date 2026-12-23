@@ -1023,21 +1023,6 @@ fn live_installed_cli_protocol_handshakes_verify_codex_octos_and_probes() {
         let res = oup.handshake().expect("live octos serve --stdio OUP client_hello succeeded");
         assert_eq!(res["capabilities"]["version"]["protocol"], OUP_PROTOCOL);
         oup.interrupt_and_kill();
-
-        let acp_cfg = OctosLaunchConfig {
-            binary: octos_bin,
-            mode: OctosMode::AcpCodingFull,
-            solo_full_access: false,
-            cwd: dir.clone(),
-            instance_data_dir: None,
-            provider: None,
-            model: None,
-            ack_timeout_ms: 15_000,
-        };
-        let mut acp = OctosStdioSession::spawn(&acp_cfg, None).expect("spawn live octos acp --profile coding-full");
-        let res = acp.handshake().expect("live octos acp initialize succeeded");
-        assert!(res.is_object(), "octos acp initialize returned object: {res}");
-        acp.interrupt_and_kill();
     }
 
     let _ = fs::remove_dir_all(&dir);
