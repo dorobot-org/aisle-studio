@@ -2365,11 +2365,11 @@ fn prompt_student_l2_plan(
     prompt.push_str(frozen_plan_json);
     prompt.push_str("\n```\n\n### Live Scenario\n");
     prompt.push_str(&format!(
-        "ID: {}\nTitle: {}\nInstruction: {}\nObjects:\n{}\n",
+        "ID: {}\nTitle: {}\nInstruction: {}\nObjects: {}\n",
         scenario["id"].as_str().unwrap_or("scenario"),
         scenario["title"].as_str().unwrap_or(""),
         scenario["instruction"].as_str().unwrap_or(""),
-        serde_json::to_string_pretty(&scenario["scene"]["objects"]).unwrap_or_default(),
+        serde_json::to_string(&scenario["scene"]["objects"]).unwrap_or_default(),
     ));
 
     let mut student_cli = cli.clone();
@@ -2378,10 +2378,10 @@ fn prompt_student_l2_plan(
     }
     if student_cli.outer_agent == "octos" && student_cli.agent_model.is_none() {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        if home.join(".octos/profiles/oasp-ms001-qwen4.json").is_file() {
-            student_cli.agent_model = Some("oasp-ms001-qwen4".to_owned());
-        } else if home.join(".octos/profiles/oasp-ms001.json").is_file() {
+        if home.join(".octos/profiles/oasp-ms001.json").is_file() {
             student_cli.agent_model = Some("oasp-ms001".to_owned());
+        } else if home.join(".octos/profiles/oasp-ms001-qwen4.json").is_file() {
+            student_cli.agent_model = Some("oasp-ms001-qwen4".to_owned());
         }
     }
     student_cli.agent_timeout_s = student_cli.agent_timeout_s.min(120).max(45);
@@ -2404,22 +2404,29 @@ fn prompt_student_l2_plan(
     match invoke_once(&student_cli, &out_msg) {
         Ok(plan) => Ok(plan),
         Err(first_err) => {
-            // If primary OASP profile (e.g. Qwen4 on ms004) hits a transient cluster error,
-            // seamlessly fail over to pinned `oasp-ms001` (DeepSeek-V4.1-Flash OASP) before
-            // dropping back to bare frozen `plan.json`.
+            // Bidirectional OASP failover (`oasp-ms001` <-> `oasp-ms001-qwen4`) before dropping
+            // back to bare frozen `plan.json`.
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-            if student_cli.outer_agent == "octos"
-                && student_cli.agent_model.as_deref() != Some("oasp-ms001")
-                && home.join(".octos/profiles/oasp-ms001.json").is_file()
-            {
-                eprintln!(
-                    "[student] Primary profile {:?} unavailable ({first_err}); failing over to local OASP profile `oasp-ms001`...",
-                    student_cli.agent_model
-                );
-                let mut fb_cli = student_cli.clone();
-                fb_cli.agent_model = Some("oasp-ms001".to_owned());
-                let fb_msg = out_plan_path.with_extension("student_failover_reply.txt");
-                return invoke_once(&fb_cli, &fb_msg);
+            let fallback_prof = match student_cli.agent_model.as_deref() {
+                Some("oasp-ms001") if home.join(".octos/profiles/oasp-ms001-qwen4.json").is_file() => {
+                    Some("oasp-ms001-qwen4")
+                }
+                Some(p) if p != "oasp-ms001" && home.join(".octos/profiles/oasp-ms001.json").is_file() => {
+                    Some("oasp-ms001")
+                }
+                _ => None,
+            };
+            if student_cli.outer_agent == "octos" {
+                if let Some(fb_prof) = fallback_prof {
+                    eprintln!(
+                        "[student] Primary profile {:?} unavailable ({first_err}); failing over to local OASP profile `{fb_prof}`...",
+                        student_cli.agent_model
+                    );
+                    let mut fb_cli = student_cli.clone();
+                    fb_cli.agent_model = Some(fb_prof.to_owned());
+                    let fb_msg = out_plan_path.with_extension("student_failover_reply.txt");
+                    return invoke_once(&fb_cli, &fb_msg);
+                }
             }
             Err(first_err)
         }
@@ -2612,8 +2619,15 @@ fn main() {
         };
         let default_student_model = std::env::var_os("HOME")
             .map(PathBuf::from)
-            .filter(|h| h.join(".octos/profiles/oasp-ms001-qwen4.json").is_file())
-            .map(|_| "oasp-ms001-qwen4")
+            .and_then(|h| {
+                if h.join(".octos/profiles/oasp-ms001.json").is_file() {
+                    Some("oasp-ms001")
+                } else if h.join(".octos/profiles/oasp-ms001-qwen4.json").is_file() {
+                    Some("oasp-ms001-qwen4")
+                } else {
+                    None
+                }
+            })
             .unwrap_or("oasp-ms001");
         let student_model = cli.agent_model.as_deref().unwrap_or(default_student_model);
         println!(

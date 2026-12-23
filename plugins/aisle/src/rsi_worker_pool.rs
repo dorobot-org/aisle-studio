@@ -339,10 +339,10 @@ impl RsiWorkerPool {
         let student_profile: Option<&str> = std::env::var_os("HOME")
             .map(PathBuf::from)
             .and_then(|h| {
-                if h.join(".octos/profiles/oasp-ms001-qwen4.json").is_file() {
-                    Some("oasp-ms001-qwen4")
-                } else if h.join(".octos/profiles/oasp-ms001.json").is_file() {
+                if h.join(".octos/profiles/oasp-ms001.json").is_file() {
                     Some("oasp-ms001")
+                } else if h.join(".octos/profiles/oasp-ms001-qwen4.json").is_file() {
+                    Some("oasp-ms001-qwen4")
                 } else {
                     None
                 }
