@@ -450,9 +450,15 @@ impl Panel {
             .widget(cx, ids!(run_rerun_btn))
             .set_visible(cx, false);
 
-        let is_mujoco = self.sim_engine == run_gpu::SimPhysicsEngine::MuJoCo;
-        frame::sync_nav_button(cx, &self.root.widget(cx, ids!(engine_nexus_btn)), !is_mujoco, light);
-        frame::sync_nav_button(cx, &self.root.widget(cx, ids!(engine_mujoco_btn)), is_mujoco, light);
+        let engine_idx = if self.sim_engine == run_gpu::SimPhysicsEngine::MuJoCo {
+            1
+        } else {
+            0
+        };
+        let eng_dd = self.root.drop_down(cx, ids!(engine_choice));
+        if eng_dd.selected_item() != engine_idx {
+            eng_dd.set_selected_item(cx, engine_idx);
+        }
 
         let is_active_studio_task = selected_sc.as_ref().is_none_or(|s| {
             s.source == dorobot_studio_core::api::dora_factory::ScenarioSource::ActiveStudioTask

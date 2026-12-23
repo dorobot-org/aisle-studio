@@ -537,8 +537,17 @@ pub fn compile_scenario_to_l2_plan(
                     obj["position_m"][0].as_f64().unwrap_or(0.0),
                     obj["position_m"][1].as_f64().unwrap_or(0.0),
                 ];
-                let obj_w = obj["dimensions_m"][0].as_f64().unwrap_or(0.04);
-                let obj_h = obj["dimensions_m"][2].as_f64().unwrap_or(0.04);
+                let dx = obj["dimensions_m"][0].as_f64().unwrap_or(0.04);
+                let dy = obj["dimensions_m"][1].as_f64().unwrap_or(dx);
+                let dz = obj["dimensions_m"][2].as_f64().unwrap_or(0.04);
+                let obj_shape = obj["shape"].as_str().unwrap_or("box").to_ascii_lowercase();
+                let (obj_w, obj_h) = if obj_shape == "soft_cloth" {
+                    // Pinch-grasp deformable garments tightly near floor height.
+                    (0.022, dz.clamp(0.018, 0.032))
+                } else {
+                    // Always grasp across the narrowest horizontal axis for Adora Nano's parallel jaw.
+                    (dx.min(dy).clamp(0.018, 0.056), dz.clamp(0.018, 0.095))
+                };
                 let s_pos = [
                     surf["position_m"][0].as_f64().unwrap_or(0.0),
                     surf["position_m"][1].as_f64().unwrap_or(0.0),
@@ -550,6 +559,17 @@ pub fn compile_scenario_to_l2_plan(
                 ];
                 let (approach_yaw_deg, front_half_depth_m) = infer_approach_yaw_and_depth(s_pos, s_dims);
 
+                // For compound multi-height furniture, place onto the seat cushion / open shelf /
+                // pulled-open drawer tray rather than the top of the backrest.
+                let surf_aid = surf["asset_id"].as_str().unwrap_or("").to_ascii_lowercase();
+                let surface_z = match surf_aid.as_str() {
+                    "sofa" => s_dims[2] * 0.52,
+                    "bedroom_chair" => s_dims[2] * 0.50,
+                    "bookshelf" => s_dims[2] * 0.52,
+                    "wooden_drawer" => s_dims[2] * 0.85,
+                    _ => s_dims[2],
+                };
+
                 // Infer Toss vs Place from instruction/receptacle semantics.
                 let surf_lc = surf_name.to_ascii_lowercase();
                 let obj_lc = obj_name.to_ascii_lowercase();
@@ -560,7 +580,7 @@ pub fn compile_scenario_to_l2_plan(
                         || surf_lc.contains("trash")
                         || surf_lc.contains("storage box")
                         || surf_lc.contains("toy box"));
-                let primitive = if mentions_toss_for_item && s_dims[2] <= 0.30 {
+                let primitive = if mentions_toss_for_item && surface_z <= 0.36 {
                     L2ManipPrimitive::Toss
                 } else {
                     L2ManipPrimitive::Place
@@ -588,7 +608,7 @@ pub fn compile_scenario_to_l2_plan(
                         name: surf_name.to_owned(),
                         center_xy: s_pos,
                         size_xy: [s_dims[0], s_dims[1]],
-                        height_m: s_dims[2],
+                        height_m: surface_z,
                         approach_yaw_deg,
                         front_half_depth_m,
                         dock_standoff_m: 0.365,

@@ -749,8 +749,8 @@ script_mod! {
                 stop_live_skill_btn := mod.widgets.ux.StopIconButton{visible:false width:30 height:30 min_height:30 a11y_name:"Stop live skill run" draw_icon.svg:crate_resource("self:resources/modeling/stop.svg")}
             }
             engine_switch_bar := Bar{width:Fit spacing:4 align:Align{y:0.5}
-                engine_nexus_btn := mod.widgets.ux.ToolButton{height:26 min_height:26 padding:Inset{left:8 right:8 top:0 bottom:0} text:"Nexus 3D"}
-                engine_mujoco_btn := mod.widgets.ux.ToolButton{height:26 min_height:26 padding:Inset{left:8 right:8 top:0 bottom:0} text:"MuJoCo"}
+                engine_choice := AisleChoice{width:132 height:28 draw_text +:{max_lines:1 text_overflow:Ellipsis}
+                    labels:["Nexus 3D" "MuJoCo 3.11"]}
             }
             switch_to_live_btn := RibbonPrimary{visible:false draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"● Watch Live · ON AIR"}
             run_rerun_btn := mod.widgets.ux.PrimaryButton{visible:false height:28 min_height:28 padding:Inset{left:11 right:11 top:0 bottom:0} text:"▶ Re-run"}
@@ -1311,8 +1311,7 @@ impl PluginPanel for Panel {
                     (ids!(live_aux_cam_top), Themed::Both),
                     (ids!(live_aux_cam_head), Themed::Both),
                     (ids!(quad_open_rsi_btn), Themed::Both),
-                    (ids!(engine_nexus_btn), Themed::Both),
-                    (ids!(engine_mujoco_btn), Themed::Both),
+                    (ids!(engine_choice), Themed::Bg),
                     (ids!(run_rerun_btn), Themed::Both),
                     (ids!(replay_lbl_0), Themed::Text),
                     (ids!(replay_lbl_1), Themed::Text),
@@ -2138,25 +2137,20 @@ impl PluginPanel for Panel {
                 self.run_live_mode = true;
                 self.live_session_result_dir = None;
             }
-            if self.root.button(cx, ids!(engine_nexus_btn)).clicked(actions) {
-                self.sim_engine = run_gpu::SimPhysicsEngine::Nexus;
+            if let Some(idx) = self.root.drop_down(cx, ids!(engine_choice)).selected(actions) {
+                let next_engine = if idx == 1 {
+                    run_gpu::SimPhysicsEngine::MuJoCo
+                } else {
+                    run_gpu::SimPhysicsEngine::Nexus
+                };
+                self.sim_engine = next_engine;
                 self.user_selected_browser_scenario = false;
                 self.user_pinned_replay = false;
                 self.run_live_mode = true;
                 let url = self.sim_engine.arena_url();
-                self.arena_bridge.set_arena_url(&url);
-                self.live_gpu_state.reset_pose_cache();
-                self.live_gpu_aux_state.reset_pose_cache();
-                self.root.redraw(cx);
-                return true;
-            }
-            if self.root.button(cx, ids!(engine_mujoco_btn)).clicked(actions) {
-                self.sim_engine = run_gpu::SimPhysicsEngine::MuJoCo;
-                self.user_selected_browser_scenario = false;
-                self.user_pinned_replay = false;
-                self.run_live_mode = true;
-                let url = self.sim_engine.arena_url();
-                run_gpu::ensure_mujoco_server_running(&url);
+                if next_engine == run_gpu::SimPhysicsEngine::MuJoCo {
+                    run_gpu::ensure_mujoco_server_running(&url);
+                }
                 self.arena_bridge.set_arena_url(&url);
                 self.live_gpu_state.reset_pose_cache();
                 self.live_gpu_aux_state.reset_pose_cache();
