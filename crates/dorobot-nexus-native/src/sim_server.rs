@@ -307,21 +307,35 @@ impl NanoSimSession {
         let dynamic_names = infer_dynamic_object_names(&env, explicit_dynamic.as_deref());
         let dynamic_set: HashSet<String> = dynamic_names.iter().cloned().collect();
 
-        // GROUP_1 = static/rigid env, GROUP_2 = robot, GROUP_3 = articulated soft cloth patches
-        // (cloth patches collide with floor/bins/robot, NOT with sibling cloth patches).
+        // GROUP_1 = static/rigid env, GROUP_2 = robot,
+        // GROUP_3/4/5 = articulated soft cloth layers:
+        //   GROUP_3 (col 0 front hem) collides with GROUP_4 (col >= 2 far half) so a 180° fold
+        //   stacks physically with real 2-layer thickness, while GROUP_5 (col 1 crease hinge)
+        //   only collides with env/robot so adjacent hinge patches never self-explode.
+        let all_cloth = rp::Group::GROUP_3 | rp::Group::GROUP_4 | rp::Group::GROUP_5;
         let env_groups = rp::InteractionGroups::new(
             rp::Group::GROUP_1,
-            rp::Group::GROUP_1 | rp::Group::GROUP_2 | rp::Group::GROUP_3,
+            rp::Group::GROUP_1 | rp::Group::GROUP_2 | all_cloth,
             rp::InteractionTestMode::And,
         );
         let robot_groups = rp::InteractionGroups::new(
             rp::Group::GROUP_2,
-            rp::Group::GROUP_1 | rp::Group::GROUP_3,
+            rp::Group::GROUP_1 | all_cloth,
             rp::InteractionTestMode::And,
         );
-        let cloth_groups = rp::InteractionGroups::new(
+        let cloth_front_groups = rp::InteractionGroups::new(
             rp::Group::GROUP_3,
+            rp::Group::GROUP_1 | rp::Group::GROUP_2 | rp::Group::GROUP_4,
+            rp::InteractionTestMode::And,
+        );
+        let cloth_mid_groups = rp::InteractionGroups::new(
+            rp::Group::GROUP_5,
             rp::Group::GROUP_1 | rp::Group::GROUP_2,
+            rp::InteractionTestMode::And,
+        );
+        let cloth_back_groups = rp::InteractionGroups::new(
+            rp::Group::GROUP_4,
+            rp::Group::GROUP_1 | rp::Group::GROUP_2 | rp::Group::GROUP_3,
             rp::InteractionTestMode::And,
         );
 
@@ -464,9 +478,16 @@ impl NanoSimSession {
                         ));
                         let body = rp::RigidBodyBuilder::dynamic()
                             .pose(p_pose)
-                            .linear_damping(1.6)
-                            .angular_damping(2.0)
+                            .linear_damping(2.0)
+                            .angular_damping(3.2)
                             .build();
+                        let patch_group = if c == 0 {
+                            cloth_front_groups
+                        } else if c == 1 {
+                            cloth_mid_groups
+                        } else {
+                            cloth_back_groups
+                        };
                         let col = rp::ColliderBuilder::cuboid(
                             patch_dx * 0.5,
                             patch_dy * 0.5,
@@ -475,13 +496,14 @@ impl NanoSimSession {
                         .mass(per_patch_mass)
                         .friction(obj.friction.clamp(0.8, 2.0))
                         .restitution(0.0)
-                        .collision_groups(cloth_groups)
+                        .collision_groups(patch_group)
                         .build();
                         let h = state.insert_rigid_body(body, col);
                         patch_handles.push(h);
                     }
                 }
-                // Connect adjacent cloth patches with spherical joints (zero inter-patch collision)
+                // Connect adjacent cloth patches with purely passive spherical joints (zero motor
+                // energy injection -> rock-solid stability with lightweight gram-scale fabric patches).
                 for r in 0..rows {
                     for c in 0..cols {
                         let h_a = patch_handles[r * cols + c];
@@ -691,7 +713,9 @@ impl NanoSimSession {
                 ul.colliders.truncate(1);
                 ul.colliders[0].collider.set_shape(rp::SharedShape::ball(0.0508));
                 ul.colliders[0].collider.set_position(com_pose);
-            } else if link.name == "left_wrist_housing" && !ul.colliders.is_empty() {
+            } else if (link.name == "left_wrist_housing" || link.name == "right_wrist_housing")
+                && !ul.colliders.is_empty()
+            {
                 let mut palm_pts = Vec::with_capacity(8);
                 for x in [-0.026f32, 0.026] {
                     for y in [-0.026f32, 0.026] {
@@ -709,11 +733,14 @@ impl NanoSimSession {
                     .collider
                     .set_shape(rp::SharedShape::convex_hull(&palm_pts).expect("wrist palm hull"));
                 ul.colliders[0].collider.set_position(com_pose);
-            } else if link.name == "left_finger_a" && !ul.colliders.is_empty() {
+            } else if (link.name == "left_finger_a" || link.name == "right_finger_a")
+                && !ul.colliders.is_empty()
+            {
+                let s = if link.name == "right_finger_a" { -1.0f32 } else { 1.0f32 };
                 let template = ul.colliders[0].clone();
-                let (nx, ny) = (0.971944f32, 0.235211f32);
-                let (tx, ty) = (-0.235211f32, 0.971944f32);
-                let fa_o = [-0.013043178f32, 0.00172368, -0.124988172];
+                let (nx, ny) = (0.971944f32, s * 0.235211f32);
+                let (tx, ty) = (-s * 0.235211f32, 0.971944f32);
+                let fa_o = [-0.013043178f32, s * 0.00172368, -0.124988172];
                 let fa_pt = |n: f32, t: f32, z: f32| -> rp::Vector {
                     rp::Vector::new(
                         n * nx + t * tx - fa_o[0] - local_com.x,
@@ -756,12 +783,15 @@ impl NanoSimSession {
                     cheek_uc.collider.set_position(com_pose);
                     ul.colliders.push(cheek_uc);
                 }
-            } else if link.name == "left_finger_b" && !ul.colliders.is_empty() {
+            } else if (link.name == "left_finger_b" || link.name == "right_finger_b")
+                && !ul.colliders.is_empty()
+            {
+                let s = if link.name == "right_finger_b" { -1.0f32 } else { 1.0f32 };
                 let template = ul.colliders[0].clone();
-                let (nx, ny) = (0.971944f32, 0.235211f32);
-                let (tx, ty) = (-0.235211f32, 0.971944f32);
-                let fb_o = [0.009569769f32, 0.01372326, -0.036810275];
-                let fb_axis = rp::Vector::new(-0.23521105, 0.9719443, 0.0).normalize();
+                let (nx, ny) = (0.971944f32, s * 0.235211f32);
+                let (tx, ty) = (-s * 0.235211f32, 0.971944f32);
+                let fb_o = [0.009569769f32, s * 0.01372326, -0.036810275];
+                let fb_axis = rp::Vector::new(-s * 0.23521105, 0.9719443, 0.0).normalize();
                 let inv_ref = rp::Rotation::from_axis_angle(fb_axis, -0.36);
                 let fb_pt = |n: f32, t: f32, z: f32| -> rp::Vector {
                     let rel = rp::Vector::new(
@@ -788,7 +818,10 @@ impl NanoSimSession {
                 ul.colliders.push(tip_uc);
             }
             for (c_idx, c) in ul.colliders.iter_mut().enumerate() {
-                if (link.name == "left_finger_a" && c_idx > 0) || link.name == "left_wrist_housing" {
+                if ((link.name == "left_finger_a" || link.name == "right_finger_a") && c_idx > 0)
+                    || link.name == "left_wrist_housing"
+                    || link.name == "right_wrist_housing"
+                {
                     c.collider.set_friction(0.25);
                     c.collider
                         .set_friction_combine_rule(rp::CoefficientCombineRule::Min);

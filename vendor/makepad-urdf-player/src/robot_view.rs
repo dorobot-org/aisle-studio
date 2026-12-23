@@ -770,11 +770,16 @@ impl RobotView {
         let dx = bmax[0] - bmin[0];
         let dy = bmax[1] - bmin[1];
         let dz = bmax[2] - bmin[2];
-        let radius = 0.5 * (dx * dx + dy * dy + dz * dz).sqrt();
-        let geometry = Geometry::new(cx);
-        geometry.update(cx, indices.to_vec(), vertices);
-        self.external_meshes
-            .insert(key, (geometry, center, radius.max(0.001)));
+        let radius = (0.5 * (dx * dx + dy * dy + dz * dz).sqrt()).max(0.001);
+        if let Some((geometry, c, r)) = self.external_meshes.get_mut(&key) {
+            geometry.update(cx, indices.to_vec(), vertices);
+            *c = center;
+            *r = radius;
+        } else {
+            let geometry = Geometry::new(cx);
+            geometry.update(cx, indices.to_vec(), vertices);
+            self.external_meshes.insert(key, (geometry, center, radius));
+        }
     }
 
     /// Replace the posed instance list of the external scene.

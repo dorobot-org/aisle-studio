@@ -1196,23 +1196,26 @@ pub(crate) fn apply_live_scene_frame(
         viewer.set_view_distance(cx, dist);
         state.last_camera_key = Some(cam_key);
     } else if tick_changed {
-        // Gently low-pass filter target tracking while preserving the user's live mouse orbit & zoom.
+        // Only track camera target when the robot actually navigates (> 30 cm displacement);
+        // keep the camera 100% locked during stationary manipulation / cloth folding and mouse orbit.
         let cur = viewer.camera_target();
         let dx = preset_target[0] - cur[0];
         let dy = preset_target[1] - cur[1];
         let dz = preset_target[2] - cur[2];
         let dist_sq = dx * dx + dy * dy + dz * dz;
-        let next_target = if dist_sq > 2.25 {
-            preset_target
-        } else {
-            let alpha = 0.14;
-            [
-                cur[0] + dx * alpha,
-                cur[1] + dy * alpha,
-                cur[2] + dz * alpha,
-            ]
-        };
-        viewer.set_camera_target(cx, next_target);
+        if dist_sq > 0.09 {
+            let next_target = if dist_sq > 2.25 {
+                preset_target
+            } else {
+                let alpha = 0.12;
+                [
+                    cur[0] + dx * alpha,
+                    cur[1] + dy * alpha,
+                    cur[2] + dz * alpha,
+                ]
+            };
+            viewer.set_camera_target(cx, next_target);
+        }
     }
 
     let target_now = viewer.camera_target();

@@ -458,10 +458,13 @@ impl Panel {
                 !snap.meta.scenario_id.is_empty() && snap.meta.scenario_id == sc.id
             })
         });
-        let show_live_arena_on_air = arena_advancing && !self.user_selected_browser_scenario;
+        // Stay locked on the live external arena (`127.0.0.1:8766`) whenever it is connected and
+        // the user has not explicitly picked a different scenario in the sidebar — never bounce
+        // back to a static preview 4 seconds after a motion step pauses or finishes.
+        let show_live_arena = arena_live_snap.is_some()
+            && (!self.user_selected_browser_scenario || arena_matches_selected);
         let prefer_preview = !w.running_local_trial()
-            && !show_live_arena_on_air
-            && !arena_matches_selected
+            && !show_live_arena
             && selected_sc.is_some();
 
         if let Some(sc) = selected_sc.as_ref() {
