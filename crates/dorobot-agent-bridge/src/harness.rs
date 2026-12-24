@@ -88,6 +88,9 @@ pub struct AgentRunSpec {
     pub policy: AgentPolicy,
     pub turn_id: String,
     pub prompt: String,
+    /// Optional local camera/evidence image files attached directly to the turn as native
+    /// multimodal inputs (`localImage` on Codex app-server, `media` `FileRef` on Octos OUP).
+    pub images: Vec<PathBuf>,
     pub ack_timeout: Duration,
     pub idle_timeout: Duration,
     pub wall_timeout: Option<Duration>,
@@ -132,6 +135,7 @@ impl AgentRunSpec {
             policy: profile.policy,
             turn_id: turn_id.into(),
             prompt: prompt.into(),
+            images: Vec::new(),
             ack_timeout: profile.runtime.default_ack_timeout(),
             idle_timeout: idle,
             wall_timeout: None,
@@ -307,9 +311,10 @@ where
                 protocol: "codex app-server --listen stdio://".into(),
                 session_id: Some(thread_id.clone()),
             })?;
-            let start_res = session.turn_start_with_options(
+            let start_res = session.turn_start_with_images(
                 &thread_id,
                 &spec.prompt,
+                &spec.images,
                 sandbox,
                 spec.model.as_deref(),
                 spec.reasoning_effort.as_deref(),
@@ -489,7 +494,7 @@ where
                     protocol: octos::OUP_PROTOCOL.into(),
                     session_id: Some(sid.clone()),
                 })?;
-                session.send_turn(&sid, &spec.prompt)?;
+                session.send_turn_with_images(&sid, &spec.prompt, &spec.images)?;
                 let soft_warn_at = spec
                     .wall_timeout
                     .filter(|d| d.as_secs() >= 60)

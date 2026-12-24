@@ -442,9 +442,31 @@ impl CodexAppServerSession {
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Result<Value, AgentError> {
+        self.turn_start_with_images(thread_id, prompt, &[], sandbox, model, effort)
+    }
+
+    pub fn turn_start_with_images(
+        &mut self,
+        thread_id: &str,
+        prompt: &str,
+        images: &[PathBuf],
+        sandbox: CodexSandbox,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<Value, AgentError> {
+        let mut input = vec![json!({ "type": "text", "text": prompt })];
+        for img in images {
+            if img.is_file() {
+                let abs = std::fs::canonicalize(img).unwrap_or_else(|_| img.clone());
+                input.push(json!({
+                    "type": "localImage",
+                    "path": abs.to_string_lossy(),
+                }));
+            }
+        }
         let mut params = json!({
             "threadId": thread_id,
-            "input": [{ "type": "text", "text": prompt }],
+            "input": input,
             "sandboxPolicy": sandbox.turn_start_policy()
         });
         if let Some(m) = model.filter(|s| !s.trim().is_empty()) {

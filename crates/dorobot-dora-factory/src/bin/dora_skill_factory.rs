@@ -108,7 +108,7 @@ Optional Online-Evolvable Policies (omit or set `null` on Round 1 unless needed;
     - If `base_link` or `wheel` grazes an obstacle during transit: increase `nav_clearance_m` (`0.27..0.32`).
 
 Constraints:
-- `primitive` is `"place"`, `"toss"`, or `"push"` (for `"push"`, omit `receptacle` and provide `"push_params": [push_yaw_deg, push_dist_m, target_min_along_m]`).
+- `primitive` is `"place"`, `"toss"`, or `"push"` (for `"push"`, omit `receptacle` and provide `"push_params": [push_yaw_deg, push_dist_m, target_min_along_m]`). For hollow open-top bins/baskets/boxes (`shape: "hollow_bin"`), prefer `"toss"` (ballistic drop from above the rim) rather than `"place"`.
 - For pure navigation/inspection tasks with no pick/place/push objects (e.g. beacon inspection), set `"rules": []` and provide `"steps"` using `{"skill": "safe-nav", "goal_xy": [x, y], "clearance_m": 0.30, "speed_m_s": 0.24}` and `{"skill": "face-heading", "target_yaw_deg": deg, "max_rate": 0.60}`.
 - Schema required fields: ALWAYS populate `obstacles[].{name,center,half,yaw_deg}`, `rules[].search_hint_xy`, and (for `"place"`/`"toss"`) `receptacle.{name,center_xy,size_xy,height_m,approach_yaw_deg,front_half_depth_m}` from `Scene Objects` (for a table rotated by `yaw_deg`, set `approach_yaw_deg` perpendicular to the approached rim, e.g. `90.0 + yaw_deg`). These provide coarse map priors for A* while `skill_visual_grasp` and `skill_dock_place` still localize via live onboard RGB.
 - Add untouched floor items (e.g. Pet Toy) to `obstacles` with `"half": [0.07, 0.07]`.
@@ -862,11 +862,71 @@ fn capture_keyframes(arena_url: &str, run_dir: &Path) {
             let _ = fs::copy(pngs.last().unwrap(), kf_dir.join("final.png"));
         }
     }
-    for (cam, name) in [("topdown", "topdown_final.png"), ("head", "head_final.png")] {
+    for (cam, name) in [
+        ("head", "head_final.png"),
+        ("left_wrist", "left_wrist_final.png"),
+        ("observer", "observer_final.png"),
+        ("topdown", "topdown_final.png"),
+    ] {
         if let Ok(bytes) = http_bytes(arena_url, &format!("/camera/{cam}.png")) {
             let _ = fs::write(kf_dir.join(name), bytes);
         }
     }
+}
+
+/// Captures the robot's real initial camera frames for the nominal scenario so outer agents
+/// see the actual physical geometry (e.g. hollow bins vs tables, soft cloth vs rigid cubes) on Round 1.
+fn capture_initial_scene_images(arena_url: &str, scenario: &Value, out_dir: &Path) -> Vec<PathBuf> {
+    let sid = scenario["id"].as_str().unwrap_or("scenario");
+    let stitle = scenario["title"].as_str().unwrap_or(sid);
+    let payload = json!({
+        "scene": scenario["scene"],
+        "robot_start": scenario.get("robot_start").cloned().unwrap_or_else(|| json!([0.0, 0.0, 0.0])),
+        "dynamic_objects": scenario.get("dynamic_objects").cloned().unwrap_or_else(|| json!([])),
+        "scenario_id": sid,
+        "scenario_title": stitle,
+        "run_source": "Observe · Initial Scene",
+    });
+    if http_json(arena_url, "POST", "/reset", Some(&payload)).is_err() {
+        return Vec::new();
+    }
+    let kf_dir = out_dir.join("init_cameras");
+    let _ = fs::create_dir_all(&kf_dir);
+    let mut out = Vec::new();
+    for (cam, name) in [
+        ("head", "head_init.png"),
+        ("observer", "observer_init.png"),
+        ("topdown", "topdown_init.png"),
+    ] {
+        if let Ok(bytes) = http_bytes(arena_url, &format!("/camera/{cam}.png")) {
+            let p = kf_dir.join(name);
+            if fs::write(&p, bytes).is_ok() && p.is_file() {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Collects up to 3 real camera PNG keyframes from a finished trial directory for multimodal diagnosis.
+fn collect_trial_images(trial_dir: &Path) -> Vec<PathBuf> {
+    let kf_dir = trial_dir.join("keyframes");
+    let mut out = Vec::new();
+    for name in [
+        "head_final.png",
+        "left_wrist_final.png",
+        "topdown_final.png",
+        "observer_final.png",
+    ] {
+        let p = kf_dir.join(name);
+        if p.is_file() {
+            out.push(p);
+            if out.len() >= 3 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn encode_mp4(ffmpeg_bin: &Path, cam_dir: &Path, out_mp4: &Path, out_fps: f64) -> Result<Value, String> {
@@ -959,6 +1019,26 @@ fn invoke_outer_agent(
     allow_shell_tools: bool,
     round_num: usize,
 ) -> Result<String, String> {
+    invoke_outer_agent_with_images(
+        cli,
+        outer_agent,
+        prompt,
+        &[],
+        out_msg,
+        allow_shell_tools,
+        round_num,
+    )
+}
+
+fn invoke_outer_agent_with_images(
+    cli: &Cli,
+    outer_agent: &str,
+    prompt: &str,
+    images: &[PathBuf],
+    out_msg: &Path,
+    allow_shell_tools: bool,
+    round_num: usize,
+) -> Result<String, String> {
     use dorobot_agent_bridge::{
         load_profile_from_path, run_prompt_streaming, AgentPolicy, AgentRunSpec, BridgeEvent,
         RuntimeKind, SandboxMode, TurnStop,
@@ -1035,17 +1115,19 @@ fn invoke_outer_agent(
             format!("dora-factory-distill-r{round_num}")
         },
         prompt: prompt.to_owned(),
+        images: images.iter().filter(|p| p.is_file()).cloned().collect(),
         ack_timeout: runtime.default_ack_timeout(),
         idle_timeout: Duration::from_secs(idle_s),
         wall_timeout: Some(Duration::from_secs(wall_s)),
     };
     println!(
-        "[agent:start] runtime={} model={} effort={} sandbox={:?} round={} wall={}s idle={}s",
+        "[agent:start] runtime={} model={} effort={} sandbox={:?} round={} images={} wall={}s idle={}s",
         spec.runtime.display_name(),
         spec.model.as_deref().unwrap_or("default"),
         spec.reasoning_effort.as_deref().unwrap_or("default"),
         spec.sandbox,
         round_num,
+        spec.images.len(),
         wall_s,
         idle_s
     );
@@ -1402,6 +1484,8 @@ fn prompt_outer_agent_l2_plan(
     round: usize,
     prev_plan: Option<&str>,
     prev_fb: Option<&str>,
+    visual_images: &[PathBuf],
+    arp_proxy_url: Option<&str>,
     out_plan_path: &Path,
 ) -> Result<L2Plan, String> {
     let mut prompt = String::new();
@@ -1425,15 +1509,45 @@ fn prompt_outer_agent_l2_plan(
         cli.perception_mode.as_str(),
         cli.execution_target.as_str(),
     ));
+    if !visual_images.is_empty() {
+        let names: Vec<String> = visual_images
+            .iter()
+            .filter_map(|p| p.file_name().and_then(|s| s.to_str()).map(str::to_owned))
+            .collect();
+        prompt.push_str(&format!(
+            "\n### Real Robot Camera Observation(s) Attached ({})\n\
+             Inspect the attached real camera PNG(s) directly before deciding `primitive` (`toss` vs `place` vs `push`), `dock_standoff_m`, `grasp_policy`, and `release_policy` (for example: hollow open-top laundry baskets/bins vs flat tabletops, thin deformable cloth vs rigid cubes, wrist clearance above rims, and actual failure pose).\n",
+            names.join(", ")
+        ));
+    }
+    if let Some(proxy_url) = arp_proxy_url {
+        prompt.push_str(&format!(
+            "\n### Optional Live ARP `robot-exec/2` Safety Probe (`{proxy_url}`)\n\
+             An anti-cheat ARP safety proxy is live at `{proxy_url}` (blocks `/debug/*` & `/reset`; enforces `base < arm < gripper` locks, `control_epoch`, and `wheel_guard`).\n\
+             If a physical primitive (e.g., soft-cloth grasp, hollow-bin toss vs place, or rotated rim dock) is uncertain, you MAY run a quick targeted probe (`POST {proxy_url}/arp/v2/open_session` -> `/arp/v2/claim` -> `/arp/v2/observe` / `/arp/v2/submit_motion` -> `/arp/v2/stop`) to verify it before outputting your final `plan.json`; if the attached camera images and forensics already make the fix clear, emit the `plan.json` directly without wasting time.\n"
+        ));
+    }
     if let (Some(pp), Some(fb)) = (prev_plan, prev_fb) {
         prompt.push_str(&format!(
             "\n### Round {round} Repair Feedback\nPrevious plan.json:\n```json\n{pp}\n```\nFailure feedback:\n{fb}\nFix the plan.json to pass all perturbed Gate trials.\n"
         ));
     }
-    prompt.push_str("\nRespond directly with one complete valid JSON object in a ```json ... ``` block (no shell commands needed).");
+    if arp_proxy_url.is_some() {
+        prompt.push_str("\nEnd your reply with ONE complete valid `dorobot.l2.plan/1` JSON object in a ```json ... ``` block.");
+    } else {
+        prompt.push_str("\nRespond directly with one complete valid JSON object in a ```json ... ``` block (no shell commands needed).");
+    }
 
     let out_msg = out_plan_path.with_extension("agent_reply.txt");
-    let reply = invoke_outer_agent(cli, &cli.outer_agent, &prompt, &out_msg, false, round)?;
+    let reply = invoke_outer_agent_with_images(
+        cli,
+        &cli.outer_agent,
+        &prompt,
+        visual_images,
+        &out_msg,
+        arp_proxy_url.is_some(),
+        round,
+    )?;
     let raw_json = extract_json_fenced_block(&reply);
     fs::write(out_plan_path, &raw_json).map_err(|e| e.to_string())?;
     let mut plan: L2Plan = serde_json::from_str(&raw_json)
@@ -1816,7 +1930,14 @@ fn run_gate_verification(
         });
         let mut keyframes = Vec::new();
         let kf_dir = trial_dir.join("keyframes");
-        for kf_name in ["topdown_final.png", "head_final.png", "final.png", "mid.png"] {
+        for kf_name in [
+            "head_final.png",
+            "left_wrist_final.png",
+            "topdown_final.png",
+            "observer_final.png",
+            "final.png",
+            "mid.png",
+        ] {
             let p = kf_dir.join(kf_name);
             if p.is_file() {
                 keyframes.push(p.to_string_lossy().into_owned());
@@ -1860,6 +1981,20 @@ fn run_gate_verification(
             keyframes,
             log_tail,
         });
+
+        // Nominal Trial 1 fail-fast during active RSI/repair loops: if the easiest unperturbed
+        // nominal trial already fails, don't burn 2x compute on perturbed Trial 2 before repairing.
+        let nominal_fail_fast = (cli.l2_compose_agent || cli.rsi_mode)
+            && cli.run_frozen.is_none()
+            && cli.run_student.is_none();
+        if t == 1 && !passed && nominal_fail_fast && gate_cfg.early_stop_on_impossible && gate_cfg.trials >= 2 {
+            early_stopped = true;
+            println!(
+                "[rsi] GATE NOMINAL FAIL-FAST after trial 1/{}: nominal unperturbed trial failed — skipping perturbed trials to repair immediately.",
+                gate_cfg.trials
+            );
+            break;
+        }
 
         if gate_cfg.is_gate_impossible(failed_so_far) && t < gate_cfg.trials {
             early_stopped = true;
@@ -2303,6 +2438,7 @@ fn run_independent_gate_evaluator(
     scenario: &Value,
     candidate_artifact: &str,
     gate_report: &GateReport,
+    visual_images: &[PathBuf],
     round_dir: &Path,
 ) -> Result<(bool, String, Value), String> {
     let prompt = format!(
@@ -2341,7 +2477,15 @@ fn run_independent_gate_evaluator(
             eval_cli.agent_model = Some("oasp-ms001-qwen4".to_owned());
         }
     }
-    let reply = invoke_outer_agent(&eval_cli, evaluator_agent, &prompt, &out_msg, false, 1)?;
+    let reply = invoke_outer_agent_with_images(
+        &eval_cli,
+        evaluator_agent,
+        &prompt,
+        visual_images,
+        &out_msg,
+        false,
+        1,
+    )?;
     let raw = extract_json_fenced_block(&reply);
     let parsed: Value = serde_json::from_str(&raw).unwrap_or_else(|_| {
         json!({
@@ -3016,6 +3160,7 @@ fn main() {
         let mut prev_fb: Option<String> = prev_plan_json.as_ref().map(|_| {
             "Warm-start seed from frozen skill plan.json. Preserve passing structure and improve robustness under the configured perturbations.".to_owned()
         });
+        let mut prev_images: Vec<PathBuf> = Vec::new();
         let runs_root = cli.round_runs_root(&factory_dir);
 
         for rnum in rounds {
@@ -3062,14 +3207,55 @@ fn main() {
                     }
                 }
             } else if cli.l2_compose_agent {
-                match prompt_outer_agent_l2_plan(
+                if rnum == 1 && prev_images.is_empty() {
+                    prev_images = capture_initial_scene_images(&cli.arena_url, &scenario, &round_dir);
+                    if !prev_images.is_empty() {
+                        println!(
+                            "[l2 round {rnum}] Captured {} real initial camera image(s) for multimodal planning",
+                            prev_images.len()
+                        );
+                    }
+                }
+                let arp_proxy = if cli.rsi_mode {
+                    let cam_dir = round_dir.join("arp_probe_cameras");
+                    let _ = fs::create_dir_all(&cam_dir);
+                    match ExplorationProxy::start_with_budget(
+                        cli.arena_url.clone(),
+                        sid.to_owned(),
+                        cli.outer_agent.clone(),
+                        cam_dir,
+                        cli.agent_timeout_s.max(60),
+                    ) {
+                        Ok(p) => Some(p),
+                        Err(e) => {
+                            eprintln!("[l2 round {rnum}] ARP proxy warning (continuing with multimodal images): {e}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let arp_url = arp_proxy.as_ref().map(|p| p.base_url());
+                let res = prompt_outer_agent_l2_plan(
                     &cli,
                     &scenario,
                     rnum,
                     prev_plan_json.as_deref(),
                     prev_fb.as_deref(),
+                    &prev_images,
+                    arp_url.as_deref(),
                     &plan_file,
-                ) {
+                );
+                if let Some(proxy) = arp_proxy {
+                    let traj = proxy.stop_and_take_trajectory();
+                    if !traj.steps.is_empty() {
+                        let _ = fs::write(
+                            round_dir.join("arp_probe_trajectory.json"),
+                            serde_json::to_vec_pretty(&traj).unwrap_or_default(),
+                        );
+                    }
+                }
+                match res {
                     Ok(p) => p,
                     Err(e) => {
                         eprintln!("[l2 round {rnum}] Agent plan composition error: {e}");
@@ -3215,11 +3401,13 @@ fn main() {
                             actual_fps,
                         );
                     }
+                    let trial_images = collect_trial_images(&best_dir);
                     let mut eval_rejected_critique: Option<String> = None;
                     if let Some(ev_agent) = cli.gate_evaluator.as_deref() {
                         if gate_report.gate_passed || rnum < cli.max_rounds {
                             println!(
-                                "[l2 round {rnum}] Running independent read-only Gate Evaluator ({ev_agent})..."
+                                "[l2 round {rnum}] Running independent read-only Gate Evaluator ({ev_agent}) with {} camera image(s)...",
+                                trial_images.len()
                             );
                             match run_independent_gate_evaluator(
                                 &cli,
@@ -3227,6 +3415,7 @@ fn main() {
                                 &scenario,
                                 &serialized,
                                 &gate_report,
+                                &trial_images,
                                 &round_dir,
                             ) {
                                 Ok((approved, critique, report_val)) => {
@@ -3330,6 +3519,7 @@ fn main() {
                     eprintln!("[l2 round {rnum}] Gate failed:\n{fb}");
                     prev_plan_json = Some(serialized);
                     prev_fb = Some(fb);
+                    prev_images = trial_images;
                     if !cli.l2_compose_agent {
                         write_rsi_status(
                             &factory_dir,

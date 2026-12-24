@@ -2361,11 +2361,27 @@ fn handle_proxy_client(
                 }
                 match (det, sense) {
                     (Ok(mut d), Ok(s)) => {
+                        let (epoch_now, latched_vec) = {
+                            let st = arp_state.lock().unwrap();
+                            (
+                                st.control_epoch,
+                                st.latched.iter().cloned().collect::<Vec<String>>(),
+                            )
+                        };
                         if let Some(m) = d.as_object_mut() {
                             m.insert("ok".into(), json!(true));
                             m.insert("protocol".into(), json!("robot-exec/2"));
                             m.insert("odometry".into(), s["odometry"].clone());
                             m.insert("wheel_guard".into(), s["wheel_guard"].clone());
+                            m.insert("contacts".into(), s["contacts"].clone());
+                            m.insert("encoders_by_name".into(), s["encoders_by_name"].clone());
+                            m.insert(
+                                "arp_state".into(),
+                                json!({
+                                    "control_epoch": epoch_now,
+                                    "latched_resources": latched_vec,
+                                }),
+                            );
                             m.insert("budget".into(), budget_json(steps_now + 1));
                             m.insert(
                                 "saved_cameras".into(),

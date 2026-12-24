@@ -512,17 +512,51 @@ impl OctosStdioSession {
 
     /// Dispatches one native turn over OUP (`turn/start` with canonical lowercase UUID) or ACP (`session/prompt`).
     pub fn send_turn(&mut self, session_id: &str, prompt: &str) -> Result<String, AgentError> {
+        self.send_turn_with_images(session_id, prompt, &[])
+    }
+
+    /// Dispatches one native turn with optional local image attachments (`media: [FileRef]` on OUP).
+    pub fn send_turn_with_images(
+        &mut self,
+        session_id: &str,
+        prompt: &str,
+        images: &[PathBuf],
+    ) -> Result<String, AgentError> {
         match self.mode {
             OctosMode::OupStdio => {
                 let turn_uuid = fresh_lowercase_uuid();
-                let _ = self.rpc_call_str_id(
-                    "turn/start",
-                    json!({
-                        "session_id": session_id,
-                        "turn_id": turn_uuid,
-                        "input": [{ "kind": "text", "text": prompt }]
-                    }),
-                )?;
+                let mut media = Vec::new();
+                for img in images {
+                    if let Ok(meta) = std::fs::metadata(img) {
+                        if meta.is_file() && meta.len() > 0 {
+                            let abs = std::fs::canonicalize(img).unwrap_or_else(|_| img.clone());
+                            let ext = abs
+                                .extension()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
+                            let mime = match ext.as_str() {
+                                "jpg" | "jpeg" => "image/jpeg",
+                                "webp" => "image/webp",
+                                _ => "image/png",
+                            };
+                            media.push(json!({
+                                "path": abs.to_string_lossy(),
+                                "mime": mime,
+                                "size_bytes": meta.len(),
+                            }));
+                        }
+                    }
+                }
+                let mut params = json!({
+                    "session_id": session_id,
+                    "turn_id": turn_uuid,
+                    "input": [{ "kind": "text", "text": prompt }]
+                });
+                if !media.is_empty() {
+                    params["media"] = Value::Array(media);
+                }
+                let _ = self.rpc_call_str_id("turn/start", params)?;
                 Ok(turn_uuid)
             }
             OctosMode::AcpCodingFull => {
