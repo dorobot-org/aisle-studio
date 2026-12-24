@@ -1945,17 +1945,70 @@ impl PluginPanel for Panel {
                 .scene_task_browser(cx, ids!(scene_browser))
                 .action(actions)
             {
-                SceneTaskBrowserAction::SelectedScenario(_)
-                | SceneTaskBrowserAction::SelectedLiveStage(_) => {
+                SceneTaskBrowserAction::SelectedScenario(sc_id)
+                | SceneTaskBrowserAction::SelectedLiveStage(sc_id) => {
+                    let is_mujoco_sc = sc_id == "tidybot_10_bimanual_tshirt_fold"
+                        || self
+                            .root
+                            .scene_task_browser(cx, ids!(scene_browser))
+                            .selected_scenario()
+                            .and_then(|s| s.frozen)
+                            .is_some_and(|f| f.architecture.to_ascii_lowercase().contains("mujoco"));
+                    let want_engine = if is_mujoco_sc {
+                        run_gpu::SimPhysicsEngine::MuJoCo
+                    } else {
+                        run_gpu::SimPhysicsEngine::Nexus
+                    };
+                    if self.sim_engine != want_engine {
+                        self.sim_engine = want_engine;
+                        let url = self.sim_engine.arena_url();
+                        if want_engine == run_gpu::SimPhysicsEngine::MuJoCo {
+                            run_gpu::ensure_mujoco_server_running(&url);
+                        }
+                        self.arena_bridge.set_arena_url(&url);
+                        self.live_gpu_state.reset_pose_cache();
+                        self.live_gpu_aux_state.reset_pose_cache();
+                    }
                     self.user_selected_browser_scenario = true;
                     self.run_live_mode = true;
                     self.user_pinned_replay = false;
                     self.root.redraw(cx);
                     return true;
                 }
-                SceneTaskBrowserAction::SelectedFrozenSkill(_) => {
-                    self.dora_factory_open = true;
-                    self.experiment_open = false;
+                SceneTaskBrowserAction::SelectedFrozenSkill(sc_id) => {
+                    let matched_exp = self
+                        .root
+                        .dora_factory_pane(cx, ids!(dora_factory_pane))
+                        .select_scenario_experiment(cx, &sc_id);
+                    if matched_exp {
+                        self.dora_factory_open = true;
+                        self.experiment_open = false;
+                    } else {
+                        // Scenario has a verified frozen skill / replay run without a separate RSI
+                        // experiment record (e.g. MuJoCo bimanual T-shirt fold): open its newest
+                        // 3D Metal replay directly instead of showing an unrelated old experiment!
+                        let sc_opt = self
+                            .root
+                            .scene_task_browser(cx, ids!(scene_browser))
+                            .selected_scenario();
+                        let replay_idx = sc_opt.as_ref().and_then(|sc| {
+                            self.project_tree
+                                .matching_runs_for_scenario(sc, None)
+                                .first()
+                                .map(|(_, _, run)| run.history_idx)
+                        });
+                        self.dora_factory_open = false;
+                        self.experiment_open = false;
+                        if let Some(hidx) = replay_idx {
+                            self.run_live_mode = false;
+                            self.user_pinned_replay = true;
+                            self.user_selected_browser_scenario = true;
+                            b.dispatch(Intent::Aisle(Action::SelectTrial(hidx)));
+                        } else {
+                            self.run_live_mode = true;
+                            self.user_pinned_replay = false;
+                        }
+                    }
                     self.root.redraw(cx);
                     return true;
                 }

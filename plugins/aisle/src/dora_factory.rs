@@ -3273,7 +3273,16 @@ impl DoraFactoryPane {
                         .find(|c| c.id == exp.primary_scenario_id)
                         .cloned()
                     {
-                        let url = if self.primary_arena_url.is_empty() {
+                        let is_mujoco_skill = sc.id == "tidybot_10_bimanual_tshirt_fold"
+                            || sc
+                                .frozen
+                                .as_ref()
+                                .is_some_and(|f| f.architecture.to_ascii_lowercase().contains("mujoco"));
+                        let url = if is_mujoco_skill {
+                            let u = crate::run_gpu::SimPhysicsEngine::MuJoCo.arena_url();
+                            crate::run_gpu::ensure_mujoco_server_running(&u);
+                            u
+                        } else if self.primary_arena_url.is_empty() {
                             "http://127.0.0.1:8766".to_owned()
                         } else {
                             self.primary_arena_url.clone()
@@ -3411,6 +3420,25 @@ impl DoraFactoryPaneRef {
         self.borrow()
             .map(|i| i.worker_pool.primary_running_label())
             .unwrap_or_default()
+    }
+
+    pub fn select_scenario_experiment(&self, cx: &mut Cx, scenario_id: &str) -> bool {
+        if let Some(mut inner) = self.borrow_mut() {
+            if inner.snapshot.experiments.is_empty() {
+                inner.reload_snapshot();
+            }
+            if let Some(exp) = inner
+                .snapshot
+                .experiments
+                .iter()
+                .find(|e| e.primary_scenario_id == scenario_id)
+            {
+                inner.selected_exp_id = Some(exp.id.clone());
+                inner.view.redraw(cx);
+                return true;
+            }
+        }
+        false
     }
 
     pub fn start_live_skill_run(
