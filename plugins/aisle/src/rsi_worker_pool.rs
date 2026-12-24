@@ -684,7 +684,7 @@ impl RsiWorkerPool {
                         studio_root_owned
                             .join("tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py")
                     });
-                let mut c = Command::new(py);
+                let mut c = std::process::Command::new(py);
                 c.arg(runner)
                     .arg("--arena")
                     .arg(&arena_url)
