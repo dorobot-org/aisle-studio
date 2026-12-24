@@ -22,6 +22,67 @@ use std::{
 
 pub const WORKER_PORTS: [u16; 4] = [8766, 8767, 8768, 8769];
 
+/// Recursively collects all descendant PIDs (children before parents) using `pgrep -P`,
+/// immediately sends `SIGTERM`, and follows up with `SIGKILL` after 120 ms on a background
+/// thread so `dora_skill_factory -> dora run -> nano_dora_node` process trees never leave
+/// orphaned nodes driving a simulation arena after the user clicks Stop.
+pub fn kill_process_tree(root_pid: u32) {
+    fn collect_descendants(pid: u32, out: &mut Vec<u32>) {
+        let Ok(res) = std::process::Command::new("pgrep")
+            .args(["-P", &pid.to_string()])
+            .output()
+        else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&res.stdout);
+        for tok in text.split_whitespace() {
+            if let Ok(child) = tok.parse::<u32>() {
+                if !out.contains(&child) {
+                    collect_descendants(child, out);
+                    out.push(child);
+                }
+            }
+        }
+    }
+    let mut pids = Vec::new();
+    collect_descendants(root_pid, &mut pids);
+    if !pids.contains(&root_pid) {
+        pids.push(root_pid);
+    }
+    let pid_strs: Vec<String> = pids.iter().map(|p| p.to_string()).collect();
+    let _ = std::process::Command::new("kill")
+        .arg("-TERM")
+        .args(&pid_strs)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        let _ = std::process::Command::new("kill")
+            .arg("-KILL")
+            .args(&pid_strs)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
+}
+
+/// Sends a best-effort non-blocking `POST /act/stop` to immediately zero wheel/arm motion.
+pub fn send_arena_stop(arena_url: &str) {
+    let base = arena_url.trim().trim_end_matches('/').to_owned();
+    if base.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let url = format!("{base}/act/stop");
+        let _ = std::process::Command::new("curl")
+            .args(["-s", "--max-time", "1", "-X", "POST", &url])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
+}
+
 #[derive(Clone, Debug)]
 pub struct QueuedRsiTask {
     pub experiment_id: String,
@@ -123,10 +184,12 @@ impl WorkerSlot {
     fn kill_job(&mut self) {
         if let Some(ch) = self.child.take() {
             if let Ok(mut guard) = ch.lock() {
+                kill_process_tree(guard.id());
                 let _ = guard.kill();
                 let _ = guard.wait();
             }
         }
+        send_arena_stop(&self.arena_url);
         self.rx = None;
         if let Some(job) = self.active.take() {
             self.last_summary = format!("Stopped {}", job.scenario_title);

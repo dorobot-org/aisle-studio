@@ -2020,9 +2020,13 @@ impl PluginPanel for Panel {
                 return true;
             }
             if self.root.button(cx, ids!(stop_live_skill_btn)).clicked(actions) {
+                let url = self
+                    .root
+                    .scene_task_browser(cx, ids!(scene_browser))
+                    .arena_url(cx);
                 self.root
                     .dora_factory_pane(cx, ids!(dora_factory_pane))
-                    .stop_active_job();
+                    .stop_active_or_external(&url);
                 self.root.redraw(cx);
                 return true;
             }
@@ -2404,6 +2408,18 @@ impl PluginPanel for Panel {
             if let Some(path) = b.aisle().and_then(|w| w.dataset.clone()) {
                 b.dispatch(Intent::OpenFolder(path));
             }
+            return true;
+        }
+        if self.root.button(cx, ids!(stop_run)).clicked(actions) {
+            let url = self
+                .root
+                .scene_task_browser(cx, ids!(scene_browser))
+                .arena_url(cx);
+            self.root
+                .dora_factory_pane(cx, ids!(dora_factory_pane))
+                .stop_active_or_external(&url);
+            b.dispatch(Intent::Aisle(Action::Stop));
+            self.root.redraw(cx);
             return true;
         }
         for (id, act) in [

@@ -2779,22 +2779,68 @@ impl DoraFactoryPane {
         self.view.redraw(cx);
     }
 
-    /// Stops externally spawned `dora_skill_factory` CLI processes and marks their live
-    /// `*_rsi_status.json` files as `"stopped"` so the RSI dashboard updates immediately.
-    fn stop_external_workers(&self, exp_id: Option<&str>, scenario_id: Option<&str>) {
-        let pattern = match (exp_id, scenario_id) {
-            (Some(eid), Some(sid)) => format!("dora_skill_factory.*{eid}.*{sid}"),
-            (Some(eid), None) => format!("dora_skill_factory.*{eid}"),
-            (None, Some(sid)) => format!("dora_skill_factory.*{sid}"),
-            (None, None) => "dora_skill_factory".to_owned(),
-        };
-        let _ = std::process::Command::new("pkill")
-            .args(["-TERM", "-f", &pattern])
-            .status();
+    /// Stops externally spawned `dora_skill_factory` CLI processes (and their full
+    /// `dora run -> nano_dora_node` descendant trees), sends `/act/stop` to the arena,
+    /// and marks matching live `*_rsi_status.json` files as `"stopped"` so the UI updates immediately.
+    fn stop_external_workers(
+        &self,
+        exp_id: Option<&str>,
+        scenario_id: Option<&str>,
+        arena_url: Option<&str>,
+    ) {
+        let norm_arena = arena_url
+            .map(|u| u.trim().trim_end_matches('/').to_owned())
+            .filter(|u| !u.is_empty());
+        let mut matched_factory_pids: Vec<u32> = Vec::new();
+        let mut orphan_dora_pids: Vec<u32> = Vec::new();
+        if let Ok(out) = std::process::Command::new("ps")
+            .args(["-axo", "pid=,ppid=,command="])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                let mut parts = line.trim().splitn(3, char::is_whitespace);
+                let Some(pid) = parts.next().and_then(|s| s.trim().parse::<u32>().ok()) else {
+                    continue;
+                };
+                let Some(ppid) = parts.next().and_then(|s| s.trim().parse::<u32>().ok()) else {
+                    continue;
+                };
+                let cmd = parts.next().unwrap_or("").trim();
+                if cmd.contains("dora_skill_factory") {
+                    let ok_exp = exp_id.is_none_or(|e| cmd.contains(e));
+                    let ok_sc = scenario_id.is_none_or(|s| cmd.contains(s));
+                    let ok_arena = norm_arena.as_deref().is_none_or(|a| cmd.contains(a));
+                    if ok_exp && ok_sc && ok_arena {
+                        matched_factory_pids.push(pid);
+                    }
+                } else if ppid == 1
+                    && (cmd.contains("nano_dora_node")
+                        || (cmd.contains("/dora ") && cmd.contains("dataflow")))
+                {
+                    orphan_dora_pids.push(pid);
+                }
+            }
+        }
+        for pid in &matched_factory_pids {
+            crate::rsi_worker_pool::kill_process_tree(*pid);
+        }
+        if matched_factory_pids.is_empty() && exp_id.is_none() && scenario_id.is_none() {
+            for pid in &orphan_dora_pids {
+                crate::rsi_worker_pool::kill_process_tree(*pid);
+            }
+        }
+        if let Some(url) = norm_arena.as_deref() {
+            crate::rsi_worker_pool::send_arena_stop(url);
+        } else if exp_id.is_none() && scenario_id.is_none() {
+            for port in crate::rsi_worker_pool::WORKER_PORTS {
+                crate::rsi_worker_pool::send_arena_stop(&format!("http://127.0.0.1:{port}"));
+            }
+        }
 
         // Mark matching live `*_rsi_status.json` files as stopped so UI immediately clears `● 进化中`.
         let root = self.aisle_root().join("dora_skill_factory");
-        let mut status_dirs = vec![root.clone()];
+        let mut status_dirs = vec![root.clone(), root.join("runs")];
         let exps_dir = root.join("experiments");
         if let Ok(rd) = fs::read_dir(&exps_dir) {
             for ent in rd.flatten() {
@@ -2854,7 +2900,7 @@ impl DoraFactoryPane {
             self.view.redraw(cx);
         } else if self.view.button(cx, ids!(rsi_stop_all_btn)).clicked(actions) {
             self.worker_pool.stop_all();
-            self.stop_external_workers(None, None);
+            self.stop_external_workers(None, None, None);
             self.reload_snapshot();
             self.view.redraw(cx);
         } else if self.view.button(cx, ids!(rsi_new_btn)).clicked(actions) {
@@ -2882,7 +2928,11 @@ impl DoraFactoryPane {
                     if self.worker_pool.slots[i].is_busy() {
                         self.worker_pool.stop_slot(i);
                     } else if let Some(ext) = self.external_worker_for_idle_slot(i).cloned() {
-                        self.stop_external_workers(Some(&ext.experiment_id), Some(&ext.scenario_id));
+                        self.stop_external_workers(
+                            Some(&ext.experiment_id),
+                            Some(&ext.scenario_id),
+                            None,
+                        );
                     }
                     self.reload_snapshot();
                     self.view.redraw(cx);
@@ -3247,7 +3297,7 @@ impl DoraFactoryPane {
                     if let Some(idx) = self.worker_pool.slot_for_experiment(&exp.id) {
                         self.worker_pool.stop_slot(idx);
                     }
-                    self.stop_external_workers(Some(&exp.id), None);
+                    self.stop_external_workers(Some(&exp.id), None, None);
                     self.reload_snapshot();
                     self.view.redraw(cx);
                 }
@@ -3403,6 +3453,21 @@ impl DoraFactoryPaneRef {
     pub fn stop_active_job(&self) {
         if let Some(mut inner) = self.borrow_mut() {
             inner.worker_pool.stop_all();
+            inner.stop_external_workers(None, None, None);
+            inner.reload_snapshot();
+        }
+    }
+
+    pub fn stop_active_or_external(&self, arena_url: &str) {
+        if let Some(mut inner) = self.borrow_mut() {
+            let trimmed = arena_url.trim();
+            inner.worker_pool.stop_all();
+            inner.stop_external_workers(
+                None,
+                None,
+                (!trimmed.is_empty()).then_some(trimmed),
+            );
+            inner.reload_snapshot();
         }
     }
 

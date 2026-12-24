@@ -1352,19 +1352,20 @@ impl Panel {
                     "✦ New RSI Experiment →"
                 },
             );
+            let can_stop_live = dora_running || external_arena_busy;
             self.root
                 .widget(cx, ids!(stop_live_skill_btn))
-                .set_visible(cx, dora_running);
+                .set_visible(cx, can_stop_live);
             frame::set_button_enabled(
                 cx,
                 &self.root.widget(cx, ids!(stop_live_skill_btn)),
-                dora_running,
+                can_stop_live,
             );
         }
         let can_start = !w.busy() && w.prepared.is_some();
         let can_pause = w.can_pause_run();
         let can_restart = w.prepared.is_some() && (w.running_local_trial() || has_live_result);
-        let can_stop = w.busy();
+        let can_stop = w.busy() || dora_running || arena_advancing;
 
         let (chip_tone, chip_text): (f64, String) = if is_paused {
             (3.0, if zh { "已暂停" } else { "Paused" }.into())
