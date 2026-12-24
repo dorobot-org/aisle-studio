@@ -332,6 +332,34 @@ class MuJoCoNanoSession:
         self.snap_with_env: bytes = b"{}"
         self.health_bytes: bytes = b'{"ok":true}'
 
+        # Native AISLE Studio Metal 3D Replay Recorder (`dorobot.gpu_replay/1` + `recording.json`)
+        self.rec_active: bool = False
+        self.rec_fps: int = 10
+        self.rec_stride: int = 10
+        self.rec_last_tick: int = -999
+        self.rec_frames: list[dict] = []
+        self.rec_samples: list[dict] = []
+        self.rec_video_steps: list[int] = []
+        self.rec_joint_names: list[str] = [
+            "wheel_1_joint",
+            "wheel_2_joint",
+            "wheel_3_joint",
+            "head_pan_joint",
+            "head_tilt_joint",
+            "left_j1_yaw",
+            "left_j2_pitch",
+            "left_j3_pitch",
+            "left_j4_pitch",
+            "left_j5_roll",
+            "right_j1_yaw",
+            "right_j2_pitch",
+            "right_j3_pitch",
+            "right_j4_pitch",
+            "right_j5_roll",
+            "left_j6_gripper",
+            "right_j6_gripper",
+        ]
+
         if initial_scene_path and os.path.isfile(initial_scene_path):
             doc = json.load(open(initial_scene_path))
             self.reset(
@@ -1063,6 +1091,88 @@ class MuJoCoNanoSession:
             self.snap_with_env = with_env
             self.health_bytes = health
 
+        if self.rec_active and (self.tick - self.rec_last_tick >= self.rec_stride or not self.rec_frames):
+            self.rec_last_tick = self.tick
+            self.rec_frames.append(
+                {
+                    "tick": self.tick,
+                    "step": self.tick,
+                    "base_pos": payload["base_pos"],
+                    "base_quat": payload["base_quat"],
+                    "link_poses": link_poses,
+                    "dynamic_poses": dynamic_poses,
+                    "cloth_states": cloth_states,
+                    "contacted": list(self.last_contacts),
+                    "hud_note": self.hud_note,
+                }
+            )
+            state_vec = [
+                round(float(self.d.qpos[self.jnt_qadr[j]]), 5) if j in self.jnt_qadr else 0.0
+                for j in self.rec_joint_names
+            ]
+            act_vec = [
+                round(float(self.d.ctrl[self.act_idx["act_" + j]]), 5) if ("act_" + j) in self.act_idx else 0.0
+                for j in self.rec_joint_names
+            ]
+            self.rec_samples.append({"step": self.tick, "state": state_vec, "action": act_vec})
+            self.rec_video_steps.append(self.tick)
+
+    def record_start(self, fps: int = 10, stride: int = 10) -> dict:
+        with self.sim_lock:
+            self.rec_fps = max(1, min(30, int(fps)))
+            self.rec_stride = max(1, int(stride))
+            self.rec_last_tick = -999
+            self.rec_frames = []
+            self.rec_samples = []
+            self.rec_video_steps = []
+            self.rec_active = True
+            self._publish_snapshot_locked()
+            return {"ok": True, "recording": True, "fps": self.rec_fps, "stride": self.rec_stride}
+
+    def record_stop(self, out_dir: str | None = None) -> dict:
+        with self.sim_lock:
+            if self.rec_active:
+                self.rec_last_tick = -999
+                self._publish_snapshot_locked()
+            self.rec_active = False
+            n_frames = len(self.rec_frames)
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
+                gpu_doc = {
+                    "schema": "dorobot.gpu_replay/1",
+                    "robot": "Adora Nano",
+                    "fps": self.rec_fps,
+                    "floor_z": 0.0,
+                    "env_id": self.env_id,
+                    "env": self.env_dict,
+                    "frames": self.rec_frames,
+                }
+                with open(os.path.join(out_dir, "gpu_frames.json"), "w") as f:
+                    json.dump(gpu_doc, f, separators=(",", ":"))
+                rec_doc = {
+                    "robot": "Adora Nano",
+                    "robot_type": "adora_nano",
+                    "fps": self.rec_fps,
+                    "dt_s": 0.01,
+                    "robot_trace": False,
+                    "video_trace": True,
+                    "gpu_trace": True,
+                    "video_steps": self.rec_video_steps,
+                    "video_frames": n_frames,
+                    "gpu_frames": n_frames,
+                    "joints": self.rec_joint_names,
+                    "samples": self.rec_samples,
+                }
+                with open(os.path.join(out_dir, "recording.json"), "w") as f:
+                    json.dump(rec_doc, f, separators=(",", ":"))
+            return {"ok": True, "recording": False, "gpu_frames": n_frames, "fps": self.rec_fps}
+
+    def set_hud_note(self, note: str) -> dict:
+        with self.sim_lock:
+            self.hud_note = str(note)
+            self._publish_snapshot_locked()
+            return {"ok": True, "hud_note": self.hud_note}
+
     def get_frame_bytes(self, include_env: bool) -> bytes:
         with self.snap_lock:
             return self.snap_with_env if include_env else self.snap_no_env
@@ -1704,6 +1814,15 @@ def make_handler(session: MuJoCoNanoSession):
                     self._send(200, "application/json", json.dumps(res).encode())
                 elif p == "/act/stop":
                     self._send(200, "application/json", b'{"ok":true}')
+                elif p == "/record/start":
+                    res = session.record_start(fps=int(body.get("fps", 10)), stride=int(body.get("stride", 10)))
+                    self._send(200, "application/json", json.dumps(res).encode())
+                elif p == "/record/stop":
+                    res = session.record_stop(out_dir=body.get("out_dir"))
+                    self._send(200, "application/json", json.dumps(res).encode())
+                elif p == "/hud":
+                    res = session.set_hud_note(str(body.get("hud_note", "")))
+                    self._send(200, "application/json", json.dumps(res).encode())
                 elif p == "/vision/detect":
                     self._send(200, "application/json", json.dumps(session.vision_detect_json()).encode())
                 elif p == "/debug/judge":
