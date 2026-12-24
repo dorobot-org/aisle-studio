@@ -1362,9 +1362,12 @@ impl Panel {
                 can_stop_live,
             );
         }
-        let can_start = !w.busy() && w.prepared.is_some();
+        let can_start = !w.busy() && !dora_running && !arena_advancing && w.prepared.is_some();
         let can_pause = w.can_pause_run();
-        let can_restart = w.prepared.is_some() && (w.running_local_trial() || has_live_result);
+        let can_restart = w.prepared.is_some()
+            && !dora_running
+            && !arena_advancing
+            && (w.running_local_trial() || has_live_result);
         let can_stop = w.busy() || dora_running || arena_advancing;
 
         let (chip_tone, chip_text): (f64, String) = if is_paused {
