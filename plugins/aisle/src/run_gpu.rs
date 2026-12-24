@@ -541,12 +541,23 @@ pub(crate) fn ensure_mujoco_server_running(arena_url: &str) {
                 .find(|p| p.is_file())
                 .unwrap_or_else(|| std::path::PathBuf::from("data/adora_nano/adora_nano.urdf"));
 
-            let _ = std::process::Command::new(py)
-                .arg(script)
-                .arg("--bind")
-                .arg(&bind)
-                .arg("--urdf")
-                .arg(urdf)
+            let mut scene_cands = vec![
+                std::path::PathBuf::from("tools/dora_skill_factory/scenarios/tidybot_10_bimanual_tshirt_fold.json"),
+                std::path::PathBuf::from(&home).join("home/dorobot/aisle-studio/tools/dora_skill_factory/scenarios/tidybot_10_bimanual_tshirt_fold.json"),
+            ];
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+                    scene_cands.push(contents.join(
+                        "Resources/studio/tools/dora_skill_factory/scenarios/tidybot_10_bimanual_tshirt_fold.json",
+                    ));
+                }
+            }
+            let mut cmd = std::process::Command::new(py);
+            cmd.arg(script).arg("--bind").arg(&bind).arg("--urdf").arg(urdf);
+            if let Some(scene) = scene_cands.into_iter().find(|p| p.is_file()) {
+                cmd.arg("--scene").arg(scene);
+            }
+            let _ = cmd
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

@@ -1,0 +1,309 @@
+{
+  "id": "tidybot_10_bimanual_tshirt_fold",
+  "title": "Bimanual Kids T-Shirt Folding (3 Messy T-Shirts -> Fold & Push to Clean Zone)",
+  "physics_engine": "mujoco",
+  "max_rounds": 4,
+  "timeout_s": 900,
+  "robot_start": [
+    0.025,
+    0.0,
+    0.0
+  ],
+  "dynamic_objects": [
+    "Sky Kids T-Shirt",
+    "Coral Kids T-Shirt",
+    "Lemon Kids T-Shirt"
+  ],
+  "scene": {
+    "gravity_z": -9.81,
+    "friction": 0.6,
+    "objects": [
+      {
+        "id": "folding_workbench",
+        "name": "Folding Workbench",
+        "shape": "box",
+        "position_m": [
+          0.42,
+          0.0,
+          0.0
+        ],
+        "dimensions_m": [
+          0.34,
+          1.84,
+          0.26
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.28,
+        "contact_priority": 1,
+        "color": "#B09678"
+      },
+      {
+        "id": "workbench_backstop_rail",
+        "name": "Workbench Backstop Rail",
+        "shape": "box",
+        "visual_only": false,
+        "position_m": [
+          0.535,
+          0.0,
+          0.26
+        ],
+        "dimensions_m": [
+          0.03,
+          1.84,
+          0.065
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.45,
+        "contact_priority": 1,
+        "color": "#8B6F4E"
+      },
+      {
+        "id": "clean_zone_end_rail",
+        "name": "Clean Zone End Rail",
+        "shape": "box",
+        "visual_only": false,
+        "position_m": [
+          0.42,
+          -0.865,
+          0.26
+        ],
+        "dimensions_m": [
+          0.34,
+          0.03,
+          0.065
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.45,
+        "contact_priority": 1,
+        "color": "#8B6F4E"
+      },
+      {
+        "id": "messy_zone_mat",
+        "name": "Messy Laundry Zone",
+        "shape": "box",
+        "visual_only": false,
+        "position_m": [
+          0.39,
+          0.51,
+          0.260
+        ],
+        "dimensions_m": [
+          0.26,
+          0.66,
+          0.001
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.95,
+        "contact_priority": 2,
+        "color": "#D4A373"
+      },
+      {
+        "id": "folding_zone_mat",
+        "name": "Bimanual Folding Zone",
+        "shape": "box",
+        "visual_only": false,
+        "position_m": [
+          0.39,
+          0.0,
+          0.260
+        ],
+        "dimensions_m": [
+          0.26,
+          0.30,
+          0.001
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 1.25,
+        "contact_priority": 2,
+        "color": "#B8C7DC"
+      },
+      {
+        "id": "clean_zone_mat",
+        "name": "Clean Folded Zone",
+        "shape": "box",
+        "visual_only": true,
+        "position_m": [
+          0.39,
+          -0.51,
+          0.2615
+        ],
+        "dimensions_m": [
+          0.26,
+          0.66,
+          0.002
+        ],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.22,
+        "color": "#58C884"
+      },
+      {
+        "id": "sky_kids_tshirt",
+        "name": "Sky Kids T-Shirt",
+        "shape": "soft_cloth",
+        "asset_id": "tshirt_cloth",
+        "cloth_grid": [
+          9,
+          9
+        ],
+        "initial_state": "crumpled_a",
+        "position_m": [
+          0.38,
+          0.28,
+          0.263
+        ],
+        "dimensions_m": [
+          0.20,
+          0.20,
+          0.007
+        ],
+        "yaw_deg": -72.0,
+        "movable": true,
+        "friction": 2.00,
+        "color": "#38BDF8",
+        "mass_kg": 0.120
+      },
+      {
+        "id": "coral_kids_tshirt",
+        "name": "Coral Kids T-Shirt",
+        "shape": "soft_cloth",
+        "asset_id": "tshirt_cloth",
+        "cloth_grid": [
+          9,
+          9
+        ],
+        "initial_state": "crumpled_b",
+        "position_m": [
+          0.39,
+          0.52,
+          0.263
+        ],
+        "dimensions_m": [
+          0.20,
+          0.20,
+          0.007
+        ],
+        "yaw_deg": -108.0,
+        "movable": true,
+        "friction": 2.00,
+        "color": "#FB7185",
+        "mass_kg": 0.120
+      },
+      {
+        "id": "lemon_kids_tshirt",
+        "name": "Lemon Kids T-Shirt",
+        "shape": "soft_cloth",
+        "asset_id": "tshirt_cloth",
+        "cloth_grid": [
+          9,
+          9
+        ],
+        "initial_state": "crumpled_c",
+        "position_m": [
+          0.38,
+          0.76,
+          0.263
+        ],
+        "dimensions_m": [
+          0.20,
+          0.20,
+          0.007
+        ],
+        "yaw_deg": -56.0,
+        "movable": true,
+        "friction": 2.00,
+        "color": "#FACC15",
+        "mass_kg": 0.120
+      }
+    ]
+  },
+  "instruction": "Bimanual T-shirt folding on the workbench (MuJoCo 3.11 continuum cloth): unfold each of the 3 messy children's T-shirts (Sky, Coral, Lemon) onto the central folding mat, fold both sleeves inward and fold bottom-hem to collar cleanly with both arms, then push/slide each neatly folded T-shirt into the green Clean Folded Zone without knocking any garment off the workbench.",
+  "judge_checks": [
+    {
+      "name": "sky_tshirt_folded",
+      "type": "cloth_folded",
+      "object": "Sky Kids T-Shirt",
+      "max_area_ratio": 0.48,
+      "max_z_span_m": 0.095,
+      "min_z_m": 0.245
+    },
+    {
+      "name": "coral_tshirt_folded",
+      "type": "cloth_folded",
+      "object": "Coral Kids T-Shirt",
+      "max_area_ratio": 0.48,
+      "max_z_span_m": 0.095,
+      "min_z_m": 0.245
+    },
+    {
+      "name": "lemon_tshirt_folded",
+      "type": "cloth_folded",
+      "object": "Lemon Kids T-Shirt",
+      "max_area_ratio": 0.48,
+      "max_z_span_m": 0.095,
+      "min_z_m": 0.245
+    },
+    {
+      "name": "sky_tshirt_in_clean_zone",
+      "type": "cloth_in_zone",
+      "object": "Sky Kids T-Shirt",
+      "x_range_m": [
+        0.24,
+        0.66
+      ],
+      "y_range_m": [
+        -0.84,
+        -0.18
+      ],
+      "min_z_m": 0.245,
+      "min_vertex_frac": 0.85
+    },
+    {
+      "name": "coral_tshirt_in_clean_zone",
+      "type": "cloth_in_zone",
+      "object": "Coral Kids T-Shirt",
+      "x_range_m": [
+        0.24,
+        0.66
+      ],
+      "y_range_m": [
+        -0.84,
+        -0.18
+      ],
+      "min_z_m": 0.245,
+      "min_vertex_frac": 0.85
+    },
+    {
+      "name": "lemon_tshirt_in_clean_zone",
+      "type": "cloth_in_zone",
+      "object": "Lemon Kids T-Shirt",
+      "x_range_m": [
+        0.24,
+        0.66
+      ],
+      "y_range_m": [
+        -0.84,
+        -0.18
+      ],
+      "min_z_m": 0.245,
+      "min_vertex_frac": 0.85
+    },
+    {
+      "name": "zero_workbench_contacts",
+      "type": "zero_contacts",
+      "forbidden": [
+        "Folding Workbench"
+      ]
+    },
+    {
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "max_tilt_deg": 5.0
+    }
+  ]
+}

@@ -237,6 +237,12 @@ pub fn friendly_scenario_title(id: &str, raw_title: &str, zh: bool) -> String {
         ("tidybot_08_full_5way_sort", false) => {
             "TidyBot S8 · Full 5-Way Benchmark (3x Toss + 2x Place)".into()
         }
+        ("tidybot_10_bimanual_tshirt_fold", true) => {
+            "双臂叠衣 · 3件儿童T恤整理入干净区（MuJoCo 3.11）".into()
+        }
+        ("tidybot_10_bimanual_tshirt_fold", false) => {
+            "Bimanual Laundry · Fold 3 Kids T-Shirts & Push to Clean Zone (MuJoCo)".into()
+        }
         ("collect_cubes_onto_table", true) => "收拾地面方块上桌".into(),
         ("collect_cubes_onto_table", false) => "Collect Cubes onto Table".into(),
         ("table-transfer", true) => "基础桌面抓放模板".into(),
@@ -295,6 +301,8 @@ pub fn friendly_scenario_summary(id: &str, zh: bool) -> Option<&'static str> {
         ("tidybot_07_wardrobe_5way", false) => Some("5-receptacle wardrobe sort: hat->Drawer, sock(toss)->White Basket, shoe->Black Box, shirt->Seagrass Basket, plush->Sofa."),
         ("tidybot_08_full_5way_sort", true) => Some("普林斯顿 TidyBot 最高复杂度五路基准：汽水罐/零食/水果三路抛投 + 木块/短裤两路轻放。"),
         ("tidybot_08_full_5way_sort", false) => Some("Full 5-way TidyBot benchmark: 3x toss (can/snack/fruit) + 2x place (block->Drawer, clothes->Sofa)."),
+        ("tidybot_10_bimanual_tshirt_fold", true) => Some("工作台双臂连续织物折叠：依次把 3 件揉乱的儿童 T 恤摊平、双臂对折与收袖叠方，再平推入右侧绿色干净区。"),
+        ("tidybot_10_bimanual_tshirt_fold", false) => Some("Bimanual MuJoCo continuum-cloth folding: unfolds 3 crumpled kids T-shirts on the workbench, folds them neatly, and pushes all 3 into the Clean Zone."),
         ("collect_cubes_onto_table", true) => Some("从单次主流程成功轨迹自动提炼的离线草稿策略，尚未经过多轮随机扰动大考。"),
         ("collect_cubes_onto_table", false) => Some("Auto-distilled draft from a single successful run; pending multi-trial perturbation verification."),
         ("table-transfer", true) => Some("系统内置的确定性桌面抓放保底模板（用于基础演示或对照）。"),

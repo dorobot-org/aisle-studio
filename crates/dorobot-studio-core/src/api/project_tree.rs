@@ -158,6 +158,11 @@ fn friendly_scene_title(scene_id: &str, raw_name: &str, zh: bool) -> String {
         if scene_id == "scene-tidy09" || trimmed.eq_ignore_ascii_case("TidyBot S8 Full Living 5-Way") {
             return "TidyBot 场景 8 · 客厅五路基准".into();
         }
+        if scene_id == "scene-tidy10"
+            || trimmed.eq_ignore_ascii_case("Bimanual T-Shirt Folding Workbench")
+        {
+            return "双臂叠衣工作台 · 3件儿童T恤".into();
+        }
         if trimmed.eq_ignore_ascii_case("Dining Room for Four") {
             return "四人餐厅".into();
         }
@@ -741,6 +746,9 @@ fn map_scenario_to_scene(
         "tidybot_06_study_bedroom_drawer" => Some(("scene-tidy07", "TidyBot S6 Study & Bedroom")),
         "tidybot_07_wardrobe_5way" => Some(("scene-tidy08", "TidyBot S7 Wardrobe 5-Way")),
         "tidybot_08_full_5way_sort" => Some(("scene-tidy09", "TidyBot S8 Full Living 5-Way")),
+        "tidybot_10_bimanual_tshirt_fold" => {
+            Some(("scene-tidy10", "Bimanual T-Shirt Folding Workbench"))
+        }
         _ => None,
     };
     if let Some((sid, raw)) = mapped {
