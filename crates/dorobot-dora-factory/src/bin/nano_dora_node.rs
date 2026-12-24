@@ -1061,8 +1061,8 @@ impl MotionExecutor {
         };
         let fk = self.arena_call("fk", json!({}));
         let gp = &fk["left_grip_xyz_base"];
-        let gx = gp[0].as_f64().unwrap_or(0.314);
-        let gy = gp[1].as_f64().unwrap_or(0.208);
+        let gx = gp[0].as_f64().unwrap_or(0.338);
+        let gy = gp[1].as_f64().unwrap_or(0.206);
         let gz = gp[2].as_f64().unwrap_or(0.0);
 
         let lift_dz = grasp_policy
@@ -1081,7 +1081,7 @@ impl MotionExecutor {
         );
         if !lift_ack["ok"].as_bool().unwrap_or(false) {
             let _ = self.move_arm_ik(
-                [gx.max(0.318), gy.max(0.205), (gz + 0.045).max(0.035)],
+                [gx.max(0.334), gy.max(0.205), (gz + 0.045).max(0.035)],
                 "nearby",
                 cube_width_m,
                 l1_steps,

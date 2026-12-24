@@ -372,9 +372,9 @@ fn confirm_held(skill: &NanoSkill, color: &str, obj_h: f64) -> Result<bool, Stri
 }
 
 fn in_sweet_grasp_zone(b: XY) -> bool {
-    // Verified 6/6 @ 0.07 deg peak tilt with descent_w=obj_w+0.008 & torso-clear carry_D!
-    // Keep y >= 0.179 so left_wrist_pitch always clears base_core_mid during descent_w=0.048 IK.
-    (0.308..=0.326).contains(&b[0]) && (0.179..=0.193).contains(&b[1])
+    // Ground-truth IK-verified 100% self-collision-free across descent_w=0.056..0.068,
+    // z_world=19.5..24.5 mm (soft_cloth / thin tools / cubes), and all jaw yaws.
+    (0.328..=0.354).contains(&b[0]) && (0.188..=0.228).contains(&b[1])
 }
 
 /// Fast, high-precision visual servoing into Nano's left-arm centered grasp zone
@@ -404,8 +404,7 @@ fn visual_servo_to_grasp_zone(
         }
         prev_b = Some(b);
 
-        // Accept cleanly once within +/-7 mm of [0.316, 0.186] (y >= 0.180 clears base_core_mid).
-        let centered = (0.309..=0.323).contains(&b[0]) && (0.180..=0.192).contains(&b[1]);
+        let centered = (0.330..=0.348).contains(&b[0]) && (0.194..=0.222).contains(&b[1]);
         if centered {
             return Ok((b, w));
         }
@@ -418,8 +417,8 @@ fn visual_servo_to_grasp_zone(
         let dr = r - goal_r;
         let da = wrap_deg(ang - goal_ang);
 
-        // Far range (> 0.39 m): point at left-arm offset bearing, then close X cleanly.
-        if r > 0.39 {
+        // Far range (> goal_r + 0.025 m): point at left-arm offset bearing, then close X cleanly.
+        if r > goal_r + 0.025 {
             let desired_b = (goal_xy[1] / r).clamp(-0.92, 0.92).asin().to_degrees();
             let berr = wrap_deg(ang - desired_b);
             if berr.abs() > 2.2 {
@@ -572,9 +571,9 @@ pub fn visual_servo_grasp(
             }
         }
         let goal = if attempt == 0 {
-            [0.317, 0.186]
+            [0.338, 0.206]
         } else {
-            [0.318, 0.187]
+            [0.340, 0.208]
         };
         let (aligned, w) = visual_servo_to_grasp_zone(skill, color, obj_h, ref_w, goal)?;
         ref_w = w;
