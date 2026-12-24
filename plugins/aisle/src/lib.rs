@@ -2002,7 +2002,22 @@ impl PluginPanel for Panel {
                 let browser = self.root.scene_task_browser(cx, ids!(scene_browser));
                 if let Some(sc) = browser.selected_scenario() {
                     if sc.frozen.is_some() {
-                        let url = browser.arena_url(cx);
+                        let is_mujoco_skill = sc.id == "tidybot_10_bimanual_tshirt_fold"
+                            || sc
+                                .frozen
+                                .as_ref()
+                                .is_some_and(|f| f.architecture.to_ascii_lowercase().contains("mujoco"));
+                        let url = if is_mujoco_skill {
+                            self.sim_engine = run_gpu::SimPhysicsEngine::MuJoCo;
+                            let u = self.sim_engine.arena_url();
+                            run_gpu::ensure_mujoco_server_running(&u);
+                            self.arena_bridge.set_arena_url(&u);
+                            self.live_gpu_state.reset_pose_cache();
+                            self.live_gpu_aux_state.reset_pose_cache();
+                            u
+                        } else {
+                            browser.arena_url(cx)
+                        };
                         self.user_selected_browser_scenario = false;
                         self.run_live_mode = true;
                         self.user_pinned_replay = false;

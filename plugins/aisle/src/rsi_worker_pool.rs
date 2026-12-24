@@ -395,10 +395,16 @@ impl RsiWorkerPool {
         if !arena_url.trim().is_empty() {
             self.slots[0].arena_url = arena_url.trim().to_owned();
         }
-        let is_l2 = sc
-            .frozen
-            .as_ref()
-            .is_some_and(|f| f.architecture.contains("l2"));
+        let is_mujoco_bimanual = sc.id == "tidybot_10_bimanual_tshirt_fold"
+            || sc
+                .frozen
+                .as_ref()
+                .is_some_and(|f| f.architecture.to_ascii_lowercase().contains("mujoco"));
+        let is_l2 = !is_mujoco_bimanual
+            && sc
+                .frozen
+                .as_ref()
+                .is_some_and(|f| f.architecture.contains("l2"));
         let student_profile: Option<&str> = std::env::var_os("HOME")
             .map(PathBuf::from)
             .and_then(|h| {
@@ -411,7 +417,13 @@ impl RsiWorkerPool {
                 }
             });
         let mut extra = Vec::new();
-        let agent_tag = if let (true, Some(prof)) = (is_l2, student_profile) {
+        let agent_tag = if is_mujoco_bimanual {
+            extra.extend([
+                "--mujoco-bimanual-tshirt".to_owned(),
+                sc.scenario_path.to_string_lossy().into_owned(),
+            ]);
+            "MuJoCo 3.11".to_owned()
+        } else if let (true, Some(prof)) = (is_l2, student_profile) {
             extra.extend([
                 "--run-student".to_owned(),
                 sc.id.clone(),
@@ -467,7 +479,13 @@ impl RsiWorkerPool {
             experiment_name: title.clone(),
             scenario_id: sc.id.clone(),
             scenario_title: title,
-            arch_tag: if is_l2 { "L2".into() } else { "L1".into() },
+            arch_tag: if is_mujoco_bimanual {
+                "MuJoCo".into()
+            } else if is_l2 {
+                "L2".into()
+            } else {
+                "L1".into()
+            },
             agent_tag,
             max_rounds: 1,
             gate_trials: 1,
@@ -563,13 +581,19 @@ impl RsiWorkerPool {
         slot_idx: usize,
         task: QueuedRsiTask,
         studio_root: &Path,
-        _aisle_root: &Path,
+        aisle_root: &Path,
     ) {
         let slot = &mut self.slots[slot_idx];
         let arena_url = slot.arena_url.clone();
+        let is_mujoco_runner = task
+            .extra_args
+            .first()
+            .is_some_and(|s| s == "--mujoco-bimanual-tshirt");
 
-        // Ensure this slot's physics arena port is online (auto-start auxiliary server on demand).
-        if dora_factory::probe_arena_health(&arena_url).is_err() {
+        // Ensure this slot's physics arena port is online (auto-start MuJoCo or Nexus server on demand).
+        if is_mujoco_runner {
+            crate::run_gpu::ensure_mujoco_server_running(&arena_url);
+        } else if dora_factory::probe_arena_health(&arena_url).is_err() {
             if let Ok(mut cmd) = dora_factory::build_start_arena_command(studio_root, &arena_url) {
                 cmd.stdout(Stdio::null()).stderr(Stdio::null());
                 if let Ok(arena_proc) = cmd.spawn() {
@@ -611,18 +635,71 @@ impl RsiWorkerPool {
         let (tx, rx) = mpsc::channel();
         slot.rx = Some(rx);
         let studio_root_owned = studio_root.to_path_buf();
+        let aisle_root_owned = aisle_root.to_path_buf();
         let extra = task.extra_args;
         std::thread::spawn(move || {
-            // Wait up to 6s if nano_sim_server was just auto-started on this slot's port.
+            // Wait up to 6s if the physics arena was just auto-started on this slot's port.
             for _ in 0..24 {
                 if dora_factory::probe_arena_health(&arena_url).is_ok() {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(250));
             }
-            let arg_refs: Vec<&str> = extra.iter().map(String::as_str).collect();
-            let mut cmd =
-                dora_factory::build_orchestrate_command(&studio_root_owned, &arena_url, &arg_refs);
+            let mut cmd = if is_mujoco_runner {
+                let home = std::env::var("HOME").unwrap_or_default();
+                let mut py_cands = Vec::new();
+                if let Ok(p) = std::env::var("DOROBOT_MUJOCO_PYTHON") {
+                    py_cands.push(PathBuf::from(p));
+                }
+                py_cands.push(
+                    PathBuf::from(&home)
+                        .join("home/dorobot/dorobot-nexus/mujoco-stack/venv/bin/python"),
+                );
+                py_cands.push(
+                    PathBuf::from(&home).join("home/dorobot-nexus/mujoco-stack/venv/bin/python"),
+                );
+                py_cands.push(PathBuf::from("python3"));
+                let py = py_cands
+                    .into_iter()
+                    .find(|p| p.to_string_lossy() == "python3" || p.is_file())
+                    .unwrap_or_else(|| PathBuf::from("python3"));
+                let mut runner_cands = vec![
+                    studio_root_owned
+                        .join("tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py"),
+                    PathBuf::from(&home).join(
+                        "home/dorobot/aisle-studio/tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py",
+                    ),
+                ];
+                if let Ok(exe) = std::env::current_exe() {
+                    if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+                        runner_cands.push(contents.join(
+                            "Resources/studio/tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py",
+                        ));
+                    }
+                }
+                let runner = runner_cands
+                    .into_iter()
+                    .find(|p| p.is_file())
+                    .unwrap_or_else(|| {
+                        studio_root_owned
+                            .join("tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py")
+                    });
+                let mut c = Command::new(py);
+                c.arg(runner)
+                    .arg("--arena")
+                    .arg(&arena_url)
+                    .arg("--realtime")
+                    .arg("--publish-run")
+                    .arg(&aisle_root_owned);
+                if let Some(sc_path) = extra.get(1).filter(|s| !s.is_empty()) {
+                    c.arg("--scenario").arg(sc_path);
+                }
+                c.stdout(Stdio::piped()).stderr(Stdio::piped());
+                c
+            } else {
+                let arg_refs: Vec<&str> = extra.iter().map(String::as_str).collect();
+                dora_factory::build_orchestrate_command(&studio_root_owned, &arena_url, &arg_refs)
+            };
             match cmd.spawn() {
                 Ok(mut child) => {
                     let stdout = child.stdout.take();
