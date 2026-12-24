@@ -2210,6 +2210,27 @@ impl PluginPanel for Panel {
                 self.live_session_result_dir = None;
             }
             if let Some(idx) = self.root.drop_down(cx, ids!(engine_choice)).selected(actions) {
+                let dora_busy = self
+                    .root
+                    .dora_factory_pane(cx, ids!(dora_factory_pane))
+                    .is_running();
+                let local_busy = b.aisle().is_some_and(|w| w.busy());
+                let arena_busy = self.arena_bridge.latest_snapshot().is_some_and(|s| {
+                    s.last_tick_changed
+                        .is_some_and(|ts| ts.elapsed() <= std::time::Duration::from_secs(4))
+                });
+                if dora_busy || local_busy || arena_busy {
+                    let cur_idx = if self.sim_engine == run_gpu::SimPhysicsEngine::MuJoCo {
+                        1
+                    } else {
+                        0
+                    };
+                    self.root
+                        .drop_down(cx, ids!(engine_choice))
+                        .set_selected_item(cx, cur_idx);
+                    self.root.redraw(cx);
+                    return true;
+                }
                 let next_engine = if idx == 1 {
                     run_gpu::SimPhysicsEngine::MuJoCo
                 } else {

@@ -459,6 +459,7 @@ impl Panel {
         if eng_dd.selected_item() != engine_idx {
             eng_dd.set_selected_item(cx, engine_idx);
         }
+        eng_dd.set_disabled(cx, is_on_air || w.busy());
 
         let is_active_studio_task = selected_sc.as_ref().is_none_or(|s| {
             s.source == dorobot_studio_core::api::dora_factory::ScenarioSource::ActiveStudioTask
@@ -873,10 +874,21 @@ impl Panel {
                 } else {
                     String::new()
                 };
-                let title = if zh {
-                    format!("● 实时 3D 视口 · Metal 物理引擎{fps_part} · 可拖拽旋转/缩放")
+                let eng_label = if self.sim_engine == run_gpu::SimPhysicsEngine::MuJoCo
+                    || arena_live_snap
+                        .as_ref()
+                        .is_some_and(|s| s.meta.engine.to_ascii_lowercase().contains("mujoco"))
+                {
+                    if zh { "MuJoCo 3.11 物理引擎" } else { "MuJoCo 3.11 Physics" }
+                } else if zh {
+                    "Nexus 3D 物理引擎"
                 } else {
-                    format!("● Live Metal 3D Viewport{fps_part} · drag to orbit")
+                    "Nexus 3D Physics"
+                };
+                let title = if zh {
+                    format!("● 实时 3D 视口 · {eng_label}{fps_part} · 可拖拽旋转/缩放")
+                } else {
+                    format!("● Live 3D Viewport · {eng_label}{fps_part} · drag to orbit")
                 };
                 self.label(cx, ids!(camera_label), &title);
             } else if streaming {
