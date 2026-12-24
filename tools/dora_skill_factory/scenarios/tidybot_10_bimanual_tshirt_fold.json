@@ -1,6 +1,6 @@
 {
   "id": "tidybot_10_bimanual_tshirt_fold",
-  "title": "Bimanual Kids T-Shirt Folding (3 Messy T-Shirts -> Fold & Push to Clean Zone)",
+  "title": "双臂叠衣 · 3件儿童T恤整理入干净区（MuJoCo 3.11）",
   "physics_engine": "mujoco",
   "max_rounds": 4,
   "timeout_s": 900,
@@ -88,7 +88,7 @@
         "position_m": [
           0.39,
           0.51,
-          0.260
+          0.26
         ],
         "dimensions_m": [
           0.26,
@@ -109,11 +109,11 @@
         "position_m": [
           0.39,
           0.0,
-          0.260
+          0.26
         ],
         "dimensions_m": [
           0.26,
-          0.30,
+          0.3,
           0.001
         ],
         "yaw_deg": 0.0,
@@ -158,15 +158,15 @@
           0.263
         ],
         "dimensions_m": [
-          0.20,
-          0.20,
+          0.2,
+          0.2,
           0.007
         ],
         "yaw_deg": -72.0,
         "movable": true,
-        "friction": 2.00,
+        "friction": 2.0,
         "color": "#38BDF8",
-        "mass_kg": 0.120
+        "mass_kg": 0.12
       },
       {
         "id": "coral_kids_tshirt",
@@ -184,15 +184,15 @@
           0.263
         ],
         "dimensions_m": [
-          0.20,
-          0.20,
+          0.2,
+          0.2,
           0.007
         ],
         "yaw_deg": -108.0,
         "movable": true,
-        "friction": 2.00,
+        "friction": 2.0,
         "color": "#FB7185",
-        "mass_kg": 0.120
+        "mass_kg": 0.12
       },
       {
         "id": "lemon_kids_tshirt",
@@ -210,15 +210,15 @@
           0.263
         ],
         "dimensions_m": [
-          0.20,
-          0.20,
+          0.2,
+          0.2,
           0.007
         ],
         "yaw_deg": -56.0,
         "movable": true,
-        "friction": 2.00,
+        "friction": 2.0,
         "color": "#FACC15",
-        "mass_kg": 0.120
+        "mass_kg": 0.12
       }
     ]
   },
