@@ -25,9 +25,10 @@ use crate::navigation::{NavMap, ObstacleBox2};
 use crate::pickup::fix_urdf_rpy_frames;
 use crate::renderer::{self, LinkBodyBinding, RobotRenderModel};
 use crate::vision::{
-    detect_objects_in_camera, detect_table_edge, fuse_object_observations, heuristic_held_in_jaws,
-    scan_floor_clearance_sectors, triangulate_table_edge, wrist_carry_features, OnboardCameraId,
-    TargetColor, BASE_FLOOR_Z_OFFSET_M, DEFAULT_CAM_HEIGHT, DEFAULT_CAM_WIDTH, DEFAULT_FOV_Y_DEG,
+    detect_objects_in_camera, detect_table_edge, fuse_object_observations,
+    heuristic_held_in_jaw_cavity, heuristic_held_in_jaws, scan_floor_clearance_sectors,
+    triangulate_table_edge, wrist_carry_features, OnboardCameraId, TargetColor,
+    BASE_FLOOR_Z_OFFSET_M, DEFAULT_CAM_HEIGHT, DEFAULT_CAM_WIDTH, DEFAULT_FOV_Y_DEG,
 };
 use crate::{
     is_floor_support_object, is_urdf_link_empty, nexus_body_index_map, read_synced_f32_vec,
@@ -2332,7 +2333,8 @@ impl NanoSimSession {
                 true,
             );
             let wrist_feat = wrist_carry_features(&lw_rgb, w, h, c, grip_rad, roll_rad);
-            let held_heuristic = heuristic_held_in_jaws(&wrist_feat);
+            let held_heuristic = heuristic_held_in_jaws(&wrist_feat)
+                || heuristic_held_in_jaw_cavity(&lw_rgb, w, h, c, grip_rad);
             cubes_out.insert(
                 c.name().to_owned(),
                 json!({

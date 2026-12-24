@@ -1072,7 +1072,16 @@ pub fn check_wrist_carry(
         legacy,
     );
     let held = checkpoint.map_or_else(
-        || heuristic_held_in_jaws(&features),
+        || {
+            heuristic_held_in_jaws(&features)
+                || heuristic_held_in_jaw_cavity(
+                    rgb,
+                    DEFAULT_CAM_WIDTH,
+                    DEFAULT_CAM_HEIGHT,
+                    color,
+                    grip,
+                )
+        },
         |ck| predict_grasp_checkpoint(ck, &features).0,
     );
     (held, features)
@@ -1470,18 +1479,7 @@ fn carry_features(
             let hit = if legacy {
                 color.matches_rgb(rgb[p], rgb[p + 1], rgb[p + 2])
             } else {
-                let [hue, sat, value] = rgb_to_hsv_u8(rgb[p], rgb[p + 1], rgb[p + 2]);
-                sat > 125
-                    && value > 55
-                    && match color {
-                        TargetColor::Red => hue <= 7 || hue >= 173,
-                        TargetColor::Green => (45..=82).contains(&hue),
-                        TargetColor::Blue => (106..=132).contains(&hue),
-                        TargetColor::Yellow => (20..=38).contains(&hue),
-                        TargetColor::Orange => (8..=19).contains(&hue),
-                        TargetColor::Cyan => (83..=105).contains(&hue),
-                        TargetColor::Purple => (133..=172).contains(&hue),
-                    }
+                matches_wrist_hsv(rgb[p], rgb[p + 1], rgb[p + 2], color)
             };
             if hit {
                 total_hits += 1;
@@ -1531,6 +1529,74 @@ fn carry_features(
     feat[8] = gripper_rad;
     feat[9] = wrist_roll_rad;
     feat
+}
+
+fn matches_wrist_hsv(r: u8, g: u8, b: u8, color: TargetColor) -> bool {
+    let [hue, sat, value] = rgb_to_hsv_u8(r, g, b);
+    sat > 125
+        && value > 55
+        && match color {
+            TargetColor::Red => hue <= 7 || hue >= 173,
+            TargetColor::Green => (45..=82).contains(&hue),
+            TargetColor::Blue => (106..=132).contains(&hue),
+            TargetColor::Yellow => (20..=38).contains(&hue),
+            TargetColor::Orange => (8..=19).contains(&hue),
+            TargetColor::Cyan => (83..=105).contains(&hue),
+            TargetColor::Purple => (133..=172).contains(&hue),
+        }
+}
+
+/// Full-cavity wrist-camera carry gate covering Nano's entire closed-jaw cradle
+/// (`x ∈ [0.17, 0.65], y ∈ [0.61, 0.99]`). Keeps the legacy 10-feature layout in
+/// `wrist_carry_features` untouched for trained `GraspCheckpoint` compatibility while
+/// preventing false-negative drop reports when thin soft cloth or compact tools settle
+/// into the lower/right palm of the closed jaws during transit.
+pub fn heuristic_held_in_jaw_cavity(
+    rgb: &[u8],
+    w: u32,
+    h: u32,
+    color: TargetColor,
+    gripper_rad: f64,
+) -> bool {
+    if gripper_rad <= -0.18 {
+        return false;
+    }
+    let wu = w as usize;
+    let hu = h as usize;
+    if wu == 0 || hu == 0 || rgb.len() < wu * hu * 3 {
+        return false;
+    }
+    let x0 = (wu as f64 * 0.17).round_ties_even() as usize;
+    let x1 = ((wu as f64 * 0.65).round_ties_even() as usize).min(wu);
+    let y0 = (hu as f64 * 0.61).round_ties_even() as usize;
+    let y1 = ((hu as f64 * 0.99).round_ties_even() as usize).min(hu);
+    let mut total_hits = 0usize;
+    let mut cavity_hits = 0usize;
+    let mut cavity_total = 0usize;
+    for y in 0..hu {
+        let row = y * wu;
+        let in_y = y >= y0 && y < y1;
+        for x in 0..wu {
+            let p = (row + x) * 3;
+            let hit = matches_wrist_hsv(rgb[p], rgb[p + 1], rgb[p + 2], color);
+            if hit {
+                total_hits += 1;
+            }
+            if in_y && x >= x0 && x < x1 {
+                cavity_total += 1;
+                if hit {
+                    cavity_hits += 1;
+                }
+            }
+        }
+    }
+    let total_frac = total_hits as f64 / (wu * hu) as f64;
+    let cavity_frac = if cavity_total > 0 {
+        cavity_hits as f64 / cavity_total as f64
+    } else {
+        0.0
+    };
+    cavity_frac >= 0.015 && total_frac >= 0.005
 }
 
 /// The default carry gate requires the target both in the frame and between the closed jaws.
@@ -1877,6 +1943,27 @@ mod tests {
         let (held, features) = check_wrist_carry(&rgb, TargetColor::Red, 0.4, 0., None);
         assert!(held && features[1] > 0.95 && features[2..8].iter().all(|v| *v > 0.9));
         assert_eq!(features[8], 0.4);
+    }
+
+    #[test]
+    fn wrist_jaw_cavity_detects_thin_cloth_in_lower_right_palm_without_false_positives() {
+        let w = DEFAULT_CAM_WIDTH as usize;
+        let h = DEFAULT_CAM_HEIGHT as usize;
+        let mut rgb = [28, 34, 46].repeat(w * h); // dark sky background
+        // Thin yellow cloth draped in lower-right jaw cradle (outside legacy x=82..230, y=220..320)
+        for y in 316..354 {
+            for x in 236..304 {
+                rgb[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&[205, 181, 20]);
+            }
+        }
+        // Closed jaws: legacy ROI alone misses it, full jaw cavity catches it.
+        let legacy_feat = wrist_carry_features(&rgb, DEFAULT_CAM_WIDTH, DEFAULT_CAM_HEIGHT, TargetColor::Yellow, 0.62, 1.55);
+        assert!(!heuristic_held_in_jaws(&legacy_feat), "legacy ROI should not cover lower-right palm");
+        assert!(heuristic_held_in_jaw_cavity(&rgb, DEFAULT_CAM_WIDTH, DEFAULT_CAM_HEIGHT, TargetColor::Yellow, 0.62));
+        assert!(check_wrist_carry(&rgb, TargetColor::Yellow, 0.62, 1.55, None).0);
+        // Open jaws: strictly false.
+        assert!(!heuristic_held_in_jaw_cavity(&rgb, DEFAULT_CAM_WIDTH, DEFAULT_CAM_HEIGHT, TargetColor::Yellow, -0.25));
+        assert!(!check_wrist_carry(&rgb, TargetColor::Yellow, -0.25, 1.55, None).0);
     }
 
     #[test]

@@ -2779,8 +2779,12 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                         let _ = client.call_manip("nav_posture", json!({ "steps": 55 }))?;
                         let _ = client.call_manip("observe_posture", json!({ "steps": 55 }))?;
                         let _ = client.call_manip("head_look", json!({ "pan_rad": 0.0, "tilt_rad": 0.60, "steps": 25 }))?;
-                        let (_, w_rec, _) = scan_for_color(&mut client, &rule.color, rule.obj_height_m, None)?;
-                        w_rec
+                        // If the item dropped near the receptacle, re-acquire it from the live view;
+                        // if it slipped earlier along transit (behind the robot), fall back to the
+                        // rule's search hint so `skill_visual_grasp` navigates back and re-scans.
+                        scan_for_color(&mut client, &rule.color, rule.obj_height_m, None)
+                            .map(|(_, w_rec, _)| w_rec)
+                            .unwrap_or(rule.search_hint_xy)
                     };
 
                     println!(
