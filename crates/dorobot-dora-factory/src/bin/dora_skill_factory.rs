@@ -1083,11 +1083,13 @@ fn invoke_outer_agent_with_images(
     let wall_s = cli.agent_timeout_s.max(60);
     let idle_s = wall_s.min(600).max(300);
     let agent_cwd = if allow_shell_tools {
-        out_msg
-            .parent()
-            .filter(|p| p.is_dir())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| cli.studio_root.clone())
+        let probe_dir = std::env::temp_dir().join(format!(
+            "dora_arp_probe_{}_{}",
+            std::process::id(),
+            round_num
+        ));
+        let _ = fs::create_dir_all(&probe_dir);
+        probe_dir
     } else {
         let empty = std::env::temp_dir().join("dora_distill_sandbox");
         let _ = fs::create_dir_all(&empty);
@@ -1524,7 +1526,7 @@ fn prompt_outer_agent_l2_plan(
         prompt.push_str(&format!(
             "\n### Optional Live ARP `robot-exec/2` Safety Probe (`{proxy_url}`)\n\
              An anti-cheat ARP safety proxy is live at `{proxy_url}` (blocks `/debug/*` & `/reset`; enforces `base < arm < gripper` locks, `control_epoch`, and `wheel_guard`).\n\
-             If a physical primitive (e.g., soft-cloth grasp, hollow-bin toss vs place, or rotated rim dock) is uncertain, you MAY run a quick targeted probe (`POST {proxy_url}/arp/v2/open_session` -> `/arp/v2/claim` -> `/arp/v2/observe` / `/arp/v2/submit_motion` -> `/arp/v2/stop`) to verify it before outputting your final `plan.json`; if the attached camera images and forensics already make the fix clear, emit the `plan.json` directly without wasting time.\n"
+             Strictly respect the OEM/Brain ARP boundary: do NOT inspect host/simulator repository source files. Interact with the robot ONLY via the attached camera images and optional targeted ARP HTTP calls (`POST {proxy_url}/arp/v2/open_session` -> `/arp/v2/claim` -> `/arp/v2/observe` / `/arp/v2/submit_motion` -> `/arp/v2/stop`). If the attached camera images and forensics already make the fix clear, emit `plan.json` directly without extra tool calls.\n"
         ));
     }
     if let (Some(pp), Some(fb)) = (prev_plan, prev_fb) {
