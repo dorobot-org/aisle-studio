@@ -305,5 +305,7 @@
       "type": "wheel_guard_ok",
       "max_tilt_deg": 5.0
     }
-  ]
+  ],
+  "source": "custom",
+  "scene_name": "双臂叠衣工作台 · 3件儿童T恤"
 }
