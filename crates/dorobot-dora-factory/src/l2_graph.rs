@@ -429,7 +429,7 @@ pub fn audit_l2_plan(plan: &L2Plan) -> Vec<String> {
             L2ManipPrimitive::Place | L2ManipPrimitive::Toss => {
                 if !r.obj_width_m.is_finite() || r.obj_width_m < 0.012 || r.obj_width_m > 0.058 {
                     issues.push(format!(
-                        "Rule #{idx} ('{}') invalid grasp obj_width_m={:.3} (must be narrow grasp axis min(dx,dy) in 0.012..=0.058m, or ~0.044m for soft_cloth central fold — NEVER the long length dx)",
+                        "Rule #{idx} ('{}') invalid grasp obj_width_m={:.3} (must be narrow grasp axis min(dx,dy) in 0.012..=0.058m, or 0.026..=0.036m for soft_cloth central fold collider — NEVER the long length dx)",
                         r.color, r.obj_width_m
                     ));
                 }
@@ -604,16 +604,18 @@ pub fn compile_scenario_to_l2_plan(
                 let dz = obj["dimensions_m"][2].as_f64().unwrap_or(0.04);
                 let obj_shape = obj["shape"].as_str().unwrap_or("box").to_ascii_lowercase();
                 let (obj_w, obj_h) = if obj_shape == "soft_cloth" {
-                    // Match `sim_server.rs` central grasped cloth fold (`(dx/cols)*0.86 x (dy/rows)*0.86`,
-                    // `center_dz = clamp(dz*2, 0.024, 0.030)`) so narrow garments (`Cream Pants` 34.4mm),
-                    // medium shirts (`White Shirt` 40.1mm), and jeans (`43.0mm`) each get exact compliant
-                    // pinch without loose drop or watermelon-seed over-squeeze!
+                    // Match `sim_server.rs` central grasped cloth fold collider verbatim:
+                    // `patch_d = max(d/grid * 0.86, 0.014)`, `this_d = min(patch_d * 0.78, 0.036)`,
+                    // `center_dz = clamp(dz*2, 0.024, 0.030)`. Gives exact 10.5mm firm squeeze on
+                    // Cream Pants (26.8mm), White/Blue/Red Shirts (31.3mm), Jeans (33.5mm), Napkin (26.8mm)!
                     let cols = obj["cloth_grid"][0].as_f64().unwrap_or(3.0).clamp(2.0, 4.0);
                     let rows = obj["cloth_grid"][1].as_f64().unwrap_or(3.0).clamp(2.0, 4.0);
                     let patch_dx = (dx / cols * 0.86).max(0.014);
                     let patch_dy = (dy / rows * 0.86).max(0.014);
+                    let center_dx = (patch_dx * 0.78).min(0.036);
+                    let center_dy = (patch_dy * 0.78).min(0.036);
                     let center_dz = (dz * 2.0).clamp(0.024, 0.030);
-                    (patch_dx.min(patch_dy).clamp(0.018, 0.052), center_dz)
+                    (center_dx.min(center_dy).clamp(0.016, 0.036), center_dz)
                 } else {
                     // Always grasp across the narrowest horizontal axis for Adora Nano's parallel jaw.
                     (dx.min(dy).clamp(0.018, 0.056), dz.clamp(0.018, 0.095))
@@ -681,7 +683,7 @@ pub fn compile_scenario_to_l2_plan(
                         height_m: surface_z,
                         approach_yaw_deg,
                         front_half_depth_m,
-                        dock_standoff_m: if surface_z >= 0.415 { 0.382 } else { 0.365 },
+                        dock_standoff_m: if surface_z >= 0.415 { 0.388 } else { 0.365 },
                         reach_x_m: if primitive == L2ManipPrimitive::Toss {
                             0.460
                         } else {
@@ -694,6 +696,10 @@ pub fn compile_scenario_to_l2_plan(
                     release_policy: None,
                 });
             } else if ptype == "object_in_region" || ptype == "object_in_zone" {
+                let pname_lc = p["name"].as_str().unwrap_or("").to_ascii_lowercase();
+                if pname_lc.contains("untouched") || pname_lc.contains("stay") {
+                    continue;
+                }
                 let Some(obj_name) = p["object"].as_str() else { continue };
                 let Some(obj) = by_name.get(obj_name) else { continue };
                 let color = canonical_color_from_object(obj);
@@ -701,14 +707,44 @@ pub fn compile_scenario_to_l2_plan(
                     obj["position_m"][0].as_f64().unwrap_or(0.0),
                     obj["position_m"][1].as_f64().unwrap_or(0.0),
                 ];
+                let min_x = p["x_min"]
+                    .as_f64()
+                    .or_else(|| p["min_x"].as_f64())
+                    .or_else(|| p["x_range"][0].as_f64());
+                let max_x = p["x_max"]
+                    .as_f64()
+                    .or_else(|| p["max_x"].as_f64())
+                    .or_else(|| p["x_range"][1].as_f64());
+                let min_y = p["y_min"]
+                    .as_f64()
+                    .or_else(|| p["min_y"].as_f64())
+                    .or_else(|| p["y_range"][0].as_f64());
+                let max_y = p["y_max"]
+                    .as_f64()
+                    .or_else(|| p["max_y"].as_f64())
+                    .or_else(|| p["y_range"][1].as_f64());
+                // Skip stay-put / distractor zones where the object already starts inside the box.
+                let already_in_x = min_x.is_none_or(|lo| hint[0] >= lo)
+                    && max_x.is_none_or(|hi| hint[0] <= hi);
+                let already_in_y = min_y.is_none_or(|lo| hint[1] >= lo)
+                    && max_y.is_none_or(|hi| hint[1] <= hi);
+                if (min_x.is_some() || max_x.is_some())
+                    && (min_y.is_some() || max_y.is_some())
+                    && already_in_x
+                    && already_in_y
+                {
+                    continue;
+                }
                 let obj_w = obj["dimensions_m"][0].as_f64().unwrap_or(0.11);
                 let obj_h = obj["dimensions_m"][2].as_f64().unwrap_or(0.10);
-                let min_x = p["x_min"].as_f64().or_else(|| p["min_x"].as_f64());
-                let max_x = p["x_max"].as_f64().or_else(|| p["max_x"].as_f64());
-                let (push_yaw, target_along, push_dist) = if let Some(mx) = min_x {
-                    (0.0, mx + 0.08, ((mx + 0.14) - hint[0]).clamp(0.30, 0.85))
-                } else if let Some(mx) = max_x {
-                    (180.0, -(mx - 0.08), (hint[0] - (mx - 0.14)).clamp(0.30, 0.85))
+                let (push_yaw, target_along, push_dist) = if let Some(lo) = min_x.filter(|&lo| hint[0] < lo) {
+                    (0.0, lo + 0.08, ((lo + 0.16) - hint[0]).clamp(0.30, 0.85))
+                } else if let Some(hi) = max_x.filter(|&hi| hint[0] > hi) {
+                    (180.0, -(hi - 0.08), (hint[0] - (hi - 0.16)).clamp(0.30, 0.85))
+                } else if let Some(lo) = min_y.filter(|&lo| hint[1] < lo) {
+                    (90.0, lo + 0.08, ((lo + 0.16) - hint[1]).clamp(0.30, 0.85))
+                } else if let Some(hi) = max_y.filter(|&hi| hint[1] > hi) {
+                    (-90.0, -(hi - 0.08), (hint[1] - (hi - 0.16)).clamp(0.30, 0.85))
                 } else {
                     (0.0, hint[0] + 0.45, 0.55)
                 };
@@ -1430,5 +1466,42 @@ mod tests {
             );
         }
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn compile_l2_soft_cloth_uses_exact_center_collider_and_skips_untouched_zones() {
+        let scenario = json!({
+            "id": "unit_cloth_and_untouched",
+            "title": "SoftCloth center collider + untouched zone skip",
+            "instruction": "Sort cloth and leave blue untouched.",
+            "scene": {
+                "objects": [
+                    { "name": "Laundry Basket", "position_m": [-0.5, 1.0, 0.0], "dimensions_m": [0.44, 0.36, 0.28], "movable": false },
+                    { "name": "Cream Pants", "shape": "soft_cloth", "cloth_grid": [3, 3], "color": "#F5D818", "position_m": [0.40, 0.10, 0.0], "dimensions_m": [0.15, 0.12, 0.012], "movable": true },
+                    { "name": "Yellow Crate", "color": "#F5D818", "position_m": [0.38, -0.78, 0.0], "dimensions_m": [0.11, 0.11, 0.10], "movable": true },
+                    { "name": "Blue Block", "color": "#1C56EE", "position_m": [-0.45, 0.26, 0.0], "dimensions_m": [0.042, 0.042, 0.042], "movable": true }
+                ]
+            },
+            "judge_predicates": [
+                { "name": "cream_pants_in_basket", "type": "object_on_surface", "object": "Cream Pants", "surface": "Laundry Basket" },
+                { "name": "yellow_crate_in_zone", "type": "object_in_zone", "object": "Yellow Crate", "x_range": [0.72, 1.58], "y_range": [-1.25, -0.48] },
+                { "name": "blue_toy_untouched", "type": "object_in_zone", "object": "Blue Block", "x_range": [-0.53, -0.37], "y_range": [0.18, 0.34] }
+            ]
+        });
+
+        let plan = compile_scenario_to_l2_plan(
+            &scenario,
+            L2PerceptionMode::Rust,
+            L2ExecutionTarget::Sim,
+        )
+        .unwrap();
+        assert_eq!(plan.rules.len(), 2, "must skip blue_toy_untouched stay-put zone");
+        // Cream Pants center collider: (0.12/3 * 0.86) * 0.78 = 0.026832 m, height = 0.024 m
+        assert!((plan.rules[0].obj_width_m - 0.026832).abs() < 1e-4, "got {}", plan.rules[0].obj_width_m);
+        assert!((plan.rules[0].obj_height_m - 0.024).abs() < 1e-4);
+        assert_eq!(plan.rules[1].primitive, L2ManipPrimitive::Push);
+        let pp = plan.rules[1].push_params.unwrap();
+        assert_eq!(pp[0], 0.0);
+        assert!((pp[2] - 0.80).abs() < 1e-4, "expected x_range[0]+0.08=0.80, got {}", pp[2]);
     }
 }
