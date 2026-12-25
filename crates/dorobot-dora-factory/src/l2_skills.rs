@@ -907,12 +907,13 @@ fn dock_to_receptacle(
     let l = rec.left();
     let desired_dock = rec.base_dock_xy(target_standoff, slot_offset_m);
     let lat_err = (desired_dock[0] - p0[0]) * l[0] + (desired_dock[1] - p0[1]) * l[1];
+    let strafe_spd = if obj_height_m <= 0.026 { 0.08 } else { 0.12 };
     if lat_err.abs() > 0.036 {
         let _ = c.call_nav(
             "strafe_distance",
-            json!({ "distance_m": clamp(lat_err, -0.22, 0.22), "speed_m_s": 0.12 }),
+            json!({ "distance_m": clamp(lat_err, -0.22, 0.22), "speed_m_s": strafe_spd }),
         )?;
-        exec_face_heading(c, rec.approach_yaw_deg, 0.40)?;
+        exec_face_heading(c, rec.approach_yaw_deg, turn_rate)?;
     }
 
     let mut plane: Option<(f64, f64, XY, XY)> = None;
@@ -924,7 +925,7 @@ fn dock_to_receptacle(
         if expected < retreat_thresh {
             let _ = c.call_nav(
                 "drive_distance",
-                json!({ "distance_m": -(target_standoff - expected).max(0.025), "speed_m_s": 0.085 }),
+                json!({ "distance_m": -(target_standoff - expected).max(0.025), "speed_m_s": 0.075 }),
             )?;
             continue;
         }
@@ -936,7 +937,7 @@ fn dock_to_receptacle(
                 detected_height = clamp(edge.height_m, rec.height_m - 0.04, rec.height_m + 0.04);
                 plane = Some((edge.distance_m, detected_height, origin, [nc, ns]));
                 if ang.abs() > 3.0 {
-                    exec_face_heading(c, normal_yaw, 0.38)?;
+                    exec_face_heading(c, normal_yaw, turn_rate.min(0.38))?;
                     continue;
                 }
             }
@@ -952,7 +953,7 @@ fn dock_to_receptacle(
             expected
         };
         if wrap_deg(rec.approach_yaw_deg - yaw).abs() > 3.2 {
-            exec_face_heading(c, rec.approach_yaw_deg, 0.36)?;
+            exec_face_heading(c, rec.approach_yaw_deg, turn_rate.min(0.36))?;
             continue;
         }
         if (target_standoff - 0.018..=target_standoff + 0.024).contains(&gap)

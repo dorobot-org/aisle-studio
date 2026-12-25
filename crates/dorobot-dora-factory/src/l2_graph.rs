@@ -606,8 +606,10 @@ pub fn compile_scenario_to_l2_plan(
                 let (obj_w, obj_h) = if obj_shape == "soft_cloth" {
                     // Match `sim_server.rs` central grasped cloth fold collider verbatim:
                     // `patch_d = max(d/grid * 0.86, 0.014)`, `this_d = min(patch_d * 0.78, 0.036)`,
-                    // `center_dz = clamp(dz*2, 0.024, 0.030)`. Gives exact 10.5mm firm squeeze on
-                    // Cream Pants (26.8mm), White/Blue/Red Shirts (31.3mm), Jeans (33.5mm), Napkin (26.8mm)!
+                    // `center_dz = clamp(dz*2, 0.024, 0.030)`. Use `min(center_dx, center_dy, center_dz)`
+                    // (`~0.024m`) so encoder-adaptive `q6_settled+0.16` / `q6_mid+0.14` never over-squeezes
+                    // on the floor yet still follows through cleanly if hanging cloth rolls onto its 24mm
+                    // thickness axis during CUP-G carry & docking!
                     let cols = obj["cloth_grid"][0].as_f64().unwrap_or(3.0).clamp(2.0, 4.0);
                     let rows = obj["cloth_grid"][1].as_f64().unwrap_or(3.0).clamp(2.0, 4.0);
                     let patch_dx = (dx / cols * 0.86).max(0.014);
@@ -615,7 +617,7 @@ pub fn compile_scenario_to_l2_plan(
                     let center_dx = (patch_dx * 0.78).min(0.036);
                     let center_dy = (patch_dy * 0.78).min(0.036);
                     let center_dz = (dz * 2.0).clamp(0.024, 0.030);
-                    (center_dx.min(center_dy).clamp(0.016, 0.036), center_dz)
+                    (center_dx.min(center_dy).min(center_dz).clamp(0.016, 0.036), center_dz)
                 } else {
                     // Always grasp across the narrowest horizontal axis for Adora Nano's parallel jaw.
                     (dx.min(dy).clamp(0.018, 0.056), dz.clamp(0.018, 0.095))
@@ -683,7 +685,11 @@ pub fn compile_scenario_to_l2_plan(
                         height_m: surface_z,
                         approach_yaw_deg,
                         front_half_depth_m,
-                        dock_standoff_m: if surface_z >= 0.415 { 0.388 } else { 0.365 },
+                        dock_standoff_m: if surface_z >= 0.415 {
+                            if surf_aid.is_empty() { 0.408 } else { 0.388 }
+                        } else {
+                            0.365
+                        },
                         reach_x_m: if primitive == L2ManipPrimitive::Toss {
                             0.460
                         } else {
@@ -1496,8 +1502,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(plan.rules.len(), 2, "must skip blue_toy_untouched stay-put zone");
-        // Cream Pants center collider: (0.12/3 * 0.86) * 0.78 = 0.026832 m, height = 0.024 m
-        assert!((plan.rules[0].obj_width_m - 0.026832).abs() < 1e-4, "got {}", plan.rules[0].obj_width_m);
+        // Cream Pants center collider: min(33.5mm, 26.8mm, 24.0mm) = 0.024 m, height = 0.024 m
+        assert!((plan.rules[0].obj_width_m - 0.024).abs() < 1e-4, "got {}", plan.rules[0].obj_width_m);
         assert!((plan.rules[0].obj_height_m - 0.024).abs() < 1e-4);
         assert_eq!(plan.rules[1].primitive, L2ManipPrimitive::Push);
         let pp = plan.rules[1].push_params.unwrap();
