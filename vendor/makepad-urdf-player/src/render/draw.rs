@@ -325,12 +325,31 @@ script_mod! {
                 alb_g = clamp(alb_g * mult, 0.0, 1.0)
                 alb_b = clamp(alb_b * mult, 0.0, 1.0)
                 rough = 0.84
+            } else if self.surface_style > 4.5 && self.surface_style < 5.5 {
+                // 5.0: Tailored woven cotton jersey knit (garments / T-shirts):
+                // fine dual-frequency knit ribbing + subtle heather melange + velvety grazing cotton
+                // sheen + soft fold cavity darkening, with matte zero-plastic roughness.
+                let knit_a = sin(wx * 460.0 + wz * 110.0) * sin(wz * 460.0 - wx * 110.0) * 0.042
+                let knit_b = sin((wx + wz) * 920.0 + wy * 540.0) * 0.022
+                let heather = sin(wx * 137.0 - wz * 211.0 + wy * 173.0) * 0.018
+                let graze = pow(1.0 - max(dot(normal, view_dir), 0.0), 2.3) * 0.16
+                let fold_ao = mix(0.87, 1.0, abs(normal.y))
+                let mult = (1.0 + knit_a + knit_b + heather) * fold_ao + graze
+                alb_r = clamp(alb_r * mult, 0.0, 1.0)
+                alb_g = clamp(alb_g * mult, 0.0, 1.0)
+                alb_b = clamp(alb_b * mult, 0.0, 1.0)
+                rough = 0.96
             }
             let nov = max(dot(normal, view_dir), 0.001)
-            // reflectance at normal incidence: 4% dielectric, albedo metal
-            let f0_r = 0.04 * (1.0 - met) + alb_r * met
-            let f0_g = 0.04 * (1.0 - met) + alb_g * met
-            let f0_b = 0.04 * (1.0 - met) + alb_b * met
+            // reflectance at normal incidence: cotton knit uses ultra-low dielectric F0 (0.012)
+            // so folded fabric never looks glossy like plastic; rigid props keep 4% dielectric F0.
+            let mut base_f0 = 0.04
+            if self.surface_style > 4.5 && self.surface_style < 5.5 {
+                base_f0 = 0.012
+            }
+            let f0_r = base_f0 * (1.0 - met) + alb_r * met
+            let f0_g = base_f0 * (1.0 - met) + alb_g * met
+            let f0_b = base_f0 * (1.0 - met) + alb_b * met
             let a = rough * rough
             let a2 = a * a
             let kk = (rough + 1.0) * (rough + 1.0) / 8.0

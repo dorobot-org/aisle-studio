@@ -570,6 +570,7 @@ pub(crate) struct LiveGpuState {
     loaded_robot: Option<Robot>,
     uploaded_env_id: Option<u64>,
     mesh_parts: HashMap<String, Vec<(u64, [u8; 3])>>,
+    cloth_parts: Vec<Vec<(u64, object_library::ClothPartKind)>>,
     last_frame_key: Option<(u64, u64)>,
     last_cloth_key: Option<(u64, u64, usize)>,
     last_camera_key: Option<(u64, SimViewWindow)>,
@@ -1010,6 +1011,7 @@ fn build_external_items(
     eye_z_up: [f32; 3],
     target_z_up: [f32; 3],
     mesh_parts: &HashMap<String, Vec<(u64, [u8; 3])>>,
+    cloth_parts: &[Vec<(u64, object_library::ClothPartKind)>],
 ) -> Vec<ExternalItem> {
     let is_g1 = frame.robot.eq_ignore_ascii_case("G1");
     let dyn_map: HashMap<&str, ([f32; 3], [f32; 4])> = frame
@@ -1392,10 +1394,11 @@ fn build_external_items(
         }
     }
 
-    // Live articulated deformable SoftCloth garments skinned in world space
+    // Live articulated deformable SoftCloth garments skinned as multi-part 2-level Loop-subdivided
+    // woven cotton jersey meshes (BodyFront + heather BodyBack + darker RibbedTrim + cream ChestAccent).
     for (ci, cloth) in frame.cloth_states.iter().enumerate() {
         let is_hit = contacted.contains(cloth.name.as_str());
-        let cloth_col = if is_hit {
+        let raw_col = if is_hit {
             [236, 68, 62]
         } else {
             frame
@@ -1406,16 +1409,49 @@ fn build_external_items(
                 .map(|o| parse_env_color(o.color.as_deref()))
                 .unwrap_or([232, 236, 244])
         };
-        items.push(ExternalItem {
-            mesh_key: CLOTH_MESH_BASE_KEY + ci as u64,
-            transform: mat4_from_pos_quat([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
-            scale: [1.0, 1.0, 1.0],
-            color: rgb_u8_to_f4(cloth_col),
-            roughness: 0.88,
-            metallic: 0.01,
-            cast_shadow: true,
-            surface_style: 4.0,
-        });
+        let blend = |a: [u8; 3], b: [u8; 3], w_a: f32| -> [u8; 3] {
+            let w_b = 1.0 - w_a;
+            [
+                (a[0] as f32 * w_a + b[0] as f32 * w_b).clamp(0.0, 255.0) as u8,
+                (a[1] as f32 * w_a + b[1] as f32 * w_b).clamp(0.0, 255.0) as u8,
+                (a[2] as f32 * w_a + b[2] as f32 * w_b).clamp(0.0, 255.0) as u8,
+            ]
+        };
+        let scale_rgb = |a: [u8; 3], s: f32| -> [u8; 3] {
+            [
+                (a[0] as f32 * s).clamp(0.0, 255.0) as u8,
+                (a[1] as f32 * s).clamp(0.0, 255.0) as u8,
+                (a[2] as f32 * s).clamp(0.0, 255.0) as u8,
+            ]
+        };
+        if let Some(parts) = cloth_parts.get(ci) {
+            for &(mesh_key, kind) in parts {
+                let part_col = if is_hit {
+                    raw_col
+                } else {
+                    match kind {
+                        object_library::ClothPartKind::BodyFront => {
+                            blend(raw_col, [242, 238, 230], 0.88)
+                        }
+                        object_library::ClothPartKind::BodyBack => {
+                            blend(raw_col, [235, 233, 228], 0.68)
+                        }
+                        object_library::ClothPartKind::RibbedTrim => scale_rgb(raw_col, 0.72),
+                        object_library::ClothPartKind::ChestAccent => [248, 245, 238],
+                    }
+                };
+                items.push(ExternalItem {
+                    mesh_key,
+                    transform: mat4_from_pos_quat([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+                    scale: [1.0, 1.0, 1.0],
+                    color: rgb_u8_to_f4(part_col),
+                    roughness: 0.96,
+                    metallic: 0.0,
+                    cast_shadow: true,
+                    surface_style: 5.0,
+                });
+            }
+        }
     }
 
     items
@@ -1449,6 +1485,7 @@ fn ensure_env_meshes_uploaded(
     }
     state.uploaded_env_id = Some(frame.env_id);
     state.last_cloth_key = None;
+    state.cloth_parts.clear();
 }
 
 fn ensure_cloth_meshes_uploaded(
@@ -1458,16 +1495,23 @@ fn ensure_cloth_meshes_uploaded(
     frame: &LiveSceneFrame,
 ) -> bool {
     if frame.cloth_states.is_empty() {
+        state.cloth_parts.clear();
         return false;
     }
     let key = (frame.env_id, frame.tick, frame.cloth_states.len());
     if state.last_cloth_key == Some(key) {
         return false;
     }
+    state.cloth_parts.clear();
     for (ci, cloth) in frame.cloth_states.iter().enumerate() {
-        if let Some((pos, nrm, idx)) = object_library::skin_draped_cloth_mesh(cloth, 3) {
-            viewer.upsert_external_mesh(cx, CLOTH_MESH_BASE_KEY + ci as u64, &pos, &nrm, &idx);
+        let parts = object_library::skin_draped_cloth_parts(cloth, 2);
+        let mut slot = Vec::with_capacity(parts.len());
+        for (pi, (kind, pos, nrm, idx)) in parts.into_iter().enumerate() {
+            let mesh_key = CLOTH_MESH_BASE_KEY + (ci as u64) * 8 + (pi as u64);
+            viewer.upsert_external_mesh(cx, mesh_key, &pos, &nrm, &idx);
+            slot.push((mesh_key, kind));
         }
+        state.cloth_parts.push(slot);
     }
     state.last_cloth_key = Some(key);
     true
@@ -1555,7 +1599,14 @@ pub(crate) fn apply_live_scene_frame(
     }
 
     if tick_changed || cam_preset_changed || eye_changed || cloth_changed {
-        let items = build_external_items(frame, win, eye_now, target_now, &state.mesh_parts);
+        let items = build_external_items(
+            frame,
+            win,
+            eye_now,
+            target_now,
+            &state.mesh_parts,
+            &state.cloth_parts,
+        );
         viewer.set_external_items(cx, items);
         state.last_eye_key = Some(eye_key);
     }

@@ -3022,24 +3022,290 @@ fn garment_uv_mask_and_relief(kind: GarmentSilhouette, u: f32, v: f32) -> (bool,
     }
 }
 
-/// Skins an explicit 2D continuum cloth triangle mesh (e.g., MuJoCo `<flexcomp type="direct">`
-/// children's T-shirt) into a plush double-sided smooth-shaded world-space triangle mesh with
-/// welded perimeter thickness edges along sleeves, crew-neck collar, and bottom hem.
-fn skin_explicit_cloth_mesh(
+/// Tailored multi-material garment part for realistic Metal 3D cloth rendering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClothPartKind {
+    /// Outer front woven cotton jersey body & sleeves.
+    BodyFront,
+    /// Slightly lighter heather-cotton inner/back lining (reveals real fabric layering when folded).
+    BodyBack,
+    /// Darker tonal ribbed crew-neck collar ring, stitched sleeve cuffs, and bottom hem trim.
+    RibbedTrim,
+    /// Front-only crisp cream varsity chest stripes (instant T-shirt front/back visual readability).
+    ChestAccent,
+}
+
+/// Runs `levels` iterations of true Loop Subdivision on a 2D manifold cloth triangle mesh while
+/// smoothly interpolating world positions, rest garment `(u, v)` coordinates, and collar/hem relief.
+/// Turns coarse `3cm` physics triangles into silky curved cotton drapes (e.g. `162 -> 2,592` tris)
+/// and rounds sharp 180° folds so extruded cotton slabs never suffer dark normal-flip pinches.
+fn loop_subdivide_cloth(
+    mut pos: Vec<[f32; 3]>,
+    mut uv: Vec<[f32; 2]>,
+    mut relief: Vec<f32>,
+    mut tris: Vec<[u32; 3]>,
+    levels: usize,
+) -> (Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<f32>, Vec<[u32; 3]>) {
+    for _ in 0..levels {
+        let n_old = pos.len();
+        if n_old < 3 || tris.is_empty() {
+            break;
+        }
+        let mut edge_opps: std::collections::HashMap<(u32, u32), [u32; 2]> =
+            std::collections::HashMap::with_capacity(tris.len() * 2);
+        let mut edge_cnt: std::collections::HashMap<(u32, u32), u8> =
+            std::collections::HashMap::with_capacity(tris.len() * 2);
+        let mut neighbors: Vec<Vec<u32>> = vec![Vec::new(); n_old];
+
+        let mut add_nb = |a: u32, b: u32| {
+            let list = &mut neighbors[a as usize];
+            if !list.contains(&b) {
+                list.push(b);
+            }
+        };
+
+        for &[a, b, c] in &tris {
+            if a as usize >= n_old || b as usize >= n_old || c as usize >= n_old {
+                continue;
+            }
+            add_nb(a, b);
+            add_nb(b, a);
+            add_nb(b, c);
+            add_nb(c, b);
+            add_nb(c, a);
+            add_nb(a, c);
+            for (u, v, opp) in [(a, b, c), (b, c, a), (c, a, b)] {
+                let key = if u < v { (u, v) } else { (v, u) };
+                let cnt = edge_cnt.entry(key).or_insert(0);
+                if *cnt == 0 {
+                    edge_opps.insert(key, [opp, opp]);
+                    *cnt = 1;
+                } else if *cnt == 1 {
+                    if let Some(arr) = edge_opps.get_mut(&key) {
+                        arr[1] = opp;
+                    }
+                    *cnt = 2;
+                } else {
+                    *cnt = cnt.saturating_add(1);
+                }
+            }
+        }
+
+        let mut bnd_nb: Vec<Vec<u32>> = vec![Vec::new(); n_old];
+        for (&(u, v), &cnt) in &edge_cnt {
+            if cnt == 1 {
+                bnd_nb[u as usize].push(v);
+                bnd_nb[v as usize].push(u);
+            }
+        }
+
+        // 1. Even (updated old) vertices
+        let mut new_pos = Vec::with_capacity(n_old + edge_cnt.len());
+        let mut new_uv = Vec::with_capacity(n_old + edge_cnt.len());
+        let mut new_rel = Vec::with_capacity(n_old + edge_cnt.len());
+        for i in 0..n_old {
+            let bnd = &bnd_nb[i];
+            if bnd.len() == 2 {
+                let (b0, b1) = (bnd[0] as usize, bnd[1] as usize);
+                let p = pos[i];
+                let p0 = pos[b0];
+                let p1 = pos[b1];
+                new_pos.push([
+                    0.75 * p[0] + 0.125 * (p0[0] + p1[0]),
+                    0.75 * p[1] + 0.125 * (p0[1] + p1[1]),
+                    0.75 * p[2] + 0.125 * (p0[2] + p1[2]),
+                ]);
+                new_uv.push([
+                    0.75 * uv[i][0] + 0.125 * (uv[b0][0] + uv[b1][0]),
+                    0.75 * uv[i][1] + 0.125 * (uv[b0][1] + uv[b1][1]),
+                ]);
+                new_rel.push(0.75 * relief[i] + 0.125 * (relief[b0] + relief[b1]));
+            } else if !bnd.is_empty() || neighbors[i].is_empty() {
+                new_pos.push(pos[i]);
+                new_uv.push(uv[i]);
+                new_rel.push(relief[i]);
+            } else {
+                let nb = &neighbors[i];
+                let n = nb.len() as f32;
+                let beta = if nb.len() == 3 {
+                    3.0 / 16.0
+                } else {
+                    3.0 / (8.0 * n)
+                };
+                let w0 = 1.0 - n * beta;
+                let mut px = w0 * pos[i][0];
+                let mut py = w0 * pos[i][1];
+                let mut pz = w0 * pos[i][2];
+                let mut u_acc = w0 * uv[i][0];
+                let mut v_acc = w0 * uv[i][1];
+                let mut r_acc = w0 * relief[i];
+                for &j in nb {
+                    let ju = j as usize;
+                    px += beta * pos[ju][0];
+                    py += beta * pos[ju][1];
+                    pz += beta * pos[ju][2];
+                    u_acc += beta * uv[ju][0];
+                    v_acc += beta * uv[ju][1];
+                    r_acc += beta * relief[ju];
+                }
+                new_pos.push([px, py, pz]);
+                new_uv.push([u_acc, v_acc]);
+                new_rel.push(r_acc);
+            }
+        }
+
+        // 2. Odd (edge midpoint) vertices
+        let mut edge_mid: std::collections::HashMap<(u32, u32), u32> =
+            std::collections::HashMap::with_capacity(edge_cnt.len());
+        for (&key, &cnt) in &edge_cnt {
+            let (u, v) = (key.0 as usize, key.1 as usize);
+            let mid_id = new_pos.len() as u32;
+            edge_mid.insert(key, mid_id);
+            if cnt == 2 {
+                let opps = edge_opps[&key];
+                let (o0, o1) = (opps[0] as usize, opps[1] as usize);
+                new_pos.push([
+                    0.375 * (pos[u][0] + pos[v][0]) + 0.125 * (pos[o0][0] + pos[o1][0]),
+                    0.375 * (pos[u][1] + pos[v][1]) + 0.125 * (pos[o0][1] + pos[o1][1]),
+                    0.375 * (pos[u][2] + pos[v][2]) + 0.125 * (pos[o0][2] + pos[o1][2]),
+                ]);
+                new_uv.push([
+                    0.375 * (uv[u][0] + uv[v][0]) + 0.125 * (uv[o0][0] + uv[o1][0]),
+                    0.375 * (uv[u][1] + uv[v][1]) + 0.125 * (uv[o0][1] + uv[o1][1]),
+                ]);
+                new_rel.push(
+                    0.375 * (relief[u] + relief[v]) + 0.125 * (relief[o0] + relief[o1]),
+                );
+            } else {
+                new_pos.push([
+                    0.5 * (pos[u][0] + pos[v][0]),
+                    0.5 * (pos[u][1] + pos[v][1]),
+                    0.5 * (pos[u][2] + pos[v][2]),
+                ]);
+                new_uv.push([
+                    0.5 * (uv[u][0] + uv[v][0]),
+                    0.5 * (uv[u][1] + uv[v][1]),
+                ]);
+                new_rel.push(0.5 * (relief[u] + relief[v]));
+            }
+        }
+
+        // 3. Emit 4 CCW child triangles per parent triangle
+        let mut new_tris = Vec::with_capacity(tris.len() * 4);
+        for &[a, b, c] in &tris {
+            let k_ab = if a < b { (a, b) } else { (b, a) };
+            let k_bc = if b < c { (b, c) } else { (c, b) };
+            let k_ca = if c < a { (c, a) } else { (a, c) };
+            if let (Some(&mab), Some(&mbc), Some(&mca)) = (
+                edge_mid.get(&k_ab),
+                edge_mid.get(&k_bc),
+                edge_mid.get(&k_ca),
+            ) {
+                new_tris.push([a, mab, mca]);
+                new_tris.push([mab, b, mbc]);
+                new_tris.push([mca, mbc, c]);
+                new_tris.push([mab, mbc, mca]);
+            }
+        }
+
+        pos = new_pos;
+        uv = new_uv;
+        relief = new_rel;
+        tris = new_tris;
+    }
+    (pos, uv, relief, tris)
+}
+
+/// Computes canonical rest garment `(u, v)` coordinates (`u in [-1, 1]` hem->collar,
+/// `v in [-1, 1]` right-cuff->left-cuff, torso `|v| <= 0.52`) for the 104-vertex conformal
+/// children's T-shirt mesh so tailored collar trim, cuff/hem bands & front stripes track folds!
+fn canonical_tshirt_rest_uv(n_verts: usize) -> Option<Vec<[f32; 2]>> {
+    if n_verts != 104 {
+        return None;
+    }
+    let ys_norm: [f32; 9] = [-0.52, -0.405, -0.29, -0.175, 0.0, 0.175, 0.29, 0.405, 0.52];
+    let mut uv = Vec::with_capacity(104);
+    for r in 0..9usize {
+        let u_base = -1.0 + 2.0 * (r as f32 / 8.0);
+        for c in 0..9usize {
+            if r == 8 && c == 4 {
+                continue;
+            }
+            let mut u = u_base;
+            let mut v = ys_norm[c];
+            if r == 8 {
+                if c == 0 || c == 8 {
+                    u -= 0.08;
+                } else if c == 1 || c == 7 {
+                    u -= 0.04;
+                } else if c == 3 || c == 5 {
+                    v *= 1.15;
+                    u -= 0.02;
+                }
+            } else if r == 7 && c == 4 {
+                u += 0.03;
+            } else if r == 7 && (c == 3 || c == 5) {
+                u += 0.08;
+                v *= 0.92;
+            }
+            uv.push([u, v]);
+        }
+    }
+    // Left sleeve (80..92) and right sleeve (92..104)
+    for sgn in [1.0f32, -1.0f32] {
+        for s in 1..=3usize {
+            let t = s as f32 / 3.0;
+            let v_base = sgn * (0.52 + 0.48 * t);
+            let u_bot = 0.25 - 0.18 * t;
+            let u_top = 0.92 - 0.26 * t;
+            for j in 0..4usize {
+                let frac = j as f32 / 3.0;
+                let u = u_bot + frac * (u_top - u_bot);
+                let v = v_base - sgn * (1.0 - frac) * 0.10 * t;
+                uv.push([u, v]);
+            }
+        }
+    }
+    debug_assert_eq!(uv.len(), 104);
+    Some(uv)
+}
+
+/// Skins an explicit 2D continuum cloth triangle mesh into tailored, 2-level Loop-subdivided
+/// multi-part woven cotton garment meshes (`BodyFront`, `BodyBack`, `RibbedTrim`, `ChestAccent`).
+fn skin_explicit_cloth_parts_internal(
     nodes: &[[f32; 3]],
     triangles: &[[u32; 3]],
     relief: &[f32],
     thickness_m: f32,
-) -> Option<(Vec<f32>, Vec<f32>, Vec<u32>)> {
-    let n_verts = nodes.len();
-    if n_verts < 3 || triangles.is_empty() {
-        return None;
+    subdiv_levels: usize,
+) -> Vec<(ClothPartKind, Vec<f32>, Vec<f32>, Vec<u32>)> {
+    let n_raw = nodes.len();
+    if n_raw < 3 || triangles.is_empty() {
+        return Vec::new();
+    }
+    let has_tshirt_uv = n_raw == 104 && triangles.len() == 162;
+    let init_uv = canonical_tshirt_rest_uv(n_raw).unwrap_or_else(|| vec![[0.0, 0.0]; n_raw]);
+    let init_rel: Vec<f32> = (0..n_raw)
+        .map(|i| relief.get(i).copied().unwrap_or(0.0).clamp(0.0, 0.006))
+        .collect();
+
+    let (sub_pos, sub_uv, sub_rel, sub_tris) = loop_subdivide_cloth(
+        nodes.to_vec(),
+        init_uv,
+        init_rel,
+        triangles.to_vec(),
+        subdiv_levels,
+    );
+    let n_verts = sub_pos.len();
+    if n_verts < 3 || sub_tris.is_empty() {
+        return Vec::new();
     }
 
-    // Area-weighted smooth per-vertex normals for organic woven-cotton shading
+    // Area-weighted smooth per-vertex normals on the subdivided curved surface
     let mut nrm_acc = vec![[0.0f32; 3]; n_verts];
-    let mut directed_edges = std::collections::HashSet::<(u32, u32)>::with_capacity(triangles.len() * 3);
-    for &[a, b, c] in triangles {
+    let mut directed_edges =
+        std::collections::HashSet::<(u32, u32)>::with_capacity(sub_tris.len() * 3);
+    for &[a, b, c] in &sub_tris {
         let (ia, ib, ic) = (a as usize, b as usize, c as usize);
         if ia >= n_verts || ib >= n_verts || ic >= n_verts {
             continue;
@@ -3047,9 +3313,9 @@ fn skin_explicit_cloth_mesh(
         directed_edges.insert((a, b));
         directed_edges.insert((b, c));
         directed_edges.insert((c, a));
-        let pa = nodes[ia];
-        let pb = nodes[ib];
-        let pc = nodes[ic];
+        let pa = sub_pos[ia];
+        let pb = sub_pos[ib];
+        let pc = sub_pos[ic];
         let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
         let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
         let cr = [
@@ -3072,56 +3338,200 @@ fn skin_explicit_cloth_mesh(
         }
     }
 
-    let half_t = (thickness_m * 0.5).clamp(0.0014, 0.006);
-    let mut pos = Vec::with_capacity(n_verts * 2 * 3 + 512);
-    let mut nrm = Vec::with_capacity(n_verts * 2 * 3 + 512);
-    // Top sheet (+normal + optional collar/hem relief)
+    // Thin woven-cotton knit half-thickness (~1.7mm full slab) prevents plastic-slab bowtie clipping
+    // while keeping 100% of flat cloth cleanly elevated above the 0.4mm painted workbench zones!
+    let half_t = (thickness_m * 0.25).clamp(0.0008, 0.0014);
+    let mut top_pos = Vec::with_capacity(n_verts);
+    let mut bot_pos = Vec::with_capacity(n_verts);
     for i in 0..n_verts {
-        let p = nodes[i];
+        let p = sub_pos[i];
         let n = smooth_nrm[i];
-        let rel = relief.get(i).copied().unwrap_or(0.0).clamp(0.0, 0.006);
+        let rel = sub_rel[i] * 0.28;
         let ht = half_t + rel;
-        pos.extend_from_slice(&[p[0] + n[0] * ht, p[1] + n[1] * ht, p[2] + n[2] * ht]);
-        nrm.extend_from_slice(&n);
-    }
-    // Bottom sheet (-normal)
-    for i in 0..n_verts {
-        let p = nodes[i];
-        let n = smooth_nrm[i];
-        pos.extend_from_slice(&[
-            p[0] - n[0] * half_t,
-            p[1] - n[1] * half_t,
-            p[2] - n[2] * half_t,
-        ]);
-        nrm.extend_from_slice(&[-n[0], -n[1], -n[2]]);
+        top_pos.push([p[0] + n[0] * ht, p[1] + n[1] * ht, p[2] + n[2] * ht]);
+        bot_pos.push([p[0] - n[0] * half_t, p[1] - n[1] * half_t, p[2] - n[2] * half_t]);
     }
 
+    struct PartBuf {
+        kind: ClothPartKind,
+        pos: Vec<f32>,
+        nrm: Vec<f32>,
+        idx: Vec<u32>,
+        vmap: std::collections::HashMap<u32, u32>,
+    }
+    impl PartBuf {
+        fn new(kind: ClothPartKind) -> Self {
+            Self {
+                kind,
+                pos: Vec::new(),
+                nrm: Vec::new(),
+                idx: Vec::new(),
+                vmap: std::collections::HashMap::new(),
+            }
+        }
+        fn push_vert(&mut self, key: u32, p: [f32; 3], n: [f32; 3]) -> u32 {
+            if let Some(&id) = self.vmap.get(&key) {
+                return id;
+            }
+            let id = (self.pos.len() / 3) as u32;
+            self.pos.extend_from_slice(&p);
+            self.nrm.extend_from_slice(&n);
+            self.vmap.insert(key, id);
+            id
+        }
+        fn push_tri(&mut self, k0: u32, p0: [f32; 3], n0: [f32; 3], k1: u32, p1: [f32; 3], n1: [f32; 3], k2: u32, p2: [f32; 3], n2: [f32; 3]) {
+            let i0 = self.push_vert(k0, p0, n0);
+            let i1 = self.push_vert(k1, p1, n1);
+            let i2 = self.push_vert(k2, p2, n2);
+            self.idx.extend_from_slice(&[i0, i1, i2]);
+        }
+    }
+
+    let mut b_front = PartBuf::new(ClothPartKind::BodyFront);
+    let mut b_back = PartBuf::new(ClothPartKind::BodyBack);
+    let mut b_trim = PartBuf::new(ClothPartKind::RibbedTrim);
+    let mut b_accent = PartBuf::new(ClothPartKind::ChestAccent);
+
+    let is_trim_uv = |cu: f32, cv: f32| -> bool {
+        if !has_tshirt_uv {
+            return false;
+        }
+        // Smooth U-shaped ribbed crew-neck collar ring + stitched sleeve cuffs + bottom hem
+        let du = (cu - 1.00) / 0.27;
+        let dv = cv / 0.29;
+        (du * du + dv * dv <= 1.0) || cv.abs() >= 0.885 || cu <= -0.885
+    };
+    let is_accent_uv = |cu: f32, cv: f32| -> bool {
+        if !has_tshirt_uv {
+            return false;
+        }
+        // Classic Uniqlo/Muji Kids twin horizontal varsity chest stripes on front torso
+        cv.abs() <= 0.495 && ((cu >= 0.22 && cu <= 0.34) || (cu >= 0.02 && cu <= 0.13))
+    };
+
     let off = n_verts as u32;
-    let mut idx = Vec::with_capacity(triangles.len() * 6 + directed_edges.len() * 2);
-    for &[a, b, c] in triangles {
-        if (a as usize) >= n_verts || (b as usize) >= n_verts || (c as usize) >= n_verts {
+    for &[a, b, c] in &sub_tris {
+        let (ia, ib, ic) = (a as usize, b as usize, c as usize);
+        if ia >= n_verts || ib >= n_verts || ic >= n_verts {
             continue;
         }
-        // Top (+CCW) & Bottom (flipped)
-        idx.extend_from_slice(&[a, b, c]);
-        idx.extend_from_slice(&[off + a, off + c, off + b]);
+        let cu = (sub_uv[ia][0] + sub_uv[ib][0] + sub_uv[ic][0]) / 3.0;
+        let cv = (sub_uv[ia][1] + sub_uv[ib][1] + sub_uv[ic][1]) / 3.0;
+        let trim = is_trim_uv(cu, cv);
+        let accent = !trim && is_accent_uv(cu, cv);
+
+        // Front (+CCW)
+        let front_buf = if trim {
+            &mut b_trim
+        } else if accent {
+            &mut b_accent
+        } else {
+            &mut b_front
+        };
+        front_buf.push_tri(
+            a, top_pos[ia], smooth_nrm[ia],
+            b, top_pos[ib], smooth_nrm[ib],
+            c, top_pos[ic], smooth_nrm[ic],
+        );
+
+        // Back (flipped CCW, underside cotton knit)
+        let back_buf = if trim { &mut b_trim } else { &mut b_back };
+        let na_b = [-smooth_nrm[ia][0], -smooth_nrm[ia][1], -smooth_nrm[ia][2]];
+        let nb_b = [-smooth_nrm[ib][0], -smooth_nrm[ib][1], -smooth_nrm[ib][2]];
+        let nc_b = [-smooth_nrm[ic][0], -smooth_nrm[ic][1], -smooth_nrm[ic][2]];
+        back_buf.push_tri(
+            off + a, bot_pos[ia], na_b,
+            off + c, bot_pos[ic], nc_b,
+            off + b, bot_pos[ib], nb_b,
+        );
     }
-    // Close every exposed boundary edge (cuffs, collar scoop, armpits, hem) with crisp side walls
+
+    // Welded crisp perimeter side walls along cuffs, neckline, armpits & hem
     for &(a, b) in &directed_edges {
         if directed_edges.contains(&(b, a)) {
             continue;
         }
-        let ta = a;
-        let tb = b;
-        let ba = off + a;
-        let bb = off + b;
-        // Outward side quad matching CCW triangle (a -> b)
-        idx.extend_from_slice(&[ta, ba, bb, ta, bb, tb]);
+        let (ia, ib) = (a as usize, b as usize);
+        let cu = 0.5 * (sub_uv[ia][0] + sub_uv[ib][0]);
+        let cv = 0.5 * (sub_uv[ia][1] + sub_uv[ib][1]);
+        let buf = if is_trim_uv(cu, cv) { &mut b_trim } else { &mut b_front };
+        let p_ta = top_pos[ia];
+        let p_tb = top_pos[ib];
+        let p_ba = bot_pos[ia];
+        let p_bb = bot_pos[ib];
+        let e1 = [p_ba[0] - p_ta[0], p_ba[1] - p_ta[1], p_ba[2] - p_ta[2]];
+        let e2 = [p_bb[0] - p_ta[0], p_bb[1] - p_ta[1], p_bb[2] - p_ta[2]];
+        let mut sn = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        let slen = (sn[0] * sn[0] + sn[1] * sn[1] + sn[2] * sn[2]).sqrt();
+        if slen > 1e-7 {
+            sn = [sn[0] / slen, sn[1] / slen, sn[2] / slen];
+        } else {
+            sn = smooth_nrm[ia];
+        }
+        let base_k = off * 2 + (buf.idx.len() as u32);
+        buf.push_tri(base_k, p_ta, sn, base_k + 1, p_ba, sn, base_k + 2, p_bb, sn);
+        buf.push_tri(base_k, p_ta, sn, base_k + 2, p_bb, sn, base_k + 3, p_tb, sn);
     }
-    if idx.is_empty() {
+
+    [b_front, b_back, b_trim, b_accent]
+        .into_iter()
+        .filter(|b| !b.idx.is_empty())
+        .map(|b| (b.kind, b.pos, b.nrm, b.idx))
+        .collect()
+}
+
+/// Skins an explicit 2D continuum cloth triangle mesh into a single merged smooth-shaded mesh
+/// (used by the software renderer and thumbnail snapshots; benefits from Loop subdivision!).
+fn skin_explicit_cloth_mesh(
+    nodes: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    relief: &[f32],
+    thickness_m: f32,
+) -> Option<(Vec<f32>, Vec<f32>, Vec<u32>)> {
+    let parts = skin_explicit_cloth_parts_internal(nodes, triangles, relief, thickness_m, 1);
+    if parts.is_empty() {
         return None;
     }
-    Some((pos, nrm, idx))
+    let mut pos = Vec::new();
+    let mut nrm = Vec::new();
+    let mut idx = Vec::new();
+    for (_kind, p, n, ii) in parts {
+        let base = (pos.len() / 3) as u32;
+        pos.extend_from_slice(&p);
+        nrm.extend_from_slice(&n);
+        idx.extend(ii.into_iter().map(|v| v + base));
+    }
+    if idx.is_empty() {
+        None
+    } else {
+        Some((pos, nrm, idx))
+    }
+}
+
+/// Skins a live `LiveClothState` into multi-part tailored woven-cotton garment sub-meshes
+/// (`BodyFront`, `BodyBack`, `RibbedTrim`, `ChestAccent`) with 2-level Loop Subdivision
+/// (`2,592` smooth curved triangles per T-shirt) for native Metal 3D studio rendering.
+pub fn skin_draped_cloth_parts(
+    cloth: &LiveClothState,
+    subdiv: usize,
+) -> Vec<(ClothPartKind, Vec<f32>, Vec<f32>, Vec<u32>)> {
+    if !cloth.triangles.is_empty() {
+        return skin_explicit_cloth_parts_internal(
+            &cloth.nodes,
+            &cloth.triangles,
+            &cloth.vertex_relief_m,
+            cloth.thickness_m,
+            subdiv.clamp(1, 2),
+        );
+    }
+    match skin_draped_cloth_mesh(cloth, subdiv) {
+        Some((pos, nrm, idx)) => vec![(ClothPartKind::BodyFront, pos, nrm, idx)],
+        None => Vec::new(),
+    }
 }
 
 /// Skins a live `LiveClothState` (`3×3` Nexus articulated cloth, dense MuJoCo grid, or explicit
