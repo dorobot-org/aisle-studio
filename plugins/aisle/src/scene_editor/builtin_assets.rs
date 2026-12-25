@@ -175,11 +175,26 @@ fn build_cloth_preview_mesh(preset: &ObjectLibraryPreset, finish: SurfaceFinish)
             nodes.push([u * dx, v * dy, thickness * 0.5 + ripple]);
         }
     }
-    let state = LiveClothState {
-        name: preset.id.to_owned(),
-        grid: [cols as u8, rows as u8],
-        thickness_m: thickness,
-        nodes,
+    let state = if preset.id == "tshirt_cloth" {
+        let (nodes, triangles, vertex_relief_m) =
+            object_library::build_conformal_tshirt_pattern(dx.max(0.22), dy.max(0.30));
+        LiveClothState {
+            name: preset.id.to_owned(),
+            grid: [0, 0],
+            thickness_m: thickness,
+            nodes,
+            triangles,
+            vertex_relief_m,
+        }
+    } else {
+        LiveClothState {
+            name: preset.id.to_owned(),
+            grid: [cols as u8, rows as u8],
+            thickness_m: thickness,
+            nodes,
+            triangles: Vec::new(),
+            vertex_relief_m: Vec::new(),
+        }
     };
     let (positions, _normals, indices) = object_library::skin_draped_cloth_mesh(&state, 3)?;
     if positions.len() < 9 || indices.len() < 3 {

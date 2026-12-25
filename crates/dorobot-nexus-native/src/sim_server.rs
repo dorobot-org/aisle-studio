@@ -1397,6 +1397,8 @@ impl NanoSimSession {
                     grid: *grid,
                     thickness_m: *thick,
                     nodes,
+                    triangles: Vec::new(),
+                    vertex_relief_m: Vec::new(),
                 })
             })
             .collect()

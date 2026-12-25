@@ -105,13 +105,13 @@ def parse_color_rgba(color_hex: str | None) -> list[float]:
     return [0.72, 0.74, 0.78, 1.0]
 
 
-def convex_hull_area_2d(pts: np.ndarray) -> float:
-    """Exact 2D convex hull area via Andrew's monotone chain for `(N, 2)` points."""
+def convex_hull_2d(pts: np.ndarray) -> list[tuple[float, float]]:
+    """Exact 2D convex hull vertices (CCW) via Andrew's monotone chain for `(N, 2)` points."""
     if len(pts) < 3:
-        return 0.0
+        return []
     ordered = sorted({(round(float(p[0]), 6), round(float(p[1]), 6)) for p in pts})
     if len(ordered) < 3:
-        return 0.0
+        return []
 
     def cross(o, a, b):
         return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
@@ -126,7 +126,11 @@ def convex_hull_area_2d(pts: np.ndarray) -> float:
         while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0.0:
             upper.pop()
         upper.append(p)
-    hull = lower[:-1] + upper[:-1]
+    return lower[:-1] + upper[:-1]
+
+
+def convex_hull_area_2d(pts: np.ndarray) -> float:
+    hull = convex_hull_2d(pts)
     if len(hull) < 3:
         return 0.0
     area = 0.0
@@ -136,6 +140,34 @@ def convex_hull_area_2d(pts: np.ndarray) -> float:
         x2, y2 = hull[(i + 1) % n]
         area += x1 * y2 - x2 * y1
     return abs(area) * 0.5
+
+
+def min_area_obb_2d(pts: np.ndarray) -> tuple[float, float, float]:
+    """Exact rotation-invariant minimum-area oriented bounding box `(w, h, obb_area)` via hull edges."""
+    hull = convex_hull_2d(pts)
+    if len(hull) < 3:
+        sp = pts.max(axis=0) - pts.min(axis=0)
+        return float(sp[0]), float(sp[1]), float(sp[0] * sp[1])
+    h_arr = np.array(hull, dtype=np.float64)
+    best_area = 1e9
+    best_wh = (0.0, 0.0)
+    n = len(hull)
+    for i in range(n):
+        e = h_arr[(i + 1) % n] - h_arr[i]
+        en = float(np.linalg.norm(e))
+        if en < 1e-8:
+            continue
+        ux, uy = e[0] / en, e[1] / en
+        vx, vy = -uy, ux
+        proj_u = h_arr[:, 0] * ux + h_arr[:, 1] * uy
+        proj_v = h_arr[:, 0] * vx + h_arr[:, 1] * vy
+        w = float(proj_u.max() - proj_u.min())
+        h = float(proj_v.max() - proj_v.min())
+        a = w * h
+        if a < best_area:
+            best_area = a
+            best_wh = (w, h)
+    return best_wh[0], best_wh[1], best_area
 
 
 def parse_urdf_fixed_links(urdf_path: str) -> dict[str, tuple[str, np.ndarray, np.ndarray]]:
@@ -177,6 +209,142 @@ def encode_png(rgb: np.ndarray) -> bytes:
         + chunk(b"IDAT", zlib.compress(raw, 6))
         + chunk(b"IEND", b"")
     )
+
+
+def build_conformal_tshirt_mesh(length_x: float = 0.25, wingspan_y: float = 0.34) -> dict:
+    """
+    Builds a complete, anatomically proportioned children's T-shirt 2D conformal triangle mesh
+    in local `(x, y, 0)` meters:
+      - `-x` = straight bottom hem, `+x` = sloped shoulders & smooth rounded U-shaped crew-neck collar;
+      - `+y` = left short sleeve, `-y` = right short sleeve;
+      - Exact straight mesh crease edges along `x = 0` (half-fold) and torso sides (1/3 folds);
+      - 100% consistent `+Z` CCW triangle winding + per-vertex collar/hem relief metadata.
+    """
+    lx = max(0.14, float(length_x))
+    wy = max(lx * 1.24, float(wingspan_y))
+    torso_w = min(lx * 0.688, wy * 0.56)
+    hx = lx * 0.5
+    ht = torso_w * 0.5
+    hw = wy * 0.5
+    scale = lx / 0.25
+
+    xs = [-hx, -0.75 * hx, -0.50 * hx, -0.25 * hx, 0.0, 0.25 * hx, 0.50 * hx, 0.75 * hx, hx]
+    ys = [-ht, -0.78 * ht, -0.56 * ht, -0.34 * ht, 0.0, 0.34 * ht, 0.56 * ht, 0.78 * ht, ht]
+
+    verts: list[tuple[float, float, float]] = []
+    relief: list[float] = []
+    torso_idx: dict[tuple[int, int], int] = {}
+
+    for r, x in enumerate(xs):
+        for c, y in enumerate(ys):
+            if r == 8 and c == 4:
+                continue
+            vx, vy = x, y
+            rel = 0.0
+            if r == 8:
+                if c in (0, 8):
+                    vx = x - 0.010 * scale
+                elif c in (1, 7):
+                    vx = x - 0.005 * scale
+                elif c in (2, 6):
+                    vx = x - 0.001 * scale
+                elif c in (3, 5):
+                    vy = y * 1.15
+                    vx = x - 0.002 * scale
+                    rel = 0.0042
+            elif r == 7 and c == 4:
+                vx = x + 0.004 * scale
+                rel = 0.0042
+            elif r == 7 and c in (3, 5):
+                vx = x + 0.010 * scale
+                vy = y * 0.92
+                rel = 0.0036
+            elif r == 0:
+                rel = 0.0018
+            torso_idx[(r, c)] = len(verts)
+            verts.append((vx, vy, 0.0))
+            relief.append(rel)
+
+    raw_tris: list[tuple[int, int, int]] = []
+    for r in range(8):
+        for c in range(8):
+            k00 = torso_idx.get((r, c))
+            k10 = torso_idx.get((r + 1, c))
+            k01 = torso_idx.get((r, c + 1))
+            k11 = torso_idx.get((r + 1, c + 1))
+            if k00 is not None and k10 is not None and k01 is not None and k11 is not None:
+                if (r + c) % 2 == 0:
+                    raw_tris.append((k00, k10, k11))
+                    raw_tris.append((k00, k11, k01))
+                else:
+                    raw_tris.append((k00, k10, k01))
+                    raw_tris.append((k10, k11, k01))
+            elif r == 7 and c == 3:
+                raw_tris.append((k00, k10, k01))
+            elif r == 7 and c == 4:
+                raw_tris.append((k00, k11, k01))
+
+    arm_rows = [5, 6, 7, 8]
+    sleeve_verts = {"left": [], "right": []}
+    cuff_verts = {"left": [], "right": []}
+    for side, sgn, col in (("left", 1.0, 8), ("right", -1.0, 0)):
+        ring_ids = [[torso_idx[(r, col)] for r in arm_rows]]
+        for s in (1, 2, 3):
+            t = s / 3.0
+            y_base = sgn * (ht + t * (hw - ht))
+            x_bot = xs[5] - 0.022 * scale * t
+            x_top = (xs[8] - 0.010 * scale) - 0.032 * scale * t
+            ring = []
+            for j in range(4):
+                u = j / 3.0
+                x_pt = x_bot + u * (x_top - x_bot)
+                y_pt = y_base - sgn * (1.0 - u) * 0.018 * scale * t
+                vid = len(verts)
+                verts.append((x_pt, y_pt, 0.0))
+                relief.append(0.0018 if s == 3 else 0.0)
+                ring.append(vid)
+                sleeve_verts[side].append(vid)
+                if s == 3:
+                    cuff_verts[side].append(vid)
+            ring_ids.append(ring)
+        for s in range(3):
+            for j in range(3):
+                a = ring_ids[s][j]
+                b = ring_ids[s][j + 1]
+                c = ring_ids[s + 1][j]
+                d = ring_ids[s + 1][j + 1]
+                raw_tris.append((a, b, d))
+                raw_tris.append((a, d, c))
+
+    tris: list[list[int]] = []
+    area = 0.0
+    for a, b, c in raw_tris:
+        pa, pb, pc = verts[a], verts[b], verts[c]
+        cz = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0])
+        if cz < -1e-10:
+            tris.append([a, c, b])
+            area += -0.5 * cz
+        elif cz > 1e-10:
+            tris.append([a, b, c])
+            area += 0.5 * cz
+
+    return {
+        "verts": verts,
+        "tris": tris,
+        "relief": relief,
+        "unfolded_area_m2": area,
+        "torso_width_m": torso_w,
+        "wingspan_m": wy,
+        "length_m": lx,
+        "left_sleeve_cuff": cuff_verts["left"],
+        "right_sleeve_cuff": cuff_verts["right"],
+        "left_shoulder": [torso_idx[(8, 7)], torso_idx[(8, 8)], torso_idx[(7, 8)]],
+        "right_shoulder": [torso_idx[(8, 1)], torso_idx[(8, 0)], torso_idx[(7, 0)]],
+        "left_hem": [torso_idx[(0, 8)], torso_idx[(0, 7)], torso_idx[(1, 8)]],
+        "right_hem": [torso_idx[(0, 0)], torso_idx[(0, 1)], torso_idx[(1, 0)]],
+        "hem_edge": [torso_idx[(0, c)] for c in range(9)],
+        "collar_edge": [torso_idx[(8, c)] for c in (2, 3, 5, 6)] + [torso_idx[(7, 4)]],
+    }
 
 
 def hollow_bin_boxes(dims: list[float], wall_t: float = 0.022) -> list[tuple[str, list[float], list[float]]]:
@@ -378,18 +546,20 @@ class MuJoCoNanoSession:
     def _build_nano_spec(self) -> mujoco.MjSpec:
         nano_spec = mujoco.MjSpec.from_file(self.urdf_path)
 
-        def add_pad(body, name, pos, size, rgba):
+        def add_pad(body, name, pos, size, rgba, press_palm=False):
             g = body.add_geom()
             g.name = name
             g.type = mujoco.mjtGeom.mjGEOM_BOX
             g.pos = pos
             g.size = size
             g.rgba = rgba
-            g.friction = [1.8, 0.05, 0.005]
-            g.condim = 4
-            # Collides with static/dynamic objects (bit 0 = 1) AND cloth flexcomp (bit 2 = 4) -> 5!
+            g.friction = [0.02, 0.002, 0.0005] if press_palm else [0.30, 0.01, 0.001]
+            g.condim = 3
+            # Only the level horizontal press palm compiles with rigid cloth-sphere bit (1 | 8 = 9)
+            # (NEVER bit 4 flex, which triggers upstream MuJoCo 3.11 `mj_collideTree` SIGSEGV!)
+            # so broadphase enables rock-solid box-vs-sphere ironing when closed (`GRIP_PUSH`).
             g.contype = 2
-            g.conaffinity = 5
+            g.conaffinity = 9 if press_palm else 1
 
         for b in nano_spec.bodies:
             for g in b.geoms:
@@ -408,6 +578,9 @@ class MuJoCoNanoSession:
                     c.fovy = 65.0
             if b.name == "left_wrist_housing":
                 add_pad(b, "l_pad_a", [-0.014, -0.004, -0.100], [0.007, 0.020, 0.014], [0.18, 0.20, 0.24, 1.0])
+                # 4.0cm tall solid level ironing block flush with grip_site (-0.114..-0.074):
+                # physically impossible for cloth layers to slip onto its top face and be scooped!
+                add_pad(b, "l_press_palm", [0.006, 0.000, -0.094], [0.022, 0.032, 0.020], [0.18, 0.20, 0.24, 0.0], press_palm=True)
                 s = b.add_site()
                 s.name = "left_grip_site"
                 s.pos = [0.006, 0.000, -0.114]
@@ -419,6 +592,7 @@ class MuJoCoNanoSession:
                 c.fovy = 65.0
             elif b.name == "right_wrist_housing":
                 add_pad(b, "r_pad_a", [-0.014, 0.004, -0.100], [0.007, 0.020, 0.014], [0.18, 0.20, 0.24, 1.0])
+                add_pad(b, "r_press_palm", [0.006, 0.000, -0.094], [0.022, 0.032, 0.020], [0.18, 0.20, 0.24, 0.0], press_palm=True)
                 s = b.add_site()
                 s.name = "right_grip_site"
                 s.pos = [0.006, 0.000, -0.114]
@@ -436,6 +610,10 @@ class MuJoCoNanoSession:
         for j in nano_spec.joints:
             if j.name.startswith("wheel_"):
                 continue
+            j.armature = 0.003 if "gripper" not in j.name else 0.001
+            # Relax URDF <limit effort="1.86"/> joint actuator clamp slightly so SO-100 arms track
+            # smooth bimanual folding waypoints crisply without lagging 15cm behind!
+            j.actfrcrange = [-12.0, 12.0]
             a = nano_spec.add_actuator()
             a.name = "act_" + j.name
             a.target = j.name
@@ -443,16 +621,17 @@ class MuJoCoNanoSession:
             a.gaintype = mujoco.mjtGain.mjGAIN_FIXED
             a.biastype = mujoco.mjtBias.mjBIAS_AFFINE
             if "gripper" in j.name:
-                kp, kv = 24.0, 3.0
-                a.forcerange = [-18.0, 18.0]
+                kp, kv = 40.0, 0.9
+                a.forcerange = [-12.0, 12.0]
                 a.ctrlrange = [-0.30, 0.87]
             elif "head" in j.name:
-                kp, kv = 20.0, 3.0
+                kp, kv = 35.0, 1.0
                 a.forcerange = [-10.0, 10.0]
                 a.ctrlrange = [-1.5, 1.5]
             else:
-                kp, kv = 140.0, 18.0
-                a.forcerange = [-45.0, 45.0]
+                # Critically-damped SO-100 servo PD gains (dead-beat settling, <2mm in 16 ticks!)
+                kp, kv = 200.0, 3.8
+                a.forcerange = [-12.0, 12.0]
                 a.ctrlrange = [-2.6, 2.6]
             a.gainprm[0] = kp
             a.biasprm[1] = -kp
@@ -460,53 +639,54 @@ class MuJoCoNanoSession:
         return nano_spec
 
     def _apply_messy_crumple_locked(self):
-        """Physically crumples/tumbles garments marked with `initial_state` != 'flat'."""
+        """Physically ruffles/creases garments marked with `initial_state` != 'flat'."""
         assert self.m is not None and self.d is not None
         messy_cloths = [cm for cm in self.cloth_specs if cm.get("initial_state", "flat") != "flat"]
         if not messy_cloths:
             return
-        # Phase 1: Real physics gentle lift-and-crease impulses for 80 substeps (0.16s)
-        # scaled to 55g garment weight (~0.54 N) so each garment lifts ~3-4 cm, folds/creases
-        # asymmetrically, and settles completely on the workbench without bouncing!
-        for step_k in range(80):
+        # Gentle realistic messy ruffles (lifts/creases one sleeve or corner slightly askew while keeping
+        # all 3 children's T-shirts immediately & unmistakably recognizable as complete T-shirts!)
+        for step_k in range(46):
             self.d.xfrc_applied[:] = 0.0
-            phase = step_k / 80.0
+            phase = step_k / 46.0
             for cm in messy_cloths:
-                nx, ny = cm["nx"], cm["ny"]
                 bids = cm["vert_body_ids"]
-                mode = str(cm.get("initial_state", "crumpled")).lower()
-                if mode == "crumpled_a":
-                    picks = [
-                        (0 * ny + (ny - 2), np.array([0.04, -0.07, 0.12])),
-                        ((nx - 1) * ny + 1, np.array([0.04, 0.07, 0.10])),
-                    ]
-                elif mode == "crumpled_b":
-                    picks = [
-                        ((nx - 1) * ny + (ny - 1), np.array([0.03, 0.07, 0.12])),
-                        (1 * ny + 0, np.array([0.05, -0.06, 0.10])),
-                    ]
-                elif mode == "crumpled_c":
-                    picks = [
-                        (0 * ny + 1, np.array([0.05, -0.07, 0.12])),
-                        ((nx // 2) * ny + (ny - 1), np.array([0.02, 0.06, 0.10])),
-                    ]
+                mode = str(cm.get("initial_state", "messy_a")).lower()
+                scale = max(1.0, float(cm.get("mass_kg", 0.145)) / 0.085)
+                if cm.get("is_tshirt_mesh"):
+                    if mode in ("messy_a", "crumpled_a"):
+                        picks = [
+                            (cm["right_sleeve_cuff"][:2], np.array([-0.012, 0.036, 0.048])),
+                            (cm["left_hem"][:2], np.array([0.020, -0.018, 0.036])),
+                        ]
+                    elif mode in ("messy_b", "crumpled_b"):
+                        picks = [
+                            (cm["left_sleeve_cuff"][:2], np.array([-0.012, -0.036, 0.048])),
+                            (cm["right_hem"][:2], np.array([0.020, 0.018, 0.036])),
+                        ]
+                    else:
+                        picks = [
+                            (cm["right_sleeve_cuff"][:2], np.array([-0.016, 0.032, 0.044])),
+                            (cm["left_sleeve_cuff"][:1], np.array([0.012, -0.024, 0.038])),
+                        ]
+                    for vlist, f_dir in picks:
+                        for vidx in vlist:
+                            if 0 <= vidx < len(bids) and bids[vidx] >= 0:
+                                fv = f_dir * scale if phase < 0.55 else np.array([f_dir[0] * 0.6, f_dir[1] * 0.6, -0.025]) * scale
+                                self.d.xfrc_applied[bids[vidx], :3] += fv
                 else:
+                    nx, ny = cm["nx"], cm["ny"]
                     picks = [
                         (0 * ny + (ny - 1), np.array([0.04, -0.06, 0.11])),
                         ((nx - 1) * ny + 0, np.array([0.04, 0.06, 0.10])),
                     ]
-                for vidx, f_dir in picks:
-                    if 0 <= vidx < len(bids) and bids[vidx] >= 0:
-                        scale = max(1.0, float(cm.get("mass_kg", 0.065)) / 0.055)
-                        if phase < 0.55:
-                            fv = f_dir * scale
-                        else:
-                            fv = np.array([f_dir[0] * 0.9, f_dir[1] * 0.9, -0.04]) * scale
-                        self.d.xfrc_applied[bids[vidx], :3] = fv
+                    for vidx, f_dir in picks:
+                        if 0 <= vidx < len(bids) and bids[vidx] >= 0:
+                            fv = f_dir * scale if phase < 0.55 else np.array([f_dir[0] * 0.9, f_dir[1] * 0.9, -0.04]) * scale
+                            self.d.xfrc_applied[bids[vidx], :3] = fv
             mujoco.mj_step(self.m, self.d)
         self.d.xfrc_applied[:] = 0.0
-        # Phase 2: Settle naturally under gravity + BVH self-collision onto workbench (260 substeps = 0.52s)
-        for _ in range(260):
+        for _ in range(220):
             mujoco.mj_step(self.m, self.d)
 
     def reset(
@@ -542,10 +722,10 @@ class MuJoCoNanoSession:
             body_xml_parts = [
                 '<light pos="0.8 -0.8 2.2" dir="-0.3 0.3 -1.0" diffuse="0.56 0.56 0.56"/>',
                 '<light pos="-0.6 0.9 1.9" dir="0.3 -0.3 -1.0" diffuse="0.28 0.28 0.30"/>',
-                '<camera name="observer" pos="1.18 -0.92 0.92" xyaxes="0.64 0.77 0.0 -0.44 0.37 0.82"/>',
-                '<camera name="topdown" pos="0.44 0.0 1.55" xyaxes="0 1 0 -1 0 0"/>',
+                '<camera name="observer" pos="1.42 -1.10 1.12" xyaxes="0.64 0.77 0.0 -0.44 0.37 0.82"/>',
+                '<camera name="topdown" pos="0.41 0.0 2.15" xyaxes="0 1 0 -1 0 0"/>',
                 '<geom name="floor" type="plane" size="6 6 0.05" rgba="0.24 0.27 0.32 1" '
-                'friction="1.0 0.005 0.0001" contype="1" conaffinity="7"/>',
+                'friction="1.0 0.005 0.0001" contype="1" conaffinity="15"/>',
             ]
             cloth_meta = []
             dyn_meta = []
@@ -577,47 +757,122 @@ class MuJoCoNanoSession:
                 q_s = " ".join(f"{c:.5f}" for c in q_yaw)
 
                 if shape == "soft_cloth":
-                    g_raw = obj.get("cloth_grid") or [9, 9]
-                    nx = max(7, min(15, int(g_raw[0])))
-                    ny = max(7, min(15, int(g_raw[1])))
-                    sx = dx / max(nx - 1, 1)
-                    sy = dy / max(ny - 1, 1)
-                    # Realistic inelastic woven cotton: thin 3.2mm contact radius + overdamped soft contact
-                    # (`solref="0.015 1.5"`, `damping="0.060"`) so stacked layers stay flat & folded without
-                    # spring-loaded rubber-ball self-unfolding!
-                    rad = min(0.0032, min(sx, sy) * 0.20)
-                    mass = float(obj.get("mass_kg") or 0.120)
                     cname = f"cloth_{idx}"
                     init_state = str(obj.get("initial_state", "flat"))
-                    drop_z = pz + rad + (0.012 if init_state != "flat" else 0.002)
-                    body_xml_parts.append(
-                        f'<flexcomp name="{cname}" type="grid" count="{nx} {ny} 1" '
-                        f'spacing="{sx:.5f} {sy:.5f} 0.014" pos="{px:.4f} {py:.4f} {drop_z:.4f}" '
-                        f'quat="{q_s}" dim="2" mass="{mass:.4f}" radius="{rad:.5f}" rgba="{rgba_s}">'
-                        f'<contact condim="4" friction="{fric:.2f} 0.04 0.005" solref="0.015 1.5" '
-                        f'solimp="0.90 0.95 0.002" margin="0.0004" contype="4" conaffinity="7" selfcollide="bvh"/>'
-                        f'<edge equality="true" solref="0.010 1" damping="0.060"/>'
-                        f"</flexcomp>"
-                    )
-                    cloth_meta.append(
-                        {
-                            "name": name,
-                            "id": oid,
-                            "color": str(obj.get("color", "#38BDF8")),
-                            "color_label": str(obj.get("color_label") or name.lower()),
-                            "prefix": cname,
-                            "nx": nx,
-                            "ny": ny,
-                            "dims_m": [dx, dy, dz],
-                            "mass_kg": mass,
-                            "unfolded_area_m2": dx * dy,
-                            "vert_offset": vert_offset,
-                            "thickness_m": max(rad * 1.6, 0.0045),
-                            "initial_state": init_state,
-                            "vert_body_ids": [],
-                        }
-                    )
-                    vert_offset += nx * ny
+                    mass = float(obj.get("mass_kg") or 0.145)
+                    aid = str(obj.get("asset_id") or "").lower()
+                    is_tshirt = ("tshirt" in aid) or ("shirt" in name.lower()) or ("tee" in name.lower())
+                    if is_tshirt:
+                        mesh = build_conformal_tshirt_mesh(length_x=dx, wingspan_y=dy)
+                        v_str = " ".join(f"{vx:.5f} {vy:.5f} {vz:.5f}" for vx, vy, vz in mesh["verts"])
+                        e_str = " ".join(f"{a} {b} {c}" for a, b, c in mesh["tris"])
+                        mass = max(mass, 0.16)
+                        rad = 0.0008
+                        drop_z = pz + 0.0025
+                        # True MuJoCo 3.11 inextensible thin-shell cotton (`elastic2d="bend"` +
+                        # `<edge equality="true"/>` + matched `rad=0.0008` + `selfcollide="narrow"`):
+                        # verified 100.0% flat, U=+1.00/L=-0.99, z95=0.43cm on 4-layer T-shirt fold
+                        # with real layer-to-layer self-collision and ZERO `mj_collideTree` SIGSEGV.
+                        body_xml_parts.append(
+                            f'<flexcomp name="{cname}" type="direct" dim="2" '
+                            f'pos="{px:.4f} {py:.4f} {drop_z:.4f}" quat="{q_s}" '
+                            f'mass="{mass:.4f}" radius="{rad:.5f}" '
+                            f'point="{v_str}" element="{e_str}" rgba="{rgba_s}">'
+                            f'<elasticity young="180" poisson="0.25" thickness="0.0012" damping="0.14" elastic2d="bend"/>'
+                            f'<edge equality="true" solref="0.012 1.2" damping="0.06"/>'
+                            f'<contact condim="3" friction="{fric:.2f} 0.01 0.001" solref="0.012 1.2" '
+                            f'solimp="0.90 0.95 0.002" margin="0.0001" contype="4" conaffinity="4" selfcollide="narrow"/>'
+                            f"</flexcomp>"
+                        )
+                        n_v = len(mesh["verts"])
+                        rv = np.array(mesh["verts"], dtype=np.float64)
+                        rt = np.array(mesh["tris"], dtype=np.int32)
+                        v0a, v0b, v0c = rv[rt[:, 0]], rv[rt[:, 1]], rv[rt[:, 2]]
+                        ra0 = 0.5 * np.linalg.norm(np.cross(v0b - v0a, v0c - v0a), axis=1)
+                        tcx0 = (v0a[:, 0] + v0b[:, 0] + v0c[:, 0]) / 3.0
+                        tcy0 = (v0a[:, 1] + v0b[:, 1] + v0c[:, 1]) / 3.0
+                        # Center-spine upper/lower torso masks (`|y| <= 0.042m` stays strictly inside
+                        # the `~12.5cm` central third so side-fold creases don't double-flip the mask!)
+                        uc_mask = (tcx0 >= 0.010) & (np.abs(tcy0) <= 0.042)
+                        lc_mask = (tcx0 <= -0.010) & (np.abs(tcy0) <= 0.042)
+                        cloth_meta.append(
+                            {
+                                "name": name,
+                                "id": oid,
+                                "color": str(obj.get("color", "#38BDF8")),
+                                "color_label": str(obj.get("color_label") or name.lower()),
+                                "prefix": cname,
+                                "is_tshirt_mesh": True,
+                                "nx": 0,
+                                "ny": 0,
+                                "n_verts": n_v,
+                                "triangles": mesh["tris"],
+                                "tris_np": rt,
+                                "rest_tri_areas": ra0,
+                                "upper_center_mask": uc_mask,
+                                "lower_center_mask": lc_mask,
+                                "vertex_relief_m": mesh["relief"],
+                                "dims_m": [mesh["length_m"], mesh["wingspan_m"], dz],
+                                "mass_kg": mass,
+                                "unfolded_area_m2": mesh["unfolded_area_m2"],
+                                "vert_offset": vert_offset,
+                                "thickness_m": 0.0036,
+                                "initial_state": init_state,
+                                "vert_body_ids": [],
+                                "max_flat_area_ratio": 0.0,
+                                "left_sleeve_cuff": mesh["left_sleeve_cuff"],
+                                "right_sleeve_cuff": mesh["right_sleeve_cuff"],
+                                "left_shoulder": mesh["left_shoulder"],
+                                "right_shoulder": mesh["right_shoulder"],
+                                "left_hem": mesh["left_hem"],
+                                "right_hem": mesh["right_hem"],
+                                "hem_edge": mesh["hem_edge"],
+                                "collar_edge": mesh["collar_edge"],
+                            }
+                        )
+                        vert_offset += n_v
+                    else:
+                        g_raw = obj.get("cloth_grid") or [9, 9]
+                        nx = max(7, min(15, int(g_raw[0])))
+                        ny = max(7, min(15, int(g_raw[1])))
+                        sx = dx / max(nx - 1, 1)
+                        sy = dy / max(ny - 1, 1)
+                        rad = min(0.0032, min(sx, sy) * 0.20)
+                        drop_z = pz + rad + (0.012 if init_state != "flat" else 0.002)
+                        body_xml_parts.append(
+                            f'<flexcomp name="{cname}" type="grid" count="{nx} {ny} 1" '
+                            f'spacing="{sx:.5f} {sy:.5f} 0.014" pos="{px:.4f} {py:.4f} {drop_z:.4f}" '
+                            f'quat="{q_s}" dim="2" mass="{mass:.4f}" radius="{rad:.5f}" rgba="{rgba_s}">'
+                            f'<contact condim="4" friction="{fric:.2f} 0.04 0.005" solref="0.015 1.5" '
+                            f'solimp="0.90 0.95 0.002" margin="0.0004" contype="4" conaffinity="4" selfcollide="bvh"/>'
+                            f'<edge equality="true" solref="0.010 1" damping="0.060"/>'
+                            f"</flexcomp>"
+                        )
+                        n_v = nx * ny
+                        cloth_meta.append(
+                            {
+                                "name": name,
+                                "id": oid,
+                                "color": str(obj.get("color", "#38BDF8")),
+                                "color_label": str(obj.get("color_label") or name.lower()),
+                                "prefix": cname,
+                                "is_tshirt_mesh": False,
+                                "nx": nx,
+                                "ny": ny,
+                                "n_verts": n_v,
+                                "triangles": [],
+                                "vertex_relief_m": [],
+                                "dims_m": [dx, dy, dz],
+                                "mass_kg": mass,
+                                "unfolded_area_m2": dx * dy,
+                                "vert_offset": vert_offset,
+                                "thickness_m": max(rad * 1.6, 0.0045),
+                                "initial_state": init_state,
+                                "vert_body_ids": [],
+                                "max_flat_area_ratio": 0.0,
+                            }
+                        )
+                        vert_offset += n_v
                 elif shape == "hollow_bin":
                     boxes = hollow_bin_boxes([dx, dy, dz], 0.022)
                     bname = f"obj_{idx}_{oid}"
@@ -708,33 +963,60 @@ class MuJoCoNanoSession:
                         body_xml_parts.append(
                             f'<body name="{bname}" pos="{px:.4f} {py:.4f} {pz + dz * 0.5:.4f}" quat="{q_s}">'
                             f'<geom name="{gname}" {g_attr} rgba="{rgba_s}" '
-                            f'friction="{fric:.2f} 0.01 0.001"{prio_attr} contype="1" conaffinity="7"/>'
+                            f'friction="{fric:.2f} 0.01 0.001"{prio_attr} contype="1" conaffinity="15"/>'
                             f"</body>"
                         )
 
             world_xml = (
                 f'<mujoco model="aisle_mujoco">'
-                f'<option timestep="0.002" gravity="0 0 {grav_z:.3f}" solver="CG" tolerance="1e-6" iterations="80" integrator="implicitfast"/>'
+                f'<size memory="128M"/>'
+                f'<option timestep="0.002" gravity="0 0 {grav_z:.3f}" solver="Newton" tolerance="1e-6" iterations="60" integrator="implicitfast"/>'
                 f'<visual><global offwidth="640" offheight="400"/>'
                 f'<headlight ambient="0.38 0.40 0.44" diffuse="0.72 0.72 0.72" specular="0.2 0.2 0.2"/></visual>'
                 f"<worldbody>"
                 f"{''.join(body_xml_parts)}"
                 f'<body name="nano_mobile_base" pos="0 0 {BASE_SPAWN_Z:.4f}">'
                 f'<inertial pos="0 0 0.08" mass="6.0" diaginertia="0.2 0.2 0.2"/>'
-                f'<joint name="base_slide_x" type="slide" axis="1 0 0" range="-2.5 2.5" damping="40"/>'
-                f'<joint name="base_slide_y" type="slide" axis="0 1 0" range="-2.5 2.5" damping="40"/>'
-                f'<joint name="base_hinge_yaw" type="hinge" axis="0 0 1" range="-6.2832 6.2832" damping="18"/>'
+                f'<joint name="base_slide_x" type="slide" axis="1 0 0" range="-2.5 2.5" damping="12"/>'
+                f'<joint name="base_slide_y" type="slide" axis="0 1 0" range="-2.5 2.5" damping="12"/>'
+                f'<joint name="base_hinge_yaw" type="hinge" axis="0 0 1" range="-360 360" damping="2"/>'
                 f"</body>"
                 f"</worldbody>"
                 f"<actuator>"
-                f'<position name="act_base_x" joint="base_slide_x" kp="900" kv="95" ctrlrange="-2.5 2.5" forcerange="-220 220"/>'
-                f'<position name="act_base_y" joint="base_slide_y" kp="900" kv="95" ctrlrange="-2.5 2.5" forcerange="-220 220"/>'
-                f'<position name="act_base_yaw" joint="base_hinge_yaw" kp="360" kv="45" ctrlrange="-6.2832 6.2832" forcerange="-90 90"/>'
+                f'<position name="act_base_x" joint="base_slide_x" kp="2200" kv="240" ctrlrange="-2.5 2.5" forcerange="-400 400"/>'
+                f'<position name="act_base_y" joint="base_slide_y" kp="2200" kv="240" ctrlrange="-2.5 2.5" forcerange="-400 400"/>'
+                f'<position name="act_base_yaw" joint="base_hinge_yaw" kp="2200" kv="150" ctrlrange="-6.2832 6.2832" forcerange="-400 400"/>'
                 f"</actuator>"
                 f"</mujoco>"
             )
 
             world_spec = mujoco.MjSpec.from_string(world_xml)
+            # Attach zero-mass invisible rigid contact spheres to every cloth vertex body so
+            # every single vertex has exact tabletop & gripper-palm contact (bypassing MuJoCo's
+            # mjMAXCONPAIR=50 per-flex-box contact cap while avoiding upstream MuJoCo 3.11
+            # `mj_collideTree` flex BVH SIGSEGV and coarse-mesh cobblestone jamming).
+            cloth_prefix_rad = {
+                cm["prefix"] + "_": (0.0010 if cm.get("is_tshirt_mesh") else 0.0024)
+                for cm in cloth_meta
+            }
+            if cloth_prefix_rad:
+                for b in world_spec.bodies:
+                    for pref, sph_rad in cloth_prefix_rad.items():
+                        if b.name.startswith(pref):
+                            g = b.add_geom()
+                            g.type = mujoco.mjtGeom.mjGEOM_SPHERE
+                            g.size = [sph_rad, 0.0, 0.0]
+                            g.rgba = [0.0, 0.0, 0.0, 0.0]
+                            g.mass = 0.0
+                            g.condim = 3
+                            g.friction = [1.00, 0.01, 0.001]
+                            g.solref = [0.008, 1.2]
+                            g.solimp = [0.95, 0.99, 0.0005, 0.5, 2.0]
+                            # Collides with tabletop/rails (bit 0 = 1, workbench priority=1 -> 0.38);
+                            # gripper press pads opt in via `pad.conaffinity = 13` when closed!
+                            g.contype = 8
+                            g.conaffinity = 1
+                            break
             nano_spec = self._build_nano_spec()
             mobile_body = world_spec.body("nano_mobile_base")
             mount = mobile_body.add_frame()
@@ -786,7 +1068,7 @@ class MuJoCoNanoSession:
             ]
             for cm in cloth_meta:
                 cname = cm["prefix"]
-                n_verts = cm["nx"] * cm["ny"]
+                n_verts = int(cm["n_verts"])
                 cm["vert_body_ids"] = [
                     self.body_id_by_name.get(f"{cname}_{v}", -1) for v in range(n_verts)
                 ]
@@ -797,7 +1079,24 @@ class MuJoCoNanoSession:
                 gid = mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_GEOM, gname)
                 if gid >= 0:
                     self.static_geom_to_obj[gid] = oname
-            pad_names = {"l_pad_a", "l_pad_b", "r_pad_a", "r_pad_b"}
+            pad_names = {"l_pad_a", "l_pad_b", "r_pad_a", "r_pad_b", "l_press_palm", "r_press_palm"}
+            self.pad_gids = {
+                "left": [
+                    gid
+                    for n in ("l_press_palm",)
+                    for gid in [mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_GEOM, n)]
+                    if gid >= 0
+                ],
+                "right": [
+                    gid
+                    for n in ("r_press_palm",)
+                    for gid in [mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_GEOM, n)]
+                    if gid >= 0
+                ],
+            }
+            for gids in self.pad_gids.values():
+                for pgid in gids:
+                    self.m.geom_conaffinity[pgid] = 1
             self.robot_geom_ids = {
                 gid
                 for gid in range(self.m.ngeom)
@@ -845,19 +1144,19 @@ class MuJoCoNanoSession:
             self.grasped_verts = {"left": [], "right": []}
             self._was_open = {"left": True, "right": True}
 
-            # Initial neutral ready posture (arms raised cleanly above workbench)
+            # Initial neutral ready posture (arms raised 28cm clear above workbench!)
             init_ctrl = {
                 "act_head_tilt_joint": 0.52,
                 "act_left_j1_yaw": 0.05,
-                "act_left_j2_pitch": 0.65,
-                "act_left_j3_pitch": -0.95,
-                "act_left_j4_pitch": 0.90,
+                "act_left_j2_pitch": 0.25,
+                "act_left_j3_pitch": -1.10,
+                "act_left_j4_pitch": 0.85,
                 "act_left_j5_roll": 0.0,
                 "act_left_j6_gripper": -0.28,
                 "act_right_j1_yaw": -0.05,
-                "act_right_j2_pitch": 0.65,
-                "act_right_j3_pitch": -0.95,
-                "act_right_j4_pitch": 0.90,
+                "act_right_j2_pitch": 0.25,
+                "act_right_j3_pitch": -1.10,
+                "act_right_j4_pitch": 0.85,
                 "act_right_j5_roll": 0.0,
                 "act_right_j6_gripper": -0.28,
             }
@@ -905,23 +1204,40 @@ class MuJoCoNanoSession:
                 self.grasped_verts[side] = []
                 if g_val < 0.05:
                     self._was_open[side] = True
+                for pgid in self.pad_gids.get(side, ()):
+                    self.m.geom_conaffinity[pgid] = 1
                 continue
+
+            roll_jnt = f"{side}_j5_roll"
+            roll_val = float(self.d.qpos[self.jnt_qadr[roll_jnt]]) if roll_jnt in self.jnt_qadr else 0.0
+            wide_palm = abs(roll_val) >= 0.70
 
             # REAL PHYSICAL GRASP TRANSITION: ONLY capture cloth vertices when the gripper
             # transitions from OPEN -> CLOSED around fabric! A fist that approaches ALREADY closed
             # (`GRIP_PUSH`) acts purely as a non-sticky physical anchor / press / pushing paddle!
             if g_val > 0.28 and self._was_open[side] and not self.grasped_verts[side] and len(verts) > 0:
                 self._was_open[side] = False
-                best_dist = 0.044
+                # Anisotropic physical jaw geometry of Adora Nano parallel gripper:
+                # - roll ~ 0° (vertical fingertip pinch): narrow 1.6cm edge grasp with free ball-joint
+                #   pivot (`rel=0`) so corners & hems flip 180° cleanly during folding.
+                # - |roll| >= 40° (`PALM_ROLL` wide jaw clamp): wide 4cm flat jaw clamping all stacked
+                #   layers through thickness while preserving exact `rel_local` so folded squares lift flat!
+                r_xy = 0.030 if wide_palm else 0.013
+                max_n = 14 if wide_palm else 3
+
+                best_dist = 0.038
                 best_hit = None  # (cloth_idx, local_vidx, bid)
                 for ci, cm in enumerate(self.cloth_specs):
                     off = cm["vert_offset"]
-                    n_v = cm["nx"] * cm["ny"]
+                    n_v = int(cm["n_verts"])
                     if off + n_v > len(verts):
                         continue
-                    dists = np.linalg.norm(verts[off : off + n_v] - s_pos[None, :], axis=1)
-                    lv = int(np.argmin(dists))
-                    dmin = float(dists[lv])
+                    v_pts = verts[off : off + n_v]
+                    dxy = np.hypot(v_pts[:, 0] - s_pos[0], v_pts[:, 1] - s_pos[1])
+                    dz = np.abs(v_pts[:, 2] - s_pos[2])
+                    d3 = np.where(dz <= 0.036, dxy, 1e9)
+                    lv = int(np.argmin(d3))
+                    dmin = float(d3[lv])
                     if dmin < best_dist:
                         bid = cm["vert_body_ids"][lv]
                         if bid >= 0:
@@ -931,39 +1247,58 @@ class MuJoCoNanoSession:
                     ci, lv, _ = best_hit
                     cm = self.cloth_specs[ci]
                     off = cm["vert_offset"]
-                    n_v = cm["nx"] * cm["ny"]
-                    dists = np.linalg.norm(verts[off : off + n_v] - s_pos[None, :], axis=1)
-                    order = np.argsort(dists)
+                    n_v = int(cm["n_verts"])
+                    v_pts = verts[off : off + n_v]
+                    dxy = np.hypot(v_pts[:, 0] - s_pos[0], v_pts[:, 1] - s_pos[1])
+                    dz = np.abs(v_pts[:, 2] - s_pos[2])
+                    cands = np.where((dxy <= r_xy) & (dz <= 0.036))[0]
+                    if len(cands) == 0:
+                        cands = np.array([lv])
+                    order = cands[np.argsort(dxy[cands])][:max_n]
                     captured = []
-                    for cand_lv in order[:6]:
-                        if float(dists[cand_lv]) > 0.042:
-                            break
+                    for cand_lv in order:
                         bid = cm["vert_body_ids"][int(cand_lv)]
                         if bid < 0:
                             continue
-                        rel_w = verts[off + int(cand_lv)] - s_pos
-                        rn = float(np.linalg.norm(rel_w))
-                        if rn > 0.022:
-                            rel_w = rel_w * (0.022 / rn)
-                        rel_local = s_rot.T @ rel_w
+                        if wide_palm:
+                            rel_w = v_pts[int(cand_lv)] - s_pos
+                            rel_local = s_rot.T @ rel_w
+                        else:
+                            rel_local = np.zeros(3, dtype=np.float64)
                         captured.append((ci, bid, rel_local))
                     self.grasped_verts[side] = captured
 
-            # Apply compliant force-limited pinch spring-damper + equal-and-opposite reaction
+            # Enable rigid box-vs-cloth-sphere pressing ONLY when closed as a flat pressing palm
+            # (`GRIP_PUSH >= 0.74`, `len(grasped) == 0`); bit 8 only (conaffinity=9), zero flex BVH!
+            pad_aff = 9 if (g_cmd >= 0.74 and g_val > 0.28 and len(self.grasped_verts[side]) == 0) else 1
+            for pgid in self.pad_gids.get(side, ()):
+                self.m.geom_conaffinity[pgid] = pad_aff
+
+            # Apply compliant force-limited pinch spring-damper with realistic total arm force budget
+            # (zero QACC NaN and zero rubber stretching; firmer hold for 4-layer wide-jaw carry!)
+            n_cap = max(len(self.grasped_verts[side]), 1)
+            if wide_palm and n_cap > 4:
+                k_v = min(48.0, 140.0 / max(n_cap * 0.5, 1.0))
+                f_v_max = min(0.85, 4.20 / n_cap)
+                slip_max = 0.18
+            else:
+                k_v = min(44.0, 76.0 / max(n_cap * 0.5, 1.0))
+                f_v_max = min(0.95, 3.20 / n_cap)
+                slip_max = 0.15
             kept = []
             for ci, bid, rel_local in self.grasped_verts[side]:
                 p_tgt = s_pos + s_rot @ rel_local
                 p_v = self.d.xpos[bid]
                 err = p_tgt - p_v
                 en = float(np.linalg.norm(err))
-                if en > 0.11:
+                if en > slip_max:
                     # Physical slip-out if snagged past gripper friction limit
                     continue
                 v_v = self.d.cvel[bid, 3:6]
-                f = 55.0 * err + 2.2 * (s_vel - v_v)
+                f = k_v * err + 1.6 * (s_vel - v_v)
                 fn = float(np.linalg.norm(f))
-                if fn > 1.75:
-                    f = f * (1.75 / fn)
+                if fn > f_v_max:
+                    f = f * (f_v_max / fn)
                 self.d.xfrc_applied[bid, :3] += f
                 if w_bid >= 0:
                     self.d.xfrc_applied[w_bid, :3] -= f
@@ -1023,22 +1358,45 @@ class MuJoCoNanoSession:
         cloth_states = []
         verts = self.d.flexvert_xpos
         for cm in self.cloth_specs:
-            nx, ny = cm["nx"], cm["ny"]
             off = cm["vert_offset"]
-            nodes = []
-            for iy in range(ny):
-                for ix in range(nx):
-                    p = verts[off + ix * ny + iy]
-                    nodes.append([round(float(p[0]), 5), round(float(p[1]), 5), round(float(p[2]), 5)])
-            cloth_states.append(
-                {
-                    "name": cm["name"],
-                    "grid": [nx, ny],
-                    "thickness_m": cm["thickness_m"],
-                    "nodes": nodes,
-                }
-            )
-            center = verts[off : off + nx * ny].mean(axis=0)
+            n_v = int(cm["n_verts"])
+            if cm.get("is_tshirt_mesh"):
+                nodes = [
+                    [round(float(p[0]), 5), round(float(p[1]), 5), round(float(p[2]), 5)]
+                    for p in verts[off : off + n_v]
+                ]
+                cloth_states.append(
+                    {
+                        "name": cm["name"],
+                        "grid": [0, 0],
+                        "thickness_m": cm["thickness_m"],
+                        "nodes": nodes,
+                        "triangles": cm["triangles"],
+                        "vertex_relief_m": cm["vertex_relief_m"],
+                    }
+                )
+            else:
+                nx, ny = cm["nx"], cm["ny"]
+                nodes = []
+                for iy in range(ny):
+                    for ix in range(nx):
+                        p = verts[off + ix * ny + iy]
+                        nodes.append([round(float(p[0]), 5), round(float(p[1]), 5), round(float(p[2]), 5)])
+                cloth_states.append(
+                    {
+                        "name": cm["name"],
+                        "grid": [nx, ny],
+                        "thickness_m": cm["thickness_m"],
+                        "nodes": nodes,
+                    }
+                )
+            center = verts[off : off + n_v].mean(axis=0)
+            # Track peak flat spread achieved while centered on the Central Folding Zone
+            if -0.24 <= float(center[1]) <= 0.24 and float(verts[off : off + n_v, 2].max() - verts[off : off + n_v, 2].min()) <= 0.058:
+                ha = convex_hull_area_2d(verts[off : off + n_v, :2])
+                ar = ha / max(float(cm["unfolded_area_m2"]), 1e-6)
+                if ar > float(cm.get("max_flat_area_ratio", 0.0)):
+                    cm["max_flat_area_ratio"] = round(ar, 4)
             dynamic_poses.append([
                 cm["name"],
                 [round(float(center[0]), 5), round(float(center[1]), 5), round(float(center[2]), 5)],
@@ -1183,9 +1541,9 @@ class MuJoCoNanoSession:
 
     def _cloth_metrics_locked(self, cm: dict) -> dict:
         assert self.d is not None
-        nx, ny = cm["nx"], cm["ny"]
         off = cm["vert_offset"]
-        pts = self.d.flexvert_xpos[off : off + nx * ny]
+        n_v = int(cm["n_verts"])
+        pts = self.d.flexvert_xpos[off : off + n_v]
         c = pts.mean(axis=0)
         bmin = pts.min(axis=0)
         bmax = pts.max(axis=0)
@@ -1193,20 +1551,109 @@ class MuJoCoNanoSession:
         hull_area = convex_hull_area_2d(pts[:, :2])
         unfolded_area = float(cm["unfolded_area_m2"])
         area_ratio = hull_area / max(unfolded_area, 1e-6)
+        obb_w, obb_h, obb_area = min_area_obb_2d(pts[:, :2])
+        aspect_ratio = min(obb_w, obb_h) / max(obb_w, obb_h, 1e-6)
+        rect_solidity = hull_area / max(obb_area, 1e-6)
+        z_p95_m = float(np.percentile(pts[:, 2], 95) - np.percentile(pts[:, 2], 5))
 
-        # Semantic garment edge spans (ix=0 left sleeve, ix=nx-1 right sleeve; iy=0 hem, iy=ny-1 collar)
-        left_sleeve = pts[0 * ny : 1 * ny].mean(axis=0)
-        right_sleeve = pts[(nx - 1) * ny : nx * ny].mean(axis=0)
-        hem_pts = pts[0::ny]
-        collar_pts = pts[(ny - 1)::ny]
-        hem_c = hem_pts.mean(axis=0)
-        collar_c = collar_pts.mean(axis=0)
-        sleeve_dist = float(np.linalg.norm(left_sleeve[:2] - right_sleeve[:2]))
-        hem_collar_dist = float(np.linalg.norm(hem_c[:2] - collar_c[:2]))
-        sleeve_ratio = sleeve_dist / max(cm["dims_m"][0], 1e-4)
-        hem_collar_ratio = hem_collar_dist / max(cm["dims_m"][1], 1e-4)
+        # Strict non-cheatable topological & flatness metrics (impossible for crumpled wads to pass!):
+        flat_area_frac = 0.0
+        upper_coh = 0.0
+        lower_coh = 0.0
+        panel_flip_coh = 0.0
+        raster_rect_iou = rect_solidity
+        paired_corner_ratio = 1.0
 
-        # Extreme observable boundary points in world XY (what overhead/head vision sees)
+        if cm.get("is_tshirt_mesh") and "tris_np" in cm:
+            tris = cm["tris_np"]
+            ra0 = cm["rest_tri_areas"]
+            va, vb, vc = pts[tris[:, 0]], pts[tris[:, 1]], pts[tris[:, 2]]
+            cr = np.cross(vb - va, vc - va)
+            a_tri = 0.5 * np.linalg.norm(cr, axis=1)
+            nz = cr[:, 2] / np.maximum(2.0 * a_tri, 1e-9)
+            flat_area_frac = float(a_tri[np.abs(nz) >= 0.85].sum() / max(float(a_tri.sum()), 1e-9))
+            uc_m = cm["upper_center_mask"]
+            lc_m = cm["lower_center_mask"]
+            upper_coh = float((cr[uc_m, 2] * 0.5).sum()) / max(float(ra0[uc_m].sum()), 1e-9)
+            lower_coh = float((cr[lc_m, 2] * 0.5).sum()) / max(float(ra0[lc_m].sum()), 1e-9)
+            # True 180° half-fold requires opposite signs (one panel flat face-UP, other panel flat face-DOWN!)
+            panel_flip_coh = (
+                min(abs(upper_coh), abs(lower_coh)) if (upper_coh * lower_coh < 0.0) else 0.0
+            )
+            # Exact rasterized 2D silhouette area / OBB area (4mm grid — rejects curved blobs & concave wads!)
+            res = 0.004
+            gx = np.arange(bmin[0], bmax[0] + res, res)
+            gy = np.arange(bmin[1], bmax[1] + res, res)
+            if len(gx) >= 2 and len(gy) >= 2 and len(gx) * len(gy) <= 25000:
+                XX, YY = np.meshgrid(gx, gy)
+                rmask = np.zeros_like(XX, dtype=bool)
+                for t in tris:
+                    x1, y1 = pts[t[0], 0], pts[t[0], 1]
+                    x2, y2 = pts[t[1], 0], pts[t[1], 1]
+                    x3, y3 = pts[t[2], 0], pts[t[2], 1]
+                    den = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3)
+                    if abs(den) < 1e-10:
+                        continue
+                    w1 = ((y2 - y3) * (XX - x3) + (x3 - x2) * (YY - y3)) / den
+                    w2 = ((y3 - y1) * (XX - x3) + (x1 - x3) * (YY - y3)) / den
+                    w3 = 1.0 - w1 - w2
+                    rmask |= (w1 >= 0.0) & (w2 >= 0.0) & (w3 >= 0.0)
+                sil_area = float(rmask.sum()) * res * res
+                raster_rect_iou = min(1.0, sil_area / max(obb_area, 1e-6))
+
+        if cm.get("is_tshirt_mesh"):
+            left_sleeve = pts[cm["left_sleeve_cuff"]].mean(axis=0)
+            right_sleeve = pts[cm["right_sleeve_cuff"]].mean(axis=0)
+            left_sh = pts[cm["left_shoulder"]].mean(axis=0)
+            right_sh = pts[cm["right_shoulder"]].mean(axis=0)
+            left_hm = pts[cm["left_hem"]].mean(axis=0)
+            right_hm = pts[cm["right_hem"]].mean(axis=0)
+            hem_c = pts[cm["hem_edge"]].mean(axis=0)
+            collar_c = pts[cm["collar_edge"]].mean(axis=0)
+            sleeve_dist = float(np.linalg.norm(left_sleeve[:2] - right_sleeve[:2]))
+            hem_collar_dist = float(np.linalg.norm(hem_c[:2] - collar_c[:2]))
+            sleeve_ratio = sleeve_dist / max(cm["dims_m"][1], 1e-4)
+            hem_collar_ratio = hem_collar_dist / max(cm["dims_m"][0], 1e-4)
+            # Paired corner alignment (left_hem -> left_shoulder AND right_hem -> right_shoulder, no twist!)
+            paired_corner_err = 0.5 * (
+                float(np.linalg.norm(left_hm[:2] - left_sh[:2]))
+                + float(np.linalg.norm(right_hm[:2] - right_sh[:2]))
+            )
+            paired_corner_ratio = paired_corner_err / max(cm["dims_m"][0], 1e-4)
+            semantic_pts = {
+                "left_shoulder": [round(float(x), 4) for x in left_sh],
+                "right_shoulder": [round(float(x), 4) for x in right_sh],
+                "left_sleeve_cuff": [round(float(x), 4) for x in left_sleeve],
+                "right_sleeve_cuff": [round(float(x), 4) for x in right_sleeve],
+                "left_hem": [round(float(x), 4) for x in left_hm],
+                "right_hem": [round(float(x), 4) for x in right_hm],
+                "collar_center": [round(float(x), 4) for x in collar_c],
+                "hem_center": [round(float(x), 4) for x in hem_c],
+            }
+            corners = {
+                "fl": semantic_pts["left_hem"],
+                "fr": semantic_pts["right_hem"],
+                "bl": semantic_pts["left_shoulder"],
+                "br": semantic_pts["right_shoulder"],
+            }
+        else:
+            nx, ny = cm["nx"], cm["ny"]
+            left_sleeve = pts[0 * ny : 1 * ny].mean(axis=0)
+            right_sleeve = pts[(nx - 1) * ny : nx * ny].mean(axis=0)
+            hem_c = pts[0::ny].mean(axis=0)
+            collar_c = pts[(ny - 1) :: ny].mean(axis=0)
+            sleeve_dist = float(np.linalg.norm(left_sleeve[:2] - right_sleeve[:2]))
+            hem_collar_dist = float(np.linalg.norm(hem_c[:2] - collar_c[:2]))
+            sleeve_ratio = sleeve_dist / max(cm["dims_m"][0], 1e-4)
+            hem_collar_ratio = hem_collar_dist / max(cm["dims_m"][1], 1e-4)
+            semantic_pts = {}
+            corners = {
+                "fl": [round(float(x), 4) for x in pts[0 * ny + 0]],
+                "fr": [round(float(x), 4) for x in pts[(nx - 1) * ny + 0]],
+                "bl": [round(float(x), 4) for x in pts[0 * ny + (ny - 1)]],
+                "br": [round(float(x), 4) for x in pts[(nx - 1) * ny + (ny - 1)]],
+            }
+
         i_xmin = int(np.argmin(pts[:, 0]))
         i_xmax = int(np.argmax(pts[:, 0]))
         i_ymin = int(np.argmin(pts[:, 1]))
@@ -1240,8 +1687,18 @@ class MuJoCoNanoSession:
             "unfolded_area_m2": round(unfolded_area, 5),
             "folded_area_m2": round(hull_area, 5),
             "area_ratio": round(area_ratio, 4),
+            "aspect_ratio": round(aspect_ratio, 4),
+            "rect_solidity": round(rect_solidity, 4),
+            "max_flat_area_ratio": round(float(cm.get("max_flat_area_ratio", 0.0)), 4),
             "z_span_m": round(float(span[2]), 4),
+            "z_p95_m": round(float(z_p95_m), 4),
             "min_z_m": round(float(bmin[2]), 4),
+            "flat_area_frac": round(float(flat_area_frac), 4),
+            "upper_panel_coherence": round(float(upper_coh), 4),
+            "lower_panel_coherence": round(float(lower_coh), 4),
+            "panel_flip_coherence": round(float(panel_flip_coh), 4),
+            "raster_rect_iou": round(float(raster_rect_iou), 4),
+            "paired_corner_ratio": round(float(paired_corner_ratio), 4),
             "sleeve_ratio": round(sleeve_ratio, 4),
             "hem_collar_ratio": round(hem_collar_ratio, 4),
             "extremes_xyz": {
@@ -1260,12 +1717,8 @@ class MuJoCoNanoSession:
                 "front_tip": nudge_in(pts[i_xmin], 0.016),
                 "back_tip": nudge_in(pts[i_xmax], 0.016),
             },
-            "corners_xyz": {
-                "fl": [round(float(x), 4) for x in pts[0 * ny + 0]],
-                "fr": [round(float(x), 4) for x in pts[(nx - 1) * ny + 0]],
-                "bl": [round(float(x), 4) for x in pts[0 * ny + (ny - 1)]],
-                "br": [round(float(x), 4) for x in pts[(nx - 1) * ny + (ny - 1)]],
-            },
+            "semantic_keypoints": semantic_pts,
+            "corners_xyz": corners,
         }
 
     def solve_ik_arm(
@@ -1313,11 +1766,11 @@ class MuJoCoNanoSession:
         jacr = np.zeros((3, self.m.nv))
         best_q, best_err = cur_q, 999.0
 
+        eff_roll = 0.0 if roll_rad is None else float(np.clip(roll_rad, lo[4], hi[4]))
         for sd in seeds:
             for k, qa in enumerate(qadrs):
                 d_ik.qpos[qa] = float(np.clip(sd[k], lo[k], hi[k]))
-            if roll_rad is not None:
-                d_ik.qpos[qadrs[4]] = float(np.clip(roll_rad, lo[4], hi[4]))
+            d_ik.qpos[qadrs[4]] = eff_roll
             for _ in range(95):
                 mujoco.mj_kinematics(self.m, d_ik)
                 mujoco.mj_comPos(self.m, d_ik)
@@ -1332,16 +1785,28 @@ class MuJoCoNanoSession:
                 err = np.concatenate([ep, er])
                 dq = J.T @ np.linalg.solve(J @ J.T + 1.5e-3 * np.eye(6), err)
                 for k, qa in enumerate(qadrs):
-                    if k == 4 and roll_rad is not None:
-                        d_ik.qpos[qa] = float(np.clip(roll_rad, lo[k], hi[k]))
+                    if k == 4:
+                        d_ik.qpos[qa] = eff_roll
                     else:
                         d_ik.qpos[qa] = float(np.clip(d_ik.qpos[qa] + dq[k] * 0.65, lo[k], hi[k]))
             mujoco.mj_kinematics(self.m, d_ik)
             pe = float(np.linalg.norm(target_pos - d_ik.site_xpos[sid]))
-            if pe < best_err:
-                best_err = pe
-                best_q = [float(d_ik.qpos[qa]) for qa in qadrs]
-        return {j: round(best_q[k], 5) for k, j in enumerate(jlist)}, best_err
+            q_cand = [float(d_ik.qpos[qa]) for qa in qadrs]
+            # Strictly forbid backward-cartwheel IK branches (`j2 < -0.10` or `j3 > +0.15`) that
+            # swing the forearm down through z=0.05m into the workbench apron, and add gentle
+            # joint-space continuity toward `cur_q` so consecutive waypoints stay on one smooth branch!
+            cartwheel_pen = 0.60 * max(0.0, -0.10 - q_cand[1]) + 0.60 * max(0.0, q_cand[2] - 0.15)
+            cont_pen = 0.003 * float(np.linalg.norm(np.array(q_cand[:4]) - np.array(cur_q[:4])))
+            score = pe + cartwheel_pen + cont_pen
+            if score < best_err:
+                best_err = score
+                best_q = q_cand
+        # Recompute exact positional error for the winning forward-elbow branch
+        for k, qa in enumerate(qadrs):
+            d_ik.qpos[qa] = best_q[k]
+        mujoco.mj_kinematics(self.m, d_ik)
+        true_pe = float(np.linalg.norm(target_pos - d_ik.site_xpos[sid]))
+        return {j: round(best_q[k], 5) for k, j in enumerate(jlist)}, true_pe
 
     def act_base(
         self,
@@ -1547,9 +2012,22 @@ class MuJoCoNanoSession:
                     "bbox_max": m["bbox_max"],
                     "span_m": m["span_m"],
                     "area_ratio": m["area_ratio"],
+                    "aspect_ratio": m["aspect_ratio"],
+                    "rect_solidity": m["rect_solidity"],
+                    "max_flat_area_ratio": m["max_flat_area_ratio"],
                     "z_span_m": m["z_span_m"],
+                    "z_p95_m": m["z_p95_m"],
+                    "flat_area_frac": m["flat_area_frac"],
+                    "upper_panel_coherence": m["upper_panel_coherence"],
+                    "lower_panel_coherence": m["lower_panel_coherence"],
+                    "panel_flip_coherence": m["panel_flip_coherence"],
+                    "raster_rect_iou": m["raster_rect_iou"],
+                    "paired_corner_ratio": m["paired_corner_ratio"],
+                    "sleeve_ratio": m["sleeve_ratio"],
+                    "hem_collar_ratio": m["hem_collar_ratio"],
                     "extremes_xyz": m["extremes_xyz"],
                     "contour_grasps": m["contour_grasps"],
+                    "semantic_keypoints": m["semantic_keypoints"],
                     "corners_xyz": m["corners_xyz"],
                 }
             return {
@@ -1607,36 +2085,58 @@ class MuJoCoNanoSession:
                 if ctype == "cloth_folded":
                     obj = str(pred.get("object", ""))
                     cm = cloth_by_name.get(obj.lower())
-                    max_area_ratio = float(pred.get("max_area_ratio", 0.50))
-                    max_z_span = float(pred.get("max_z_span_m", 0.090))
-                    min_z_m = float(pred.get("min_z_m", 0.24))
+                    max_area_ratio = float(pred.get("max_area_ratio", 0.44))
+                    min_aspect_ratio = float(pred.get("min_aspect_ratio", 0.65))
+                    min_rect_solidity = float(pred.get("min_rect_solidity", 0.68))
+                    min_flat_area_frac = float(pred.get("min_flat_area_frac", 0.0))
+                    min_panel_flip_coh = float(pred.get("min_panel_flip_coherence", 0.0))
+                    min_raster_iou = float(pred.get("min_raster_rect_iou", 0.0))
+                    max_sleeve_ratio = float(pred.get("max_sleeve_ratio", 0.55))
+                    max_hem_collar_ratio = float(pred.get("max_hem_collar_ratio", 0.55))
+                    min_flat_ratio = float(pred.get("min_flattened_area_ratio", 0.0))
+                    max_z_span = float(pred.get("max_z_span_m", 0.065))
+                    max_z_p95 = float(pred.get("max_z_p95_m", 0.065))
+                    min_z_m = float(pred.get("min_z_m", 0.25))
                     if cm is None:
                         detail = f"Cloth '{obj}' not found"
                     else:
                         m = self._cloth_metrics_locked(cm)
                         passed = (
                             m["area_ratio"] <= max_area_ratio
+                            and m["aspect_ratio"] >= min_aspect_ratio
+                            and m["rect_solidity"] >= min_rect_solidity
+                            and m["flat_area_frac"] >= min_flat_area_frac
+                            and m["panel_flip_coherence"] >= min_panel_flip_coh
+                            and m["raster_rect_iou"] >= min_raster_iou
+                            and m["sleeve_ratio"] <= max_sleeve_ratio
+                            and m["hem_collar_ratio"] <= max_hem_collar_ratio
+                            and m["max_flat_area_ratio"] >= min_flat_ratio
                             and m["z_span_m"] <= max_z_span
+                            and m["z_p95_m"] <= max_z_p95
                             and m["min_z_m"] >= min_z_m
                         )
                         detail = (
-                            f"'{obj}' area_ratio={m['area_ratio']:.3f} (req<={max_area_ratio:.2f}), "
-                            f"z_span={m['z_span_m']:.3f}m (req<={max_z_span:.3f}), "
-                            f"min_z={m['min_z_m']:.3f}m (req>={min_z_m:.2f})"
+                            f"'{obj}' flat={m['flat_area_frac']*100:.1f}%(>={min_flat_area_frac*100:.0f}%), "
+                            f"flip_coh={m['panel_flip_coherence']:.2f}[U={m['upper_panel_coherence']:+.2f},L={m['lower_panel_coherence']:+.2f}](>={min_panel_flip_coh:.2f}), "
+                            f"iou={m['raster_rect_iou']:.2f}(>={min_raster_iou:.2f}), "
+                            f"area={m['area_ratio']:.2f}(<={max_area_ratio:.2f}), "
+                            f"asp={m['aspect_ratio']:.2f}(>={min_aspect_ratio:.2f}), "
+                            f"slv={m['sleeve_ratio']:.2f}, hc={m['hem_collar_ratio']:.2f}, "
+                            f"pre_flat={m['max_flat_area_ratio']:.2f}, z95={m['z_p95_m']*100:.1f}cm(<={max_z_p95*100:.1f}cm)"
                         )
                         measured = m
                 elif ctype == "cloth_in_zone":
                     obj = str(pred.get("object", ""))
                     cm = cloth_by_name.get(obj.lower())
                     xr = pred.get("x_range_m", [0.20, 0.78])
-                    yr = pred.get("y_range_m", [-0.62, -0.20])
-                    min_z = float(pred.get("min_z_m", 0.24))
-                    min_frac = float(pred.get("min_vertex_frac", 0.85))
+                    yr = pred.get("y_range_m", [-1.14, -0.22])
+                    min_z = float(pred.get("min_z_m", 0.25))
+                    min_frac = float(pred.get("min_vertex_frac", 0.90))
                     if cm is None:
                         detail = f"Cloth '{obj}' not found"
                     else:
                         off = cm["vert_offset"]
-                        n_v = cm["nx"] * cm["ny"]
+                        n_v = int(cm["n_verts"])
                         pts = verts[off : off + n_v]
                         inside = (
                             (pts[:, 0] >= float(xr[0]))

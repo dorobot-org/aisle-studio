@@ -70,13 +70,21 @@ impl NexusObjectShape {
     }
 }
 
-/// Live articulated cloth node grid snapshot (`cols x rows` world-space centers in Z-up meters).
+/// Live articulated cloth node grid or explicit conformal triangle mesh snapshot in Z-up meters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LiveClothState {
     pub name: String,
     pub grid: [u8; 2],
     pub thickness_m: f32,
     pub nodes: Vec<[f32; 3]>,
+    /// Optional explicit 2D triangle mesh indices (`[i0, i1, i2]` into `nodes`) for true
+    /// garment-shaped continuum meshes (e.g., MuJoCo `<flexcomp type="direct">` children's
+    /// T-shirt with real sleeves, curved crew-neck collar, torso & hem).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triangles: Vec<[u32; 3]>,
+    /// Optional per-vertex relief offset in meters (e.g., ribbed crew-neck collar & stitched hems).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vertex_relief_m: Vec<f32>,
 }
 
 /// Metadata entry for a built-in TidyBot rigid or soft household object.
@@ -2640,6 +2648,163 @@ pub fn hydrate_environment(env: &mut NexusEnvironment, base_dir: Option<&Path>) 
     }
 }
 
+/// Builds a smooth conformal 2D children's T-shirt triangle mesh in local `(x, y, 0)` meters:
+/// `-x` = straight bottom hem, `+x` = shoulders & rounded U-shaped crew-neck collar,
+/// `+y` = left short sleeve, `-y` = right short sleeve. All triangles are `+Z` CCW wound.
+pub fn build_conformal_tshirt_pattern(
+    length_x: f32,
+    wingspan_y: f32,
+) -> (Vec<[f32; 3]>, Vec<[u32; 3]>, Vec<f32>) {
+    let lx = length_x.max(0.14);
+    let wy = wingspan_y.max(lx * 1.24);
+    let torso_w = (lx * 0.688).min(wy * 0.56);
+    let hx = lx * 0.5;
+    let ht = torso_w * 0.5;
+    let hw = wy * 0.5;
+
+    let xs = [
+        -hx,
+        -0.75 * hx,
+        -0.50 * hx,
+        -0.25 * hx,
+        0.0,
+        0.25 * hx,
+        0.50 * hx,
+        0.75 * hx,
+        hx,
+    ];
+    let ys = [
+        -ht,
+        -0.78 * ht,
+        -0.56 * ht,
+        -0.34 * ht,
+        0.0,
+        0.34 * ht,
+        0.56 * ht,
+        0.78 * ht,
+        ht,
+    ];
+
+    let mut verts: Vec<[f32; 3]> = Vec::with_capacity(112);
+    let mut relief: Vec<f32> = Vec::with_capacity(112);
+    let mut torso_idx = [[usize::MAX; 9]; 9];
+
+    for (r, &x) in xs.iter().enumerate() {
+        for (c, &y) in ys.iter().enumerate() {
+            if r == 8 && c == 4 {
+                continue;
+            }
+            let mut vx = x;
+            let mut vy = y;
+            let mut rel = 0.0f32;
+            if r == 8 {
+                match c {
+                    0 | 8 => vx = x - 0.010 * (lx / 0.25),
+                    1 | 7 => vx = x - 0.005 * (lx / 0.25),
+                    2 | 6 => vx = x - 0.001 * (lx / 0.25),
+                    3 | 5 => {
+                        vy = y * 1.15;
+                        vx = x - 0.002 * (lx / 0.25);
+                        rel = 0.0042;
+                    }
+                    _ => {}
+                }
+            } else if r == 7 && c == 4 {
+                vx = x + 0.004 * (lx / 0.25);
+                rel = 0.0042;
+            } else if r == 7 && (c == 3 || c == 5) {
+                vx = x + 0.010 * (lx / 0.25);
+                vy = y * 0.92;
+                rel = 0.0036;
+            } else if r == 0 {
+                rel = 0.0018;
+            }
+            torso_idx[r][c] = verts.len();
+            verts.push([vx, vy, 0.0]);
+            relief.push(rel);
+        }
+    }
+
+    let mut raw_tris: Vec<[usize; 3]> = Vec::with_capacity(180);
+    for r in 0..8 {
+        for c in 0..8 {
+            let k00 = torso_idx[r][c];
+            let k10 = torso_idx[r + 1][c];
+            let k01 = torso_idx[r][c + 1];
+            let k11 = torso_idx[r + 1][c + 1];
+            if k00 != usize::MAX && k10 != usize::MAX && k01 != usize::MAX && k11 != usize::MAX {
+                if (r + c) % 2 == 0 {
+                    raw_tris.push([k00, k10, k11]);
+                    raw_tris.push([k00, k11, k01]);
+                } else {
+                    raw_tris.push([k00, k10, k01]);
+                    raw_tris.push([k10, k11, k01]);
+                }
+            } else if r == 7 && c == 3 {
+                // Smooth rounded right side of crew-neck collar
+                raw_tris.push([k00, k10, k01]);
+            } else if r == 7 && c == 4 {
+                // Smooth rounded left side of crew-neck collar
+                raw_tris.push([k00, k11, k01]);
+            }
+        }
+    }
+
+    // Distinct natural angled short sleeves on Left (+Y, col 8) and Right (-Y, col 0)
+    let arm_rows = [5usize, 6, 7, 8];
+    let scale = lx / 0.25;
+    for &(sgn, col) in &[(1.0f32, 8usize), (-1.0f32, 0usize)] {
+        let mut rings: Vec<[usize; 4]> = Vec::with_capacity(4);
+        rings.push([
+            torso_idx[arm_rows[0]][col],
+            torso_idx[arm_rows[1]][col],
+            torso_idx[arm_rows[2]][col],
+            torso_idx[arm_rows[3]][col],
+        ]);
+        for s in 1..=3 {
+            let t = s as f32 / 3.0;
+            let y_base = sgn * (ht + t * (hw - ht));
+            let x_bot = xs[5] - 0.022 * scale * t;
+            let x_top = (xs[8] - 0.010 * scale) - 0.032 * scale * t;
+            let mut ring = [0usize; 4];
+            for j in 0..4 {
+                let u = j as f32 / 3.0;
+                let x_pt = x_bot + u * (x_top - x_bot);
+                let y_pt = y_base - sgn * (1.0 - u) * 0.018 * scale * t;
+                ring[j] = verts.len();
+                verts.push([x_pt, y_pt, 0.0]);
+                relief.push(if s == 3 { 0.0018 } else { 0.0 });
+            }
+            rings.push(ring);
+        }
+        for s in 0..3 {
+            for j in 0..3 {
+                let a = rings[s][j];
+                let b = rings[s][j + 1];
+                let c = rings[s + 1][j];
+                let d = rings[s + 1][j + 1];
+                raw_tris.push([a, b, d]);
+                raw_tris.push([a, d, c]);
+            }
+        }
+    }
+
+    // Enforce consistent +Z CCW winding on every triangle
+    let mut tris: Vec<[u32; 3]> = Vec::with_capacity(raw_tris.len());
+    for [a, b, c] in raw_tris {
+        let pa = verts[a];
+        let pb = verts[b];
+        let pc = verts[c];
+        let cz = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
+        if cz < -1e-10 {
+            tris.push([a as u32, c as u32, b as u32]);
+        } else if cz > 1e-10 {
+            tris.push([a as u32, b as u32, c as u32]);
+        }
+    }
+    (verts, tris, relief)
+}
+
 /// Synthesizes gently rumpled initial world-space `LiveClothState` sheets for every `SoftCloth`
 /// object in `env`. Used for static scenario previews (before physics starts) and fallback replays.
 pub fn synthesize_initial_cloth_states(env: &NexusEnvironment) -> Vec<LiveClothState> {
@@ -2648,17 +2813,39 @@ pub fn synthesize_initial_cloth_states(env: &NexusEnvironment) -> Vec<LiveClothS
         if obj.shape != NexusObjectShape::SoftCloth {
             continue;
         }
-        let grid = obj.cloth_grid.unwrap_or([3, 3]);
-        let cols = grid[0].clamp(2, 5) as usize;
-        let rows = grid[1].clamp(2, 5) as usize;
         let dx = obj.dimensions_m[0].max(0.08) as f32;
         let dy = obj.dimensions_m[1].max(0.08) as f32;
-        let thickness = (obj.dimensions_m[2] as f32).clamp(0.008, 0.025);
+        let thickness = (obj.dimensions_m[2] as f32).clamp(0.007, 0.025);
         let cx = obj.position_m[0] as f32;
         let cy = obj.position_m[1] as f32;
         let z_base = obj.position_m[2] as f32 + thickness * 0.5;
         let yaw = (obj.yaw_deg as f32).to_radians();
         let (sy, cy_rot) = yaw.sin_cos();
+
+        if infer_garment_silhouette(&obj.name) == GarmentSilhouette::TShirt {
+            let (local_verts, triangles, vertex_relief_m) =
+                build_conformal_tshirt_pattern(dx, dy);
+            let mut nodes = Vec::with_capacity(local_verts.len());
+            for [lx, ly, _] in local_verts {
+                let fold = ((lx * 22.0 + ly * 15.0).cos() * 0.5 + 0.5) * 0.005;
+                let wx = cx + lx * cy_rot - ly * sy;
+                let wy = cy + lx * sy + ly * cy_rot;
+                nodes.push([wx, wy, z_base + fold]);
+            }
+            out.push(LiveClothState {
+                name: obj.name.clone(),
+                grid: [0, 0],
+                thickness_m: thickness,
+                nodes,
+                triangles,
+                vertex_relief_m,
+            });
+            continue;
+        }
+
+        let grid = obj.cloth_grid.unwrap_or([3, 3]);
+        let cols = grid[0].clamp(2, 5) as usize;
+        let rows = grid[1].clamp(2, 5) as usize;
 
         let mut nodes = Vec::with_capacity(cols * rows);
         for r in 0..rows {
@@ -2675,7 +2862,6 @@ pub fn synthesize_initial_cloth_states(env: &NexusEnvironment) -> Vec<LiveClothS
                 };
                 let lx = u * dx;
                 let ly = v * dy;
-                // Gentle organic fabric fold ripple so garments immediately read as soft cloth.
                 let fold = ((u * 5.2 + v * 3.1).cos() * 0.5 + 0.5) * 0.011
                     + if r == rows / 2 && c == cols / 2 {
                         0.008
@@ -2692,6 +2878,8 @@ pub fn synthesize_initial_cloth_states(env: &NexusEnvironment) -> Vec<LiveClothS
             grid: [cols as u8, rows as u8],
             thickness_m: thickness,
             nodes,
+            triangles: Vec::new(),
+            vertex_relief_m: Vec::new(),
         });
     }
     out
@@ -2834,14 +3022,123 @@ fn garment_uv_mask_and_relief(kind: GarmentSilhouette, u: f32, v: f32) -> (bool,
     }
 }
 
-/// Skins a live `LiveClothState` (`3×3` Nexus articulated cloth or dense `9×9`/`11×11` MuJoCo FEM
-/// `flexcomp` cloth vertices) into a smooth double-sided garment-shaped world-space triangle mesh
-/// `(positions_xyz, normals_xyz, indices)` with closed hem/sleeve/collar edges ready for Metal GPU
-/// upload or software camera rendering.
+/// Skins an explicit 2D continuum cloth triangle mesh (e.g., MuJoCo `<flexcomp type="direct">`
+/// children's T-shirt) into a plush double-sided smooth-shaded world-space triangle mesh with
+/// welded perimeter thickness edges along sleeves, crew-neck collar, and bottom hem.
+fn skin_explicit_cloth_mesh(
+    nodes: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    relief: &[f32],
+    thickness_m: f32,
+) -> Option<(Vec<f32>, Vec<f32>, Vec<u32>)> {
+    let n_verts = nodes.len();
+    if n_verts < 3 || triangles.is_empty() {
+        return None;
+    }
+
+    // Area-weighted smooth per-vertex normals for organic woven-cotton shading
+    let mut nrm_acc = vec![[0.0f32; 3]; n_verts];
+    let mut directed_edges = std::collections::HashSet::<(u32, u32)>::with_capacity(triangles.len() * 3);
+    for &[a, b, c] in triangles {
+        let (ia, ib, ic) = (a as usize, b as usize, c as usize);
+        if ia >= n_verts || ib >= n_verts || ic >= n_verts {
+            continue;
+        }
+        directed_edges.insert((a, b));
+        directed_edges.insert((b, c));
+        directed_edges.insert((c, a));
+        let pa = nodes[ia];
+        let pb = nodes[ib];
+        let pc = nodes[ic];
+        let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+        let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+        let cr = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        for idx_v in [ia, ib, ic] {
+            nrm_acc[idx_v][0] += cr[0];
+            nrm_acc[idx_v][1] += cr[1];
+            nrm_acc[idx_v][2] += cr[2];
+        }
+    }
+    let mut smooth_nrm = vec![[0.0f32, 0.0, 1.0]; n_verts];
+    for i in 0..n_verts {
+        let v = nrm_acc[i];
+        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if len > 1e-7 {
+            smooth_nrm[i] = [v[0] / len, v[1] / len, v[2] / len];
+        }
+    }
+
+    let half_t = (thickness_m * 0.5).clamp(0.0024, 0.008);
+    let mut pos = Vec::with_capacity(n_verts * 2 * 3 + 512);
+    let mut nrm = Vec::with_capacity(n_verts * 2 * 3 + 512);
+    // Top sheet (+normal + optional collar/hem relief)
+    for i in 0..n_verts {
+        let p = nodes[i];
+        let n = smooth_nrm[i];
+        let rel = relief.get(i).copied().unwrap_or(0.0).clamp(0.0, 0.006);
+        let ht = half_t + rel;
+        pos.extend_from_slice(&[p[0] + n[0] * ht, p[1] + n[1] * ht, p[2] + n[2] * ht]);
+        nrm.extend_from_slice(&n);
+    }
+    // Bottom sheet (-normal)
+    for i in 0..n_verts {
+        let p = nodes[i];
+        let n = smooth_nrm[i];
+        pos.extend_from_slice(&[
+            p[0] - n[0] * half_t,
+            p[1] - n[1] * half_t,
+            p[2] - n[2] * half_t,
+        ]);
+        nrm.extend_from_slice(&[-n[0], -n[1], -n[2]]);
+    }
+
+    let off = n_verts as u32;
+    let mut idx = Vec::with_capacity(triangles.len() * 6 + directed_edges.len() * 2);
+    for &[a, b, c] in triangles {
+        if (a as usize) >= n_verts || (b as usize) >= n_verts || (c as usize) >= n_verts {
+            continue;
+        }
+        // Top (+CCW) & Bottom (flipped)
+        idx.extend_from_slice(&[a, b, c]);
+        idx.extend_from_slice(&[off + a, off + c, off + b]);
+    }
+    // Close every exposed boundary edge (cuffs, collar scoop, armpits, hem) with crisp side walls
+    for &(a, b) in &directed_edges {
+        if directed_edges.contains(&(b, a)) {
+            continue;
+        }
+        let ta = a;
+        let tb = b;
+        let ba = off + a;
+        let bb = off + b;
+        // Outward side quad matching CCW triangle (a -> b)
+        idx.extend_from_slice(&[ta, ba, bb, ta, bb, tb]);
+    }
+    if idx.is_empty() {
+        return None;
+    }
+    Some((pos, nrm, idx))
+}
+
+/// Skins a live `LiveClothState` (`3×3` Nexus articulated cloth, dense MuJoCo grid, or explicit
+/// conformal garment triangle mesh) into a smooth double-sided garment-shaped world-space triangle
+/// mesh `(positions_xyz, normals_xyz, indices)` ready for Metal GPU upload or software rendering.
 pub fn skin_draped_cloth_mesh(
     cloth: &LiveClothState,
     subdiv: usize,
 ) -> Option<(Vec<f32>, Vec<f32>, Vec<u32>)> {
+    if !cloth.triangles.is_empty() {
+        return skin_explicit_cloth_mesh(
+            &cloth.nodes,
+            &cloth.triangles,
+            &cloth.vertex_relief_m,
+            cloth.thickness_m,
+        );
+    }
     let cols = cloth.grid[0].max(2) as usize;
     let rows = cloth.grid[1].max(2) as usize;
     if cloth.nodes.len() < cols * rows {
@@ -3057,10 +3354,25 @@ mod tests {
             grid: [3, 3],
             thickness_m: 0.012,
             nodes,
+            triangles: Vec::new(),
+            vertex_relief_m: Vec::new(),
         };
         let (pos, nrm, idx) = skin_draped_cloth_mesh(&cloth, 3).expect("skinned cloth");
         assert_eq!(pos.len(), nrm.len());
         assert!(idx.len() >= 36 * 12);
+
+        let (tv, tt, tr) = build_conformal_tshirt_pattern(0.25, 0.34);
+        let explicit = LiveClothState {
+            name: "Sky Kids T-Shirt".into(),
+            grid: [0, 0],
+            thickness_m: 0.007,
+            nodes: tv,
+            triangles: tt,
+            vertex_relief_m: tr,
+        };
+        let (epos, enrm, eidx) = skin_draped_cloth_mesh(&explicit, 2).expect("conformal tshirt");
+        assert_eq!(epos.len(), enrm.len());
+        assert!(eidx.len() > 600);
     }
 
     #[test]
