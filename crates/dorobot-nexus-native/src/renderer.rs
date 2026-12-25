@@ -1462,7 +1462,7 @@ fn draw_env_mesh(
         )
     } else {
         let half = (obj.yaw_deg as f32).to_radians() * 0.5;
-        let dz = obj.dimensions_m[2].max(0.005) as f32;
+        let dz = obj.dimensions_m[2].max(0.0004) as f32;
         (
             [
                 obj.position_m[0] as f32,

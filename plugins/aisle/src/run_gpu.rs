@@ -1182,7 +1182,7 @@ fn build_external_items(
         let (center, q) = if let Some((p, q)) = live_pose {
             (p, q)
         } else {
-            let dz = obj.dimensions_m[2].max(0.005) as f32;
+            let dz = obj.dimensions_m[2].max(0.0004) as f32;
             (
                 [
                     obj.position_m[0] as f32,
@@ -1283,7 +1283,7 @@ fn build_external_items(
         let obj_scale = [
             obj.dimensions_m[0].max(0.005) as f32,
             obj.dimensions_m[1].max(0.005) as f32,
-            obj.dimensions_m[2].max(0.005) as f32,
+            obj.dimensions_m[2].max(0.0004) as f32,
         ];
         if let Some(parts) = obj_parts {
             for &(sub_key, sub_col) in parts {

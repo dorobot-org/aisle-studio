@@ -3072,7 +3072,7 @@ fn skin_explicit_cloth_mesh(
         }
     }
 
-    let half_t = (thickness_m * 0.5).clamp(0.0024, 0.008);
+    let half_t = (thickness_m * 0.5).clamp(0.0014, 0.006);
     let mut pos = Vec::with_capacity(n_verts * 2 * 3 + 512);
     let mut nrm = Vec::with_capacity(n_verts * 2 * 3 + 512);
     // Top sheet (+normal + optional collar/hem relief)
