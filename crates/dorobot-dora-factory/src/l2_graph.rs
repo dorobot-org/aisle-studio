@@ -604,9 +604,16 @@ pub fn compile_scenario_to_l2_plan(
                 let dz = obj["dimensions_m"][2].as_f64().unwrap_or(0.04);
                 let obj_shape = obj["shape"].as_str().unwrap_or("box").to_ascii_lowercase();
                 let (obj_w, obj_h) = if obj_shape == "soft_cloth" {
-                    // Pinch the central gathered cloth fold (`45 x 40 x 24 mm`, `GROUP_5`) with
-                    // gentle squeeze while the 8 surrounding patches drape via spherical joints.
-                    (0.044, (dz * 2.0).clamp(0.028, 0.032))
+                    // Match `sim_server.rs` central grasped cloth fold (`(dx/cols)*0.86 x (dy/rows)*0.86`,
+                    // `center_dz = clamp(dz*2, 0.024, 0.030)`) so narrow garments (`Cream Pants` 34.4mm),
+                    // medium shirts (`White Shirt` 40.1mm), and jeans (`43.0mm`) each get exact compliant
+                    // pinch without loose drop or watermelon-seed over-squeeze!
+                    let cols = obj["cloth_grid"][0].as_f64().unwrap_or(3.0).clamp(2.0, 4.0);
+                    let rows = obj["cloth_grid"][1].as_f64().unwrap_or(3.0).clamp(2.0, 4.0);
+                    let patch_dx = (dx / cols * 0.86).max(0.014);
+                    let patch_dy = (dy / rows * 0.86).max(0.014);
+                    let center_dz = (dz * 2.0).clamp(0.024, 0.030);
+                    (patch_dx.min(patch_dy).clamp(0.018, 0.052), center_dz)
                 } else {
                     // Always grasp across the narrowest horizontal axis for Adora Nano's parallel jaw.
                     (dx.min(dy).clamp(0.018, 0.056), dz.clamp(0.018, 0.095))
