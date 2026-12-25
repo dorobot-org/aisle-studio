@@ -391,7 +391,15 @@ pub fn audit_l2_plan(plan: &L2Plan) -> Vec<String> {
     if plan.rules.is_empty() && plan.steps.is_empty() {
         issues.push("L2 plan must contain at least one `rules` entry or `steps` entry".to_owned());
     }
-    if let Ok(serialized) = serde_json::to_string(plan) {
+    // Audit all executable fields (never false-positive on safety-reminder prose inside `instruction`).
+    let exec_payload = json!({
+        "scenario_id": &plan.scenario_id,
+        "title": &plan.title,
+        "obstacles": &plan.obstacles,
+        "rules": &plan.rules,
+        "steps": &plan.steps,
+    });
+    if let Ok(serialized) = serde_json::to_string(&exec_payload) {
         for forbidden in ["/debug/", "debug_eval", "debug_judge", "127.0.0.1", "localhost"] {
             if serialized.contains(forbidden) {
                 issues.push(format!("Forbidden anti-cheat token '{forbidden}' in L2 plan"));
