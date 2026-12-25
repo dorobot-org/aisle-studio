@@ -5058,6 +5058,10 @@ impl App {
                         early_stop: true,
                         record_mp4: false,
                         auto_freeze: true,
+                        enable_arp_probe: true,
+                        gate_evaluator: "octos".to_owned(),
+                        substep_fast_verify: true,
+                        student_generalize: false,
                         max_workers: 1,
                     };
                     dorobot_studio_core::studio_state::request_dora_action(
