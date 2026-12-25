@@ -2,6 +2,12 @@
   "id": "tidybot_10_bimanual_tshirt_fold",
   "title": "双臂叠衣 · 3件儿童T恤整理入干净区（MuJoCo 3.11）",
   "physics_engine": "mujoco",
+  "runner_manifest": {
+    "engine": "mujoco",
+    "script": "tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py",
+    "args": [],
+    "default_arena_port": 8767
+  },
   "max_rounds": 4,
   "timeout_s": 900,
   "robot_start": [

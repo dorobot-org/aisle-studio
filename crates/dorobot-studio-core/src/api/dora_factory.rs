@@ -21,10 +21,51 @@ pub struct JudgeCheckSummary {
     pub detail: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillRunnerManifest {
+    pub engine: String,
+    pub script: String,
+    pub args: Vec<String>,
+    pub default_arena_port: u16,
+}
+
+impl SkillRunnerManifest {
+    pub fn parse_from_json(v: &Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        let script = obj.get("script")?.as_str()?.trim();
+        if script.is_empty() {
+            return None;
+        }
+        let engine = obj
+            .get("engine")
+            .and_then(Value::as_str)
+            .unwrap_or("mujoco")
+            .to_owned();
+        let args = obj
+            .get("args")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().map(str::to_owned))
+            .collect();
+        let default_arena_port = obj
+            .get("default_arena_port")
+            .and_then(Value::as_u64)
+            .unwrap_or(8767) as u16;
+        Some(Self {
+            engine,
+            script: script.to_owned(),
+            args,
+            default_arena_port,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FrozenDoraSkill {
     pub skill_dir: PathBuf,
     pub architecture: String,
+    pub runner_manifest: Option<SkillRunnerManifest>,
     pub outer_agent: String,
     pub verification_tier: String,
     pub solved_on_round: u64,
@@ -92,11 +133,37 @@ pub struct DoraScenarioSummary {
     pub scenario_path: PathBuf,
     pub source: ScenarioSource,
     pub scene_name: Option<String>,
+    pub physics_engine: String,
+    pub runner_manifest: Option<SkillRunnerManifest>,
     pub object_count: usize,
     pub dynamic_objects: Vec<String>,
     pub predicate_names: Vec<String>,
     pub training_run_count: usize,
     pub frozen: Option<FrozenDoraSkill>,
+}
+
+impl DoraScenarioSummary {
+    pub fn is_mujoco(&self) -> bool {
+        self.physics_engine.eq_ignore_ascii_case("mujoco")
+            || self
+                .runner_manifest
+                .as_ref()
+                .is_some_and(|m| m.engine.eq_ignore_ascii_case("mujoco"))
+            || self.frozen.as_ref().is_some_and(|f| {
+                f.architecture.to_ascii_lowercase().contains("mujoco")
+                    || f.runner_manifest
+                        .as_ref()
+                        .is_some_and(|m| m.engine.eq_ignore_ascii_case("mujoco"))
+            })
+    }
+
+    pub fn mujoco_runner_script(&self) -> Option<&str> {
+        self.frozen
+            .as_ref()
+            .and_then(|f| f.runner_manifest.as_ref())
+            .or(self.runner_manifest.as_ref())
+            .map(|m| m.script.as_str())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,11 +418,17 @@ pub(crate) fn load_frozen_skill_in(base_dir: &Path, skill_id: &str) -> Option<Fr
             }
         });
 
+    let runner_manifest = SkillRunnerManifest::parse_from_json(&skill_json["runner_manifest"]);
     let architecture = skill_json["architecture"]
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| {
-            if dir.join("plan.json").is_file() || dir.join("dataflow_l2.yml").is_file() {
+            if runner_manifest
+                .as_ref()
+                .is_some_and(|m| m.engine.eq_ignore_ascii_case("mujoco"))
+            {
+                "mujoco-bimanual".to_owned()
+            } else if dir.join("plan.json").is_file() || dir.join("dataflow_l2.yml").is_file() {
                 "l2-composable".to_owned()
             } else {
                 "l1-rust".to_owned()
@@ -372,6 +445,7 @@ pub(crate) fn load_frozen_skill_in(base_dir: &Path, skill_id: &str) -> Option<Fr
         mp4_path: find_mp4_for_skill_in(base_dir, skill_id, &dir),
         skill_dir: dir,
         architecture,
+        runner_manifest,
         outer_agent,
         verification_tier,
         solved_on_round,
@@ -446,6 +520,11 @@ fn collect_scenarios_from_base(
             .collect();
         let frozen = load_frozen_skill_in(base_dir, &id);
         let scene_name = v["scene_name"].as_str().map(str::to_owned);
+        let physics_engine = v["physics_engine"]
+            .as_str()
+            .unwrap_or("nexus")
+            .to_owned();
+        let runner_manifest = SkillRunnerManifest::parse_from_json(&v["runner_manifest"]);
         let source = match v["source"].as_str() {
             Some("studio-task-active") => ScenarioSource::ActiveStudioTask,
             Some("studio-task") => ScenarioSource::SavedStudioTask,
@@ -463,6 +542,8 @@ fn collect_scenarios_from_base(
                 scenario_path: path,
                 source,
                 scene_name,
+                physics_engine,
+                runner_manifest,
                 object_count,
                 dynamic_objects,
                 predicate_names,
@@ -565,6 +646,8 @@ fn build_studio_task_scenario_entry(
         scenario_path: sc_path,
         source,
         scene_name,
+        physics_engine: "nexus".to_owned(),
+        runner_manifest: None,
         object_count,
         dynamic_objects: dyn_objs,
         predicate_names,

@@ -47,6 +47,7 @@ const EFFORT_CHOICES: [&str; 5] = ["auto", "low", "medium", "high", "xhigh"];
 const DISTILL_CHOICES: [&str; 3] = ["auto", "agent", "deterministic"];
 const PERC_CHOICES: [&str; 3] = ["rust", "vlm-dryrun", "vlm"];
 const TARGET_CHOICES: [&str; 3] = ["sim", "real-nano-mock", "real-nano"];
+const EVALUATOR_CHOICES: [&str; 3] = ["octos", "codex", "none"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum DoraFactoryAction {
@@ -727,7 +728,15 @@ script_mod! {
                             View{width: Fill height: 1}
                         }
                         Bar { spacing: 6
+                            bld_eval_lbl := Section{width: Fit text: "独立验收官"}
+                            bld_evaluator := Choice{width: 146 labels: ["Octos 只读验收" "Codex 只读验收" "关闭验收官"]}
+                            bld_arp_probe_btn := Pill{text: "✓ ARP 探针"}
+                            bld_substep_btn := Pill{text: "✓ 子步快验"}
+                            View{width: Fill height: 1}
+                        }
+                        Bar { spacing: 6
                             bld_early_stop_btn := Pill{text: "✓ 早停：开"}
+                            bld_student_gen_btn := Pill{text: "○ Student 泛化"}
                             bld_hard_const := Section{width: Fill text: "硬约束: 碰撞 = 0 · 倾角 < 5°"}
                         }
                     }
@@ -1175,6 +1184,14 @@ impl DoraFactoryPane {
             TARGET_CHOICES
                 .iter()
                 .position(|a| *a == spec.execution_target)
+                .unwrap_or(0),
+        );
+        set_dd(
+            cx,
+            ids!(bld_evaluator),
+            EVALUATOR_CHOICES
+                .iter()
+                .position(|a| *a == spec.gate_evaluator)
                 .unwrap_or(0),
         );
         set_dd(
@@ -2138,6 +2155,42 @@ impl DoraFactoryPane {
         );
         sync_pill(
             cx,
+            ids!(bld_arp_probe_btn),
+            spec.enable_arp_probe,
+            if spec.enable_arp_probe {
+                if zh { "✓ ARP 探针" } else { "✓ ARP Probe" }
+            } else if zh {
+                "○ 关 ARP"
+            } else {
+                "○ No ARP"
+            },
+        );
+        sync_pill(
+            cx,
+            ids!(bld_substep_btn),
+            spec.substep_fast_verify,
+            if spec.substep_fast_verify {
+                if zh { "✓ 子步快验" } else { "✓ Substep Fast" }
+            } else if zh {
+                "○ 全量首跑"
+            } else {
+                "○ Full Ep"
+            },
+        );
+        sync_pill(
+            cx,
+            ids!(bld_student_gen_btn),
+            spec.student_generalize,
+            if spec.student_generalize {
+                if zh { "✓ Student 泛化" } else { "✓ Student Gen" }
+            } else if zh {
+                "○ 跳过泛化"
+            } else {
+                "○ Skip Gen"
+            },
+        );
+        sync_pill(
+            cx,
             ids!(bld_early_stop_btn),
             spec.early_stop,
             if spec.early_stop {
@@ -2226,7 +2279,7 @@ impl DoraFactoryPane {
         };
         let mut preflight = if zh {
             format!(
-                "测试上限：{} 场景 × {} 轮 × {} 局 = {} 局\n早停预估：约 {}–{} 局 · 冻结线 ≥{}/{} ({:.0}%)\n并发调度：上限 {} 槽 · 当前空闲 {}/4 槽 (:8766–:8769)\n裁判校验：{}/{} 场景已绑定裁判 · 扰动：{}",
+                "测试上限：{} 场景 × {} 轮 × {} 局 = {} 局\n早停预估：约 {}–{} 局 · 冻结线 ≥{}/{} ({:.0}%)\n并发调度：上限 {} 槽 · 当前空闲 {}/4 槽 (:8766–:8769)\n验收与边界：Evaluator={} · ARP={} · 子步快验={} · Student泛化={}\n裁判校验：{}/{} 场景已绑定裁判 · 扰动：{}",
                 val.scenario_count,
                 spec.max_rounds,
                 spec.gate_trials,
@@ -2238,13 +2291,17 @@ impl DoraFactoryPane {
                 spec.gate_ratio * 100.0,
                 spec.max_workers,
                 free_slots,
+                spec.gate_evaluator,
+                if spec.enable_arp_probe { "开" } else { "关" },
+                if spec.substep_fast_verify { "开" } else { "关" },
+                if spec.student_generalize { "开" } else { "关" },
                 val.judge_ready_count,
                 val.scenario_count,
                 curr_line
             )
         } else {
             format!(
-                "Max trials: {} scenarios × {} rounds × {} trials = {}\nEst. with early-stop: {}–{} · Freeze ≥{}/{} ({:.0}%)\nWorkers: up to {} · {}/4 slots idle (:8766–:8769)\nJudge: {}/{} ready · Perturb: {}",
+                "Max trials: {} scenarios × {} rounds × {} trials = {}\nEst. with early-stop: {}–{} · Freeze ≥{}/{} ({:.0}%)\nWorkers: up to {} · {}/4 slots idle (:8766–:8769)\nHarness: Evaluator={} · ARP={} · Substep={} · StudentGen={}\nJudge: {}/{} ready · Perturb: {}",
                 val.scenario_count,
                 spec.max_rounds,
                 spec.gate_trials,
@@ -2256,6 +2313,10 @@ impl DoraFactoryPane {
                 spec.gate_ratio * 100.0,
                 spec.max_workers,
                 free_slots,
+                spec.gate_evaluator,
+                if spec.enable_arp_probe { "ON" } else { "OFF" },
+                if spec.substep_fast_verify { "ON" } else { "OFF" },
+                if spec.student_generalize { "ON" } else { "OFF" },
                 val.judge_ready_count,
                 val.scenario_count,
                 curr_line
@@ -2324,10 +2385,38 @@ impl DoraFactoryPane {
         let mut st_w = self.view.widget(cx, ids!(det_status));
         script_apply_eval!(cx, st_w, { draw_text +: { light: #(light) tone: #(st_tone) } });
         self.view.label(cx, ids!(det_status)).set_text(cx, st_txt);
+        let eval_badge_inline = exp
+            .latest_evaluator
+            .as_ref()
+            .map(|ev| {
+                let sc = ev
+                    .score
+                    .map(|n| format!(" {n}"))
+                    .unwrap_or_default();
+                format!(" · Eval[{}]: {}{sc}", ev.evaluator_agent, ev.verdict)
+            })
+            .unwrap_or_default();
+        let student_badge_inline = exp
+            .student_generalization
+            .as_ref()
+            .map(|sg| {
+                format!(
+                    " · StudentGen {}/{} ({:.0}%)",
+                    sg.passed_variants,
+                    sg.total_variants,
+                    sg.pass_rate * 100.0
+                )
+            })
+            .unwrap_or_default();
+        let arp_badge_inline = if exp.total_arp_probe_steps > 0 {
+            format!(" · ARP {} steps", exp.total_arp_probe_steps)
+        } else {
+            String::new()
+        };
         self.view.label(cx, ids!(det_meta)).set_text(
             cx,
             &format!(
-                "{} · {} ({}) · Gate {} 局/{:.0}% · ±{:.1}cm / ±{:.1}° · {} 轮记录",
+                "{} · {} ({}) · Gate {} 局/{:.0}% · ±{:.1}cm / ±{:.1}° · {} 轮{}{}{}",
                 exp.spec.architecture.to_ascii_uppercase(),
                 exp.spec.outer_agent,
                 exp.spec.reasoning_effort,
@@ -2335,7 +2424,10 @@ impl DoraFactoryPane {
                 exp.spec.gate_ratio * 100.0,
                 exp.spec.perturb_xy_m * 100.0,
                 exp.spec.perturb_yaw_deg,
-                exp.rounds.len()
+                exp.rounds.len(),
+                eval_badge_inline,
+                arp_badge_inline,
+                student_badge_inline,
             ),
         );
         self.view
@@ -2456,6 +2548,11 @@ impl DoraFactoryPane {
                     if let Some(df) = &r.dataflow_path {
                         if let Ok(s) = fs::read_to_string(df) {
                             buf.push_str(&format!("\n# === dataflow.yml ===\n{s}\n"));
+                        }
+                    }
+                    if let Some(ev) = &r.evaluator {
+                        if let Ok(s) = fs::read_to_string(&ev.report_path) {
+                            buf.push_str(&format!("\n# === evaluator_report.json ({}) ===\n{s}\n", ev.verdict));
                         }
                     }
                     if buf.is_empty() {
@@ -2615,6 +2712,15 @@ impl DoraFactoryPane {
                 let short_tail: String = cell.log_tail.lines().take(6).collect::<Vec<_>>().join("\n");
                 body.push_str(&format!("\n关键日志摘录：\n{short_tail}"));
             }
+            if let Some(ev) = r.evaluator.as_ref().or(exp.latest_evaluator.as_ref()) {
+                let sc = ev.score.map(|n| format!(" ({n}/100)")).unwrap_or_default();
+                body.push_str(&format!(
+                    "\n\n独立验收官 [{}]: {}{sc}\n{}",
+                    ev.evaluator_agent,
+                    ev.verdict,
+                    ev.critique.chars().take(360).collect::<String>()
+                ));
+            }
             self.view.label(cx, ids!(det_diag_body)).set_text(cx, &body);
         } else {
             let diag_badge = format!(
@@ -2655,6 +2761,25 @@ impl DoraFactoryPane {
                 body.push_str("✓ 本实验已达到门禁要求，所有策略产物均已校验通过。可点击「✎ 调整策略并克隆」提高扰动强度做泛化压测。\n");
             } else {
                 body.push_str("点击左侧矩阵任意试验格可查看该局的详细扰动参数、失败裁判项与日志，或在下方展开 3D 抽检小窗。\n");
+            }
+            if let Some(ev) = &exp.latest_evaluator {
+                let sc = ev.score.map(|n| format!(" ({n}/100)")).unwrap_or_default();
+                body.push_str(&format!(
+                    "\n独立只读验收官 [{}]: {}{sc}\n{}\n",
+                    ev.evaluator_agent,
+                    ev.verdict,
+                    ev.critique.chars().take(360).collect::<String>()
+                ));
+            }
+            if let Some(sg) = &exp.student_generalization {
+                body.push_str(&format!(
+                    "\nStudent 泛化门禁 [{}]: {}/{} ({:.0}%) · {}\n",
+                    sg.student_runtime,
+                    sg.passed_variants,
+                    sg.total_variants,
+                    sg.pass_rate * 100.0,
+                    if sg.offline_ready { "✓ 脱网就绪" } else { "⚠ 仍需优化" }
+                ));
             }
             if !exp.plan_diff_lines.is_empty() {
                 body.push_str("\n最近编排变更：\n");
@@ -3094,6 +3219,33 @@ impl DoraFactoryPane {
             }
             if self
                 .view
+                .button(cx, ids!(bld_arp_probe_btn))
+                .clicked(actions)
+            {
+                let s = self.ensure_draft_spec(zh);
+                s.enable_arp_probe = !s.enable_arp_probe;
+                self.view.redraw(cx);
+            }
+            if self
+                .view
+                .button(cx, ids!(bld_substep_btn))
+                .clicked(actions)
+            {
+                let s = self.ensure_draft_spec(zh);
+                s.substep_fast_verify = !s.substep_fast_verify;
+                self.view.redraw(cx);
+            }
+            if self
+                .view
+                .button(cx, ids!(bld_student_gen_btn))
+                .clicked(actions)
+            {
+                let s = self.ensure_draft_spec(zh);
+                s.student_generalize = !s.student_generalize;
+                self.view.redraw(cx);
+            }
+            if self
+                .view
                 .button(cx, ids!(bld_early_stop_btn))
                 .clicked(actions)
             {
@@ -3140,6 +3292,15 @@ impl DoraFactoryPane {
             if let Some(i) = self.view.drop_down(cx, ids!(bld_target)).selected(actions) {
                 if let Some(&v) = TARGET_CHOICES.get(i) {
                     self.ensure_draft_spec(zh).execution_target = v.to_owned();
+                }
+            }
+            if let Some(i) = self
+                .view
+                .drop_down(cx, ids!(bld_evaluator))
+                .selected(actions)
+            {
+                if let Some(&v) = EVALUATOR_CHOICES.get(i) {
+                    self.ensure_draft_spec(zh).gate_evaluator = v.to_owned();
                 }
             }
             if let Some(i) = self
@@ -3273,11 +3434,7 @@ impl DoraFactoryPane {
                         .find(|c| c.id == exp.primary_scenario_id)
                         .cloned()
                     {
-                        let is_mujoco_skill = sc.id == "tidybot_10_bimanual_tshirt_fold"
-                            || sc
-                                .frozen
-                                .as_ref()
-                                .is_some_and(|f| f.architecture.to_ascii_lowercase().contains("mujoco"));
+                        let is_mujoco_skill = sc.is_mujoco();
                         let url = if is_mujoco_skill {
                             let u = crate::run_gpu::SimPhysicsEngine::MuJoCo.arena_url();
                             crate::run_gpu::ensure_mujoco_server_running(&u);

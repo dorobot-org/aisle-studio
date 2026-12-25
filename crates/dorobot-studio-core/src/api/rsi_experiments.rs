@@ -76,6 +76,18 @@ pub struct RsiExperimentSpec {
     /// Auto-freeze skill package when Gate passes (`false` passes `--no-freeze`).
     #[serde(default = "default_true")]
     pub auto_freeze: bool,
+    /// Enable anti-cheat ARP v2 ExplorationProxy during L2 RSI (`--rsi`).
+    #[serde(default = "default_true")]
+    pub enable_arp_probe: bool,
+    /// Independent read-only multimodal Gate Evaluator (`"octos"` | `"codex"` | `"none"`).
+    #[serde(default = "default_evaluator")]
+    pub gate_evaluator: String,
+    /// Run single-rule/sub-step fast fail-fast check before full multi-object Gate (`--substep-fast-verify`).
+    #[serde(default = "default_true")]
+    pub substep_fast_verify: bool,
+    /// After freezing L2 skill, automatically run shifted-variant Student generalization Gate (`--student-generalize`).
+    #[serde(default)]
+    pub student_generalize: bool,
     /// Max concurrent worker slots (`1..=4`, ports `:8766..=:8769`).
     #[serde(default = "default_max_workers")]
     pub max_workers: usize,
@@ -126,6 +138,9 @@ fn default_max_workers() -> usize {
 fn default_true() -> bool {
     true
 }
+fn default_evaluator() -> String {
+    "octos".to_owned()
+}
 
 pub fn now_unix_ms() -> u64 {
     SystemTime::now()
@@ -175,6 +190,11 @@ impl RsiExperimentSpec {
         s.gate_ratio = s.gate_ratio.clamp(0.50, 1.0);
         s.perturb_xy_m = s.perturb_xy_m.clamp(0.0, 0.15);
         s.perturb_yaw_deg = s.perturb_yaw_deg.clamp(0.0, 30.0);
+        s.gate_evaluator = match s.gate_evaluator.trim().to_ascii_lowercase().as_str() {
+            "codex" => "codex".to_owned(),
+            "none" | "off" | "disabled" => "none".to_owned(),
+            _ => "octos".to_owned(),
+        };
         s.max_workers = s.max_workers.clamp(1, 4);
         // Deduplicate scenarios while keeping order
         let mut seen = std::collections::BTreeSet::new();
@@ -214,6 +234,10 @@ impl RsiExperimentSpec {
             early_stop: true,
             record_mp4: false,
             auto_freeze: true,
+            enable_arp_probe: true,
+            gate_evaluator: "octos".to_owned(),
+            substep_fast_verify: true,
+            student_generalize: false,
             max_workers: 2,
         }
     }
@@ -261,6 +285,12 @@ impl RsiExperimentSpec {
         if s.architecture == "l2" {
             args.push("--l2".to_owned());
             args.push("--l2-compose-agent".to_owned());
+            if s.enable_arp_probe {
+                args.push("--rsi".to_owned());
+            }
+            if s.substep_fast_verify {
+                args.push("--substep-fast-verify".to_owned());
+            }
             args.push("--perception-mode".to_owned());
             args.push(s.perception_mode.clone());
             args.push("--target".to_owned());
@@ -271,6 +301,13 @@ impl RsiExperimentSpec {
             args.push(s.explore_rounds.to_string());
             args.push("--distill-mode".to_owned());
             args.push(s.distill_mode.clone());
+        }
+        if s.gate_evaluator != "none" {
+            args.push("--gate-evaluator".to_owned());
+            args.push(s.gate_evaluator.clone());
+        }
+        if s.student_generalize {
+            args.push("--student-generalize".to_owned());
         }
         args.push("--outer-agent".to_owned());
         args.push(s.outer_agent.clone());
@@ -341,7 +378,14 @@ impl RsiExperimentSpec {
         parts.push(format!("--experiment-id {}", s.id));
         parts.push(format!("--scenario {sc}"));
         if s.architecture == "l2" {
-            parts.push("--l2 --l2-compose-agent".to_owned());
+            let mut l2_flags = "--l2 --l2-compose-agent".to_owned();
+            if s.enable_arp_probe {
+                l2_flags.push_str(" --rsi");
+            }
+            if s.substep_fast_verify {
+                l2_flags.push_str(" --substep-fast-verify");
+            }
+            parts.push(l2_flags);
             parts.push(format!(
                 "--perception-mode {} --target {}",
                 s.perception_mode, s.execution_target
@@ -351,6 +395,12 @@ impl RsiExperimentSpec {
                 "--rsi --explore-rounds {} --distill-mode {}",
                 s.explore_rounds, s.distill_mode
             ));
+        }
+        if s.gate_evaluator != "none" {
+            parts.push(format!("--gate-evaluator {}", s.gate_evaluator));
+        }
+        if s.student_generalize {
+            parts.push("--student-generalize".to_owned());
         }
         parts.push(format!("--outer-agent {}", s.outer_agent));
         if s.reasoning_effort != "auto" {
@@ -501,6 +551,10 @@ pub fn builtin_templates(zh: bool) -> Vec<RsiExperimentSpec> {
             early_stop: true,
             record_mp4: false,
             auto_freeze: true,
+            enable_arp_probe: true,
+            gate_evaluator: "octos".to_owned(),
+            substep_fast_verify: true,
+            student_generalize: false,
             max_workers: 2,
         },
         RsiExperimentSpec {
@@ -532,6 +586,10 @@ pub fn builtin_templates(zh: bool) -> Vec<RsiExperimentSpec> {
             early_stop: true,
             record_mp4: false,
             auto_freeze: true,
+            enable_arp_probe: true,
+            gate_evaluator: "octos".to_owned(),
+            substep_fast_verify: true,
+            student_generalize: true,
             max_workers: 2,
         },
         RsiExperimentSpec {
@@ -563,6 +621,10 @@ pub fn builtin_templates(zh: bool) -> Vec<RsiExperimentSpec> {
             early_stop: false,
             record_mp4: false,
             auto_freeze: true,
+            enable_arp_probe: true,
+            gate_evaluator: "codex".to_owned(),
+            substep_fast_verify: true,
+            student_generalize: true,
             max_workers: 2,
         },
     ]
@@ -752,6 +814,25 @@ pub struct RsiTrialCell {
 }
 
 #[derive(Clone, Debug)]
+pub struct EvaluatorSummary {
+    pub verdict: String,
+    pub score: Option<u64>,
+    pub critique: String,
+    pub evaluator_agent: String,
+    pub report_path: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub struct StudentGeneralizationSummary {
+    pub passed_variants: usize,
+    pub total_variants: usize,
+    pub pass_rate: f64,
+    pub student_runtime: String,
+    pub offline_ready: bool,
+    pub report_path: PathBuf,
+}
+
+#[derive(Clone, Debug)]
 pub struct RsiRoundRecord {
     pub round: usize,
     pub scenario_id: String,
@@ -770,6 +851,8 @@ pub struct RsiRoundRecord {
     pub plan_path: Option<PathBuf>,
     pub code_path: Option<PathBuf>,
     pub dataflow_path: Option<PathBuf>,
+    pub evaluator: Option<EvaluatorSummary>,
+    pub arp_probe_steps: usize,
     pub mtime_ms: u64,
 }
 
@@ -797,6 +880,9 @@ pub struct RsiExperimentRecord {
     pub total_executed_trials: usize,
     pub total_failed_trials: usize,
     pub top_failure: Option<FailureCategory>,
+    pub latest_evaluator: Option<EvaluatorSummary>,
+    pub student_generalization: Option<StudentGeneralizationSummary>,
+    pub total_arp_probe_steps: usize,
     pub plan_diff_lines: Vec<String>,
     pub updated_at_ms: u64,
 }
@@ -844,6 +930,72 @@ fn mtime_ms(path: &Path) -> u64 {
 fn read_json_value(path: &Path) -> Option<Value> {
     let raw = fs::read(path).ok()?;
     serde_json::from_slice(&raw).ok()
+}
+
+fn read_evaluator_summary(dir: &Path) -> Option<EvaluatorSummary> {
+    let path = dir.join("evaluator_report.json");
+    let v = read_json_value(&path)?;
+    let verdict = v["verdict"]
+        .as_str()
+        .unwrap_or(if v["approved"].as_bool().unwrap_or(false) {
+            "APPROVE"
+        } else {
+            "REJECT"
+        })
+        .to_owned();
+    let score = v["score"].as_u64();
+    let critique = v["critique"]
+        .as_str()
+        .or_else(|| v["summary"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    let evaluator_agent = v["evaluator"]
+        .as_str()
+        .or_else(|| v["evaluator_agent"].as_str())
+        .unwrap_or("evaluator")
+        .to_owned();
+    Some(EvaluatorSummary {
+        verdict,
+        score,
+        critique,
+        evaluator_agent,
+        report_path: path,
+    })
+}
+
+fn read_student_gen_summary(dir: &Path) -> Option<StudentGeneralizationSummary> {
+    let path = dir.join("student_generalization_report.json");
+    let v = read_json_value(&path)?;
+    let passed_variants = v["passed_variants"].as_u64().unwrap_or(0) as usize;
+    let total_variants = v["total_variants"].as_u64().unwrap_or(0) as usize;
+    let pass_rate = v["pass_rate"].as_f64().unwrap_or_else(|| {
+        if total_variants > 0 {
+            passed_variants as f64 / total_variants as f64
+        } else {
+            0.0
+        }
+    });
+    let student_runtime = v["student_runtime"]
+        .as_str()
+        .unwrap_or("octos-student")
+        .to_owned();
+    let offline_ready = v["offline_ready"]
+        .as_bool()
+        .unwrap_or(total_variants > 0 && pass_rate >= 0.66);
+    Some(StudentGeneralizationSummary {
+        passed_variants,
+        total_variants,
+        pass_rate,
+        student_runtime,
+        offline_ready,
+        report_path: path,
+    })
+}
+
+fn read_arp_probe_steps(dir: &Path) -> usize {
+    read_json_value(&dir.join("arp_probe_trajectory.json"))
+        .and_then(|v| v["steps"].as_array().map(Vec::len))
+        .unwrap_or(0)
 }
 
 fn parse_round_dir(round_dir: &Path, dir_name: &str) -> Option<RsiRoundRecord> {
@@ -984,6 +1136,9 @@ fn parse_round_dir(round_dir: &Path, dir_name: &str) -> Option<RsiRoundRecord> {
     .into_iter()
     .find(|p| p.is_file());
 
+    let evaluator = read_evaluator_summary(round_dir);
+    let arp_probe_steps = read_arp_probe_steps(round_dir);
+
     Some(RsiRoundRecord {
         round: round_num,
         scenario_id,
@@ -1002,6 +1157,8 @@ fn parse_round_dir(round_dir: &Path, dir_name: &str) -> Option<RsiRoundRecord> {
         plan_path,
         code_path,
         dataflow_path,
+        evaluator,
+        arp_probe_steps,
         mtime_ms: mtime_ms(round_dir),
     })
 }
@@ -1173,6 +1330,18 @@ fn summarize_experiment_record(
         .filter(|p| p.is_file());
     let plan_diff_lines = compute_plan_diff_lines(&rounds, frozen_plan.as_deref(), zh);
 
+    let latest_evaluator = rounds
+        .iter()
+        .rev()
+        .find_map(|r| r.evaluator.clone())
+        .or_else(|| frozen_skill.and_then(|f| read_evaluator_summary(&f.skill_dir)));
+    let student_generalization = rounds
+        .iter()
+        .rev()
+        .find_map(|r| read_student_gen_summary(&r.run_dir))
+        .or_else(|| frozen_skill.and_then(|f| read_student_gen_summary(&f.skill_dir)));
+    let total_arp_probe_steps: usize = rounds.iter().map(|r| r.arp_probe_steps).sum();
+
     RsiExperimentRecord {
         id,
         name,
@@ -1187,6 +1356,9 @@ fn summarize_experiment_record(
         total_executed_trials: total_exec,
         total_failed_trials: total_fail,
         top_failure,
+        latest_evaluator,
+        student_generalization,
+        total_arp_probe_steps,
         plan_diff_lines,
         updated_at_ms: latest_mtime,
     }
@@ -1421,6 +1593,10 @@ pub fn load_dashboard_snapshot(
             early_stop: true,
             record_mp4: false,
             auto_freeze: true,
+            enable_arp_probe: true,
+            gate_evaluator: "octos".to_owned(),
+            substep_fast_verify: true,
+            student_generalize: false,
             max_workers: 1,
         };
         let exp_id = synth_spec.id.clone();
@@ -1517,12 +1693,45 @@ mod tests {
         );
         assert!(args.contains(&"--l2".to_owned()));
         assert!(args.contains(&"--l2-compose-agent".to_owned()));
+        assert!(args.contains(&"--rsi".to_owned()));
+        assert!(args.contains(&"--substep-fast-verify".to_owned()));
+        assert!(args.contains(&"--gate-evaluator".to_owned()));
+        assert!(args.contains(&"octos".to_owned()));
         assert!(args.contains(&"--gate-curriculum".to_owned()));
         assert!(args.contains(&"--warm-start".to_owned()));
         assert!(args.contains(&"--no-gate-early-stop".to_owned()));
         assert!(args.contains(&"--no-freeze".to_owned()));
         assert!(args.contains(&"--record-video".to_owned()));
         assert!(args.contains(&"http://127.0.0.1:8767".to_owned()));
+    }
+
+    #[test]
+    fn round_parser_loads_evaluator_and_arp_probe_metadata() {
+        let dir = std::env::temp_dir().join(format!("rsi_eval_meta_test_{}", now_unix_ms()));
+        let _ = fs::create_dir_all(&dir);
+        fs::write(
+            dir.join("gate_report.json"),
+            r#"{"scenario_id":"01_slalom_inspect","trials_requested":3,"trials_executed":3,"passed_count":3,"pass_rate":1.0,"gate_ratio":0.66,"gate_passed":true,"trials":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("evaluator_report.json"),
+            r#"{"verdict":"APPROVE","score":94,"critique":"Clean path and zero contacts.","evaluator":"octos"}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("arp_probe_trajectory.json"),
+            r#"{"steps":[{"seq":1},{"seq":2},{"seq":3}]}"#,
+        )
+        .unwrap();
+        let rec = parse_round_dir(&dir, "01_slalom_inspect_l2_r2").unwrap();
+        assert_eq!(rec.round, 2);
+        assert_eq!(rec.arp_probe_steps, 3);
+        let ev = rec.evaluator.as_ref().unwrap();
+        assert_eq!(ev.verdict, "APPROVE");
+        assert_eq!(ev.score, Some(94));
+        assert_eq!(ev.evaluator_agent, "octos");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1586,6 +1795,8 @@ mod tests {
             plan_path: Some(plan),
             code_path: None,
             dataflow_path: None,
+            evaluator: None,
+            arp_probe_steps: 0,
             mtime_ms: 0,
         };
         let diff = compute_plan_diff_lines(&[dummy(1, p1), dummy(2, p2)], None, false);

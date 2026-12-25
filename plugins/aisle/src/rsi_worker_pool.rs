@@ -395,12 +395,8 @@ impl RsiWorkerPool {
         if !arena_url.trim().is_empty() {
             self.slots[0].arena_url = arena_url.trim().to_owned();
         }
-        let is_mujoco_bimanual = sc.id == "tidybot_10_bimanual_tshirt_fold"
-            || sc
-                .frozen
-                .as_ref()
-                .is_some_and(|f| f.architecture.to_ascii_lowercase().contains("mujoco"));
-        let is_l2 = !is_mujoco_bimanual
+        let is_mujoco_skill = sc.is_mujoco();
+        let is_l2 = !is_mujoco_skill
             && sc
                 .frozen
                 .as_ref()
@@ -417,9 +413,14 @@ impl RsiWorkerPool {
                 }
             });
         let mut extra = Vec::new();
-        let agent_tag = if is_mujoco_bimanual {
+        let agent_tag = if is_mujoco_skill {
+            let script = sc
+                .mujoco_runner_script()
+                .unwrap_or("tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py")
+                .to_owned();
             extra.extend([
-                "--mujoco-bimanual-tshirt".to_owned(),
+                "--mujoco-runner".to_owned(),
+                script,
                 sc.scenario_path.to_string_lossy().into_owned(),
             ]);
             "MuJoCo 3.11".to_owned()
@@ -479,7 +480,7 @@ impl RsiWorkerPool {
             experiment_name: title.clone(),
             scenario_id: sc.id.clone(),
             scenario_title: title,
-            arch_tag: if is_mujoco_bimanual {
+            arch_tag: if is_mujoco_skill {
                 "MuJoCo".into()
             } else if is_l2 {
                 "L2".into()
@@ -588,7 +589,7 @@ impl RsiWorkerPool {
         let is_mujoco_runner = task
             .extra_args
             .first()
-            .is_some_and(|s| s == "--mujoco-bimanual-tshirt");
+            .is_some_and(|s| s == "--mujoco-runner");
 
         // Ensure this slot's physics arena port is online (auto-start MuJoCo or Nexus server on demand).
         if is_mujoco_runner {
@@ -663,27 +664,25 @@ impl RsiWorkerPool {
                     .into_iter()
                     .find(|p| p.to_string_lossy() == "python3" || p.is_file())
                     .unwrap_or_else(|| PathBuf::from("python3"));
+                let rel_script = extra
+                    .get(1)
+                    .map(String::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py");
                 let mut runner_cands = vec![
-                    studio_root_owned
-                        .join("tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py"),
-                    PathBuf::from(&home).join(
-                        "home/dorobot/aisle-studio/tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py",
-                    ),
+                    PathBuf::from(rel_script),
+                    studio_root_owned.join(rel_script),
+                    PathBuf::from(&home).join("home/dorobot/aisle-studio").join(rel_script),
                 ];
                 if let Ok(exe) = std::env::current_exe() {
                     if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
-                        runner_cands.push(contents.join(
-                            "Resources/studio/tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py",
-                        ));
+                        runner_cands.push(contents.join("Resources/studio").join(rel_script));
                     }
                 }
                 let runner = runner_cands
                     .into_iter()
                     .find(|p| p.is_file())
-                    .unwrap_or_else(|| {
-                        studio_root_owned
-                            .join("tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py")
-                    });
+                    .unwrap_or_else(|| studio_root_owned.join(rel_script));
                 let mut c = std::process::Command::new(py);
                 c.arg(runner)
                     .arg("--arena")
@@ -691,7 +690,7 @@ impl RsiWorkerPool {
                     .arg("--realtime")
                     .arg("--publish-run")
                     .arg(&aisle_root_owned);
-                if let Some(sc_path) = extra.get(1).filter(|s| !s.is_empty()) {
+                if let Some(sc_path) = extra.get(2).filter(|s| !s.is_empty()) {
                     c.arg("--scenario").arg(sc_path);
                 }
                 c.stdout(Stdio::piped()).stderr(Stdio::piped());

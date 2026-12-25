@@ -884,6 +884,7 @@ fn dock_to_receptacle(
     color: &str,
     rec: &L2ReceptacleSpec,
     slot_offset_m: f64,
+    obj_height_m: f64,
     nav_clearance_override: Option<f64>,
 ) -> Result<f64, String> {
     let target_standoff = if rec.height_m >= 0.415 {
@@ -895,8 +896,12 @@ fn dock_to_receptacle(
     let retreat_thresh = if rec.height_m >= 0.415 { 0.362 } else { 0.335 };
     let stage_xy = rec.base_dock_xy(0.58, slot_offset_m);
     let nav_clr = nav_clearance_override.unwrap_or(0.31).clamp(0.26, 0.42);
-    exec_safe_nav_corridor(c, obstacles, stage_xy, nav_clr, 0.145)?;
-    exec_face_heading(c, rec.approach_yaw_deg, 0.40)?;
+    // Gentle smooth carry speed & angular rate for thin compressible soft cloth (`<= 26 mm`)
+    // prevents centrifugal/jerk slip during large in-place turns.
+    let carry_speed = if obj_height_m <= 0.026 { 0.115 } else { 0.145 };
+    let turn_rate = if obj_height_m <= 0.026 { 0.28 } else { 0.40 };
+    exec_safe_nav_corridor(c, obstacles, stage_xy, nav_clr, carry_speed)?;
+    exec_face_heading(c, rec.approach_yaw_deg, turn_rate)?;
 
     let (p0, _) = sense_pose(c)?;
     let l = rec.left();
@@ -1036,7 +1041,8 @@ pub fn exec_visual_dock_and_place_with_policy(
     let nav_clr = release_policy
         .and_then(|p| p.get("nav_clearance_m"))
         .and_then(|v| v.as_f64());
-    let surface_h = dock_to_receptacle(c, obstacles, color, rec, slot_offset_m, nav_clr)?;
+    let surface_h =
+        dock_to_receptacle(c, obstacles, color, rec, slot_offset_m, obj_height_m, nav_clr)?;
     if !confirm_held(c, color, obj_height_m)? {
         let _ = safe_retreat_from_receptacle(c, rec.approach_yaw_deg);
         return Ok(false);
@@ -1093,7 +1099,15 @@ pub fn exec_visual_dock_and_toss_with_policy(
     let nav_clr = release_policy
         .and_then(|p| p.get("nav_clearance_m"))
         .and_then(|v| v.as_f64());
-    let surface_h = dock_to_receptacle(c, obstacles, color, rec, slot_offset_m - 0.045, nav_clr)?;
+    let surface_h = dock_to_receptacle(
+        c,
+        obstacles,
+        color,
+        rec,
+        slot_offset_m - 0.045,
+        obj_height_m,
+        nav_clr,
+    )?;
     if !confirm_held(c, color, obj_height_m)? {
         let _ = safe_retreat_from_receptacle(c, rec.approach_yaw_deg);
         return Ok(false);

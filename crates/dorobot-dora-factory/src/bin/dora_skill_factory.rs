@@ -114,7 +114,7 @@ Constraints:
 - Add untouched floor items (e.g. Pet Toy) to `obstacles` with `"half": [0.07, 0.07]`.
 - `slot_offset_m`: set `0.0` when placing a single object onto a receptacle; spread laterally (e.g. `-0.12`, `+0.12`) only when placing 2+ objects onto the same receptacle.
 - `dock_standoff_m` and `reach_x_m` default automatically in `l2_graph` (`0.365 m` standoff, `0.455 m` place / `0.460 m` toss); if overridden, keep `dock_standoff_m` in `[0.355, 0.435]`.
-- For `Place`/`Toss` rules, `obj_width_m` MUST be the NARROW grasp dimension `min(dx, dy)` in `[0.016, 0.058]` (e.g. `0.020` for a `0.092×0.020` marker pen, `0.052` for `0.082×0.052` gloves, and `0.022` for deformable `soft_cloth` shirts) — NEVER the long length `dx`!
+- For `Place`/`Toss` rules, `obj_width_m` MUST be the NARROW grasp dimension `min(dx, dy)` in `[0.016, 0.058]` (e.g. `0.020` for a `0.092×0.020` marker pen, `0.052` for `0.082×0.052` gloves, and `0.044` with `obj_height_m: 0.028` for `soft_cloth` garments whose central grasped fold is ~44×40×24 mm — avoid `pinch_rad: 0.855` / `compliant_delta_rad: 0.0` on `soft_cloth` as over-squeezing pops the fold during turns) — NEVER the long length `dx`!
 - For multi-tier furniture (`bookshelf`, `sofa`, `bedroom_chair`, `wooden_drawer`), ALWAYS set `height_m` to the reachable interior placement tier (`<= 0.52 m`, e.g., bookshelf middle shelf `0.355 m`, drawer tray `0.33 m`, sofa/chair seat `0.38–0.40 m`) — NEVER the full `0.68–0.80 m` roof/backrest height!
 - Do not reference `/debug/*` or localhost URLs (enforced by static anti-cheat audit).
 "#;
@@ -217,6 +217,7 @@ struct Cli {
     gate_evaluator: Option<String>,
     skill_file: Option<PathBuf>,
     outer_agent: String,
+    outer_agent_explicit: bool,
     max_rounds: usize,
     round: Option<usize>,
     record_video: bool,
@@ -235,6 +236,8 @@ struct Cli {
     gate_early_stop: bool,
     gate_curriculum: bool,
     warm_start: bool,
+    substep_fast_verify: bool,
+    student_generalize: bool,
     experiment_id: Option<String>,
     // L2 Composable Skill Architecture + 3 dorobot-org Reuses
     l2_mode: bool,
@@ -388,6 +391,7 @@ fn parse_cli() -> Result<Cli, String> {
     let mut gate_evaluator = None;
     let mut skill_file = None;
     let mut outer_agent = "codex".to_owned();
+    let mut outer_agent_explicit = false;
     let mut max_rounds = 4usize;
     let mut round = None;
     let mut record_video = false;
@@ -405,6 +409,8 @@ fn parse_cli() -> Result<Cli, String> {
     let mut gate_early_stop = true;
     let mut gate_curriculum = false;
     let mut warm_start = false;
+    let mut substep_fast_verify = false;
+    let mut student_generalize = false;
     let mut experiment_id: Option<String> = None;
     let mut l2_mode = false;
     let mut l2_plan_path: Option<PathBuf> = None;
@@ -448,7 +454,7 @@ fn parse_cli() -> Result<Cli, String> {
             "--run-student" => { run_student = Some(next(i)?); i += 2; }
             "--gate-evaluator" => { gate_evaluator = Some(next(i)?); i += 2; }
             "--skill-file" => { skill_file = Some(PathBuf::from(next(i)?)); i += 2; }
-            "--outer-agent" => { outer_agent = next(i)?; i += 2; }
+            "--outer-agent" => { outer_agent = next(i)?; outer_agent_explicit = true; i += 2; }
             "--max-rounds" => { max_rounds = next(i)?.parse().map_err(|_| "bad --max-rounds")?; i += 2; }
             "--round" => { round = Some(next(i)?.parse().map_err(|_| "bad --round")?); i += 2; }
             "--record-video" | "--export-mp4" => { record_video = true; i += 1; }
@@ -470,6 +476,8 @@ fn parse_cli() -> Result<Cli, String> {
             "--no-gate-early-stop" => { gate_early_stop = false; i += 1; }
             "--gate-curriculum" => { gate_curriculum = true; i += 1; }
             "--warm-start" => { warm_start = true; i += 1; }
+            "--substep-fast-verify" => { substep_fast_verify = true; i += 1; }
+            "--student-generalize" => { student_generalize = true; i += 1; }
             "--experiment-id" => { experiment_id = Some(next(i)?); i += 2; }
             "--l2" => { l2_mode = true; i += 1; }
             "--plan" | "--l2-plan" => { l2_mode = true; l2_plan_path = Some(PathBuf::from(next(i)?)); i += 2; }
@@ -509,6 +517,7 @@ fn parse_cli() -> Result<Cli, String> {
         gate_evaluator,
         skill_file,
         outer_agent,
+        outer_agent_explicit,
         max_rounds: max_rounds.max(1),
         round,
         record_video,
@@ -526,6 +535,8 @@ fn parse_cli() -> Result<Cli, String> {
         gate_early_stop,
         gate_curriculum,
         warm_start,
+        substep_fast_verify,
+        student_generalize,
         experiment_id,
         l2_mode,
         l2_plan_path,
@@ -1693,6 +1704,9 @@ fn execute_episode_with_reset(
             base_port: cli.base_port.clone(),
             left_arm_port: cli.left_arm_port.clone(),
             right_arm_port: cli.right_arm_port.clone(),
+            only_rule_index: std::env::var("DOROBOT_SUBSTEP_RULE_IDX")
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok()),
         };
         write_l2_dataflow_yaml(&p, &l2_cfg).map_err(|e| e.to_string())?;
         let _ = fs::copy(&p, run_dir.join("dataflow.yml"));
@@ -2272,6 +2286,7 @@ fn freeze_l2_skill_package(
         base_port: cli.base_port.clone(),
         left_arm_port: cli.left_arm_port.clone(),
         right_arm_port: cli.right_arm_port.clone(),
+        only_rule_index: None,
     };
     write_l2_dataflow_yaml(&l2_df_path, &l2_cfg).map_err(|e| e.to_string())?;
     if !pkg_dir.join("skill_node.rs").is_file() {
@@ -2429,6 +2444,26 @@ fn freeze_l2_skill_package(
     );
     let _ = fs::write(pkg_dir.join("SKILL.md"), skill_md);
 
+    // Hot-register this frozen Dora 1.1.0 L2 skill into the live ARP v2 capability manifest
+    // (`arp_capabilities.json`) so running ARP control planes immediately discover it.
+    let user_skills = factory_dir.join("skills");
+    let builtin_skills = cli
+        .studio_root
+        .join("tools/dora_skill_factory/skills");
+    let mut dirs: Vec<&Path> = vec![user_skills.as_path()];
+    if builtin_skills.is_dir() && builtin_skills != user_skills {
+        dirs.push(builtin_skills.as_path());
+    }
+    if let Ok((reg_path, manifest)) =
+        dorobot_agent_bridge::arp_v2::write_arp_capabilities_registry(factory_dir, &dirs)
+    {
+        println!(
+            "[arp-v2] Hot-registered skill:{sid} ({} total registered skills -> {})",
+            manifest.registered_skills.len(),
+            reg_path.display()
+        );
+    }
+
     Ok(pkg_dir)
 }
 
@@ -2513,8 +2548,9 @@ fn run_independent_gate_evaluator(
 }
 
 /// Student Outer-Loop Dispatch (`Octos 2.1.0 + oasp-ms001` -> Dora 1.1.0 L2 inner loop).
-/// Reads Teacher-frozen `SKILL.md` + `plan.json` and lets the local Student LLM confirm/adapt `plan.json`
-/// over native OASP/1.0-draft before dispatching to `skill_orchestrator`.
+/// Reads Teacher-frozen `SKILL.md` + `plan.json` (plus optional live variant camera frames) and
+/// lets the local Student LLM confirm/adapt `plan.json` over native OASP/1.0-draft before
+/// dispatching to `skill_orchestrator`.
 fn prompt_student_l2_plan(
     cli: &Cli,
     scenario: &Value,
@@ -2522,10 +2558,21 @@ fn prompt_student_l2_plan(
     frozen_plan_json: &str,
     out_plan_path: &Path,
 ) -> Result<L2Plan, String> {
+    prompt_student_l2_plan_with_images(cli, scenario, skill_md, frozen_plan_json, &[], out_plan_path)
+}
+
+fn prompt_student_l2_plan_with_images(
+    cli: &Cli,
+    scenario: &Value,
+    skill_md: Option<&str>,
+    frozen_plan_json: &str,
+    camera_images: &[PathBuf],
+    out_plan_path: &Path,
+) -> Result<L2Plan, String> {
     let mut prompt = String::new();
     prompt.push_str(
         "You are the local Student Runtime Agent executing a Teacher-verified frozen skill on Adora Nano via Dora 1.1.0 L2.\n\
-         Your job is to emit a valid `dorobot.l2.plan/1` JSON object matching the Live Scenario below, preserving the Teacher's verified parameters (`obj_width_m`, `dock_standoff_m`, `grasp_policy`, `release_policy`, `obstacles`) unless the live scene objects moved or changed.\n\
+         Your job is to emit a valid `dorobot.l2.plan/1` JSON object matching the Live Scenario below, preserving the Teacher's verified parameters (`obj_width_m`, `dock_standoff_m`, `grasp_policy`, `release_policy`, `obstacles`) while accurately updating `search_hint_xy` / rule coordinates if any live scene objects moved.\n\
          Respond directly with ONE ```json ... ``` block (no prose, no shell commands).\n\n",
     );
     if let Some(md) = skill_md {
@@ -2537,15 +2584,16 @@ fn prompt_student_l2_plan(
     prompt.push_str(frozen_plan_json);
     prompt.push_str("\n```\n\n### Live Scenario\n");
     prompt.push_str(&format!(
-        "ID: {}\nTitle: {}\nInstruction: {}\nObjects: {}\n",
+        "ID: {}\nTitle: {}\nInstruction: {}\nRobot Start: {}\nObjects: {}\n",
         scenario["id"].as_str().unwrap_or("scenario"),
         scenario["title"].as_str().unwrap_or(""),
         scenario["instruction"].as_str().unwrap_or(""),
+        serde_json::to_string(&scenario["robot_start"]).unwrap_or_default(),
         serde_json::to_string(&scenario["scene"]["objects"]).unwrap_or_default(),
     ));
 
     let mut student_cli = cli.clone();
-    if student_cli.outer_agent == "codex" {
+    if !student_cli.outer_agent_explicit && student_cli.outer_agent == "codex" {
         student_cli.outer_agent = "octos".to_owned();
     }
     if student_cli.outer_agent == "octos" && student_cli.agent_model.is_none() {
@@ -2560,7 +2608,15 @@ fn prompt_student_l2_plan(
 
     let out_msg = out_plan_path.with_extension("student_reply.txt");
     let invoke_once = |scli: &Cli, msg_path: &Path| -> Result<L2Plan, String> {
-        let reply = invoke_outer_agent(scli, &scli.outer_agent, &prompt, msg_path, false, 1)?;
+        let reply = invoke_outer_agent_with_images(
+            scli,
+            &scli.outer_agent,
+            &prompt,
+            camera_images,
+            msg_path,
+            false,
+            1,
+        )?;
         let raw_json = extract_json_fenced_block(&reply);
         fs::write(out_plan_path, &raw_json).map_err(|e| e.to_string())?;
         let mut plan: L2Plan = serde_json::from_str(&raw_json)
@@ -2603,6 +2659,438 @@ fn prompt_student_l2_plan(
             Err(first_err)
         }
     }
+}
+
+/// Synthesizes deterministic, obstacle-safe shifted layout variants of a baseline scenario to test
+/// zero-shot Student generalization (movable object XY/yaw shifts + robot start pose jitter).
+fn synthesize_student_variant_scenario(base: &Value, variant_idx: usize) -> (String, Value) {
+    let presets: [(&str, [f64; 2], f64, [f64; 3]); 5] = [
+        ("shifted_pos_35mm", [0.035, -0.025], 10.0, [0.025, 0.020, 4.0]),
+        ("shifted_neg_35mm", [-0.035, 0.030], -10.0, [-0.025, -0.020, -4.0]),
+        ("yaw_offset_jitter", [0.025, 0.030], 12.0, [0.020, -0.025, 8.0]),
+        ("cross_shift_a", [-0.030, -0.030], -8.0, [0.030, 0.015, -6.0]),
+        ("cross_shift_b", [0.030, 0.025], 8.0, [-0.020, 0.030, 6.0]),
+    ];
+    let (vname, obj_dxy, obj_dyaw, rob_d) = presets[variant_idx % presets.len()];
+    let mut sc = base.clone();
+    let base_id = base["id"].as_str().unwrap_or("scenario");
+    sc["id"] = json!(format!("{base_id}__variant_{vname}"));
+
+    if let Some(rs) = sc["robot_start"].as_array_mut() {
+        if rs.len() >= 3 {
+            let rx = rs[0].as_f64().unwrap_or(0.0) + rob_d[0];
+            let ry = rs[1].as_f64().unwrap_or(0.0) + rob_d[1];
+            let ryaw = rs[2].as_f64().unwrap_or(0.0) + rob_d[2];
+            rs[0] = json!((rx * 1000.0).round() / 1000.0);
+            rs[1] = json!((ry * 1000.0).round() / 1000.0);
+            rs[2] = json!((ryaw * 10.0).round() / 10.0);
+        }
+    }
+
+    // Collect static furniture AABBs so shifted movable objects never overlap static obstacles.
+    let mut statics: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    if let Some(objs) = sc["scene"]["objects"].as_array() {
+        for o in objs {
+            if !o["movable"].as_bool().unwrap_or(false) {
+                let cx = o["position_m"][0].as_f64().unwrap_or(0.0);
+                let cy = o["position_m"][1].as_f64().unwrap_or(0.0);
+                let hx = o["dimensions_m"][0].as_f64().unwrap_or(0.2) * 0.5 + 0.08;
+                let hy = o["dimensions_m"][1].as_f64().unwrap_or(0.2) * 0.5 + 0.08;
+                statics.push(([cx, cy], [hx, hy]));
+            }
+        }
+    }
+
+    if let Some(objs) = sc["scene"]["objects"].as_array_mut() {
+        for (i, o) in objs.iter_mut().enumerate() {
+            if !o["movable"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let ox = o["position_m"][0].as_f64().unwrap_or(0.0);
+            let oy = o["position_m"][1].as_f64().unwrap_or(0.0);
+            let oz = o["position_m"][2].as_f64().unwrap_or(0.0);
+            let cand_x = (ox + obj_dxy[0] * sign).clamp(-1.55, 1.55);
+            let cand_y = (oy + obj_dxy[1] * sign).clamp(-1.55, 1.55);
+            let blocked = statics
+                .iter()
+                .any(|(c, h)| (cand_x - c[0]).abs() < h[0] && (cand_y - c[1]).abs() < h[1]);
+            let (nx, ny) = if blocked { (ox, oy) } else { (cand_x, cand_y) };
+            o["position_m"] = json!([
+                (nx * 1000.0).round() / 1000.0,
+                (ny * 1000.0).round() / 1000.0,
+                oz
+            ]);
+            let oyaw = o["yaw_deg"].as_f64().unwrap_or(0.0);
+            o["yaw_deg"] = json!(((oyaw + obj_dyaw * sign) * 10.0).round() / 10.0);
+        }
+    }
+
+    (vname.to_owned(), sc)
+}
+
+/// Automated Student Variant Generalization Gate (`--student-generalize`):
+/// Evaluates a frozen Teacher skill (`SKILL.md` + `plan.json`) under shifted layout variants
+/// using ONLY the local Student LLM (`Octos + oasp-ms001/Qwen4`) and real Dora 1.1.0 L2 physics.
+fn run_student_generalization_gate(
+    cli: &Cli,
+    factory_dir: &Path,
+    builtin_factory_dir: &Path,
+    dora_node_bin: &Path,
+    runner_dir: &Path,
+    sid: &str,
+    scenario: &Value,
+    pkg_dir: &Path,
+) -> Result<Value, String> {
+    let frozen_plan_path = pkg_dir.join("plan.json");
+    let frozen_plan_json = fs::read_to_string(&frozen_plan_path).map_err(|e| {
+        format!(
+            "Student generalization gate requires frozen plan.json at {}: {e}",
+            frozen_plan_path.display()
+        )
+    })?;
+    let skill_md = fs::read_to_string(pkg_dir.join("SKILL.md")).ok();
+
+    let n_variants = cli.gate_trials.unwrap_or(3).clamp(1, 5);
+    let runs_root = cli.round_runs_root(factory_dir);
+    let gen_root = runs_root.join(format!("{sid}_student_gen"));
+    fs::create_dir_all(&gen_root).map_err(|e| e.to_string())?;
+
+    let student_agent = if !cli.outer_agent_explicit && cli.outer_agent == "codex" {
+        "octos"
+    } else {
+        cli.outer_agent.as_str()
+    };
+    let default_student_model = if student_agent == "octos" {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .and_then(|h| {
+                if h.join(".octos/profiles/oasp-ms001.json").is_file() {
+                    Some("oasp-ms001")
+                } else if h.join(".octos/profiles/oasp-ms001-qwen4.json").is_file() {
+                    Some("oasp-ms001-qwen4")
+                } else {
+                    None
+                }
+            })
+            .unwrap_or("oasp-ms001")
+    } else {
+        "default"
+    };
+    let student_model = cli.agent_model.as_deref().unwrap_or(default_student_model);
+    let student_runtime = format!("{student_agent}:{student_model}");
+
+    println!(
+        "[student-gen] Starting Automated Student Variant Generalization Gate on `{sid}` ({n_variants} shifted variants via `{student_runtime}`)..."
+    );
+
+    let mut variant_reports = Vec::new();
+    let mut passed_variants = 0usize;
+    let mut student_llm_used_count = 0usize;
+    let mut total_llm_wall_s = 0.0_f64;
+
+    for vidx in 0..n_variants {
+        let (vname, v_scenario) = synthesize_student_variant_scenario(scenario, vidx);
+        let v_dir = gen_root.join(format!("variant_{}_{}", vidx + 1, vname));
+        let _ = fs::create_dir_all(&v_dir);
+        let _ = fs::write(
+            v_dir.join("variant_scenario.json"),
+            serde_json::to_vec_pretty(&v_scenario).unwrap_or_default(),
+        );
+
+        let reset_payload = json!({
+            "robot_start": v_scenario["robot_start"],
+            "scene": v_scenario["scene"],
+            "scenario_id": v_scenario["id"],
+            "scenario_title": format!("{} [Variant {}]", scenario["title"].as_str().unwrap_or(sid), vname),
+            "run_source": format!("StudentGen ({student_runtime}) · {vname}"),
+        });
+        let cam_images = capture_initial_scene_images(&cli.arena_url, &v_scenario, &v_dir);
+        let v_plan_path = v_dir.join("plan.json");
+        let llm_t0 = Instant::now();
+        let (student_ok, llm_err) = match prompt_student_l2_plan_with_images(
+            cli,
+            &v_scenario,
+            skill_md.as_deref(),
+            &frozen_plan_json,
+            &cam_images,
+            &v_plan_path,
+        ) {
+            Ok(p) => {
+                let _ = fs::write(
+                    &v_plan_path,
+                    serde_json::to_string_pretty(&p).unwrap_or_default(),
+                );
+                student_llm_used_count += 1;
+                (true, None)
+            }
+            Err(e) => {
+                // Record failure honestly: still evaluate frozen plan fallback to measure delta,
+                // while marking `student_llm_used = false`.
+                let _ = fs::write(&v_plan_path, &frozen_plan_json);
+                (false, Some(e))
+            }
+        };
+        let llm_wall_s = llm_t0.elapsed().as_secs_f64();
+        total_llm_wall_s += llm_wall_s;
+
+        match execute_episode_with_reset(
+            cli,
+            dora_node_bin,
+            runner_dir,
+            &v_scenario,
+            &reset_payload,
+            &v_dir.join("trial"),
+            false,
+            None,
+            Some(&v_plan_path),
+            false,
+        ) {
+            Ok((passed, verdict, rc, wall_s, _frames, _fps, _log, timed_out)) => {
+                if passed && student_ok {
+                    passed_variants += 1;
+                }
+                let contacts = verdict["eval"]["contacts"]
+                    .as_object()
+                    .map_or(0, |m| m.len());
+                let peak_tilt = verdict["eval"]["wheel_guard"]["peak_tilt_deg"]
+                    .as_f64()
+                    .unwrap_or(0.0);
+                let failed_checks: Vec<String> = verdict["checks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| !c["passed"].as_bool().unwrap_or(false))
+                    .map(|c| {
+                        format!(
+                            "{}: {}",
+                            c["name"].as_str().unwrap_or("check"),
+                            c["detail"].as_str().unwrap_or("failed")
+                        )
+                    })
+                    .collect();
+                println!(
+                    "[student-gen] variant {}/{} ({vname}): passed={passed} student_llm={student_ok} llm={llm_wall_s:.1}s sim={wall_s:.1}s contacts={contacts} tilt={peak_tilt:.2}°",
+                    vidx + 1,
+                    n_variants
+                );
+                variant_reports.push(json!({
+                    "variant_index": vidx + 1,
+                    "variant_name": vname,
+                    "passed": passed && student_ok,
+                    "physics_passed": passed,
+                    "student_llm_used": student_ok,
+                    "student_llm_error": llm_err,
+                    "llm_wall_s": (llm_wall_s * 100.0).round() / 100.0,
+                    "sim_wall_s": (wall_s * 100.0).round() / 100.0,
+                    "dora_rc": rc,
+                    "timed_out": timed_out,
+                    "contacts_count": contacts,
+                    "peak_tilt_deg": peak_tilt,
+                    "failed_checks": failed_checks,
+                }));
+            }
+            Err(e) => {
+                eprintln!("[student-gen] variant {} error: {e}", vidx + 1);
+                variant_reports.push(json!({
+                    "variant_index": vidx + 1,
+                    "variant_name": vname,
+                    "passed": false,
+                    "student_llm_used": student_ok,
+                    "error": e,
+                }));
+            }
+        }
+    }
+
+    let pass_rate = passed_variants as f64 / n_variants as f64;
+    let offline_ready = pass_rate >= 0.66 && student_llm_used_count >= 1;
+    let report = json!({
+        "schema": "dorobot.rsi.student_generalization/1",
+        "scenario_id": sid,
+        "student_runtime": student_runtime,
+        "total_variants": n_variants,
+        "passed_variants": passed_variants,
+        "student_llm_used_count": student_llm_used_count,
+        "pass_rate": pass_rate,
+        "avg_llm_wall_s": (total_llm_wall_s / n_variants as f64 * 100.0).round() / 100.0,
+        "offline_ready": offline_ready,
+        "variants": variant_reports,
+    });
+    let bytes = serde_json::to_vec_pretty(&report).unwrap_or_default();
+    let _ = fs::write(gen_root.join("student_generalization_report.json"), &bytes);
+    let _ = fs::write(pkg_dir.join("student_generalization_report.json"), &bytes);
+
+    // Refresh ARP v2 capability registry so `offline_ready` status propagates live.
+    let usk = factory_dir.join("skills");
+    let bsk = builtin_factory_dir.join("skills");
+    let mut rdirs = vec![usk.as_path()];
+    if bsk.is_dir() && bsk != usk {
+        rdirs.push(bsk.as_path());
+    }
+    let _ = dorobot_agent_bridge::arp_v2::write_arp_capabilities_registry(factory_dir, &rdirs);
+
+    println!(
+        "[student-gen] COMPLETE `{sid}`: {passed_variants}/{n_variants} ({:.0}%) · student_llm={student_llm_used_count}/{n_variants} · offline_ready={offline_ready}",
+        pass_rate * 100.0
+    );
+    Ok(report)
+}
+
+/// Generic manifest-driven MuJoCo scenario Gate + Independent Evaluator + Unified Skill Freeze.
+fn run_mujoco_scenario_gate(
+    cli: &Cli,
+    factory_dir: &Path,
+    builtin_factory_dir: &Path,
+    sid: &str,
+    sc_path: &Path,
+    scenario: &Value,
+) -> Result<(), String> {
+    let rel_script = scenario["runner_manifest"]["script"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py");
+    let script_path = if Path::new(rel_script).is_file() {
+        PathBuf::from(rel_script)
+    } else {
+        cli.studio_root.join(rel_script)
+    };
+    if !script_path.is_file() {
+        return Err(format!(
+            "MuJoCo runner script not found at {}",
+            script_path.display()
+        ));
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let py_cands = [
+        std::env::var("DOROBOT_MUJOCO_PYTHON").ok().map(PathBuf::from),
+        Some(PathBuf::from(&home).join("home/dorobot/dorobot-nexus/mujoco-stack/venv/bin/python")),
+        Some(PathBuf::from(&home).join("home/dorobot-nexus/mujoco-stack/venv/bin/python")),
+        Some(PathBuf::from(&cli.python_bin)),
+    ];
+    let py_bin = py_cands
+        .into_iter()
+        .flatten()
+        .find(|p| p.to_string_lossy() == "python3" || p.is_file())
+        .unwrap_or_else(|| PathBuf::from("python3"));
+
+    let runs_root = cli.round_runs_root(factory_dir);
+    let round_dir = runs_root.join(format!("{sid}_mujoco_r1"));
+    let _ = fs::create_dir_all(&round_dir);
+
+    let t0 = Instant::now();
+    let mut cmd = Command::new(&py_bin);
+    cmd.arg(&script_path)
+        .arg("--arena")
+        .arg(&cli.arena_url)
+        .arg("--scenario")
+        .arg(sc_path);
+    if let Some(ev_dir) = resolve_evidence_dir(cli, factory_dir) {
+        cmd.arg("--publish-run").arg(ev_dir);
+    }
+    println!(
+        "[mujoco-gate] Launching {} on {} ({})...",
+        script_path.display(),
+        cli.arena_url,
+        sid
+    );
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed to spawn MuJoCo runner: {e}"))?;
+    let wall_s = t0.elapsed().as_secs_f64();
+    let log_text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = fs::write(round_dir.join("mujoco.log"), &log_text);
+    let passed = out.status.success();
+    let verdict = http_json(&cli.arena_url, "GET", "/eval", None)
+        .unwrap_or_else(|_| json!({ "passed": passed, "wall_time_s": wall_s }));
+    capture_keyframes(&cli.arena_url, &round_dir);
+    let _ = fs::write(
+        round_dir.join("verdict.json"),
+        serde_json::to_vec_pretty(&verdict).unwrap_or_default(),
+    );
+    let gate_report = GateReport {
+        schema: "dorobot.rsi.gate_report/1".to_owned(),
+        scenario_id: sid.to_owned(),
+        trials_requested: 1,
+        trials_executed: 1,
+        passed_count: usize::from(passed),
+        pass_rate: if passed { 1.0 } else { 0.0 },
+        gate_ratio: cli.gate_ratio,
+        min_required_passes: 1,
+        gate_passed: passed,
+        early_stopped: false,
+        perturb_xy_m: 0.0,
+        perturb_yaw_deg: 0.0,
+        trials: Vec::new(),
+    };
+    let _ = fs::write(
+        round_dir.join("gate_report.json"),
+        serde_json::to_vec_pretty(&gate_report).unwrap_or_default(),
+    );
+
+    let mut approved = passed;
+    if let Some(ev_agent) = cli.gate_evaluator.as_deref() {
+        let imgs = collect_trial_images(&round_dir);
+        if let Ok((ok, critique, _)) = run_independent_gate_evaluator(
+            cli,
+            ev_agent,
+            scenario,
+            &serde_json::to_string_pretty(&scenario["runner_manifest"]).unwrap_or_default(),
+            &gate_report,
+            &imgs,
+            &round_dir,
+        ) {
+            println!("[mujoco-gate] Independent Evaluator ({ev_agent}): approved={ok} — {critique}");
+            approved = approved && ok;
+        }
+    }
+
+    if approved && cli.freeze_after {
+        let pkg_dir = factory_dir.join("skills").join(sid);
+        let _ = fs::create_dir_all(&pkg_dir);
+        let skill_json = json!({
+            "schema": "dorobot.dora.skill/2",
+            "id": sid,
+            "title": scenario["title"].as_str().unwrap_or(sid),
+            "architecture": "mujoco-3.11-bimanual",
+            "runtime_engine": "mujoco",
+            "runner_manifest": scenario["runner_manifest"],
+            "outer_agent": cli.outer_agent,
+            "verification_tier": "gate-verified",
+            "solved_on_round": 1,
+            "wall_time_s": wall_s,
+            "passed": true,
+            "gate": gate_report,
+        });
+        let _ = fs::write(
+            pkg_dir.join("skill.json"),
+            serde_json::to_vec_pretty(&skill_json).unwrap_or_default(),
+        );
+        let _ = fs::copy(round_dir.join("gate_report.json"), pkg_dir.join("gate_report.json"));
+        let _ = fs::copy(round_dir.join("verdict.json"), pkg_dir.join("verdict.json"));
+        if round_dir.join("evaluator_report.json").is_file() {
+            let _ = fs::copy(
+                round_dir.join("evaluator_report.json"),
+                pkg_dir.join("evaluator_report.json"),
+            );
+        }
+        let usk = factory_dir.join("skills");
+        let bsk = builtin_factory_dir.join("skills");
+        let mut rdirs = vec![usk.as_path()];
+        if bsk.is_dir() && bsk != usk {
+            rdirs.push(bsk.as_path());
+        }
+        let _ = dorobot_agent_bridge::arp_v2::write_arp_capabilities_registry(factory_dir, &rdirs);
+        println!("[mujoco-gate] FROZEN MuJoCo skill -> {}", pkg_dir.display());
+    }
+    if !approved {
+        return Err(format!("MuJoCo gate failed for `{sid}` (exit={:?})", out.status.code()));
+    }
+    Ok(())
 }
 
 fn print_verdict(tag: &str, passed: bool, verdict: &Value, wall_s: f64, frames: usize, rc: i32, rt: &str) {
@@ -2730,6 +3218,52 @@ fn main() {
             builtin_factory_dir.join("skills").join(sid)
         }
     };
+
+    // =========================================================================
+    // Mode 0A: Standalone Automated Student Variant Generalization Gate
+    //          (`--student-generalize --scenario <id>` without `--l2-compose-agent`)
+    // =========================================================================
+    if cli.student_generalize && !cli.l2_compose_agent {
+        let target_sid = cli
+            .run_student
+            .as_deref()
+            .or(cli.scenario.as_deref());
+        if let Some(sid) = target_sid {
+            let sc_path = cli
+                .scenario_file
+                .clone()
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| resolve_scenario_path(sid));
+            let scenario: Value = fs::read_to_string(&sc_path)
+                .and_then(|s| serde_json::from_str(&s).map_err(|e| io::Error::other(e.to_string())))
+                .unwrap_or_else(|e| {
+                    eprintln!("[student-gen] Missing scenario {}: {e}", sc_path.display());
+                    std::process::exit(1);
+                });
+            let pkg_dir = resolve_skill_dir(sid);
+            match run_student_generalization_gate(
+                &cli,
+                &factory_dir,
+                &builtin_factory_dir,
+                &dora_node_bin,
+                &runner_dir,
+                sid,
+                &scenario,
+                &pkg_dir,
+            ) {
+                Ok(rep) => {
+                    if !rep["offline_ready"].as_bool().unwrap_or(false) {
+                        std::process::exit(1);
+                    }
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("[student-gen] Error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
 
     // =========================================================================
     // Mode 0: Student Runtime (`--run-student <id>`) — Local Octos/OASP outer loop
@@ -3137,6 +3671,25 @@ fn main() {
             }
         };
 
+        // Unified MuJoCo scenario Gate + Independent Evaluator + Freeze dispatch (manifest-driven).
+        if scenario["physics_engine"]
+            .as_str()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mujoco"))
+        {
+            if let Err(e) = run_mujoco_scenario_gate(
+                &cli,
+                &factory_dir,
+                &builtin_factory_dir,
+                sid,
+                &sc_path,
+                &scenario,
+            ) {
+                eprintln!("[mujoco-gate] {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+
         let gate_cfg = cli.effective_gate_config(if cli.rsi_mode { 5 } else { 1 });
         let rt_label = format!(
             "l2-zero-compile+dora1.1.0({},{})",
@@ -3163,6 +3716,7 @@ fn main() {
             "Warm-start seed from frozen skill plan.json. Preserve passing structure and improve robustness under the configured perturbations.".to_owned()
         });
         let mut prev_images: Vec<PathBuf> = Vec::new();
+        let mut prev_failed_rule_idx: Option<usize> = None;
         let runs_root = cli.round_runs_root(&factory_dir);
 
         for rnum in rounds {
@@ -3221,12 +3775,18 @@ fn main() {
                 let arp_proxy = if cli.rsi_mode {
                     let cam_dir = round_dir.join("arp_probe_cameras");
                     let _ = fs::create_dir_all(&cam_dir);
-                    match ExplorationProxy::start_with_budget(
+                    let mut skills_dirs = vec![factory_dir.join("skills")];
+                    let bsk = builtin_factory_dir.join("skills");
+                    if bsk.is_dir() && !skills_dirs.contains(&bsk) {
+                        skills_dirs.push(bsk);
+                    }
+                    match ExplorationProxy::start_with_budget_and_skills(
                         cli.arena_url.clone(),
                         sid.to_owned(),
                         cli.outer_agent.clone(),
                         cam_dir,
                         cli.agent_timeout_s.max(60),
+                        skills_dirs,
                     ) {
                         Ok(p) => Some(p),
                         Err(e) => {
@@ -3341,6 +3901,77 @@ fn main() {
                 },
             };
 
+            // Fast Sub-Step Preflight (`--substep-fast-verify`): if a prior round failed on a
+            // specific rule `k` in a multi-rule task, fast-test ONLY rule `k` first (~45s) before
+            // spending minutes on the full multi-rule Gate. Full Gate ALWAYS runs all rules.
+            if cli.substep_fast_verify && cli.l2_compose_agent && plan.rules.len() >= 2 {
+                if let Some(target_idx) = prev_failed_rule_idx.filter(|&k| k < plan.rules.len()) {
+                    let sub_dir = round_dir.join(format!("substep_rule_{target_idx}"));
+                    println!(
+                        "[l2 round {rnum}] Running fast sub-step preflight for previously failing rule {}/{} ({})...",
+                        target_idx + 1,
+                        plan.rules.len(),
+                        plan.rules[target_idx].color
+                    );
+                    let mut reset_nom = json!({
+                        "robot_start": scenario["robot_start"],
+                        "scene": scenario["scene"],
+                        "run_source": format!("Dora L2 · Substep R{rnum} Rule {}", target_idx + 1),
+                    });
+                    if let Some(m) = reset_nom.as_object_mut() {
+                        m.insert("scenario_id".to_owned(), json!(sid));
+                    }
+                    std::env::set_var("DOROBOT_SUBSTEP_RULE_IDX", target_idx.to_string());
+                    let sub_res = execute_episode_with_reset(
+                        &cli,
+                        &dora_node_bin,
+                        &runner_dir,
+                        &scenario,
+                        &reset_nom,
+                        &sub_dir,
+                        false,
+                        None,
+                        Some(&plan_file),
+                        false,
+                    );
+                    std::env::remove_var("DOROBOT_SUBSTEP_RULE_IDX");
+                    if let Ok((_, sub_verdict, sub_rc, sub_wall, _, _, sub_log, sub_to)) = sub_res {
+                        let contacts_ok = sub_verdict["eval"]["contacts"]
+                            .as_object()
+                            .map_or(true, |m| m.is_empty());
+                        let wg_ok = sub_verdict["eval"]["wheel_guard"]["ok"]
+                            .as_bool()
+                            .unwrap_or(true);
+                        let sub_ok = sub_rc == 0 && !sub_to && contacts_ok && wg_ok;
+                        println!(
+                            "[l2 round {rnum}] Sub-step rule {} preflight: ok={sub_ok} rc={sub_rc} contacts_ok={contacts_ok} wg_ok={wg_ok} ({sub_wall:.1}s)",
+                            target_idx + 1
+                        );
+                        if !sub_ok && rnum < cli.max_rounds {
+                            let tail: String = sub_log
+                                .lines()
+                                .rev()
+                                .take(25)
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            prev_plan_json = Some(serialized);
+                            prev_fb = Some(format!(
+                                "Fast sub-step preflight for rule {}/{} ({}) failed (rc={sub_rc}, timed_out={sub_to}, contacts_ok={contacts_ok}, wg_ok={wg_ok}) in {sub_wall:.1}s. Full multi-rule Gate skipped to save time; fix this failing rule first.\n\nSub-step log tail:\n{tail}\n\nSub-step verdict summary:\n{}",
+                                target_idx + 1,
+                                plan.rules.len(),
+                                plan.rules[target_idx].color,
+                                serde_json::to_string_pretty(&sub_verdict["eval"]).unwrap_or_default()
+                            ));
+                            prev_images = collect_trial_images(&sub_dir);
+                            continue;
+                        }
+                    }
+                }
+            }
+
             match run_gate_verification(
                 &cli,
                 &factory_dir,
@@ -3452,6 +4083,22 @@ fn main() {
                                 &rt_label,
                             ) {
                                 Ok(pkg) => {
+                                    // Preserve independent evaluator report inside frozen package too
+                                    let ev_src = round_dir.join("evaluator_report.json");
+                                    if ev_src.is_file() {
+                                        let _ = fs::copy(&ev_src, pkg.join("evaluator_report.json"));
+                                        // Re-refresh ARP registry so evaluator_verdict/score appear immediately
+                                        let usk = factory_dir.join("skills");
+                                        let bsk = builtin_factory_dir.join("skills");
+                                        let mut rdirs = vec![usk.as_path()];
+                                        if bsk.is_dir() && bsk != usk {
+                                            rdirs.push(bsk.as_path());
+                                        }
+                                        let _ = dorobot_agent_bridge::arp_v2::write_arp_capabilities_registry(
+                                            &factory_dir,
+                                            &rdirs,
+                                        );
+                                    }
                                     println!(
                                         "[l2] FROZEN L2 COMPOSABLE DORA 1.1.0 SKILL ({}/{} = {:.0}%) -> {}",
                                         gate_report.passed_count,
@@ -3459,6 +4106,18 @@ fn main() {
                                         gate_report.pass_rate * 100.0,
                                         pkg.display()
                                     );
+                                    if cli.student_generalize {
+                                        let _ = run_student_generalization_gate(
+                                            &cli,
+                                            &factory_dir,
+                                            &builtin_factory_dir,
+                                            &dora_node_bin,
+                                            &runner_dir,
+                                            sid,
+                                            &scenario,
+                                            &pkg,
+                                        );
+                                    }
                                     write_rsi_status(
                                         &factory_dir,
                                         cli.experiment_id.as_deref(),
@@ -3519,6 +4178,14 @@ fn main() {
                         fb.push_str(&format!("\n### Independent Gate Evaluator Rejection Critique\n{crit}\n"));
                     }
                     eprintln!("[l2 round {rnum}] Gate failed:\n{fb}");
+                    prev_failed_rule_idx = fs::read_to_string(best_dir.join("dora.log"))
+                        .ok()
+                        .and_then(|log| {
+                            log.lines().rev().find_map(|line| {
+                                let rest = line.split("[l2:failed_rule] idx=").nth(1)?;
+                                rest.split_whitespace().next()?.parse::<usize>().ok()
+                            })
+                        });
                     prev_plan_json = Some(serialized);
                     prev_fb = Some(fb);
                     prev_images = trial_images;

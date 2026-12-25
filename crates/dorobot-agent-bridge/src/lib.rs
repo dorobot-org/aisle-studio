@@ -2,6 +2,7 @@
 //! single-enforcement host MCP bridge (`aisle-mcp-bridge`), security & CAS invariants,
 //! and pure `ChatModel` for AISLE Studio (ADR 0003).
 
+pub mod arp_v2;
 pub mod harness;
 pub mod mcp_bridge;
 mod runtime_path;

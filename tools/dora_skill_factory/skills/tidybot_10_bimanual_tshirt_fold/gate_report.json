@@ -1,0 +1,12 @@
+{
+  "trials_requested": 1,
+  "trials_executed": 1,
+  "passed_count": 1,
+  "pass_rate": 1.0,
+  "gate_ratio": 0.8,
+  "min_required_passes": 1,
+  "gate_passed": true,
+  "early_stopped": false,
+  "perturb_xy_m": 0.0,
+  "perturb_yaw_deg": 0.0
+}

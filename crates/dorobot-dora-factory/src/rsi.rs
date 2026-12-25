@@ -26,6 +26,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use dorobot_agent_bridge::arp_v2::{
+    build_adora_nano_manifest, scan_frozen_skills_as_arp_capabilities,
+    write_arp_capabilities_registry, ArpV2ControlPlane, ARP_DEFAULT_ROBOT_ID, ARP_RESOURCE_ORDER,
+};
+
 use crate::http::{http_bytes, http_json};
 
 const BASE_Z_M: f64 = 0.036;
@@ -1057,57 +1062,10 @@ pub fn build_perturbed_trial_reset(
 
 /// Unified ARP `robot-exec/2` session & safety latch state enforced by `ExplorationProxy`
 /// so Phase 1 Auto-RSI exploration and AISLE Studio Chat Agents share one control protocol.
-#[derive(Debug, Default)]
-struct ProxyArpState {
-    control_epoch: u64,
-    next_session: u64,
-    next_task: u64,
-    sessions: std::collections::BTreeMap<String, BTreeSet<String>>,
-    latched: BTreeSet<String>,
-}
-
-const ARP_RESOURCE_ORDER: [&str; 3] = ["base", "arm", "gripper"];
-
-impl ProxyArpState {
-    fn new() -> Self {
-        Self {
-            control_epoch: 1,
-            next_session: 1,
-            next_task: 1,
-            sessions: std::collections::BTreeMap::new(),
-            latched: BTreeSet::new(),
-        }
-    }
-
-    fn validate_lock_order(resources: &[String]) -> Result<Vec<String>, String> {
-        if resources.is_empty() {
-            return Err("claim requires non-empty `resources` list".into());
-        }
-        let mut last_rank: Option<usize> = None;
-        let mut out = Vec::with_capacity(resources.len());
-        for raw in resources {
-            let r = raw.trim().to_ascii_lowercase();
-            let rank = ARP_RESOURCE_ORDER
-                .iter()
-                .position(|&x| x == r)
-                .ok_or_else(|| format!("Unknown ARP resource '{raw}' (expected base, arm, gripper)"))?;
-            if let Some(prev) = last_rank {
-                if rank <= prev {
-                    return Err(format!(
-                        "ARP claim must follow canonical lock order base < arm < gripper (got {resources:?})"
-                    ));
-                }
-            }
-            last_rank = Some(rank);
-            out.push(r);
-        }
-        Ok(out)
-    }
-}
-
-/// Local HTTP exploration proxy launched during Phase 1 so outer agents (Codex / Antigravity)
-/// drive Adora Nano through the unified ARP `robot-exec/2` protocol (`/arp/v2/*`) while every
-/// action is recorded into an `RsiTrajectory` and all `/debug/*` + `/reset` routes are blocked.
+/// Local HTTP exploration proxy launched during Phase 1 / L2 RSI so outer agents (Codex /
+/// Antigravity / Octos) drive Adora Nano through the unified ARP `robot-exec/2` protocol
+/// (`dorobot_agent_bridge::arp_v2`) + honest capability self-description (`/arp/v2/capabilities`)
+/// while every action is recorded and all `/debug/*` + `/reset` routes are blocked.
 pub struct ExplorationProxy {
     port: u16,
     stop: Arc<AtomicBool>,
@@ -1122,7 +1080,14 @@ impl ExplorationProxy {
         outer_agent: String,
         camera_dir: PathBuf,
     ) -> std::io::Result<Self> {
-        Self::start_with_budget(arena_url, scenario_id, outer_agent, camera_dir, 600)
+        Self::start_with_budget_and_skills(
+            arena_url,
+            scenario_id,
+            outer_agent,
+            camera_dir,
+            600,
+            Vec::new(),
+        )
     }
 
     pub fn start_with_budget(
@@ -1132,6 +1097,24 @@ impl ExplorationProxy {
         camera_dir: PathBuf,
         wall_timeout_s: u64,
     ) -> std::io::Result<Self> {
+        Self::start_with_budget_and_skills(
+            arena_url,
+            scenario_id,
+            outer_agent,
+            camera_dir,
+            wall_timeout_s,
+            Vec::new(),
+        )
+    }
+
+    pub fn start_with_budget_and_skills(
+        arena_url: String,
+        scenario_id: String,
+        outer_agent: String,
+        camera_dir: PathBuf,
+        wall_timeout_s: u64,
+        skills_dirs: Vec<PathBuf>,
+    ) -> std::io::Result<Self> {
         let _ = fs::create_dir_all(&camera_dir);
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
@@ -1139,7 +1122,7 @@ impl ExplorationProxy {
 
         let stop = Arc::new(AtomicBool::new(false));
         let trajectory = Arc::new(Mutex::new(RsiTrajectory::new(scenario_id, outer_agent)));
-        let arp_state = Arc::new(Mutex::new(ProxyArpState::new()));
+        let arp_state = Arc::new(Mutex::new(ArpV2ControlPlane::new(ARP_DEFAULT_ROBOT_ID)));
         let proxy_started = Instant::now();
         let stop_bg = Arc::clone(&stop);
         let traj_bg = Arc::clone(&trajectory);
@@ -1156,6 +1139,7 @@ impl ExplorationProxy {
                                 stream,
                                 &arena_url,
                                 &camera_dir,
+                                &skills_dirs,
                                 &traj_bg,
                                 &arp_bg,
                                 proxy_started,
@@ -2194,8 +2178,9 @@ fn handle_proxy_client(
     stream: TcpStream,
     arena_url: &str,
     camera_dir: &Path,
+    skills_dirs: &[PathBuf],
     trajectory: &Arc<Mutex<RsiTrajectory>>,
-    arp_state: &Arc<Mutex<ProxyArpState>>,
+    arp_state: &Arc<Mutex<ArpV2ControlPlane>>,
     proxy_started: Instant,
     wall_timeout_s: u64,
 ) -> std::io::Result<()> {
@@ -2294,18 +2279,61 @@ fn handle_proxy_client(
                 }),
                 None,
             ),
+            ("GET", "/arp/v2/capabilities") => {
+                let dir_refs: Vec<&Path> = skills_dirs.iter().map(PathBuf::as_path).collect();
+                let skills = scan_frozen_skills_as_arp_capabilities(&dir_refs);
+                let manifest = build_adora_nano_manifest(ARP_DEFAULT_ROBOT_ID, skills);
+                let (epoch_now, latched_vec) = {
+                    let st = arp_state.lock().unwrap();
+                    (
+                        st.control_epoch,
+                        st.latched_resources.keys().cloned().collect::<Vec<String>>(),
+                    )
+                };
+                let resp = json!({
+                    "ok": true,
+                    "manifest": manifest,
+                    "control_epoch": epoch_now,
+                    "latched_resources": latched_vec,
+                    "budget": budget_json(steps_now),
+                });
+                (None, json!({}), resp, None)
+            }
+            ("POST", "/arp/v2/capabilities/refresh") => {
+                let dir_refs: Vec<&Path> = skills_dirs.iter().map(PathBuf::as_path).collect();
+                let reg_root = skills_dirs
+                    .first()
+                    .and_then(|p| p.parent())
+                    .unwrap_or(camera_dir);
+                match write_arp_capabilities_registry(reg_root, &dir_refs) {
+                    Ok((path, manifest)) => {
+                        let resp = json!({
+                            "ok": true,
+                            "registry_path": path.display().to_string(),
+                            "registered_skill_count": manifest.registered_skills.len(),
+                            "manifest": manifest,
+                        });
+                        (None, json!({}), resp, None)
+                    }
+                    Err(e) => (
+                        None,
+                        json!({}),
+                        json!({ "ok": false, "error": e.to_string() }),
+                        None,
+                    ),
+                }
+            }
             ("POST", "/arp/v2/open_session") => {
                 let mut st = arp_state.lock().unwrap();
-                let sid = format!("arp-rsi-{:04}", st.next_session);
-                st.next_session += 1;
-                st.sessions.insert(sid.clone(), BTreeSet::new());
+                let keepalive = body_json["keepalive_idle_s"].as_f64().unwrap_or(60.0);
+                let sess = st.open_session("arp-rsi", keepalive);
                 let resp = json!({
                     "ok": true,
                     "schema": "robot-exec/2",
-                    "session_id": sid,
-                    "control_epoch": st.control_epoch,
+                    "session_id": sess.session_id,
+                    "control_epoch": sess.control_epoch,
                     "resource_order": ARP_RESOURCE_ORDER,
-                    "latched_resources": st.latched.iter().cloned().collect::<Vec<_>>(),
+                    "latched_resources": st.latched_resources.keys().cloned().collect::<Vec<_>>(),
                 });
                 (None, json!({}), resp, None)
             }
@@ -2318,25 +2346,8 @@ fn handle_proxy_client(
                     .filter_map(|v| v.as_str().map(str::to_owned))
                     .collect();
                 let mut st = arp_state.lock().unwrap();
-                if !st.sessions.contains_key(sid) {
-                    write_http_json(&mut writer, 400, &json!({ "ok": false, "error": format!("Unknown session_id '{sid}'") }));
-                    return Ok(());
-                }
-                match ProxyArpState::validate_lock_order(&resources) {
+                match st.claim(sid, &resources) {
                     Ok(ordered) => {
-                        if let Some(latched_r) = ordered.iter().find(|r| st.latched.contains(*r)) {
-                            write_http_json(&mut writer, 409, &json!({
-                                "ok": false,
-                                "error": format!("Resource '{latched_r}' is stop-latched; call /arp/v2/rearm with expected_epoch={}", st.control_epoch),
-                                "control_epoch": st.control_epoch,
-                            }));
-                            return Ok(());
-                        }
-                        if let Some(set) = st.sessions.get_mut(sid) {
-                            for r in &ordered {
-                                set.insert(r.clone());
-                            }
-                        }
                         let resp = json!({
                             "ok": true,
                             "session_id": sid,
@@ -2345,8 +2356,12 @@ fn handle_proxy_client(
                         });
                         (None, json!({}), resp, None)
                     }
-                    Err(err) => {
-                        write_http_json(&mut writer, 400, &json!({ "ok": false, "error": err }));
+                    Err((code, err)) => {
+                        write_http_json(
+                            &mut writer,
+                            code,
+                            &json!({ "ok": false, "error": err, "control_epoch": st.control_epoch }),
+                        );
                         return Ok(());
                     }
                 }
@@ -2365,7 +2380,7 @@ fn handle_proxy_client(
                             let st = arp_state.lock().unwrap();
                             (
                                 st.control_epoch,
-                                st.latched.iter().cloned().collect::<Vec<String>>(),
+                                st.latched_resources.keys().cloned().collect::<Vec<String>>(),
                             )
                         };
                         if let Some(m) = d.as_object_mut() {
@@ -2409,38 +2424,17 @@ fn handle_proxy_client(
                 let motion = &body_json["motion"];
                 let task_id = {
                     let mut st = arp_state.lock().unwrap();
-                    if st.latched.contains(&resource) {
-                        write_http_json(&mut writer, 409, &json!({
-                            "ok": false,
-                            "error": format!("Resource '{resource}' is stop-latched; call /arp/v2/rearm with expected_epoch={}", st.control_epoch),
-                            "control_epoch": st.control_epoch,
-                        }));
-                        return Ok(());
-                    }
-                    if let Some(ep) = body_json["expected_epoch"].as_u64() {
-                        if ep != st.control_epoch {
-                            write_http_json(&mut writer, 409, &json!({
-                                "ok": false,
-                                "error": format!("Stale control_epoch {ep} != {}", st.control_epoch),
-                                "control_epoch": st.control_epoch,
-                            }));
+                    match st.authorize_motion(sid, &resource, body_json["expected_epoch"].as_u64()) {
+                        Ok(tid) => tid,
+                        Err((code, err)) => {
+                            write_http_json(
+                                &mut writer,
+                                code,
+                                &json!({ "ok": false, "error": err, "control_epoch": st.control_epoch }),
+                            );
                             return Ok(());
                         }
                     }
-                    let claimed_ok = st
-                        .sessions
-                        .get(sid)
-                        .is_some_and(|set| set.contains(&resource));
-                    if !claimed_ok {
-                        write_http_json(&mut writer, 403, &json!({
-                            "ok": false,
-                            "error": format!("Session '{sid}' has not claimed resource '{resource}'"),
-                        }));
-                        return Ok(());
-                    }
-                    let tid = format!("arp-task-{:04}", st.next_task);
-                    st.next_task += 1;
-                    tid
                 };
                 match map_arp_motion_to_atomic_op(&resource, motion) {
                     Ok((op_name, op_args)) => {
@@ -2464,14 +2458,7 @@ fn handle_proxy_client(
             ("POST", "/arp/v2/stop") => {
                 let epoch_after = {
                     let mut st = arp_state.lock().unwrap();
-                    st.control_epoch += 1;
-                    for &r in &ARP_RESOURCE_ORDER {
-                        st.latched.insert(r.to_owned());
-                    }
-                    for set in st.sessions.values_mut() {
-                        set.clear();
-                    }
-                    st.control_epoch
+                    st.stop("arp_proxy_stop")
                 };
                 let _ = http_json(arena_url, "POST", "/act/stop", Some(&json!({})));
                 let resp = json!({
@@ -2484,22 +2471,24 @@ fn handle_proxy_client(
             ("POST", "/arp/v2/rearm") => {
                 let expected = body_json["expected_epoch"].as_u64();
                 let mut st = arp_state.lock().unwrap();
-                if expected != Some(st.control_epoch) {
-                    write_http_json(&mut writer, 409, &json!({
-                        "ok": false,
-                        "error": format!("rearm requires expected_epoch={} (got {:?})", st.control_epoch, expected),
-                        "control_epoch": st.control_epoch,
-                    }));
-                    return Ok(());
+                match st.rearm(expected) {
+                    Ok(ep) => {
+                        let resp = json!({
+                            "ok": true,
+                            "control_epoch": ep,
+                            "latched_resources": [],
+                        });
+                        (None, json!({}), resp, None)
+                    }
+                    Err((code, err)) => {
+                        write_http_json(
+                            &mut writer,
+                            code,
+                            &json!({ "ok": false, "error": err, "control_epoch": st.control_epoch }),
+                        );
+                        return Ok(());
+                    }
                 }
-                st.latched.clear();
-                st.control_epoch += 1;
-                let resp = json!({
-                    "ok": true,
-                    "control_epoch": st.control_epoch,
-                    "latched_resources": [],
-                });
-                (None, json!({}), resp, None)
             }
             ("GET", "/sense") => {
                 let res = http_json(arena_url, "GET", "/sense", None)
@@ -3281,5 +3270,58 @@ mod tests {
 
         let _ = proxy.stop_and_take_trajectory();
         let _ = fs::remove_dir_all(&cam_dir);
+    }
+
+    #[test]
+    fn exploration_proxy_exposes_arp_v2_capabilities_and_hot_registers_skills() {
+        let tmp = std::env::temp_dir().join(format!(
+            "rsi_proxy_arp_caps_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let cam_dir = tmp.join("cams");
+        let skills_dir = tmp.join("skills");
+        let sk_dir = skills_dir.join("01_slalom_inspect");
+        fs::create_dir_all(&sk_dir).unwrap();
+        fs::write(
+            sk_dir.join("skill.json"),
+            r#"{"title":"Slalom","architecture":"l2-composable-dora-1.1.0","passed":true}"#,
+        )
+        .unwrap();
+        fs::write(sk_dir.join("dataflow_l2.yml"), "nodes: []\n").unwrap();
+        fs::write(sk_dir.join("SKILL.md"), "# Slalom\n").unwrap();
+        fs::write(
+            sk_dir.join("gate_report.json"),
+            r#"{"gate_passed":true,"pass_rate":1.0,"trials_requested":3}"#,
+        )
+        .unwrap();
+
+        let proxy = ExplorationProxy::start_with_budget_and_skills(
+            "http://127.0.0.1:1".into(),
+            "test_scene".into(),
+            "codex".into(),
+            cam_dir,
+            300,
+            vec![skills_dir],
+        )
+        .expect("start ExplorationProxy");
+        let base = proxy.base_url();
+
+        let caps = http_json(&base, "GET", "/arp/v2/capabilities", None).expect("GET capabilities");
+        assert_eq!(caps["ok"], true);
+        assert_eq!(caps["manifest"]["schema"], "dorobot.arp.capabilities/2");
+        assert!(caps["manifest"]["sensors"].as_array().unwrap().len() >= 3);
+        let reg = caps["manifest"]["registered_skills"].as_array().unwrap();
+        assert_eq!(reg.len(), 1);
+        assert_eq!(reg[0]["capability_id"], "skill:01_slalom_inspect");
+
+        let refreshed = http_json(&base, "POST", "/arp/v2/capabilities/refresh", Some(&json!({})))
+            .expect("POST refresh");
+        assert_eq!(refreshed["ok"], true);
+        assert_eq!(refreshed["registered_skill_count"], 1);
+        assert!(tmp.join("arp_capabilities.json").is_file());
+
+        let _ = proxy.stop_and_take_trajectory();
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

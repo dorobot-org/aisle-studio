@@ -421,7 +421,7 @@ pub fn audit_l2_plan(plan: &L2Plan) -> Vec<String> {
             L2ManipPrimitive::Place | L2ManipPrimitive::Toss => {
                 if !r.obj_width_m.is_finite() || r.obj_width_m < 0.012 || r.obj_width_m > 0.058 {
                     issues.push(format!(
-                        "Rule #{idx} ('{}') invalid grasp obj_width_m={:.3} (must be narrow grasp axis min(dx,dy) in 0.012..=0.058m, or 0.022m for soft_cloth shirts — NEVER the long length dx)",
+                        "Rule #{idx} ('{}') invalid grasp obj_width_m={:.3} (must be narrow grasp axis min(dx,dy) in 0.012..=0.058m, or ~0.044m for soft_cloth central fold — NEVER the long length dx)",
                         r.color, r.obj_width_m
                     ));
                 }
@@ -752,6 +752,8 @@ pub struct L2DataflowConfig {
     /// Serial port for physical Adora Nano left/right arm (`--target real-nano` only).
     pub left_arm_port: Option<String>,
     pub right_arm_port: Option<String>,
+    /// Optional 0-based rule index for fast single-rule preflight (`L2_ONLY_RULE_INDEX`).
+    pub only_rule_index: Option<usize>,
 }
 
 /// Writes the full composable L2 Dora 1.1.0 Arrow IPC dataflow (`dataflow_l2.yml`):
@@ -1066,12 +1068,16 @@ pub fn write_l2_dataflow_yaml(out_path: &Path, cfg: &L2DataflowConfig) -> io::Re
     ));
 
     // ---- Tier 4: Zero-Compile Declarative L2 `skill_orchestrator` ----
+    let only_rule_env = cfg
+        .only_rule_index
+        .map(|idx| format!("\n      L2_ONLY_RULE_INDEX: \"{idx}\""))
+        .unwrap_or_default();
     yaml.push_str(&format!(
         r#"  - id: skill_orchestrator
     path: {bin}
     args: --role skill-orchestrator
     env:
-      L2_PLAN_PATH: "{plan}"
+      L2_PLAN_PATH: "{plan}"{only_rule_env}
     inputs:
       perceive_res: perception_node/res_orchestrator
       nav_res: nav_node/res_orchestrator
@@ -1350,6 +1356,7 @@ mod tests {
                 base_port: None,
                 left_arm_port: None,
                 right_arm_port: None,
+                only_rule_index: None,
             },
         )
         .unwrap();
@@ -1382,6 +1389,7 @@ mod tests {
                 base_port: Some("/dev/cu.usbmodem14101".to_owned()),
                 left_arm_port: Some("/dev/cu.usbmodem14102".to_owned()),
                 right_arm_port: Some("/dev/cu.usbmodem14103".to_owned()),
+                only_rule_index: None,
             },
         )
         .unwrap();

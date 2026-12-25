@@ -1945,15 +1945,13 @@ impl PluginPanel for Panel {
                 .scene_task_browser(cx, ids!(scene_browser))
                 .action(actions)
             {
-                SceneTaskBrowserAction::SelectedScenario(sc_id)
-                | SceneTaskBrowserAction::SelectedLiveStage(sc_id) => {
-                    let is_mujoco_sc = sc_id == "tidybot_10_bimanual_tshirt_fold"
-                        || self
-                            .root
-                            .scene_task_browser(cx, ids!(scene_browser))
-                            .selected_scenario()
-                            .and_then(|s| s.frozen)
-                            .is_some_and(|f| f.architecture.to_ascii_lowercase().contains("mujoco"));
+                SceneTaskBrowserAction::SelectedScenario(_sc_id)
+                | SceneTaskBrowserAction::SelectedLiveStage(_sc_id) => {
+                    let is_mujoco_sc = self
+                        .root
+                        .scene_task_browser(cx, ids!(scene_browser))
+                        .selected_scenario()
+                        .is_some_and(|s| s.is_mujoco());
                     let want_engine = if is_mujoco_sc {
                         run_gpu::SimPhysicsEngine::MuJoCo
                     } else {
@@ -2055,11 +2053,7 @@ impl PluginPanel for Panel {
                 let browser = self.root.scene_task_browser(cx, ids!(scene_browser));
                 if let Some(sc) = browser.selected_scenario() {
                     if sc.frozen.is_some() {
-                        let is_mujoco_skill = sc.id == "tidybot_10_bimanual_tshirt_fold"
-                            || sc
-                                .frozen
-                                .as_ref()
-                                .is_some_and(|f| f.architecture.to_ascii_lowercase().contains("mujoco"));
+                        let is_mujoco_skill = sc.is_mujoco();
                         let url = if is_mujoco_skill {
                             self.sim_engine = run_gpu::SimPhysicsEngine::MuJoCo;
                             let u = self.sim_engine.arena_url();

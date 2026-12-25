@@ -20,6 +20,10 @@ use crate::api::dora_factory;
 use crate::runtime;
 use crate::survey::Survey;
 use dorobot_agent_bridge::{
+    arp_v2::{
+        build_adora_nano_manifest, scan_frozen_skills_as_arp_capabilities, validate_arp_lock_order,
+        write_arp_capabilities_registry, ARP_DEFAULT_ROBOT_ID, ARP_RESOURCE_ORDER,
+    },
     AgentCommand, AgentControllable, AgentError, CommandResult, ToolSpec, UiInvalidation,
 };
 use serde::{Deserialize, Serialize};
@@ -34,8 +38,8 @@ use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const DEFAULT_ROBOT_ID: &str = "adora-nano-sim";
-pub const RESOURCE_ORDER: [&str; 3] = ["base", "arm", "gripper"];
+pub const DEFAULT_ROBOT_ID: &str = ARP_DEFAULT_ROBOT_ID;
+pub const RESOURCE_ORDER: [&str; 3] = ARP_RESOURCE_ORDER;
 const DEFAULT_ARENA_URL: &str = "http://127.0.0.1:8766";
 const DEFAULT_KEEPALIVE_IDLE_S: f64 = 60.0;
 
@@ -363,13 +367,36 @@ impl ArpExecStore {
             .map_err(|e| AgentError::Protocol(format!("Arena /reset failed: {e}")))
     }
 
+    fn skill_registry_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![dora_factory::user_factory_dir_in(&self.aisle_root).join("skills")];
+        let builtin = dora_factory::factory_dir(&runtime::root()).join("skills");
+        if builtin.is_dir() && !dirs.contains(&builtin) {
+            dirs.push(builtin);
+        }
+        dirs
+    }
+
+    fn live_arp_manifest(&self) -> dorobot_agent_bridge::arp_v2::ArpRobotManifest {
+        let dirs = self.skill_registry_dirs();
+        let refs: Vec<&std::path::Path> = dirs.iter().map(PathBuf::as_path).collect();
+        let skills = scan_frozen_skills_as_arp_capabilities(&refs);
+        build_adora_nano_manifest(DEFAULT_ROBOT_ID, skills)
+    }
+
     fn robot_definition(&self) -> Value {
+        let manifest = self.live_arp_manifest();
         json!({
             "robot_id": DEFAULT_ROBOT_ID,
             "schema": "robot-exec/2",
-            "definition_version": "adora-nano-v2.0",
-            "display_name": "Adora Nano (Metal Nexus 3D Simulation)",
+            "capabilities_schema": manifest.schema,
+            "definition_version": manifest.definition_version,
+            "display_name": manifest.display_name,
             "resource_order": RESOURCE_ORDER,
+            "sensors": manifest.sensors,
+            "native_capabilities": manifest.native_capabilities,
+            "brain_responsibilities": manifest.brain_responsibilities,
+            "safety_envelope": manifest.safety_envelope,
+            "registered_skills": manifest.registered_skills,
             "components": {
                 "base": {
                     "type": "mobile_base",
@@ -425,42 +452,7 @@ impl ArpExecStore {
     }
 
     fn validate_resource_order(resources: &[String]) -> Result<Vec<String>, AgentError> {
-        if resources.is_empty() {
-            return Err(AgentError::InvalidArgs(
-                "claim requires a non-empty `resources` list".into(),
-            ));
-        }
-        let mut last_rank: Option<usize> = None;
-        let mut seen = BTreeSet::new();
-        let mut out = Vec::with_capacity(resources.len());
-        for raw in resources {
-            let r = raw.trim().to_ascii_lowercase();
-            let rank = RESOURCE_ORDER
-                .iter()
-                .position(|&x| x == r)
-                .ok_or_else(|| {
-                    AgentError::InvalidArgs(format!(
-                        "Unknown resource '{raw}'. Valid resources in lock order: {:?}",
-                        RESOURCE_ORDER
-                    ))
-                })?;
-            if !seen.insert(r.clone()) {
-                return Err(AgentError::InvalidArgs(format!(
-                    "Duplicate resource '{r}' in claim"
-                )));
-            }
-            if let Some(prev) = last_rank {
-                if rank <= prev {
-                    return Err(AgentError::InvalidArgs(format!(
-                        "Resources must follow canonical lock order base < arm < gripper (got {:?})",
-                        resources
-                    )));
-                }
-            }
-            last_rank = Some(rank);
-            out.push(r);
-        }
-        Ok(out)
+        validate_arp_lock_order(resources).map_err(AgentError::InvalidArgs)
     }
 
     fn named_arm_joints(pose: &str) -> Result<Map<String, Value>, AgentError> {
@@ -1166,7 +1158,19 @@ impl AgentControllable for ArpExecStore {
             spec_ro(
                 "robot_v2_describe",
                 "arp",
-                "ARP robot-exec/2 describe: return components (base, arm, gripper), limits, cameras, and supported motion operations.",
+                "ARP robot-exec/2 describe: return real sensors (TF/intrinsics), safety envelopes, native capabilities, and hot-registered frozen Dora/MuJoCo skills.",
+                json!({"type":"object","properties":{"robot_id": robot_prop}}),
+            ),
+            spec_ro(
+                "robot_v2_capabilities",
+                "arp",
+                "ARP v2 capability self-description (dorobot.arp.capabilities/2): honest real-hardware sensors, OEM safety envelope, native Dora L2 inner-loop nodes, and dynamically hot-registered frozen skills.",
+                json!({"type":"object","properties":{"robot_id": robot_prop}}),
+            ),
+            spec_mut(
+                "robot_v2_refresh_capabilities",
+                "arp",
+                "Hot-register newly frozen Dora L2 / MuJoCo skills into arp_capabilities.json and return the updated ARP v2 capability manifest without restarting.",
                 json!({"type":"object","properties":{"robot_id": robot_prop}}),
             ),
             spec_ro(
@@ -1456,6 +1460,32 @@ impl AgentControllable for ArpExecStore {
                     "definition": self.robot_definition(),
                     "control_epoch": self.control_epoch,
                     "latched_resources": self.latched_resources,
+                })
+            }
+            "robot_v2_capabilities" => {
+                let _ = Self::validate_robot_id(&cmd.args, false)?;
+                let manifest = self.live_arp_manifest();
+                json!({
+                    "status": "ok",
+                    "manifest": manifest,
+                    "control_epoch": self.control_epoch,
+                    "latched_resources": self.latched_resources,
+                })
+            }
+            "robot_v2_refresh_capabilities" => {
+                let _ = Self::validate_robot_id(&cmd.args, false)?;
+                let dirs = self.skill_registry_dirs();
+                let refs: Vec<&std::path::Path> = dirs.iter().map(PathBuf::as_path).collect();
+                let user_factory = dora_factory::user_factory_dir_in(&self.aisle_root);
+                let (path, manifest) = write_arp_capabilities_registry(&user_factory, &refs)
+                    .map_err(|e| AgentError::Protocol(format!("Hot-register ARP capabilities failed: {e}")))?;
+                self.state_rev += 1;
+                inv.refresh_pipeline_badges = true;
+                json!({
+                    "status": "ok",
+                    "registry_path": path.display().to_string(),
+                    "registered_skill_count": manifest.registered_skills.len(),
+                    "manifest": manifest,
                 })
             }
             "robot_v2_read_state" => {

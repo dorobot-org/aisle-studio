@@ -1,0 +1,637 @@
+{
+  "schema": "dorobot.dora.skill/2",
+  "id": "tidybot_10_bimanual_tshirt_fold",
+  "title": "双臂叠衣 · 3件儿童T恤整理入干净区（MuJoCo 3.11）",
+  "architecture": "mujoco-3.11-bimanual",
+  "runtime_engine": "mujoco",
+  "runner_manifest": {
+    "engine": "mujoco",
+    "script": "tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py",
+    "args": [],
+    "default_arena_port": 8767
+  },
+  "outer_agent": "mujoco-bimanual-controller",
+  "verification_tier": "gate-verified",
+  "solved_on_round": 1,
+  "ticks": 13147,
+  "sim_time_s": 131.47,
+  "wall_time_s": 456.45,
+  "video_frames": 1313,
+  "passed": true,
+  "gate": {
+    "trials_requested": 1,
+    "trials_executed": 1,
+    "passed_count": 1,
+    "pass_rate": 1.0,
+    "gate_ratio": 0.8,
+    "min_required_passes": 1,
+    "gate_passed": true,
+    "early_stopped": false,
+    "perturb_xy_m": 0.0,
+    "perturb_yaw_deg": 0.0
+  },
+  "atomic_services": [
+    "vision_detect",
+    "dual_arm_ik",
+    "bimanual_square_fold",
+    "clean_zone_push"
+  ],
+  "crystallized_skills_used": [
+    "mujoco.bimanual.shoulder_drape_flat",
+    "mujoco.bimanual.sleeve_third_fold",
+    "mujoco.bimanual.hem_to_collar_square_fold",
+    "mujoco.bimanual.dual_palm_clean_push"
+  ],
+  "checks": [
+    {
+      "name": "sky_tshirt_folded_square",
+      "type": "cloth_folded",
+      "passed": true,
+      "detail": "'Sky Kids T-Shirt' flat=84.3%(>=78%), flip_coh=0.99[U=+1.00,L=-0.99](>=0.55), iou=0.83(>=0.68), area=0.32(<=0.44), asp=0.82(>=0.65), slv=0.06, hc=0.03, pre_flat=1.14, z95=1.1cm(<=2.8cm)",
+      "measured": {
+        "name": "Sky Kids T-Shirt",
+        "id": "sky_kids_tshirt",
+        "color": "#38BDF8",
+        "center_xyz": [
+          0.5135,
+          -1.0397,
+          0.2624
+        ],
+        "bbox_min": [
+          0.4399,
+          -1.1142,
+          0.2609
+        ],
+        "bbox_max": [
+          0.5748,
+          -0.9702,
+          0.2846
+        ],
+        "span_m": [
+          0.1349,
+          0.144,
+          0.0237
+        ],
+        "unfolded_area_m2": 0.04917,
+        "folded_area_m2": 0.01563,
+        "area_ratio": 0.318,
+        "aspect_ratio": 0.8173,
+        "rect_solidity": 0.8801,
+        "max_flat_area_ratio": 1.1351,
+        "z_span_m": 0.0237,
+        "z_p95_m": 0.0114,
+        "min_z_m": 0.2609,
+        "flat_area_frac": 0.8434,
+        "upper_panel_coherence": 1.0001,
+        "lower_panel_coherence": -0.9916,
+        "panel_flip_coherence": 0.9916,
+        "raster_rect_iou": 0.8296,
+        "paired_corner_ratio": 0.1514,
+        "sleeve_ratio": 0.0569,
+        "hem_collar_ratio": 0.0256,
+        "extremes_xyz": {
+          "x_min": [
+            0.4399,
+            -1.0827,
+            0.261
+          ],
+          "x_max": [
+            0.5748,
+            -0.9732,
+            0.261
+          ],
+          "y_min": [
+            0.5243,
+            -1.1142,
+            0.261
+          ],
+          "y_max": [
+            0.5142,
+            -0.9702,
+            0.2609
+          ]
+        },
+        "contour_grasps": {
+          "front_left": [
+            0.462,
+            -1.0376,
+            0.261
+          ],
+          "front_right": [
+            0.452,
+            -1.0756,
+            0.261
+          ],
+          "back_left": [
+            0.5653,
+            -0.9835,
+            0.261
+          ],
+          "back_right": [
+            0.5531,
+            -1.0525,
+            0.261
+          ],
+          "left_tip": [
+            0.514,
+            -0.9862,
+            0.2609
+          ],
+          "right_tip": [
+            0.522,
+            -1.0983,
+            0.261
+          ],
+          "front_tip": [
+            0.4537,
+            -1.0746,
+            0.261
+          ],
+          "back_tip": [
+            0.5639,
+            -0.985,
+            0.261
+          ]
+        },
+        "semantic_keypoints": {
+          "left_shoulder": [
+            0.5503,
+            -1.0108,
+            0.269
+          ],
+          "right_shoulder": [
+            0.5487,
+            -1.0722,
+            0.2609
+          ],
+          "left_sleeve_cuff": [
+            0.5293,
+            -1.0354,
+            0.261
+          ],
+          "right_sleeve_cuff": [
+            0.5157,
+            -1.0475,
+            0.2632
+          ],
+          "left_hem": [
+            0.5644,
+            -0.9786,
+            0.261
+          ],
+          "right_hem": [
+            0.5268,
+            -1.1028,
+            0.2611
+          ],
+          "collar_center": [
+            0.5598,
+            -1.0583,
+            0.261
+          ],
+          "hem_center": [
+            0.5605,
+            -1.0522,
+            0.261
+          ]
+        },
+        "corners_xyz": {
+          "fl": [
+            0.5644,
+            -0.9786,
+            0.261
+          ],
+          "fr": [
+            0.5268,
+            -1.1028,
+            0.2611
+          ],
+          "bl": [
+            0.5503,
+            -1.0108,
+            0.269
+          ],
+          "br": [
+            0.5487,
+            -1.0722,
+            0.2609
+          ]
+        }
+      }
+    },
+    {
+      "name": "coral_tshirt_folded_square",
+      "type": "cloth_folded",
+      "passed": true,
+      "detail": "'Coral Kids T-Shirt' flat=92.9%(>=78%), flip_coh=0.95[U=+0.95,L=-1.00](>=0.55), iou=0.90(>=0.68), area=0.34(<=0.44), asp=0.82(>=0.65), slv=0.07, hc=0.02, pre_flat=0.96, z95=0.6cm(<=2.8cm)",
+      "measured": {
+        "name": "Coral Kids T-Shirt",
+        "id": "coral_kids_tshirt",
+        "color": "#FB7185",
+        "center_xyz": [
+          0.5055,
+          -0.6785,
+          0.2617
+        ],
+        "bbox_min": [
+          0.4255,
+          -0.7621,
+          0.2609
+        ],
+        "bbox_max": [
+          0.5777,
+          -0.5969,
+          0.2786
+        ],
+        "span_m": [
+          0.1521,
+          0.1652,
+          0.0177
+        ],
+        "unfolded_area_m2": 0.04917,
+        "folded_area_m2": 0.01658,
+        "area_ratio": 0.3371,
+        "aspect_ratio": 0.8198,
+        "rect_solidity": 0.9387,
+        "max_flat_area_ratio": 0.9603,
+        "z_span_m": 0.0177,
+        "z_p95_m": 0.0062,
+        "min_z_m": 0.2609,
+        "flat_area_frac": 0.9288,
+        "upper_panel_coherence": 0.952,
+        "lower_panel_coherence": -0.9997,
+        "panel_flip_coherence": 0.952,
+        "raster_rect_iou": 0.8971,
+        "paired_corner_ratio": 0.0975,
+        "sleeve_ratio": 0.0693,
+        "hem_collar_ratio": 0.0208,
+        "extremes_xyz": {
+          "x_min": [
+            0.4255,
+            -0.7207,
+            0.261
+          ],
+          "x_max": [
+            0.5777,
+            -0.6324,
+            0.261
+          ],
+          "y_min": [
+            0.5044,
+            -0.7621,
+            0.261
+          ],
+          "y_max": [
+            0.4635,
+            -0.5969,
+            0.261
+          ]
+        },
+        "contour_grasps": {
+          "front_left": [
+            0.4527,
+            -0.6767,
+            0.2609
+          ],
+          "front_right": [
+            0.4379,
+            -0.7141,
+            0.261
+          ],
+          "back_left": [
+            0.5659,
+            -0.64,
+            0.261
+          ],
+          "back_right": [
+            0.5478,
+            -0.6829,
+            0.261
+          ],
+          "left_tip": [
+            0.4708,
+            -0.6111,
+            0.261
+          ],
+          "right_tip": [
+            0.5046,
+            -0.7461,
+            0.261
+          ],
+          "front_tip": [
+            0.4397,
+            -0.7132,
+            0.261
+          ],
+          "back_tip": [
+            0.5642,
+            -0.641,
+            0.261
+          ]
+        },
+        "semantic_keypoints": {
+          "left_shoulder": [
+            0.5611,
+            -0.633,
+            0.261
+          ],
+          "right_shoulder": [
+            0.5347,
+            -0.7194,
+            0.2631
+          ],
+          "left_sleeve_cuff": [
+            0.5182,
+            -0.6534,
+            0.261
+          ],
+          "right_sleeve_cuff": [
+            0.5051,
+            -0.6713,
+            0.261
+          ],
+          "left_hem": [
+            0.5663,
+            -0.6353,
+            0.261
+          ],
+          "right_hem": [
+            0.5085,
+            -0.7511,
+            0.261
+          ],
+          "collar_center": [
+            0.5449,
+            -0.7088,
+            0.2611
+          ],
+          "hem_center": [
+            0.5494,
+            -0.7066,
+            0.261
+          ]
+        },
+        "corners_xyz": {
+          "fl": [
+            0.5663,
+            -0.6353,
+            0.261
+          ],
+          "fr": [
+            0.5085,
+            -0.7511,
+            0.261
+          ],
+          "bl": [
+            0.5611,
+            -0.633,
+            0.261
+          ],
+          "br": [
+            0.5347,
+            -0.7194,
+            0.2631
+          ]
+        }
+      }
+    },
+    {
+      "name": "lemon_tshirt_folded_square",
+      "type": "cloth_folded",
+      "passed": true,
+      "detail": "'Lemon Kids T-Shirt' flat=97.8%(>=78%), flip_coh=1.00[U=+1.00,L=-1.00](>=0.55), iou=0.89(>=0.68), area=0.33(<=0.44), asp=0.82(>=0.65), slv=0.10, hc=0.03, pre_flat=1.22, z95=0.0cm(<=2.8cm)",
+      "measured": {
+        "name": "Lemon Kids T-Shirt",
+        "id": "lemon_kids_tshirt",
+        "color": "#FACC15",
+        "center_xyz": [
+          0.5027,
+          -0.3405,
+          0.2612
+        ],
+        "bbox_min": [
+          0.4317,
+          -0.4172,
+          0.2609
+        ],
+        "bbox_max": [
+          0.5614,
+          -0.2707,
+          0.2761
+        ],
+        "span_m": [
+          0.1297,
+          0.1465,
+          0.0152
+        ],
+        "unfolded_area_m2": 0.04917,
+        "folded_area_m2": 0.01646,
+        "area_ratio": 0.3347,
+        "aspect_ratio": 0.8197,
+        "rect_solidity": 0.9345,
+        "max_flat_area_ratio": 1.2207,
+        "z_span_m": 0.0152,
+        "z_p95_m": 0.0001,
+        "min_z_m": 0.2609,
+        "flat_area_frac": 0.9779,
+        "upper_panel_coherence": 1.0008,
+        "lower_panel_coherence": -0.9987,
+        "panel_flip_coherence": 0.9987,
+        "raster_rect_iou": 0.8922,
+        "paired_corner_ratio": 0.0503,
+        "sleeve_ratio": 0.0996,
+        "hem_collar_ratio": 0.0265,
+        "extremes_xyz": {
+          "x_min": [
+            0.4317,
+            -0.2821,
+            0.261
+          ],
+          "x_max": [
+            0.5614,
+            -0.3814,
+            0.262
+          ],
+          "y_min": [
+            0.5539,
+            -0.4172,
+            0.2609
+          ],
+          "y_max": [
+            0.5462,
+            -0.2707,
+            0.261
+          ]
+        },
+        "contour_grasps": {
+          "front_left": [
+            0.4425,
+            -0.291,
+            0.261
+          ],
+          "front_right": [
+            0.4519,
+            -0.3451,
+            0.261
+          ],
+          "back_left": [
+            0.5436,
+            -0.3363,
+            0.261
+          ],
+          "back_right": [
+            0.5499,
+            -0.3734,
+            0.262
+          ],
+          "left_tip": [
+            0.5377,
+            -0.2843,
+            0.261
+          ],
+          "right_tip": [
+            0.545,
+            -0.4039,
+            0.2609
+          ],
+          "front_tip": [
+            0.4441,
+            -0.2923,
+            0.261
+          ],
+          "back_tip": [
+            0.5483,
+            -0.3723,
+            0.262
+          ]
+        },
+        "semantic_keypoints": {
+          "left_shoulder": [
+            0.5374,
+            -0.2837,
+            0.261
+          ],
+          "right_shoulder": [
+            0.548,
+            -0.3876,
+            0.261
+          ],
+          "left_sleeve_cuff": [
+            0.4995,
+            -0.3268,
+            0.261
+          ],
+          "right_sleeve_cuff": [
+            0.5093,
+            -0.3572,
+            0.261
+          ],
+          "left_hem": [
+            0.5425,
+            -0.2837,
+            0.261
+          ],
+          "right_hem": [
+            0.5461,
+            -0.4066,
+            0.261
+          ],
+          "collar_center": [
+            0.5511,
+            -0.3348,
+            0.2609
+          ],
+          "hem_center": [
+            0.5558,
+            -0.339,
+            0.2611
+          ]
+        },
+        "corners_xyz": {
+          "fl": [
+            0.5425,
+            -0.2837,
+            0.261
+          ],
+          "fr": [
+            0.5461,
+            -0.4066,
+            0.261
+          ],
+          "bl": [
+            0.5374,
+            -0.2837,
+            0.261
+          ],
+          "br": [
+            0.548,
+            -0.3876,
+            0.261
+          ]
+        }
+      }
+    },
+    {
+      "name": "sky_tshirt_in_clean_zone",
+      "type": "cloth_in_zone",
+      "passed": true,
+      "detail": "'Sky Kids T-Shirt' in clean zone=100.0% (req>=90%), center=[0.513,-1.040,0.262]",
+      "measured": {
+        "in_zone_frac": 1.0,
+        "center_xyz": [
+          0.5135,
+          -1.0397,
+          0.2624
+        ]
+      }
+    },
+    {
+      "name": "coral_tshirt_in_clean_zone",
+      "type": "cloth_in_zone",
+      "passed": true,
+      "detail": "'Coral Kids T-Shirt' in clean zone=100.0% (req>=90%), center=[0.506,-0.679,0.262]",
+      "measured": {
+        "in_zone_frac": 1.0,
+        "center_xyz": [
+          0.5055,
+          -0.6785,
+          0.2617
+        ]
+      }
+    },
+    {
+      "name": "lemon_tshirt_in_clean_zone",
+      "type": "cloth_in_zone",
+      "passed": true,
+      "detail": "'Lemon Kids T-Shirt' in clean zone=100.0% (req>=90%), center=[0.503,-0.341,0.261]",
+      "measured": {
+        "in_zone_frac": 1.0,
+        "center_xyz": [
+          0.5027,
+          -0.3405,
+          0.2612
+        ]
+      }
+    },
+    {
+      "name": "zero_workbench_contacts",
+      "type": "zero_contacts",
+      "passed": true,
+      "detail": "0 forbidden static obstacle contacts",
+      "measured": {
+        "forbidden_contacts": {}
+      }
+    },
+    {
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "passed": true,
+      "detail": "wheel_guard ok=true, peak_tilt_deg=0.00",
+      "measured": {
+        "ok": true,
+        "peak_tilt_deg": 0.0
+      }
+    }
+  ],
+  "published_trial_dir": "/Users/ychen/Library/Application Support/AISLE Studio/aisle/1798197311208773000-Nano-dora-tidybot-10-bimanual-tshirt-fold-run"
+}

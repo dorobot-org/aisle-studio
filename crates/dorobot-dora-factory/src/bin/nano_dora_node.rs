@@ -821,10 +821,16 @@ impl MotionExecutor {
             }
             let err = wrap_angle(dy.atan2(dx) - yaw);
             if err.abs() > 0.28 {
-                let max_w = if speed_m_s <= 0.155 { 0.44 } else { 0.72 };
+                let max_w = if speed_m_s <= 0.125 {
+                    0.28
+                } else if speed_m_s <= 0.155 {
+                    0.44
+                } else {
+                    0.72
+                };
                 let mut w = clamp(err * 1.9, -max_w, max_w);
-                if w.abs() < 0.18 {
-                    w = 0.18 * err.signum();
+                if w.abs() < 0.16 {
+                    w = 0.16 * err.signum();
                 }
                 let steps = clamp(err.abs() / w.abs() / 0.01, 10.0, 32.0) as usize;
                 last = self.act_wheel(0.0, w, steps, 0.0, false);
@@ -1040,7 +1046,8 @@ impl MotionExecutor {
         grasp_policy: Option<&Value>,
     ) -> Value {
         // Adaptive compliant hold from onboard `left_j6_gripper` encoder (overridable online via
-        // `grasp_policy.compliant_delta_rad`: `Some(0.0)` disables the cap for thin tools/cloth).
+        // `grasp_policy.compliant_delta_rad`: `Some(0.0)` grants full `pinch_rad` follow-through
+        // for compressible thin soft_cloth/tools so hanging cloth cannot slide out as it thins).
         let s0 = self.arena_call("sense", json!({}));
         let q6_settled = s0["encoders_by_name"]["left_j6_gripper"]
             .as_f64()
@@ -1055,7 +1062,7 @@ impl MotionExecutor {
                 .max((q6_settled + 0.035).min(pinch_rad))
                 .clamp(-0.15, 0.855),
             None => pinch_rad
-                .min(q6_settled + 0.085)
+                .min(q6_settled + if obj_h <= 0.026 { 0.16 } else { 0.085 })
                 .max((q6_settled + 0.035).min(pinch_rad))
                 .clamp(-0.15, 0.855),
         };
@@ -1155,8 +1162,9 @@ impl MotionExecutor {
                 if thin { 130 } else { 100 },
                 8,
             );
-            // Re-sample onboard gripper encoder before CUP-G so carry squeeze tracks cubes that
-            // flattened during curl while staying <= +0.055 rad (~4 mm) compliant in vertical cup!
+            // Re-sample onboard gripper encoder before CUP-G so carry squeeze tracks compressible
+            // thin cloth/cubes smoothly (`compliant_delta_rad <= 0.0` preserves full `pinch_rad`
+            // follow-through for compressible 12 mm soft cloth).
             let s_mid = self.arena_call("sense", json!({}));
             let q6_mid = s_mid["encoders_by_name"]["left_j6_gripper"]
                 .as_f64()
@@ -1168,7 +1176,7 @@ impl MotionExecutor {
                     .max((q6_mid + 0.025).min(pinch_rad))
                     .clamp(-0.15, 0.855),
                 None => pinch_rad
-                    .min(q6_mid + 0.055)
+                    .min(q6_mid + if thin { 0.14 } else { 0.055 })
                     .max((q6_mid + 0.025).min(pinch_rad))
                     .clamp(-0.15, 0.855),
             };
@@ -2746,8 +2754,26 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
     let _ = sense_pose(&mut client)?;
     let _ = client.call_manip("nav_posture", json!({ "steps": 55 }))?;
 
+    // Optional targeted single-rule preflight (`L2_ONLY_RULE_INDEX=<0-based>`) used by
+    // `--substep-fast-verify` so multi-object RSI iterations fast-check a failing rule in ~45s
+    // before running the full multi-rule acceptance Gate (which ALWAYS runs all rules).
+    let only_rule_idx: Option<usize> = std::env::var("L2_ONLY_RULE_INDEX")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok());
+    if let Some(idx) = only_rule_idx {
+        println!(
+            "[l2:orchestrator] sub-step preflight active: testing only rule_idx={idx} of {}",
+            plan.rules.len()
+        );
+    }
+
     // 1. Execute personalized TidyBot sort rules across independent L2 skill nodes.
     for (rule_idx, rule) in plan.rules.iter().enumerate() {
+        if let Some(target_idx) = only_rule_idx {
+            if rule_idx != target_idx {
+                continue;
+            }
+        }
         let mut step_obs = plan.obstacles.clone();
         for rem in &plan.rules[(rule_idx + 1)..] {
             if dist2(rem.search_hint_xy, rule.search_hint_xy) >= 0.62 {
@@ -2813,6 +2839,10 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                         grasp_payload,
                     )?;
                     if !grasp_res["ok"].as_bool().unwrap_or(false) {
+                        println!(
+                            "[l2:failed_rule] idx={rule_idx} color={} stage=grasp",
+                            rule.color
+                        );
                         return Err(format!(
                             "L2 skill_visual_grasp({}) failed: {}",
                             rule.color,
@@ -2853,6 +2883,10 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                         dock_payload,
                     )?;
                     if !dock_res["ok"].as_bool().unwrap_or(false) {
+                        println!(
+                            "[l2:failed_rule] idx={rule_idx} color={} stage={op_name}",
+                            rule.color
+                        );
                         return Err(format!(
                             "L2 {op_name}({}) failed: {}",
                             rule.color,
@@ -2871,6 +2905,10 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                     }
                 }
                 if !delivered {
+                    println!(
+                        "[l2:failed_rule] idx={rule_idx} color={} stage=not_delivered",
+                        rule.color
+                    );
                     return Err(format!("L2 orchestrator failed to deliver '{}'", rule.color));
                 }
             }

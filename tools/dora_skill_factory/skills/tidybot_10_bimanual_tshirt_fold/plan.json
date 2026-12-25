@@ -1,0 +1,35 @@
+{
+  "schema": "dorobot.mujoco.bimanual_plan/1",
+  "scenario_id": "tidybot_10_bimanual_tshirt_fold",
+  "physics_engine": "mujoco",
+  "runner_manifest": {
+    "engine": "mujoco",
+    "script": "tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py",
+    "args": [],
+    "default_arena_port": 8767
+  },
+  "garments": [
+    {
+      "name": "Sky Kids T-Shirt",
+      "color": "#38BDF8",
+      "clean_slot_y_m": -1.04
+    },
+    {
+      "name": "Coral Kids T-Shirt",
+      "color": "#FB7185",
+      "clean_slot_y_m": -0.78
+    },
+    {
+      "name": "Lemon Kids T-Shirt",
+      "color": "#FACC15",
+      "clean_slot_y_m": -0.52
+    }
+  ],
+  "stages": [
+    "shoulder_lift_drape_flat",
+    "left_sleeve_third_fold",
+    "right_sleeve_third_fold",
+    "hem_to_collar_square_fold",
+    "dual_palm_push_to_clean_zone"
+  ]
+}
