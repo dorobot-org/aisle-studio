@@ -1,0 +1,319 @@
+{
+  "schema": "dorobot.rsi.gate_report/1",
+  "scenario_id": "05_narrow_gate_cyan_beacon",
+  "trials_requested": 3,
+  "trials_executed": 3,
+  "passed_count": 3,
+  "pass_rate": 1.0,
+  "gate_ratio": 0.66,
+  "min_required_passes": 2,
+  "gate_passed": true,
+  "early_stopped": false,
+  "perturb_xy_m": 0.02,
+  "perturb_yaw_deg": 3.0,
+  "trials": [
+    {
+      "trial": 1,
+      "seed": 9454588783617862462,
+      "perturbation": {
+        "nominal": true,
+        "robot_delta": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "objects_perturbed": 0
+      },
+      "passed": true,
+      "ticks": 7324,
+      "sim_time_s": 73.23999836295843,
+      "wall_time_s": 402.67,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.0069933345713175865,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "robot->'Cyan Target Beacon' dist=0.457m (req [0.25,0.58]), bearing=3.1deg (req <= Some(25.0))",
+          "measured": {
+            "bearing_deg": 3.068866839306175,
+            "dist_m": 0.456870801540301,
+            "object_xyz": [
+              2.42,
+              -0.32,
+              0.1
+            ],
+            "robot_xy": [
+              1.9658523797988892,
+              -0.3698083162307739
+            ]
+          },
+          "name": "inspect_cyan_beacon",
+          "passed": true,
+          "type": "robot_near_object"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_obstacle_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.00, peak_tilt_deg=0.01 @tick 3780 (req < 5.0)",
+          "measured": {
+            "mb_contact_points": 3,
+            "ok": true,
+            "peak_mb_contact_points": 3,
+            "peak_tilt_deg": 0.0069933345713175865,
+            "peak_tilt_tick": 3780,
+            "supported_ticks": 1706,
+            "tilt_deg": 0.00411288384988776
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "forensics": {
+        "contact_forensics": {},
+        "tilt_forensics": {
+          "base_xy_yaw": [
+            1.225,
+            0.372,
+            -85.1
+          ],
+          "left_arm_q": [
+            -0.0,
+            0.148,
+            -1.399,
+            -0.651,
+            -0.0,
+            -0.25
+          ],
+          "peak_tilt_deg": 0.01,
+          "peak_tilt_tick": 3780
+        },
+        "dynamic_objects": {},
+        "robot_final_xy_yaw": [
+          null,
+          null,
+          null
+        ]
+      },
+      "keyframes": [
+        "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/experiments/gap2_local_8768_upgrade/runs/05_narrow_gate_cyan_beacon_l2_r2/trial_1/keyframes/head_final.png",
+        "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/experiments/gap2_local_8768_upgrade/runs/05_narrow_gate_cyan_beacon_l2_r2/trial_1/keyframes/left_wrist_final.png",
+        "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/experiments/gap2_local_8768_upgrade/runs/05_narrow_gate_cyan_beacon_l2_r2/trial_1/keyframes/topdown_final.png",
+        "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/experiments/gap2_local_8768_upgrade/runs/05_narrow_gate_cyan_beacon_l2_r2/trial_1/keyframes/observer_final.png"
+      ],
+      "log_tail": "15:09:32 stdout skill_orchestrator: [l2:orchestrator] plan=05_narrow_gate_cyan_beacon rules=0 steps=7 perception=rust target=sim pose_tree=dorobot-org/dora-pose-tree\n15:16:11 stdout skill_orchestrator: [l2:orchestrator] completed cleanly · dora-pose-tree DPT1 snapshot: manifest=816B dynamic=256B\n15:16:11 DEBUG  skill_align_push: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:16:11 DEBUG  skill_dock_place: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:16:11 DEBUG  skill_dock_toss: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:16:11 DEBUG  skill_visual_grasp: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:16:11 DEBUG  skill_safe_nav: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:16:11 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:16:11 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:16:11 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:16:11 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:16:11 DEBUG  pose_tree_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:16:11 INFO   [dora]: daemon dataflow finished on machine `01a2af77-76cf-71b3-9b67-40068ef08908`\n\u001b[2m2026-12-25T23:16:11.861132Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a2af77-76cf-71b3-9b67-40068ef08908 }\u001b[0m"
+    },
+    {
+      "trial": 2,
+      "seed": 2408559529231509331,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          -0.005,
+          -0.018,
+          -0.0
+        ],
+        "objects_perturbed": 0
+      },
+      "passed": true,
+      "ticks": 7718,
+      "sim_time_s": 77.17999827489257,
+      "wall_time_s": 414.36,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.006868002511523941,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "robot->'Cyan Target Beacon' dist=0.454m (req [0.25,0.58]), bearing=2.6deg (req <= Some(25.0))",
+          "measured": {
+            "bearing_deg": 2.6320491792076153,
+            "dist_m": 0.45420817713187767,
+            "object_xyz": [
+              2.42,
+              -0.32,
+              0.1
+            ],
+            "robot_xy": [
+              1.9689968824386597,
+              -0.3738633096218109
+            ]
+          },
+          "name": "inspect_cyan_beacon",
+          "passed": true,
+          "type": "robot_near_object"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_obstacle_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.00, peak_tilt_deg=0.01 @tick 5947 (req < 5.0)",
+          "measured": {
+            "mb_contact_points": 3,
+            "ok": true,
+            "peak_mb_contact_points": 3,
+            "peak_tilt_deg": 0.006868002511523941,
+            "peak_tilt_tick": 5947,
+            "supported_ticks": 1799,
+            "tilt_deg": 0.0034768565631848377
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "forensics": {
+        "contact_forensics": {},
+        "tilt_forensics": {
+          "base_xy_yaw": [
+            1.903,
+            -0.499,
+            -15.4
+          ],
+          "left_arm_q": [
+            0.0,
+            0.148,
+            -1.399,
+            -0.651,
+            -0.0,
+            -0.25
+          ],
+          "peak_tilt_deg": 0.01,
+          "peak_tilt_tick": 5947
+        },
+        "dynamic_objects": {},
+        "robot_final_xy_yaw": [
+          null,
+          null,
+          null
+        ]
+      },
+      "keyframes": [
+        "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/experiments/gap2_local_8768_upgrade/runs/05_narrow_gate_cyan_beacon_l2_r2/trial_2/keyframes/head_final.png",
+        "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/experiments/gap2_local_8768_upgrade/runs/05_narrow_gate_cyan_beacon_l2_r2/trial_2/keyframes/left_wrist_final.png",
+        "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/experiments/gap2_local_8768_upgrade/runs/05_narrow_gate_cyan_beacon_l2_r2/trial_2/keyframes/topdown_final.png",
+        "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/experiments/gap2_local_8768_upgrade/runs/05_narrow_gate_cyan_beacon_l2_r2/trial_2/keyframes/observer_final.png"
+      ],
+      "log_tail": "15:16:15 stdout skill_orchestrator: [l2:orchestrator] plan=05_narrow_gate_cyan_beacon rules=0 steps=7 perception=rust target=sim pose_tree=dorobot-org/dora-pose-tree\n15:23:06 stdout skill_orchestrator: [l2:orchestrator] completed cleanly · dora-pose-tree DPT1 snapshot: manifest=816B dynamic=256B\n15:23:06 DEBUG  skill_dock_place: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:23:06 DEBUG  skill_safe_nav: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:23:06 DEBUG  skill_visual_grasp: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:23:06 DEBUG  skill_dock_toss: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:23:06 DEBUG  skill_align_push: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:23:06 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:23:06 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:23:06 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:23:06 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:23:06 DEBUG  pose_tree_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:23:06 INFO   [dora]: daemon dataflow finished on machine `01a2af7d-9bf9-71c0-bdb7-4f12fc9ec843`\n\u001b[2m2026-12-25T23:23:06.164132Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a2af7d-9bf9-71c0-bdb7-4f12fc9ec843 }\u001b[0m"
+    },
+    {
+      "trial": 3,
+      "seed": 13809274348554707816,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          -0.018,
+          0.002,
+          -0.7
+        ],
+        "objects_perturbed": 0
+      },
+      "passed": true,
+      "ticks": 7808,
+      "sim_time_s": 78.079998254776,
+      "wall_time_s": 423.66,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.006807565336847023,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "detail": "robot->'Cyan Target Beacon' dist=0.454m (req [0.25,0.58]), bearing=2.6deg (req <= Some(25.0))",
+          "measured": {
+            "bearing_deg": 2.573248556552553,
+            "dist_m": 0.4535644018993433,
+            "object_xyz": [
+              2.42,
+              -0.32,
+              0.1
+            ],
+            "robot_xy": [
+              1.9696199893951416,
+              -0.37365177273750305
+            ]
+          },
+          "name": "inspect_cyan_beacon",
+          "passed": true,
+          "type": "robot_near_object"
+        },
+        {
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "all_contacts": {},
+            "forbidden_contacts": {}
+          },
+          "name": "zero_obstacle_contacts",
+          "passed": true,
+          "type": "zero_contacts"
+        },
+        {
+          "detail": "wheel_guard ok=true, tilt_deg=0.00, peak_tilt_deg=0.01 @tick 2882 (req < 5.0)",
+          "measured": {
+            "mb_contact_points": 3,
+            "ok": true,
+            "peak_mb_contact_points": 3,
+            "peak_tilt_deg": 0.006807565336847023,
+            "peak_tilt_tick": 2882,
+            "supported_ticks": 1819,
+            "tilt_deg": 0.0031680968928415633
+          },
+          "name": "upright_supported",
+          "passed": true,
+          "type": "wheel_guard_ok"
+        }
+      ],
+      "forensics": {
+        "contact_forensics": {},
+        "tilt_forensics": {
+          "base_xy_yaw": [
+            0.731,
+            0.419,
+            36.4
+          ],
+          "left_arm_q": [
+            0.0,
+            0.148,
+            -1.399,
+            -0.651,
+            0.0,
+            -0.25
+          ],
+          "peak_tilt_deg": 0.01,
+          "peak_tilt_tick": 2882
+        },
+        "dynamic_objects": {},
+        "robot_final_xy_yaw": [
+          null,
+          null,
+          null
+        ]
+      },
+      "keyframes": [
+        "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/experiments/gap2_local_8768_upgrade/runs/05_narrow_gate_cyan_beacon_l2_r2/trial_3/keyframes/head_final.png",
+        "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/experiments/gap2_local_8768_upgrade/runs/05_narrow_gate_cyan_beacon_l2_r2/trial_3/keyframes/left_wrist_final.png",
+        "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/experiments/gap2_local_8768_upgrade/runs/05_narrow_gate_cyan_beacon_l2_r2/trial_3/keyframes/topdown_final.png",
+        "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/experiments/gap2_local_8768_upgrade/runs/05_narrow_gate_cyan_beacon_l2_r2/trial_3/keyframes/observer_final.png"
+      ],
+      "log_tail": "15:23:09 stdout skill_orchestrator: [l2:orchestrator] plan=05_narrow_gate_cyan_beacon rules=0 steps=7 perception=rust target=sim pose_tree=dorobot-org/dora-pose-tree\n15:30:09 stdout skill_orchestrator: [l2:orchestrator] completed cleanly · dora-pose-tree DPT1 snapshot: manifest=816B dynamic=256B\n15:30:09 DEBUG  skill_visual_grasp: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:30:09 DEBUG  skill_dock_place: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:30:09 DEBUG  skill_align_push: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:30:09 DEBUG  skill_dock_toss: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:30:09 DEBUG  skill_safe_nav: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:30:09 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:30:09 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:30:09 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:30:09 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:30:09 DEBUG  pose_tree_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n15:30:09 INFO   [dora]: daemon dataflow finished on machine `01a2af83-f03e-7270-ac8b-4faa561822a7`\n\u001b[2m2026-12-25T23:30:09.904298Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a2af83-f03e-7270-ac8b-4faa561822a7 }\u001b[0m"
+    }
+  ]
+}

@@ -1,0 +1,405 @@
+{
+  "schema": "dorobot.rsi.gate_report/1",
+  "scenario_id": "04_blind_rotated_table",
+  "trials_requested": 3,
+  "trials_executed": 3,
+  "passed_count": 2,
+  "pass_rate": 0.6666666666666666,
+  "gate_ratio": 0.66,
+  "min_required_passes": 2,
+  "gate_passed": true,
+  "early_stopped": false,
+  "perturb_xy_m": 0.02,
+  "perturb_yaw_deg": 3.0,
+  "trials": [
+    {
+      "trial": 1,
+      "seed": 10909351047747204613,
+      "perturbation": {
+        "nominal": true,
+        "robot_delta": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "objects_perturbed": 0
+      },
+      "passed": true,
+      "ticks": 6755,
+      "sim_time_s": 67.54999849013984,
+      "wall_time_s": 577.48,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.01839294656151801,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "name": "red_cube_on_rotated_table",
+          "type": "object_on_surface",
+          "passed": true,
+          "detail": "'Red Cube' on 'Wood Table'=true (xyz=[0.217,0.720,0.459], top_z=0.440), peak_lift=0.564m (req>=0.15)",
+          "measured": {
+            "xyz_m": [
+              0.21736781299114227,
+              0.7196647524833679,
+              0.4594368934631348
+            ],
+            "on_surface": true,
+            "peak_z_m": 0.5832136273384094,
+            "lift_m": 0.5637801121920347
+          }
+        },
+        {
+          "name": "zero_table_contacts",
+          "type": "zero_contacts",
+          "passed": true,
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "forbidden_contacts": {},
+            "all_contacts": {}
+          }
+        },
+        {
+          "name": "upright_supported",
+          "type": "wheel_guard_ok",
+          "passed": true,
+          "detail": "wheel_guard ok=true, tilt_deg=0.00, peak_tilt_deg=0.02 @tick 2630 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "tilt_deg": 0.0031726819166430203,
+            "peak_tilt_deg": 0.01839294656151801,
+            "peak_tilt_tick": 2630,
+            "supported_ticks": 1554,
+            "mb_contact_points": 3,
+            "peak_mb_contact_points": 17
+          }
+        }
+      ],
+      "forensics": {
+        "contact_forensics": {},
+        "tilt_forensics": {
+          "peak_tilt_deg": 0.02,
+          "peak_tilt_tick": 2630,
+          "base_xy_yaw": [
+            0.257,
+            -0.014,
+            -8.5
+          ],
+          "left_arm_q": [
+            -0.109,
+            -2.119,
+            1.723,
+            -0.108,
+            1.349,
+            0.415
+          ]
+        },
+        "dynamic_objects": {
+          "Red Cube": {
+            "xyz_m": [
+              0.21736781299114227,
+              0.7196647524833679,
+              0.4594368934631348
+            ],
+            "initial_xyz_m": [
+              0.5999990105628967,
+              0.14000234007835388,
+              0.019433515146374702
+            ],
+            "max_z_m": 0.5832136273384094,
+            "max_z_tick": 3260,
+            "drop_tick": null,
+            "on_table": "Wood Table"
+          },
+          "Blue Cube": {
+            "xyz_m": [
+              0.7399850487709045,
+              -0.21994873881340027,
+              0.01943148858845234
+            ],
+            "initial_xyz_m": [
+              0.7400026321411133,
+              -0.2200004905462265,
+              0.01942957378923893
+            ],
+            "max_z_m": 0.019434133544564247,
+            "max_z_tick": 2782,
+            "drop_tick": null,
+            "on_table": null
+          }
+        },
+        "robot_final_xy_yaw": [
+          null,
+          null,
+          null
+        ]
+      },
+      "keyframes": [
+        "/Users/yuechen/home/aisle-studio/tools/dora_skill_factory/experiments/m3_l1_to_l2_upgrade/runs/04_blind_rotated_table_l2_r3/trial_1/keyframes/topdown_final.png",
+        "/Users/yuechen/home/aisle-studio/tools/dora_skill_factory/experiments/m3_l1_to_l2_upgrade/runs/04_blind_rotated_table_l2_r3/trial_1/keyframes/head_final.png"
+      ],
+      "log_tail": "19:37:37 stdout skill_orchestrator: [l2:orchestrator] plan=04_blind_rotated_table rules=1 steps=0 perception=rust target=sim pose_tree=dorobot-org/dora-pose-tree\n19:37:45 stdout skill_orchestrator: [l2:phase] rule=1/1 color=red stage=grasp_start try=1\n19:41:20 stdout skill_orchestrator: [l2:phase] rule=1/1 color=red stage=visual_dock_and_place rec=Wood Table standoff=0.395\n19:46:22 stdout skill_orchestrator: [l2:phase] rule=1/1 color=red stage=delivered\n19:47:11 stdout skill_orchestrator: [l2:orchestrator] completed cleanly · dora-pose-tree DPT1 snapshot: manifest=816B dynamic=256B\n19:47:11 DEBUG  skill_safe_nav: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:47:11 DEBUG  skill_dock_toss: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:47:11 DEBUG  skill_visual_grasp: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:47:11 DEBUG  skill_align_push: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:47:11 DEBUG  skill_dock_place: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:47:11 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:47:11 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:47:11 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:47:11 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:47:11 DEBUG  pose_tree_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:47:11 INFO   [dora]: daemon dataflow finished on machine `01a2a620-2f96-73cd-a5e8-ad6039cf32ff`\n\u001b[2m2026-12-24T03:47:11.134468Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a2a620-2f96-73cd-a5e8-ad6039cf32ff }\u001b[0m"
+    },
+    {
+      "trial": 2,
+      "seed": 3863321793360851482,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          0.005,
+          0.019,
+          -2.5
+        ],
+        "objects_perturbed": 2
+      },
+      "passed": false,
+      "ticks": 6812,
+      "sim_time_s": 68.11999847739935,
+      "wall_time_s": 571.74,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.013584069296487013,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [
+        "red_cube_on_rotated_table: 'Red Cube' on 'Wood Table'=false (xyz=[0.245,0.613,0.019], top_z=0.440), peak_lift=0.561m (req>=0.15)"
+      ],
+      "checks": [
+        {
+          "name": "red_cube_on_rotated_table",
+          "type": "object_on_surface",
+          "passed": false,
+          "detail": "'Red Cube' on 'Wood Table'=false (xyz=[0.245,0.613,0.019], top_z=0.440), peak_lift=0.561m (req>=0.15)",
+          "measured": {
+            "xyz_m": [
+              0.2454572170972824,
+              0.6125082969665527,
+              0.019431959837675095
+            ],
+            "on_surface": false,
+            "peak_z_m": 0.5804827809333801,
+            "lift_m": 0.5610536392778158
+          }
+        },
+        {
+          "name": "zero_table_contacts",
+          "type": "zero_contacts",
+          "passed": true,
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "forbidden_contacts": {},
+            "all_contacts": {}
+          }
+        },
+        {
+          "name": "upright_supported",
+          "type": "wheel_guard_ok",
+          "passed": true,
+          "detail": "wheel_guard ok=true, tilt_deg=0.00, peak_tilt_deg=0.01 @tick 3509 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "tilt_deg": 0.004348751193980391,
+            "peak_tilt_deg": 0.013584069296487013,
+            "peak_tilt_tick": 3509,
+            "supported_ticks": 1568,
+            "mb_contact_points": 3,
+            "peak_mb_contact_points": 15
+          }
+        }
+      ],
+      "forensics": {
+        "contact_forensics": {},
+        "tilt_forensics": {
+          "peak_tilt_deg": 0.01,
+          "peak_tilt_tick": 3509,
+          "base_xy_yaw": [
+            0.258,
+            0.057,
+            71.3
+          ],
+          "left_arm_q": [
+            0.046,
+            -2.6,
+            0.847,
+            0.698,
+            1.55,
+            0.398
+          ]
+        },
+        "dynamic_objects": {
+          "Red Cube": {
+            "xyz_m": [
+              0.2454572170972824,
+              0.6125082969665527,
+              0.019431959837675095
+            ],
+            "initial_xyz_m": [
+              0.6121042966842651,
+              0.15237633883953094,
+              0.019429141655564308
+            ],
+            "max_z_m": 0.5804827809333801,
+            "max_z_tick": 3485,
+            "drop_tick": 5575,
+            "on_table": null
+          },
+          "Blue Cube": {
+            "xyz_m": [
+              0.7366217970848083,
+              -0.2337871789932251,
+              0.01942853443324566
+            ],
+            "initial_xyz_m": [
+              0.7366319894790649,
+              -0.23384885489940643,
+              0.01942930370569229
+            ],
+            "max_z_m": 0.019433721899986267,
+            "max_z_tick": 3080,
+            "drop_tick": null,
+            "on_table": null
+          }
+        },
+        "robot_final_xy_yaw": [
+          null,
+          null,
+          null
+        ]
+      },
+      "keyframes": [
+        "/Users/yuechen/home/aisle-studio/tools/dora_skill_factory/experiments/m3_l1_to_l2_upgrade/runs/04_blind_rotated_table_l2_r3/trial_2/keyframes/topdown_final.png",
+        "/Users/yuechen/home/aisle-studio/tools/dora_skill_factory/experiments/m3_l1_to_l2_upgrade/runs/04_blind_rotated_table_l2_r3/trial_2/keyframes/head_final.png"
+      ],
+      "log_tail": "19:47:14 stdout skill_orchestrator: [l2:orchestrator] plan=04_blind_rotated_table rules=1 steps=0 perception=rust target=sim pose_tree=dorobot-org/dora-pose-tree\n19:47:22 stdout skill_orchestrator: [l2:phase] rule=1/1 color=red stage=grasp_start try=1\n19:51:09 stdout skill_orchestrator: [l2:phase] rule=1/1 color=red stage=visual_dock_and_place rec=Wood Table standoff=0.395\n19:55:54 stdout skill_orchestrator: [l2:phase] rule=1/1 color=red stage=delivered\n19:56:42 stdout skill_orchestrator: [l2:orchestrator] completed cleanly · dora-pose-tree DPT1 snapshot: manifest=816B dynamic=256B\n19:56:42 DEBUG  skill_align_push: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:56:42 DEBUG  skill_safe_nav: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:56:42 DEBUG  skill_dock_toss: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:56:42 DEBUG  skill_dock_place: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:56:42 DEBUG  skill_visual_grasp: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:56:42 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:56:42 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:56:42 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:56:42 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:56:42 DEBUG  pose_tree_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n19:56:42 INFO   [dora]: daemon dataflow finished on machine `01a2a628-ff4f-741b-b7e1-c55bfdb84649`\n\u001b[2m2026-12-24T03:56:42.876405Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a2a628-ff4f-741b-b7e1-c55bfdb84649 }\u001b[0m"
+    },
+    {
+      "trial": 3,
+      "seed": 15264036612684049967,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          0.019,
+          0.012,
+          0.8
+        ],
+        "objects_perturbed": 2
+      },
+      "passed": true,
+      "ticks": 6973,
+      "sim_time_s": 69.72999844141304,
+      "wall_time_s": 587.48,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.12803323094538985,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "name": "red_cube_on_rotated_table",
+          "type": "object_on_surface",
+          "passed": true,
+          "detail": "'Red Cube' on 'Wood Table'=true (xyz=[0.226,0.706,0.459], top_z=0.440), peak_lift=0.564m (req>=0.15)",
+          "measured": {
+            "xyz_m": [
+              0.226392924785614,
+              0.7060878872871399,
+              0.4594336450099945
+            ],
+            "on_surface": true,
+            "peak_z_m": 0.5839292407035828,
+            "lift_m": 0.5644994881004095
+          }
+        },
+        {
+          "name": "zero_table_contacts",
+          "type": "zero_contacts",
+          "passed": true,
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "forbidden_contacts": {},
+            "all_contacts": {}
+          }
+        },
+        {
+          "name": "upright_supported",
+          "type": "wheel_guard_ok",
+          "passed": true,
+          "detail": "wheel_guard ok=true, tilt_deg=0.00, peak_tilt_deg=0.13 @tick 2830 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "tilt_deg": 0.004221062520406161,
+            "peak_tilt_deg": 0.12803323094538985,
+            "peak_tilt_tick": 2830,
+            "supported_ticks": 1606,
+            "mb_contact_points": 3,
+            "peak_mb_contact_points": 18
+          }
+        }
+      ],
+      "forensics": {
+        "contact_forensics": {},
+        "tilt_forensics": {
+          "peak_tilt_deg": 0.13,
+          "peak_tilt_tick": 2830,
+          "base_xy_yaw": [
+            0.267,
+            -0.002,
+            -11.7
+          ],
+          "left_arm_q": [
+            -0.037,
+            -2.453,
+            1.222,
+            0.496,
+            1.44,
+            0.401
+          ]
+        },
+        "dynamic_objects": {
+          "Blue Cube": {
+            "xyz_m": [
+              0.726007342338562,
+              -0.20363110303878784,
+              0.0194297656416893
+            ],
+            "initial_xyz_m": [
+              0.7261548638343811,
+              -0.20363403856754303,
+              0.019430112093687057
+            ],
+            "max_z_m": 0.01943445205688477,
+            "max_z_tick": 280,
+            "drop_tick": null,
+            "on_table": null
+          },
+          "Red Cube": {
+            "xyz_m": [
+              0.226392924785614,
+              0.7060878872871399,
+              0.4594336450099945
+            ],
+            "initial_xyz_m": [
+              0.6123790740966797,
+              0.13662835955619812,
+              0.019429752603173256
+            ],
+            "max_z_m": 0.5839292407035828,
+            "max_z_tick": 3355,
+            "drop_tick": null,
+            "on_table": "Wood Table"
+          }
+        },
+        "robot_final_xy_yaw": [
+          null,
+          null,
+          null
+        ]
+      },
+      "keyframes": [
+        "/Users/yuechen/home/aisle-studio/tools/dora_skill_factory/experiments/m3_l1_to_l2_upgrade/runs/04_blind_rotated_table_l2_r3/trial_3/keyframes/topdown_final.png",
+        "/Users/yuechen/home/aisle-studio/tools/dora_skill_factory/experiments/m3_l1_to_l2_upgrade/runs/04_blind_rotated_table_l2_r3/trial_3/keyframes/head_final.png"
+      ],
+      "log_tail": "19:56:46 stdout skill_orchestrator: [l2:orchestrator] plan=04_blind_rotated_table rules=1 steps=0 perception=rust target=sim pose_tree=dorobot-org/dora-pose-tree\n19:56:54 stdout skill_orchestrator: [l2:phase] rule=1/1 color=red stage=grasp_start try=1\n20:00:26 stdout skill_orchestrator: [l2:phase] rule=1/1 color=red stage=visual_dock_and_place rec=Wood Table standoff=0.395\n20:05:41 stdout skill_orchestrator: [l2:phase] rule=1/1 color=red stage=delivered\n20:06:30 stdout skill_orchestrator: [l2:orchestrator] completed cleanly · dora-pose-tree DPT1 snapshot: manifest=816B dynamic=256B\n20:06:30 DEBUG  skill_dock_toss: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n20:06:30 DEBUG  skill_safe_nav: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n20:06:30 DEBUG  skill_align_push: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n20:06:30 DEBUG  skill_dock_place: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n20:06:30 DEBUG  skill_visual_grasp: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n20:06:30 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n20:06:30 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n20:06:30 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n20:06:30 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n20:06:30 DEBUG  pose_tree_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n20:06:30 INFO   [dora]: daemon dataflow finished on machine `01a2a631-b8af-745f-881a-ca38b397ace6`\n\u001b[2m2026-12-24T04:06:30.372289Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a2a631-b8af-745f-881a-ca38b397ace6 }\u001b[0m"
+    }
+  ]
+}

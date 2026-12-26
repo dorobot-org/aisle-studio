@@ -1,0 +1,95 @@
+{
+  "schema": "dorobot.l2.plan/1",
+  "scenario_id": "01_slalom_inspect",
+  "title": "Multi-Obstacle Slalom Navigation & Yellow Beacon Inspection",
+  "instruction": "Tuck the arms into navigation posture before driving. Follow the A* waypoints south to y = -0.80 m, cross east below the Center Barrier Wall, then turn north at x = 1.34 m. From the east vantage point, face the Yellow Beacon and acquire yellow using onboard RGB with a 0.04 m width prior and a 0.18 m height prior. Use fused base_xy, distance_m, and bearing_rad to refine the final approach. Stop facing the beacon at a nominal range of 0.41 m, within 0.30–0.52 m and 18 degrees of its center. Maintain wheel support and zero wall contacts throughout.",
+  "perception_mode": "rust",
+  "execution_target": "sim",
+  "obstacles": [
+    {
+      "name": "Center Barrier Wall",
+      "center": [
+        0.78,
+        0.2
+      ],
+      "half": [
+        0.07,
+        0.43
+      ],
+      "yaw_deg": 0.0
+    },
+    {
+      "name": "North Wing Wall",
+      "center": [
+        0.78,
+        0.96
+      ],
+      "half": [
+        0.07,
+        0.28
+      ],
+      "yaw_deg": 0.0
+    },
+    {
+      "name": "Yellow Beacon",
+      "center": [
+        1.62,
+        0.25
+      ],
+      "half": [
+        0.07,
+        0.07
+      ],
+      "yaw_deg": 0.0
+    }
+  ],
+  "rules": [],
+  "steps": [
+    {
+      "skill": "safe-nav",
+      "goal_xy": [
+        0.24,
+        -0.8
+      ],
+      "clearance_m": 0.28,
+      "speed_m_s": 0.22
+    },
+    {
+      "skill": "safe-nav",
+      "goal_xy": [
+        1.34,
+        -0.8
+      ],
+      "clearance_m": 0.28,
+      "speed_m_s": 0.22
+    },
+    {
+      "skill": "safe-nav",
+      "goal_xy": [
+        1.34,
+        -0.3
+      ],
+      "clearance_m": 0.28,
+      "speed_m_s": 0.2
+    },
+    {
+      "skill": "face-heading",
+      "target_yaw_deg": 63.0,
+      "max_rate": 0.6
+    },
+    {
+      "skill": "safe-nav",
+      "goal_xy": [
+        1.36,
+        -0.07
+      ],
+      "clearance_m": 0.28,
+      "speed_m_s": 0.12
+    },
+    {
+      "skill": "face-heading",
+      "target_yaw_deg": 50.9,
+      "max_rate": 0.4
+    }
+  ]
+}

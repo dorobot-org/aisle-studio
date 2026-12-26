@@ -1,0 +1,206 @@
+# AISLE Studio L2 Composable Dora 1.1.0 Skill Dataflow
+# Reuses: dorobot-org/dora-pose-tree + dorobot/dora_vlm_node + dorobot-studio/Feetech & dorobot/robot_gate
+nodes:
+  - id: arena_node
+    path: /Applications/AISLE Studio.app/Contents/Resources/runtime/bin/nano_dora_node
+    args: --role arena
+    env:
+      ARENA_URL: "http://127.0.0.1:8766"
+      DORA_ATOMIC_GRAPH: "1"
+    inputs:
+      nav_arena_req: nav_node/nav_arena_req
+      manip_arena_req: manip_node/manip_arena_req
+    outputs:
+      - nav_arena_res
+      - manip_arena_res
+
+  - id: pose_tree_node
+    path: /Applications/AISLE Studio.app/Contents/Resources/runtime/bin/nano_dora_node
+    args: --role pose-tree
+    env:
+      DORA_REQ_PORTS: "req_perception,req_grasp,req_place,req_toss,req_push,req_orchestrator"
+    inputs:
+      req_perception: perception_node/pose_req
+      req_grasp: skill_visual_grasp/pose_req
+      req_place: skill_dock_place/pose_req
+      req_toss: skill_dock_toss/pose_req
+      req_push: skill_align_push/pose_req
+      req_orchestrator: skill_orchestrator/pose_req
+    outputs:
+      - res_perception
+      - res_grasp
+      - res_place
+      - res_toss
+      - res_push
+      - res_orchestrator
+      - dpt1_tf
+
+  - id: perception_node
+    path: /Applications/AISLE Studio.app/Contents/Resources/runtime/bin/nano_dora_node
+    args: --role perception
+    env:
+      ARENA_URL: "http://127.0.0.1:8766"
+      PERCEPTION_MODE: "rust"
+      VLM_INSTRUCTION: "Use only onboard RGB perception and Dora motion primitives to locate the Green Cube. Align it within the left-arm grasp zone at x [0.292, 0.328] m and y [0.152, 0.188] m. Grasp the Green Cube and veri"
+      DORA_USE_POSE_TREE: "1"
+      DORA_REQ_PORTS: "req_orchestrator,req_safe_nav,req_grasp,req_place,req_toss,req_push"
+    inputs:
+      req_orchestrator: skill_orchestrator/perceive_req
+      req_safe_nav: skill_safe_nav/perceive_req
+      req_grasp: skill_visual_grasp/perceive_req
+      req_place: skill_dock_place/perceive_req
+      req_toss: skill_dock_toss/perceive_req
+      req_push: skill_align_push/perceive_req
+      pose_res: pose_tree_node/res_perception
+    outputs:
+      - res_orchestrator
+      - res_safe_nav
+      - res_grasp
+      - res_place
+      - res_toss
+      - res_push
+      - pose_req
+
+  - id: nav_node
+    path: /Applications/AISLE Studio.app/Contents/Resources/runtime/bin/nano_dora_node
+    args: --role nav
+    env:
+      DORA_REQ_PORTS: "req_orchestrator,req_safe_nav,req_grasp,req_place,req_toss,req_push"
+    inputs:
+      req_orchestrator: skill_orchestrator/nav_req
+      req_safe_nav: skill_safe_nav/nav_req
+      req_grasp: skill_visual_grasp/nav_req
+      req_place: skill_dock_place/nav_req
+      req_toss: skill_dock_toss/nav_req
+      req_push: skill_align_push/nav_req
+      nav_arena_res: arena_node/nav_arena_res
+    outputs:
+      - nav_arena_req
+      - res_orchestrator
+      - res_safe_nav
+      - res_grasp
+      - res_place
+      - res_toss
+      - res_push
+
+  - id: manip_node
+    path: /Applications/AISLE Studio.app/Contents/Resources/runtime/bin/nano_dora_node
+    args: --role manip
+    env:
+      DORA_REQ_PORTS: "req_orchestrator,req_grasp,req_place,req_toss,req_push"
+    inputs:
+      req_orchestrator: skill_orchestrator/manip_req
+      req_grasp: skill_visual_grasp/manip_req
+      req_place: skill_dock_place/manip_req
+      req_toss: skill_dock_toss/manip_req
+      req_push: skill_align_push/manip_req
+      manip_arena_res: arena_node/manip_arena_res
+    outputs:
+      - manip_arena_req
+      - res_orchestrator
+      - res_grasp
+      - res_place
+      - res_toss
+      - res_push
+
+  - id: skill_safe_nav
+    path: /Applications/AISLE Studio.app/Contents/Resources/runtime/bin/nano_dora_node
+    args: --role skill-safe-nav
+    inputs:
+      skill_req: skill_orchestrator/safe_nav_req
+      perceive_res: perception_node/res_safe_nav
+      nav_res: nav_node/res_safe_nav
+    outputs:
+      - skill_res
+      - perceive_req
+      - nav_req
+
+  - id: skill_visual_grasp
+    path: /Applications/AISLE Studio.app/Contents/Resources/runtime/bin/nano_dora_node
+    args: --role skill-visual-grasp
+    inputs:
+      skill_req: skill_orchestrator/grasp_req
+      perceive_res: perception_node/res_grasp
+      nav_res: nav_node/res_grasp
+      manip_res: manip_node/res_grasp
+      pose_res: pose_tree_node/res_grasp
+    outputs:
+      - skill_res
+      - perceive_req
+      - nav_req
+      - manip_req
+      - pose_req
+
+  - id: skill_dock_place
+    path: /Applications/AISLE Studio.app/Contents/Resources/runtime/bin/nano_dora_node
+    args: --role skill-dock-place
+    inputs:
+      skill_req: skill_orchestrator/place_req
+      perceive_res: perception_node/res_place
+      nav_res: nav_node/res_place
+      manip_res: manip_node/res_place
+      pose_res: pose_tree_node/res_place
+    outputs:
+      - skill_res
+      - perceive_req
+      - nav_req
+      - manip_req
+      - pose_req
+
+  - id: skill_dock_toss
+    path: /Applications/AISLE Studio.app/Contents/Resources/runtime/bin/nano_dora_node
+    args: --role skill-dock-toss
+    inputs:
+      skill_req: skill_orchestrator/toss_req
+      perceive_res: perception_node/res_toss
+      nav_res: nav_node/res_toss
+      manip_res: manip_node/res_toss
+      pose_res: pose_tree_node/res_toss
+    outputs:
+      - skill_res
+      - perceive_req
+      - nav_req
+      - manip_req
+      - pose_req
+
+  - id: skill_align_push
+    path: /Applications/AISLE Studio.app/Contents/Resources/runtime/bin/nano_dora_node
+    args: --role skill-align-push
+    inputs:
+      skill_req: skill_orchestrator/push_req
+      perceive_res: perception_node/res_push
+      nav_res: nav_node/res_push
+      manip_res: manip_node/res_push
+      pose_res: pose_tree_node/res_push
+    outputs:
+      - skill_res
+      - perceive_req
+      - nav_req
+      - manip_req
+      - pose_req
+
+  - id: skill_orchestrator
+    path: /Applications/AISLE Studio.app/Contents/Resources/runtime/bin/nano_dora_node
+    args: --role skill-orchestrator
+    env:
+      L2_PLAN_PATH: "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/06_dual_color_select_to_table/plan.json"
+    inputs:
+      perceive_res: perception_node/res_orchestrator
+      nav_res: nav_node/res_orchestrator
+      manip_res: manip_node/res_orchestrator
+      pose_res: pose_tree_node/res_orchestrator
+      safe_nav_res: skill_safe_nav/skill_res
+      grasp_res: skill_visual_grasp/skill_res
+      place_res: skill_dock_place/skill_res
+      toss_res: skill_dock_toss/skill_res
+      push_res: skill_align_push/skill_res
+    outputs:
+      - perceive_req
+      - nav_req
+      - manip_req
+      - pose_req
+      - safe_nav_req
+      - grasp_req
+      - place_req
+      - toss_req
+      - push_req

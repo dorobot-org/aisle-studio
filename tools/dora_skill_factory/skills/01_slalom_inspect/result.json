@@ -1,121 +1,143 @@
 {
+  "ok": true,
+  "passed": true,
+  "task_success": true,
+  "tick": 5728,
+  "sim_time_s": 57.27999871969223,
+  "command_calls": 161,
   "checks": [
     {
-      "detail": "robot->'Yellow Beacon' dist=0.430m (req [0.25,0.58]), bearing=2.3deg (req <= Some(25.0))",
+      "name": "inspect_yellow_beacon",
+      "type": "robot_near_object",
+      "passed": true,
+      "detail": "robot->'Yellow Beacon' dist=0.446m (req [0.25,0.58]), bearing=1.9deg (req <= Some(25.0))",
       "measured": {
-        "bearing_deg": 2.3440320051413246,
-        "dist_m": 0.4304140258768203,
+        "dist_m": 0.44619914674164496,
+        "bearing_deg": 1.8736666331111926,
+        "robot_xy": [
+          1.3301689624786377,
+          -0.08925160020589828
+        ],
         "object_xyz": [
           1.62,
           0.25,
           0.09
-        ],
-        "robot_xy": [
-          1.4646248817443848,
-          -0.15139108896255493
         ]
-      },
-      "name": "inspect_yellow_beacon",
-      "passed": true,
-      "type": "robot_near_object"
+      }
     },
     {
+      "name": "zero_wall_contacts",
+      "type": "zero_contacts",
+      "passed": true,
       "detail": "0 forbidden static obstacle contacts",
       "measured": {
-        "all_contacts": {},
-        "forbidden_contacts": {}
-      },
-      "name": "zero_wall_contacts",
-      "passed": true,
-      "type": "zero_contacts"
+        "forbidden_contacts": {},
+        "all_contacts": {}
+      }
     },
     {
-      "detail": "wheel_guard ok=true, tilt_deg=0.08, peak_tilt_deg=0.12 @tick 5131 (req < 5.0)",
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "passed": true,
+      "detail": "wheel_guard ok=true, tilt_deg=0.00, peak_tilt_deg=0.01 @tick 460 (req < 5.0)",
       "measured": {
         "ok": true,
-        "peak_tilt_deg": 0.11886628633829203,
-        "peak_tilt_tick": 5131,
-        "supported_ticks": 805,
-        "tilt_deg": 0.08219652237972416
-      },
-      "name": "upright_supported",
-      "passed": true,
-      "type": "wheel_guard_ok"
+        "tilt_deg": 0.00012065727809124185,
+        "peak_tilt_deg": 0.007118874229362541,
+        "peak_tilt_tick": 460,
+        "supported_ticks": 1331,
+        "mb_contact_points": 3,
+        "peak_mb_contact_points": 3
+      }
     }
   ],
-  "command_calls": 169,
   "eval": {
+    "tick": 5728,
+    "sim_time_s": 57.27999871969223,
+    "command_calls": 161,
     "base": {
       "xyz_m": [
-        1.4646248817443848,
-        -0.15139108896255493,
-        0.03370155766606331
+        1.3301689624786377,
+        -0.08925160020589828,
+        0.033539701253175735
       ],
-      "yaw_deg": 66.49496607837035,
-      "yaw_rad": 1.1605560940695043
+      "yaw_rad": 0.8964985279810249,
+      "yaw_deg": 51.365581993003666
     },
-    "command_calls": 169,
-    "contacts": {},
-    "cubes_on_table": 0,
-    "cubes_total": 0,
     "dynamic_objects": {},
-    "sim_time_s": 59.10999867878854,
     "static_objects": [
       {
-        "dimensions_m": [
-          0.14,
-          0.86,
-          0.52
-        ],
         "name": "Center Barrier Wall",
         "position_m": [
           0.78,
           0.2,
           0.0
         ],
+        "dimensions_m": [
+          0.14,
+          0.86,
+          0.52
+        ],
         "top_z_m": 0.52
       },
       {
-        "dimensions_m": [
-          0.14,
-          0.56,
-          0.52
-        ],
         "name": "North Wing Wall",
         "position_m": [
           0.78,
           0.96,
           0.0
         ],
+        "dimensions_m": [
+          0.14,
+          0.56,
+          0.52
+        ],
         "top_z_m": 0.52
       },
       {
-        "dimensions_m": [
-          0.12,
-          0.12,
-          0.18
-        ],
         "name": "Yellow Beacon",
         "position_m": [
           1.62,
           0.25,
           0.0
         ],
+        "dimensions_m": [
+          0.12,
+          0.12,
+          0.18
+        ],
         "top_z_m": 0.18
       }
     ],
-    "tick": 5911,
+    "cubes_on_table": 0,
+    "cubes_total": 0,
+    "contacts": {},
+    "contact_forensics": {},
+    "tilt_forensics": {
+      "peak_tilt_deg": 0.01,
+      "peak_tilt_tick": 460,
+      "base_xy_yaw": [
+        -0.029,
+        -0.057,
+        -80.3
+      ],
+      "left_arm_q": [
+        -0.0,
+        0.148,
+        -1.399,
+        -0.651,
+        -0.0,
+        -0.25
+      ]
+    },
     "wheel_guard": {
       "ok": true,
-      "peak_tilt_deg": 0.11886628633829203,
-      "peak_tilt_tick": 5131,
-      "supported_ticks": 805,
-      "tilt_deg": 0.08219652237972416
+      "tilt_deg": 0.00012065727809124185,
+      "peak_tilt_deg": 0.007118874229362541,
+      "peak_tilt_tick": 460,
+      "supported_ticks": 1331,
+      "mb_contact_points": 3,
+      "peak_mb_contact_points": 3
     }
-  },
-  "ok": true,
-  "passed": true,
-  "sim_time_s": 59.10999867878854,
-  "task_success": true,
-  "tick": 5911
+  }
 }

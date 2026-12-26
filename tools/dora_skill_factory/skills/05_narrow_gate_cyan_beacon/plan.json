@@ -1,0 +1,116 @@
+{
+  "schema": "dorobot.l2.plan/1",
+  "scenario_id": "05_narrow_gate_cyan_beacon",
+  "title": "S-Chicane Narrow-Gate A* Slalom & Cyan vs Purple Inspection",
+  "instruction": "Keep arms tucked in navigation posture. Navigate through the north pass and center gate using A* with 0.28 m clearance. Continue south beyond the East North Wall before turning east, maintaining additional lateral separation throughout the exit. Approach the Cyan Target Beacon from the west, inspect cyan using onboard RGB while ignoring purple, and stop approximately 0.42 m from cyan with zero obstacle contacts and wheel_guard maintained.",
+  "perception_mode": "rust",
+  "execution_target": "sim",
+  "obstacles": [
+    {
+      "name": "West South Wall",
+      "center": [
+        0.75,
+        -0.32
+      ],
+      "half": [
+        0.07,
+        0.38
+      ],
+      "yaw_deg": 0.0
+    },
+    {
+      "name": "East North Wall",
+      "center": [
+        1.8,
+        0.34
+      ],
+      "half": [
+        0.07,
+        0.38
+      ],
+      "yaw_deg": 0.0
+    },
+    {
+      "name": "Purple Distractor Pillar",
+      "center": [
+        2.42,
+        0.32
+      ],
+      "half": [
+        0.06,
+        0.06
+      ],
+      "yaw_deg": 0.0
+    },
+    {
+      "name": "Cyan Target Beacon",
+      "center": [
+        2.42,
+        -0.32
+      ],
+      "half": [
+        0.06,
+        0.06
+      ],
+      "yaw_deg": 0.0
+    }
+  ],
+  "rules": [],
+  "steps": [
+    {
+      "skill": "safe-nav",
+      "goal_xy": [
+        0.75,
+        0.45
+      ],
+      "clearance_m": 0.28,
+      "speed_m_s": 0.22
+    },
+    {
+      "skill": "safe-nav",
+      "goal_xy": [
+        1.26,
+        0.4
+      ],
+      "clearance_m": 0.28,
+      "speed_m_s": 0.2
+    },
+    {
+      "skill": "safe-nav",
+      "goal_xy": [
+        1.27,
+        -0.56
+      ],
+      "clearance_m": 0.28,
+      "speed_m_s": 0.18
+    },
+    {
+      "skill": "face-heading",
+      "target_yaw_deg": 0.0,
+      "max_rate": 0.5
+    },
+    {
+      "skill": "safe-nav",
+      "goal_xy": [
+        1.94,
+        -0.54
+      ],
+      "clearance_m": 0.28,
+      "speed_m_s": 0.17
+    },
+    {
+      "skill": "safe-nav",
+      "goal_xy": [
+        2.0,
+        -0.35
+      ],
+      "clearance_m": 0.28,
+      "speed_m_s": 0.1
+    },
+    {
+      "skill": "face-heading",
+      "target_yaw_deg": 4.09,
+      "max_rate": 0.35
+    }
+  ]
+}

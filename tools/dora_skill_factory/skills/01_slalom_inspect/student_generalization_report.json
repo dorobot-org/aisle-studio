@@ -1,0 +1,58 @@
+{
+  "schema": "dorobot.rsi.student_generalization/1",
+  "scenario_id": "01_slalom_inspect",
+  "student_runtime": "codex:default",
+  "total_variants": 3,
+  "passed_variants": 3,
+  "student_llm_used_count": 3,
+  "pass_rate": 1.0,
+  "avg_llm_wall_s": 11.91,
+  "offline_ready": true,
+  "variants": [
+    {
+      "variant_index": 1,
+      "variant_name": "shifted_pos_35mm",
+      "passed": true,
+      "physics_passed": true,
+      "student_llm_used": true,
+      "student_llm_error": null,
+      "llm_wall_s": 12.53,
+      "sim_wall_s": 291.38,
+      "dora_rc": 0,
+      "timed_out": false,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.006975392558535433,
+      "failed_checks": []
+    },
+    {
+      "variant_index": 2,
+      "variant_name": "shifted_neg_35mm",
+      "passed": true,
+      "physics_passed": true,
+      "student_llm_used": true,
+      "student_llm_error": null,
+      "llm_wall_s": 11.61,
+      "sim_wall_s": 325.22,
+      "dora_rc": 0,
+      "timed_out": false,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.0071374866667121084,
+      "failed_checks": []
+    },
+    {
+      "variant_index": 3,
+      "variant_name": "yaw_offset_jitter",
+      "passed": true,
+      "physics_passed": true,
+      "student_llm_used": true,
+      "student_llm_error": null,
+      "llm_wall_s": 11.58,
+      "sim_wall_s": 286.53,
+      "dora_rc": 0,
+      "timed_out": false,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.007546469139306827,
+      "failed_checks": []
+    }
+  ]
+}

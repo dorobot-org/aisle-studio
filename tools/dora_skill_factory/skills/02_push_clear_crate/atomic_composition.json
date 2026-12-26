@@ -1,0 +1,31 @@
+{
+  "schema": "dorobot.dora.atomic_composition/1",
+  "dora_version": "1.1.0",
+  "graph_nodes": [
+    "skill_safe_nav",
+    "skill_visual_grasp",
+    "skill_dock_place",
+    "skill_dock_toss",
+    "skill_align_push",
+    "skill_orchestrator"
+  ],
+  "services_used": [
+    "pose_tree_node",
+    "perception_node",
+    "nav_node",
+    "manip_node"
+  ],
+  "operations_used": [
+    "dora-pose-tree:se3",
+    "perception:rust",
+    "target:sim"
+  ],
+  "crystallized_skills_used": [
+    "tidybot.manip.visual_align_and_push",
+    "tidybot.nav.safe_corridor",
+    "tidybot.policy.personalized_sort_plan"
+  ],
+  "perception_grounded": true,
+  "source_trajectory_steps": 0,
+  "distill_mode": "l2-codex-zero-compile"
+}

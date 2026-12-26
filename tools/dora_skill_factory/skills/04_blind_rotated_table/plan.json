@@ -1,0 +1,83 @@
+{
+  "schema": "dorobot.l2.plan/1",
+  "scenario_id": "04_blind_rotated_table",
+  "title": "Pure-RGB Blind Pick-and-Place onto a Rotated Wood Table (12 deg)",
+  "instruction": "Use the map priors for coarse navigation. Locate the Red Cube using onboard RGB and leave the Blue Cube untouched. Visually servo until the red cube center in base_link lies within x = [0.292, 0.328] m and y = [0.152, 0.188] m. Grasp at the observed center and lift into a supported cradle. Verify held_in_left_wrist on the red detection. If verification fails, return to observe_posture, reacquire the cube and retry. Scan in place in 30 degree increments until RGB reliably detects the wooden rim. Align perpendicular to its observed normal and dock at 0.395 m from the rim, maintaining at least 0.33 m clearance. Use the observed surface height, 0.445 m forward reach and 0.16 m lateral reach. Release the cube over the tabletop and lift the wrist housing clear of the rim before retracting.",
+  "perception_mode": "rust",
+  "execution_target": "sim",
+  "obstacles": [
+    {
+      "name": "Wood Table",
+      "center": [
+        0.24,
+        0.98
+      ],
+      "half": [
+        0.4,
+        0.27
+      ],
+      "yaw_deg": 12.0
+    },
+    {
+      "name": "Blue Cube",
+      "center": [
+        0.74,
+        -0.22
+      ],
+      "half": [
+        0.07,
+        0.07
+      ],
+      "yaw_deg": 0.0
+    }
+  ],
+  "rules": [
+    {
+      "color": "red",
+      "vlm_label": "Red Cube",
+      "primitive": "place",
+      "search_hint_xy": [
+        0.6,
+        0.14
+      ],
+      "obj_width_m": 0.04,
+      "obj_height_m": 0.04,
+      "receptacle": {
+        "name": "Wood Table",
+        "center_xy": [
+          0.24,
+          0.98
+        ],
+        "size_xy": [
+          0.8,
+          0.54
+        ],
+        "height_m": 0.44,
+        "approach_yaw_deg": 102.0,
+        "front_half_depth_m": 0.27,
+        "dock_standoff_m": 0.395,
+        "reach_x_m": 0.445
+      },
+      "slot_offset_m": 0.0,
+      "release_policy": {
+        "extend_joints": [
+          -0.2,
+          -2.68,
+          1.22,
+          0.74,
+          1.55
+        ],
+        "release_joints": [
+          1.2,
+          0.85,
+          0.0
+        ],
+        "tip_off_joints": [
+          1.16,
+          0.89
+        ],
+        "nav_clearance_m": 0.25
+      }
+    }
+  ]
+}

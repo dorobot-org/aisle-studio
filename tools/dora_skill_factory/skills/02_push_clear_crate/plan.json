@@ -1,0 +1,57 @@
+{
+  "schema": "dorobot.l2.plan/1",
+  "scenario_id": "02_push_clear_crate",
+  "title": "Non-Graspable 12 cm Heavy Yellow Crate Pushing",
+  "instruction": "Stage west of the Yellow Crate with the paddle raised, then face east. Keep robot world Y at or below 0.25 m throughout and maintain zero contacts with the North Guide Wall. Perceive yellow with skill.perceive(&[\"yellow\"], 0.04, &[(\"yellow\", 0.10)], false, false). Inspect estimated_width_m against the 0.085 m jaw opening and push the 0.12 m crate. Record its initial world X from odometry and the fused base_xy. Before each sweep, align with skill.turn_to_yaw(0.0, 0.45), strafe to center the observed crate at base-frame Y = 0.03 m, and drive to base-frame X = 0.43 m. Stop and perceive again after alignment. Lower the paddle only with yaw settled at 0 degrees, crate X in [0.40, 0.45] m and crate Y in [-0.01, 0.06] m. If alignment has drifted, correct it with the paddle raised and recheck. Execute skill.push_sweep([0.33, 0.03, 0.055], 0.56, 0.09, 0.14). Retreat, return to observe posture, and perceive again. Transform the fresh base_xy using the current odometry pose. Finish when the crate has advanced at least 0.36 m in world X and lies inside X [1.00, 1.65] m and Y [-0.35, 0.35] m. If more eastward travel is required, realign from the updated crate position and repeat.",
+  "perception_mode": "rust",
+  "execution_target": "sim",
+  "obstacles": [
+    {
+      "name": "North Guide Wall",
+      "center": [
+        0.95,
+        0.58
+      ],
+      "half": [
+        0.475,
+        0.05
+      ],
+      "yaw_deg": 0.0
+    }
+  ],
+  "rules": [
+    {
+      "color": "yellow",
+      "vlm_label": "Yellow Crate",
+      "primitive": "push",
+      "search_hint_xy": [
+        0.64,
+        0.02
+      ],
+      "obj_width_m": 0.12,
+      "obj_height_m": 0.1,
+      "slot_offset_m": 0.0,
+      "push_params": [
+        0.0,
+        0.56,
+        1.0
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "skill": "safe-nav",
+      "goal_xy": [
+        0.21,
+        -0.01
+      ],
+      "clearance_m": 0.3,
+      "speed_m_s": 0.12
+    },
+    {
+      "skill": "face-heading",
+      "target_yaw_deg": 0.0,
+      "max_rate": 0.45
+    }
+  ]
+}

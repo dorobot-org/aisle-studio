@@ -1,0 +1,458 @@
+{
+  "schema": "dorobot.arp.capabilities/2",
+  "protocol": "robot-exec/2",
+  "robot_id": "adora-nano-sim",
+  "display_name": "Adora Nano Dual-Arm Mobile Manipulator",
+  "definition_version": "adora-nano-v2.1-arp-sdk",
+  "resource_order": [
+    "base",
+    "arm",
+    "gripper"
+  ],
+  "sensors": [
+    {
+      "sensor_id": "head",
+      "modality": "rgb",
+      "parent_frame": "head_tilt_link",
+      "extrinsic_xyz_m": [
+        0.065,
+        0.0,
+        0.045
+      ],
+      "extrinsic_rpy_rad": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "resolution_px": [
+        640,
+        480
+      ],
+      "hfov_deg": 69.0,
+      "provides_depth": false,
+      "movable_joints": [
+        "head_pan_joint",
+        "head_tilt_joint"
+      ],
+      "endpoint": "/camera/head.png"
+    },
+    {
+      "sensor_id": "left_wrist",
+      "modality": "rgb",
+      "parent_frame": "left_wrist_roll_link",
+      "extrinsic_xyz_m": [
+        0.025,
+        0.0,
+        -0.042
+      ],
+      "extrinsic_rpy_rad": [
+        0.0,
+        0.25,
+        0.0
+      ],
+      "resolution_px": [
+        640,
+        480
+      ],
+      "hfov_deg": 72.0,
+      "provides_depth": false,
+      "movable_joints": [
+        "left_j1_yaw",
+        "left_j2_pitch",
+        "left_j3_pitch",
+        "left_j4_pitch",
+        "left_j5_roll"
+      ],
+      "endpoint": "/camera/left_wrist.png"
+    },
+    {
+      "sensor_id": "right_wrist",
+      "modality": "rgb",
+      "parent_frame": "right_wrist_roll_link",
+      "extrinsic_xyz_m": [
+        0.025,
+        0.0,
+        -0.042
+      ],
+      "extrinsic_rpy_rad": [
+        0.0,
+        0.25,
+        0.0
+      ],
+      "resolution_px": [
+        640,
+        480
+      ],
+      "hfov_deg": 72.0,
+      "provides_depth": false,
+      "movable_joints": [
+        "right_j1_yaw",
+        "right_j2_pitch",
+        "right_j3_pitch",
+        "right_j4_pitch",
+        "right_j5_roll"
+      ],
+      "endpoint": "/camera/right_wrist.png"
+    },
+    {
+      "sensor_id": "observer",
+      "modality": "rgb_external_debug",
+      "parent_frame": "world",
+      "extrinsic_xyz_m": [
+        0.0,
+        -2.2,
+        1.85
+      ],
+      "extrinsic_rpy_rad": [
+        0.0,
+        0.62,
+        1.5708
+      ],
+      "resolution_px": [
+        640,
+        480
+      ],
+      "hfov_deg": 58.0,
+      "provides_depth": false,
+      "movable_joints": [],
+      "endpoint": "/camera/observer.png"
+    }
+  ],
+  "native_capabilities": [
+    {
+      "id": "oem.telemetry.odometry_and_encoders",
+      "domain": "sensing",
+      "provider": "oem-body",
+      "deterministic_hz": 100.0,
+      "offline_capable": true,
+      "description": "Real-time base SE(2) odometry, 17-DOF joint encoders, wheel_guard tilt, and contact link forensics."
+    },
+    {
+      "id": "oem.safety.self_collision_and_wheel_guard",
+      "domain": "safety",
+      "provider": "oem-body",
+      "deterministic_hz": 100.0,
+      "offline_capable": true,
+      "description": "Rejects self-colliding IK/joint commands, enforces fail-closed stop latch and <5 deg tilt guard."
+    },
+    {
+      "id": "dora.l2.pose_tree_se3",
+      "domain": "transforms",
+      "provider": "dora-inner-loop",
+      "deterministic_hz": 100.0,
+      "offline_capable": true,
+      "description": "dorobot-org/dora-pose-tree SE(3) frame graph (world -> base_link -> head/wrist cameras)."
+    },
+    {
+      "id": "dora.l2.skill_safe_nav",
+      "domain": "navigation",
+      "provider": "dora-inner-loop",
+      "deterministic_hz": 50.0,
+      "offline_capable": true,
+      "description": "A* obstacle-cleared corridor navigation and heading alignment."
+    },
+    {
+      "id": "dora.l2.skill_visual_grasp",
+      "domain": "manipulation",
+      "provider": "dora-inner-loop",
+      "deterministic_hz": 50.0,
+      "offline_capable": true,
+      "description": "Pure-RGB visual servoing, eye-in-hand nadir PCA jaw alignment, and compliant cradle lift."
+    },
+    {
+      "id": "dora.l2.skill_dock_place",
+      "domain": "manipulation",
+      "provider": "dora-inner-loop",
+      "deterministic_hz": 50.0,
+      "offline_capable": true,
+      "description": "Visual rim docking and zero-flip gentle surface placement."
+    },
+    {
+      "id": "dora.l2.skill_dock_toss",
+      "domain": "manipulation",
+      "provider": "dora-inner-loop",
+      "deterministic_hz": 50.0,
+      "offline_capable": true,
+      "description": "Visual rim docking and controlled drop into hollow bins/baskets."
+    },
+    {
+      "id": "dora.l2.skill_align_push",
+      "domain": "manipulation",
+      "provider": "dora-inner-loop",
+      "deterministic_hz": 50.0,
+      "offline_capable": true,
+      "description": "Visual alignment and controlled planar push for heavy non-graspable crates."
+    }
+  ],
+  "brain_responsibilities": [
+    "semantic_scene_understanding_from_rgb",
+    "multi_object_task_sequencing_and_rule_composition",
+    "failure_diagnosis_and_online_reprogramming_of_dora_l2_plans",
+    "independent_read_only_gate_evaluation"
+  ],
+  "safety_envelope": {
+    "max_linear_m_s": 0.4,
+    "max_angular_rad_s": 1.2,
+    "wheel_guard_max_tilt_deg": 5.0,
+    "max_forbidden_static_contacts": 0,
+    "floor_grasp_workspace_base_link_m": {
+      "frame": "base_link (+X forward, +Y left, +Z up; base_link at z_world=0.036m)",
+      "x": [
+        0.328,
+        0.354
+      ],
+      "y": [
+        0.188,
+        0.228
+      ],
+      "z": [
+        -0.015,
+        0.025
+      ]
+    },
+    "software_stop_is_not_hardware_estop": true,
+    "offline_onboard_deployable": true,
+    "deterministic_inner_loop_hz": 100.0
+  },
+  "registered_skills": [
+    {
+      "capability_id": "skill:01_slalom_inspect",
+      "scenario_id": "01_slalom_inspect",
+      "title": "Multi-Obstacle Slalom Navigation & Yellow Beacon Inspection",
+      "runtime_engine": "dora-l2",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/01_slalom_inspect",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/01_slalom_inspect/dataflow_l2.yml",
+      "skill_md_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/01_slalom_inspect/SKILL.md",
+      "plan_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/01_slalom_inspect/plan.json",
+      "passed": true,
+      "gate_pass_rate": 1.0,
+      "gate_trials": 3,
+      "evaluator_verdict": "APPROVE",
+      "evaluator_score": 94,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:02_push_clear_crate",
+      "scenario_id": "02_push_clear_crate",
+      "title": "Non-Graspable 12 cm Heavy Yellow Crate Pushing",
+      "runtime_engine": "dora-l2",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/02_push_clear_crate",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/02_push_clear_crate/dataflow_l2.yml",
+      "skill_md_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/02_push_clear_crate/SKILL.md",
+      "plan_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/02_push_clear_crate/plan.json",
+      "passed": true,
+      "gate_pass_rate": 0.6666666666666666,
+      "gate_trials": 3,
+      "evaluator_verdict": "APPROVE",
+      "evaluator_score": 78,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:03_sort_two_zones",
+      "scenario_id": "03_sort_two_zones",
+      "title": "Hybrid Dual-Modality Sort: Grasp Red Cube to Table + Push Yellow Crate to East Zone",
+      "runtime_engine": "dora-l1",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/03_sort_two_zones",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/03_sort_two_zones/dataflow.yml",
+      "passed": true,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:04_blind_rotated_table",
+      "scenario_id": "04_blind_rotated_table",
+      "title": "Pure-RGB Blind Pick-and-Place onto a Rotated Wood Table (12 deg)",
+      "runtime_engine": "dora-l2",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/04_blind_rotated_table",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/04_blind_rotated_table/dataflow_l2.yml",
+      "skill_md_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/04_blind_rotated_table/SKILL.md",
+      "plan_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/04_blind_rotated_table/plan.json",
+      "passed": true,
+      "gate_pass_rate": 0.6666666666666666,
+      "gate_trials": 3,
+      "evaluator_verdict": "APPROVE",
+      "evaluator_score": 85,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:05_narrow_gate_cyan_beacon",
+      "scenario_id": "05_narrow_gate_cyan_beacon",
+      "title": "S-Chicane Narrow-Gate A* Slalom & Cyan vs Purple Inspection",
+      "runtime_engine": "dora-l2",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/05_narrow_gate_cyan_beacon",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/05_narrow_gate_cyan_beacon/dataflow_l2.yml",
+      "skill_md_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/05_narrow_gate_cyan_beacon/SKILL.md",
+      "plan_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/05_narrow_gate_cyan_beacon/plan.json",
+      "passed": true,
+      "gate_pass_rate": 1.0,
+      "gate_trials": 3,
+      "evaluator_verdict": "APPROVE",
+      "evaluator_score": 100,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:06_dual_color_select_to_table",
+      "scenario_id": "06_dual_color_select_to_table",
+      "title": "Multi-Color Selective Pick-and-Place: Green Cube to Table (Red & Blue Distractors)",
+      "runtime_engine": "dora-l2",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/06_dual_color_select_to_table",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/06_dual_color_select_to_table/dataflow_l2.yml",
+      "skill_md_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/06_dual_color_select_to_table/SKILL.md",
+      "plan_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/06_dual_color_select_to_table/plan.json",
+      "passed": true,
+      "gate_pass_rate": 1.0,
+      "gate_trials": 1,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:07_tidybot_living_room_sort",
+      "scenario_id": "07_tidybot_living_room_sort",
+      "title": "Princeton TidyBot Personalized Living Room: Multi-Receptacle Hybrid Sort (4 Active + 1 Untouched Pet Toy)",
+      "runtime_engine": "dora-l1",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/07_tidybot_living_room_sort",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/07_tidybot_living_room_sort/dataflow.yml",
+      "passed": true,
+      "gate_pass_rate": 0.8,
+      "gate_trials": 5,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:08_tidybot_personalized_flip",
+      "scenario_id": "08_tidybot_personalized_flip",
+      "title": "Princeton TidyBot User B Personalization: Flipped Receptacle Rules + Pet Toy Tidying",
+      "runtime_engine": "dora-l1",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/08_tidybot_personalized_flip",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/08_tidybot_personalized_flip/dataflow.yml",
+      "passed": true,
+      "gate_pass_rate": 0.8,
+      "gate_trials": 5,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:tidybot_01_laundry_sort",
+      "scenario_id": "tidybot_01_laundry_sort",
+      "title": "Princeton TidyBot Scenario 1: Laundry Light vs Dark Sort (Seagrass & White Baskets)",
+      "runtime_engine": "dora-l1",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_01_laundry_sort",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_01_laundry_sort/dataflow.yml",
+      "passed": true,
+      "gate_pass_rate": 1.0,
+      "gate_trials": 5,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:tidybot_02_toys_table_box",
+      "scenario_id": "tidybot_02_toys_table_box",
+      "title": "Princeton TidyBot Scenario 2: Rubik's Cubes (Place) vs Toys (Toss)",
+      "runtime_engine": "dora-l1",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_02_toys_table_box",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_02_toys_table_box/dataflow.yml",
+      "passed": true,
+      "gate_pass_rate": 0.8,
+      "gate_trials": 5,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:tidybot_03_three_shelves",
+      "scenario_id": "tidybot_03_three_shelves",
+      "title": "Princeton TidyBot Scenario 3: Three-Section Shelf Sort (Fruit / Blocks / Tools)",
+      "runtime_engine": "dora-l1",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_03_three_shelves",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_03_three_shelves/dataflow.yml",
+      "passed": true,
+      "gate_pass_rate": 0.8,
+      "gate_trials": 5,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:tidybot_04_clothes_bags_snacks",
+      "scenario_id": "tidybot_04_clothes_bags_snacks",
+      "title": "Princeton TidyBot Scenario 4: Clothes, Bags & Snacks (3-Way Place + Toss)",
+      "runtime_engine": "dora-l1",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_04_clothes_bags_snacks",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_04_clothes_bags_snacks/dataflow.yml",
+      "passed": true,
+      "gate_pass_rate": 1.0,
+      "gate_trials": 5,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:tidybot_05_recycling_trash_utensils",
+      "scenario_id": "tidybot_05_recycling_trash_utensils",
+      "title": "Princeton TidyBot Scenario 5: Recycling, Trash, Bags & Utensils (4-Way Place + Toss)",
+      "runtime_engine": "dora-l1",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_05_recycling_trash_utensils",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_05_recycling_trash_utensils/dataflow.yml",
+      "passed": true,
+      "gate_pass_rate": 0.8,
+      "gate_trials": 5,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:tidybot_06_study_bedroom_drawer",
+      "scenario_id": "tidybot_06_study_bedroom_drawer",
+      "title": "Princeton TidyBot Scenario 6: Study & Bedroom 4-Way (Markers / Clothes / Plush / Gloves)",
+      "runtime_engine": "dora-l1",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_06_study_bedroom_drawer",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_06_study_bedroom_drawer/dataflow.yml",
+      "passed": true,
+      "gate_pass_rate": 0.8,
+      "gate_trials": 5,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:tidybot_07_wardrobe_5way",
+      "scenario_id": "tidybot_07_wardrobe_5way",
+      "title": "Princeton TidyBot Scenario 7: 5-Way Wardrobe & Bedroom Cleanup (Drawer / Baskets / Box / Sofa)",
+      "runtime_engine": "dora-l1",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_07_wardrobe_5way",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_07_wardrobe_5way/dataflow.yml",
+      "passed": true,
+      "gate_pass_rate": 1.0,
+      "gate_trials": 5,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:tidybot_08_full_5way_sort",
+      "scenario_id": "tidybot_08_full_5way_sort",
+      "title": "Princeton TidyBot Scenario 8: Full 5-Way Benchmark (3x Toss + 2x Place)",
+      "runtime_engine": "dora-l1",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_08_full_5way_sort",
+      "entrypoint_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_08_full_5way_sort/dataflow.yml",
+      "passed": true,
+      "gate_pass_rate": 0.8,
+      "gate_trials": 5,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    },
+    {
+      "capability_id": "skill:tidybot_10_bimanual_tshirt_fold",
+      "scenario_id": "tidybot_10_bimanual_tshirt_fold",
+      "title": "双臂叠衣 · 3件儿童T恤整理入干净区（MuJoCo 3.11）",
+      "runtime_engine": "mujoco",
+      "skill_dir": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_10_bimanual_tshirt_fold",
+      "entrypoint_path": "tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py",
+      "skill_md_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_10_bimanual_tshirt_fold/SKILL.md",
+      "plan_path": "/Users/ychen/home/dorobot/aisle-studio/tools/dora_skill_factory/skills/tidybot_10_bimanual_tshirt_fold/plan.json",
+      "passed": true,
+      "gate_pass_rate": 1.0,
+      "gate_trials": 1,
+      "offline_ready": true,
+      "registered_at_unix_s": 1798241415
+    }
+  ]
+}

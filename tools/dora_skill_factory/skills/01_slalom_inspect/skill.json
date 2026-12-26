@@ -1,57 +1,98 @@
 {
   "id": "01_slalom_inspect",
   "title": "Multi-Obstacle Slalom Navigation & Yellow Beacon Inspection",
-  "outer_agent": "rust-dora-factory",
-  "runtime": "relax-jit+dora0.4.1",
-  "language": "rust",
+  "architecture": "l2-composable",
+  "outer_agent": "codex",
+  "runtime": "l2-zero-compile+dora1.1.0(rust,sim)",
+  "dora_version": "1.1.0",
+  "language": "rust+l2-plan-json",
+  "perception_mode": "rust",
+  "execution_target": "sim",
+  "reused_components": [
+    "dorobot-org/dora-pose-tree",
+    "dorobot-org/dorobot:dora_vlm_node+arm_node+robot_gate",
+    "dorobot-org/dorobot-studio:feetech_sts3215_base"
+  ],
+  "verification_tier": "gate-verified",
   "passed": true,
-  "solved_on_round": 1,
-  "ticks": 5911,
-  "sim_time_s": 59.10999867878854,
-  "wall_time_s": 253.6,
-  "video_frames": 240,
+  "solved_on_round": 2,
+  "ticks": 5728,
+  "sim_time_s": 57.27999871969223,
+  "wall_time_s": 384.23,
+  "video_frames": 570,
+  "gate": {
+    "trials_requested": 3,
+    "trials_executed": 3,
+    "passed_count": 3,
+    "pass_rate": 1.0,
+    "gate_ratio": 0.66,
+    "min_required_passes": 2,
+    "gate_passed": true,
+    "perturb_xy_m": 0.02,
+    "perturb_yaw_deg": 3.0
+  },
+  "atomic_services": [
+    "pose_tree_node",
+    "perception_node",
+    "nav_node",
+    "manip_node"
+  ],
+  "l2_graph_nodes": [
+    "skill_safe_nav",
+    "skill_visual_grasp",
+    "skill_dock_place",
+    "skill_dock_toss",
+    "skill_align_push",
+    "skill_orchestrator"
+  ],
+  "crystallized_skills_used": [
+    "tidybot.nav.safe_corridor"
+  ],
+  "perception_grounded": true,
   "checks": [
     {
-      "detail": "robot->'Yellow Beacon' dist=0.430m (req [0.25,0.58]), bearing=2.3deg (req <= Some(25.0))",
+      "name": "inspect_yellow_beacon",
+      "type": "robot_near_object",
+      "passed": true,
+      "detail": "robot->'Yellow Beacon' dist=0.446m (req [0.25,0.58]), bearing=1.9deg (req <= Some(25.0))",
       "measured": {
-        "bearing_deg": 2.3440320051413246,
-        "dist_m": 0.4304140258768203,
+        "dist_m": 0.44619914674164496,
+        "bearing_deg": 1.8736666331111929,
+        "robot_xy": [
+          1.3301689624786377,
+          -0.08925160020589828
+        ],
         "object_xyz": [
           1.62,
           0.25,
           0.09
-        ],
-        "robot_xy": [
-          1.4646248817443848,
-          -0.15139108896255493
         ]
-      },
-      "name": "inspect_yellow_beacon",
-      "passed": true,
-      "type": "robot_near_object"
+      }
     },
     {
+      "name": "zero_wall_contacts",
+      "type": "zero_contacts",
+      "passed": true,
       "detail": "0 forbidden static obstacle contacts",
       "measured": {
-        "all_contacts": {},
-        "forbidden_contacts": {}
-      },
-      "name": "zero_wall_contacts",
-      "passed": true,
-      "type": "zero_contacts"
+        "forbidden_contacts": {},
+        "all_contacts": {}
+      }
     },
     {
-      "detail": "wheel_guard ok=true, tilt_deg=0.08, peak_tilt_deg=0.12 @tick 5131 (req < 5.0)",
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "passed": true,
+      "detail": "wheel_guard ok=true, tilt_deg=0.00, peak_tilt_deg=0.01 @tick 460 (req < 5.0)",
       "measured": {
         "ok": true,
-        "peak_tilt_deg": 0.11886628633829203,
-        "peak_tilt_tick": 5131,
-        "supported_ticks": 805,
-        "tilt_deg": 0.08219652237972416
-      },
-      "name": "upright_supported",
-      "passed": true,
-      "type": "wheel_guard_ok"
+        "tilt_deg": 0.00012065727809124184,
+        "peak_tilt_deg": 0.007118874229362541,
+        "peak_tilt_tick": 460,
+        "supported_ticks": 1331,
+        "mb_contact_points": 3,
+        "peak_mb_contact_points": 3
+      }
     }
   ]
 }

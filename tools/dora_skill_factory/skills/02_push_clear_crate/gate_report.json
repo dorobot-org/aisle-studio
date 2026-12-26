@@ -1,0 +1,409 @@
+{
+  "schema": "dorobot.rsi.gate_report/1",
+  "scenario_id": "02_push_clear_crate",
+  "trials_requested": 3,
+  "trials_executed": 3,
+  "passed_count": 2,
+  "pass_rate": 0.6666666666666666,
+  "gate_ratio": 0.66,
+  "min_required_passes": 2,
+  "gate_passed": true,
+  "early_stopped": false,
+  "perturb_xy_m": 0.02,
+  "perturb_yaw_deg": 3.0,
+  "trials": [
+    {
+      "trial": 1,
+      "seed": 11072630521433348887,
+      "perturbation": {
+        "nominal": true,
+        "robot_delta": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "objects_perturbed": 0
+      },
+      "passed": true,
+      "ticks": 10973,
+      "sim_time_s": 109.72999754734336,
+      "wall_time_s": 767.7,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.8960480684611476,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "name": "crate_moved_forward",
+          "type": "object_moved_by",
+          "passed": true,
+          "detail": "'Yellow Crate' moved dist=0.494m (dx=+0.493, dy=-0.017; req dist>=0.32)",
+          "measured": {
+            "initial_xyz": [
+              0.639999270439148,
+              0.020000034943223,
+              0.04942278936505318
+            ],
+            "final_xyz": [
+              1.1333341598510742,
+              0.0030042214784771204,
+              0.049421634525060654
+            ],
+            "dx_m": 0.4933348894119262,
+            "dy_m": -0.01699581346474588,
+            "distance_m": 0.49362756283093223
+          }
+        },
+        {
+          "name": "crate_in_target_zone",
+          "type": "object_in_zone",
+          "passed": true,
+          "detail": "'Yellow Crate' xyz=[1.133,0.003,0.049] in x=[0.98,1.70], y=[-0.38,0.38]",
+          "measured": {
+            "xyz_m": [
+              1.1333341598510742,
+              0.0030042214784771204,
+              0.049421634525060654
+            ]
+          }
+        },
+        {
+          "name": "zero_wall_contacts",
+          "type": "zero_contacts",
+          "passed": true,
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "forbidden_contacts": {},
+            "all_contacts": {}
+          }
+        },
+        {
+          "name": "upright_supported",
+          "type": "wheel_guard_ok",
+          "passed": true,
+          "detail": "wheel_guard ok=true, tilt_deg=0.00, peak_tilt_deg=0.90 @tick 7265 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "tilt_deg": 0.0029007583780921173,
+            "peak_tilt_deg": 0.8960480684611476,
+            "peak_tilt_tick": 7265,
+            "supported_ticks": 2613,
+            "mb_contact_points": 3,
+            "peak_mb_contact_points": 10
+          }
+        }
+      ],
+      "forensics": {
+        "contact_forensics": {},
+        "tilt_forensics": {
+          "peak_tilt_deg": 0.9,
+          "peak_tilt_tick": 7265,
+          "base_xy_yaw": [
+            0.452,
+            -0.247,
+            -2.4
+          ],
+          "left_arm_q": [
+            -0.211,
+            -2.072,
+            2.158,
+            0.969,
+            0.003,
+            0.776
+          ]
+        },
+        "dynamic_objects": {
+          "Yellow Crate": {
+            "xyz_m": [
+              1.1333341598510742,
+              0.0030042214784771204,
+              0.049421634525060654
+            ],
+            "initial_xyz_m": [
+              0.639999270439148,
+              0.020000034943223,
+              0.04942278936505318
+            ],
+            "max_z_m": 0.06969036161899567,
+            "max_z_tick": 2670,
+            "drop_tick": null,
+            "on_table": null
+          }
+        },
+        "robot_final_xy_yaw": [
+          null,
+          null,
+          null
+        ]
+      },
+      "keyframes": [
+        "/Users/yuechen/home/aisle-studio/tools/dora_skill_factory/experiments/m3_l1_to_l2_upgrade/runs/02_push_clear_crate_l2_r2/trial_1/keyframes/topdown_final.png",
+        "/Users/yuechen/home/aisle-studio/tools/dora_skill_factory/experiments/m3_l1_to_l2_upgrade/runs/02_push_clear_crate_l2_r2/trial_1/keyframes/head_final.png"
+      ],
+      "log_tail": "17:35:11 stdout skill_orchestrator: [l2:orchestrator] plan=02_push_clear_crate rules=1 steps=2 perception=rust target=sim pose_tree=dorobot-org/dora-pose-tree\n17:47:55 stdout skill_orchestrator: [l2:orchestrator] completed cleanly · dora-pose-tree DPT1 snapshot: manifest=816B dynamic=256B\n17:47:55 DEBUG  skill_dock_toss: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:47:55 DEBUG  skill_visual_grasp: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:47:55 DEBUG  skill_dock_place: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:47:55 DEBUG  skill_safe_nav: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:47:55 DEBUG  skill_align_push: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:47:55 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:47:55 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:47:55 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:47:55 DEBUG  pose_tree_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:47:55 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:47:55 INFO   [dora]: daemon dataflow finished on machine `01a2a5b0-1997-72e1-b68a-b7b38199fc46`\n\u001b[2m2026-12-24T01:47:55.682079Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a2a5b0-1997-72e1-b68a-b7b38199fc46 }\u001b[0m"
+    },
+    {
+      "trial": 2,
+      "seed": 4026601267046995756,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          -0.015,
+          0.012,
+          2.0
+        ],
+        "objects_perturbed": 1
+      },
+      "passed": true,
+      "ticks": 9707,
+      "sim_time_s": 97.06999783031642,
+      "wall_time_s": 694.15,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.06061302788106079,
+      "dora_rc": 0,
+      "timed_out": false,
+      "failed_checks": [],
+      "checks": [
+        {
+          "name": "crate_moved_forward",
+          "type": "object_moved_by",
+          "passed": true,
+          "detail": "'Yellow Crate' moved dist=0.515m (dx=+0.491, dy=+0.155; req dist>=0.32)",
+          "measured": {
+            "initial_xyz": [
+              0.658417284488678,
+              0.03805653750896454,
+              0.04942268505692482
+            ],
+            "final_xyz": [
+              1.1499032974243164,
+              0.19276756048202515,
+              0.049421604722738266
+            ],
+            "dx_m": 0.4914860129356384,
+            "dy_m": 0.1547110229730606,
+            "distance_m": 0.5152611003566459
+          }
+        },
+        {
+          "name": "crate_in_target_zone",
+          "type": "object_in_zone",
+          "passed": true,
+          "detail": "'Yellow Crate' xyz=[1.150,0.193,0.049] in x=[0.98,1.70], y=[-0.38,0.38]",
+          "measured": {
+            "xyz_m": [
+              1.1499032974243164,
+              0.19276756048202515,
+              0.049421604722738266
+            ]
+          }
+        },
+        {
+          "name": "zero_wall_contacts",
+          "type": "zero_contacts",
+          "passed": true,
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "forbidden_contacts": {},
+            "all_contacts": {}
+          }
+        },
+        {
+          "name": "upright_supported",
+          "type": "wheel_guard_ok",
+          "passed": true,
+          "detail": "wheel_guard ok=true, tilt_deg=0.00, peak_tilt_deg=0.06 @tick 5455 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "tilt_deg": 0.002844809149755869,
+            "peak_tilt_deg": 0.06061302788106079,
+            "peak_tilt_tick": 5455,
+            "supported_ticks": 2319,
+            "mb_contact_points": 3,
+            "peak_mb_contact_points": 11
+          }
+        }
+      ],
+      "forensics": {
+        "contact_forensics": {},
+        "tilt_forensics": {
+          "peak_tilt_deg": 0.06,
+          "peak_tilt_tick": 5455,
+          "base_xy_yaw": [
+            0.478,
+            -0.11,
+            -0.9
+          ],
+          "left_arm_q": [
+            -0.203,
+            -2.063,
+            2.18,
+            0.902,
+            0.002,
+            0.735
+          ]
+        },
+        "dynamic_objects": {
+          "Yellow Crate": {
+            "xyz_m": [
+              1.1499032974243164,
+              0.19276756048202515,
+              0.049421604722738266
+            ],
+            "initial_xyz_m": [
+              0.658417284488678,
+              0.03805653750896454,
+              0.04942268505692482
+            ],
+            "max_z_m": 0.07126554846763611,
+            "max_z_tick": 2815,
+            "drop_tick": null,
+            "on_table": null
+          }
+        },
+        "robot_final_xy_yaw": [
+          null,
+          null,
+          null
+        ]
+      },
+      "keyframes": [
+        "/Users/yuechen/home/aisle-studio/tools/dora_skill_factory/experiments/m3_l1_to_l2_upgrade/runs/02_push_clear_crate_l2_r2/trial_2/keyframes/topdown_final.png",
+        "/Users/yuechen/home/aisle-studio/tools/dora_skill_factory/experiments/m3_l1_to_l2_upgrade/runs/02_push_clear_crate_l2_r2/trial_2/keyframes/head_final.png"
+      ],
+      "log_tail": "17:47:59 stdout skill_orchestrator: [l2:orchestrator] plan=02_push_clear_crate rules=1 steps=2 perception=rust target=sim pose_tree=dorobot-org/dora-pose-tree\n17:59:29 stdout skill_orchestrator: [l2:orchestrator] completed cleanly · dora-pose-tree DPT1 snapshot: manifest=816B dynamic=256B\n17:59:29 DEBUG  skill_dock_toss: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:59:29 DEBUG  skill_dock_place: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:59:29 DEBUG  skill_visual_grasp: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:59:29 DEBUG  skill_safe_nav: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:59:29 DEBUG  skill_align_push: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:59:29 DEBUG  perception_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:59:29 DEBUG  manip_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:59:29 DEBUG  nav_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:59:29 DEBUG  arena_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:59:29 DEBUG  pose_tree_node: daemon handling node stop with exit status Success (restart: false, restart_count: 0)\n17:59:29 INFO   [dora]: daemon dataflow finished on machine `01a2a5bb-d049-74e3-815d-643ce8800732`\n\u001b[2m2026-12-24T01:59:29.848850Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mrun_inner\u001b[0m: \u001b[2mdora_daemon\u001b[0m\u001b[2m:\u001b[0m exiting daemon because all required dataflows are finished \u001b[2m\u001b[3mhealth_check_interval_duration\u001b[0m\u001b[2m=\u001b[0mNone \u001b[3mself.daemon_id\u001b[0m\u001b[2m=\u001b[0mDaemonId { machine_id: None, uuid: 01a2a5bb-d049-74e3-815d-643ce8800732 }\u001b[0m"
+    },
+    {
+      "trial": 3,
+      "seed": 15427316086370194241,
+      "perturbation": {
+        "nominal": false,
+        "robot_delta": [
+          0.012,
+          0.018,
+          -2.2
+        ],
+        "objects_perturbed": 1
+      },
+      "passed": false,
+      "ticks": 11186,
+      "sim_time_s": 111.85999749973416,
+      "wall_time_s": 787.21,
+      "contacts_count": 0,
+      "peak_tilt_deg": 0.8726093377878559,
+      "dora_rc": 124,
+      "timed_out": true,
+      "failed_checks": [],
+      "checks": [
+        {
+          "name": "crate_moved_forward",
+          "type": "object_moved_by",
+          "passed": true,
+          "detail": "'Yellow Crate' moved dist=0.461m (dx=+0.460, dy=+0.023; req dist>=0.32)",
+          "measured": {
+            "initial_xyz": [
+              0.6580561995506287,
+              0.012514826841652392,
+              0.04942280054092407
+            ],
+            "final_xyz": [
+              1.1182706356048584,
+              0.036009132862091064,
+              0.049421798437833786
+            ],
+            "dx_m": 0.46021443605422974,
+            "dy_m": 0.02349430602043867,
+            "distance_m": 0.4608137471561528
+          }
+        },
+        {
+          "name": "crate_in_target_zone",
+          "type": "object_in_zone",
+          "passed": true,
+          "detail": "'Yellow Crate' xyz=[1.118,0.036,0.049] in x=[0.98,1.70], y=[-0.38,0.38]",
+          "measured": {
+            "xyz_m": [
+              1.1182706356048584,
+              0.036009132862091064,
+              0.049421798437833786
+            ]
+          }
+        },
+        {
+          "name": "zero_wall_contacts",
+          "type": "zero_contacts",
+          "passed": true,
+          "detail": "0 forbidden static obstacle contacts",
+          "measured": {
+            "forbidden_contacts": {},
+            "all_contacts": {}
+          }
+        },
+        {
+          "name": "upright_supported",
+          "type": "wheel_guard_ok",
+          "passed": true,
+          "detail": "wheel_guard ok=true, tilt_deg=0.00, peak_tilt_deg=0.87 @tick 7280 (req < 5.0)",
+          "measured": {
+            "ok": true,
+            "tilt_deg": 0.001512420192771948,
+            "peak_tilt_deg": 0.8726093377878559,
+            "peak_tilt_tick": 7280,
+            "supported_ticks": 2677,
+            "mb_contact_points": 3,
+            "peak_mb_contact_points": 11
+          }
+        }
+      ],
+      "forensics": {
+        "contact_forensics": {},
+        "tilt_forensics": {
+          "peak_tilt_deg": 0.87,
+          "peak_tilt_tick": 7280,
+          "base_xy_yaw": [
+            0.462,
+            -0.242,
+            -0.7
+          ],
+          "left_arm_q": [
+            -0.209,
+            -2.072,
+            2.159,
+            0.969,
+            0.002,
+            0.755
+          ]
+        },
+        "dynamic_objects": {
+          "Yellow Crate": {
+            "xyz_m": [
+              1.1182706356048584,
+              0.036009132862091064,
+              0.049421798437833786
+            ],
+            "initial_xyz_m": [
+              0.6580561995506287,
+              0.012514826841652392,
+              0.04942280054092407
+            ],
+            "max_z_m": 0.06954934448003769,
+            "max_z_tick": 2480,
+            "drop_tick": null,
+            "on_table": null
+          }
+        },
+        "robot_final_xy_yaw": [
+          null,
+          null,
+          null
+        ]
+      },
+      "keyframes": [
+        "/Users/yuechen/home/aisle-studio/tools/dora_skill_factory/experiments/m3_l1_to_l2_upgrade/runs/02_push_clear_crate_l2_r2/trial_3/keyframes/topdown_final.png",
+        "/Users/yuechen/home/aisle-studio/tools/dora_skill_factory/experiments/m3_l1_to_l2_upgrade/runs/02_push_clear_crate_l2_r2/trial_3/keyframes/head_final.png"
+      ],
+      "log_tail": "17:59:33 stdout skill_orchestrator: [l2:orchestrator] plan=02_push_clear_crate rules=1 steps=2 perception=rust target=sim pose_tree=dorobot-org/dora-pose-tree\n17:59:33 INFO   skill_dock_place: daemon node is ready\n17:59:33 INFO   perception_node: daemon node is ready\n17:59:33 INFO   nav_node: daemon node is ready\n17:59:33 INFO   pose_tree_node: daemon node is ready\n17:59:33 INFO   manip_node: daemon node is ready\n17:59:33 INFO   skill_align_push: daemon node is ready\n17:59:33 INFO   skill_safe_nav: daemon node is ready\n17:59:33 INFO   skill_visual_grasp: daemon node is ready\n17:59:33 INFO   skill_orchestrator: daemon node is ready\n\n--- TIMEOUT (780s) ---"
+    }
+  ]
+}
