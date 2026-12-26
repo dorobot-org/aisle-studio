@@ -685,11 +685,7 @@ pub fn compile_scenario_to_l2_plan(
                         height_m: surface_z,
                         approach_yaw_deg,
                         front_half_depth_m,
-                        dock_standoff_m: if surface_z >= 0.415 {
-                            if surf_aid.is_empty() { 0.408 } else { 0.388 }
-                        } else {
-                            0.365
-                        },
+                        dock_standoff_m: if surface_z >= 0.415 { 0.382 } else { 0.365 },
                         reach_x_m: if primitive == L2ManipPrimitive::Toss {
                             0.460
                         } else {
