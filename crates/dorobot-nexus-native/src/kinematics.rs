@@ -1143,8 +1143,8 @@ impl NanoKinematics {
             Ok(best_q)
         } else {
             Err(io::Error::other(format!(
-                "Left arm seeded IK unreachable for local target [{:.3}, {:.3}, {:.3}] (best error {:.3} m)",
-                goal[0], goal[1], goal[2], best_err
+                "{} arm seeded IK unreachable for local target [{:.3}, {:.3}, {:.3}] (best error {:.3} m)",
+                if is_right { "Right" } else { "Left" }, goal[0], goal[1], goal[2], best_err
             )))
         }
     }
@@ -1693,8 +1693,8 @@ impl NanoKinematics {
             Ok(best_q)
         } else {
             Err(io::Error::other(format!(
-                "Left arm push IK unreachable for local target [{:.3}, {:.3}, {:.3}] (best error {:.3} m)",
-                goal[0], goal[1], goal[2], best_err
+                "{} arm push IK unreachable for local target [{:.3}, {:.3}, {:.3}] (best error {:.3} m)",
+                if is_right { "Right" } else { "Left" }, goal[0], goal[1], goal[2], best_err
             )))
         }
     }
@@ -1808,6 +1808,29 @@ pub fn wheel_odometry_twist(wheel_vel: [f64; 3]) -> [f64; 3] {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn unreachable_right_arm_targets_identify_the_selected_arm() {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/adora_nano/adora_nano.urdf");
+        let kin = NanoKinematics::from_parsed(&urdf_rs::read_file(path).unwrap()).unwrap();
+        let seed = kin.nav_posture();
+        let goal = [4.0, -0.2, 0.1];
+        let offset = [0.012, -0.003, -0.105];
+        for result in [
+            kin.solve_right_arm_ik_with_offset(goal, offset, true, &seed),
+            kin.solve_right_arm_ik_from_seed_with_offset(goal, offset, true, &seed),
+            kin.solve_right_arm_push(goal, &seed),
+        ] {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("Right arm"), "{error}");
+        }
+        assert!(kin
+            .solve_left_arm_push(goal, &seed)
+            .unwrap_err()
+            .to_string()
+            .contains("Left arm"));
+    }
 
     #[test]
     fn supported_grasp_waypoints_are_reachable_and_clear_of_base() {

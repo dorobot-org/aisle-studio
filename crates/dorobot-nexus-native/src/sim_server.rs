@@ -38,7 +38,8 @@ use crate::{
     NexusEnvironment, SimViewWindow,
 };
 
-const DT: f32 = 0.01;
+const TICKS_PER_SECOND: usize = 100;
+const DT: f32 = 1.0 / TICKS_PER_SECOND as f32;
 const BASE_SPAWN_Z: f32 = 0.036;
 
 #[derive(Clone, Debug)]
@@ -78,13 +79,27 @@ struct VideoRecorder {
     out_dir: PathBuf,
     robot: String,
     fps: u32,
-    stride_ticks: usize,
-    last_capture_tick: usize,
-    frame_idx: usize,
+    start_tick: usize,
     video_steps: Vec<usize>,
     samples: Vec<Value>,
     gpu_recorder: crate::GpuReplayRecorder,
     deferred_onboard: Option<DeferredOnboardRecording>,
+}
+
+// Capture on the first physics tick at or after each nominal sample time.
+// Measuring from the start of the clip prevents fractional periods from drifting.
+fn capture_due(elapsed_ticks: usize, fps: u32, captured: usize) -> bool {
+    elapsed_ticks as u128 * fps as u128 >= captured as u128 * TICKS_PER_SECOND as u128
+}
+
+impl VideoRecorder {
+    fn due(&self, tick: usize) -> bool {
+        capture_due(
+            tick.saturating_sub(self.start_tick),
+            self.fps,
+            self.video_steps.len(),
+        )
+    }
 }
 
 /// Complete Sim2Real domain randomization config applied deterministically per episode seed.
@@ -268,6 +283,8 @@ pub struct NanoSimSession {
     pub kin: NanoKinematics,
     robot_render_model: Arc<RobotRenderModel>,
     pub env: NexusEnvironment,
+    // Keep the hydrated, unrandomized scene across resets that omit a new scene.
+    base_env: NexusEnvironment,
     pub env_id: u64,
     robot_start: [f64; 3],
     dynamic_names: Vec<String>,
@@ -1325,6 +1342,7 @@ impl NanoSimSession {
             pipeline,
             kin,
             robot_render_model,
+            base_env: env.clone(),
             env,
             env_id: NEXT_SIM_ENV_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             robot_start,
@@ -1431,7 +1449,9 @@ impl NanoSimSession {
         robot_start: Option<[f64; 3]>,
         domain_rand: Option<DomainRandConfig>,
     ) -> io::Result<()> {
-        let mut env = new_env.unwrap_or_else(|| self.env.clone());
+        let mut base_env = new_env.unwrap_or_else(|| self.base_env.clone());
+        crate::object_library::hydrate_environment(&mut base_env, self.urdf_path.parent());
+        let mut env = base_env.clone();
         let dr = domain_rand.unwrap_or_default();
         if dr.enabled {
             let mut s = dr.seed.wrapping_add(0x517C_C1B7_2722_0A95);
@@ -1479,6 +1499,7 @@ impl NanoSimSession {
         rebuilt.live_snapshot = prev_snapshot;
         rebuilt.run_meta = prev_meta;
         rebuilt.domain_rand = dr;
+        rebuilt.base_env = base_env;
         *self = rebuilt;
         self.publish_live_snapshot();
         Ok(())
@@ -1710,7 +1731,8 @@ impl NanoSimSession {
     ) -> io::Result<Value> {
         std::fs::create_dir_all(out_dir)?;
         let fps_clamped = fps.clamp(1, 30);
-        let stride_ticks = (100u32 / fps_clamped).max(1) as usize;
+        let stride_ticks = (TICKS_PER_SECOND % fps_clamped as usize == 0)
+            .then_some(TICKS_PER_SECOND / fps_clamped as usize);
         let gpu_recorder = crate::GpuReplayRecorder::new(
             robot,
             fps_clamped,
@@ -1736,9 +1758,7 @@ impl NanoSimSession {
             out_dir: out_dir.to_path_buf(),
             robot: robot.to_owned(),
             fps: fps_clamped,
-            stride_ticks,
-            last_capture_tick: self.tick,
-            frame_idx: 0,
+            start_tick: self.tick,
             video_steps: Vec::new(),
             samples: Vec::new(),
             gpu_recorder,
@@ -1755,6 +1775,7 @@ impl NanoSimSession {
             "capture_onboard_cameras": capture_onboard_cameras,
             "deferred_onboard": capture_onboard_cameras,
             "stride_ticks": stride_ticks,
+            "ticks_per_second": TICKS_PER_SECOND,
             "tick": self.tick,
         }))
     }
@@ -1763,9 +1784,9 @@ impl NanoSimSession {
         let should = match self.video.as_ref() {
             Some(rec) => {
                 if force {
-                    rec.video_steps.last().copied() != Some(self.tick) || rec.frame_idx == 0
+                    rec.video_steps.last().copied() != Some(self.tick)
                 } else {
-                    self.tick >= rec.last_capture_tick + rec.stride_ticks
+                    rec.due(self.tick)
                 }
             }
             None => false,
@@ -1804,12 +1825,11 @@ impl NanoSimSession {
         rec.video_steps.push(self.tick);
         rec.samples.push(json!({
             "step": self.tick,
+            "timestamp_s": (self.tick - rec.start_tick) as f64 / TICKS_PER_SECOND as f64,
             "state": self.q_meas,
             "action": self.q_target,
             "base_odom": [self.odom_x_m, self.odom_y_m, self.odom_yaw_rad],
         }));
-        rec.frame_idx += 1;
-        rec.last_capture_tick = self.tick;
         Ok(())
     }
 
@@ -1819,20 +1839,22 @@ impl NanoSimSession {
         }
         self.refresh_poses_and_encoders();
         self.check_contacts();
+        // Include the actual final tick once, even if it falls between scheduled samples.
         self.maybe_record_video_frame(true)?;
-        let mut rec = self.video.take().unwrap();
+        let rec = self.video.as_ref().unwrap();
         let deferred_frames = rec
             .deferred_onboard
             .as_ref()
             .map_or(0, |d| d.frames.len());
-        self.last_deferred_onboard = rec.deferred_onboard.take();
         let gpu_frames_len = rec.gpu_recorder.len();
         rec.gpu_recorder.write_to(&rec.out_dir.join("gpu_frames.json"))?;
         let recording_json = json!({
             "robot": rec.robot,
             "robot_type": "adora_nano",
             "fps": rec.fps,
-            "dt_s": DT,
+            "dt_s": 1.0 / TICKS_PER_SECOND as f64,
+            "duration_s": (self.tick - rec.start_tick) as f64 / TICKS_PER_SECOND as f64,
+            "includes_final_tick": true,
             "robot_trace": false,
             "video_trace": true,
             "gpu_trace": true,
@@ -1845,6 +1867,8 @@ impl NanoSimSession {
             "samples": rec.samples,
         });
         crate::atomic_write_json(&rec.out_dir.join("recording.json"), &recording_json)?;
+        let mut rec = self.video.take().unwrap();
+        self.last_deferred_onboard = rec.deferred_onboard.take();
         Ok(json!({
             "ok": true,
             "recording": false,
@@ -1861,7 +1885,7 @@ impl NanoSimSession {
     /// Renders ONLY passing episodes in parallel batches across CPU cores with full Sim2Real
     /// visual + camera-extrinsic domain randomization, then patches `recording.json`.
     pub fn render_deferred_onboard(&mut self, threads_req: usize) -> io::Result<Value> {
-        let Some(def) = self.last_deferred_onboard.take() else {
+        let Some(def) = self.last_deferred_onboard.as_ref() else {
             return Err(io::Error::other(
                 "No deferred onboard recording pending (call /video/start with capture_onboard_cameras=true)",
             ));
@@ -1957,6 +1981,7 @@ impl NanoSimSession {
             .map_err(|e| io::Error::other(format!("Parse recording.json failed: {e}")))?;
         rec_val["onboard_cameras"] = onboard_meta.clone();
         crate::atomic_write_json(&rec_path, &rec_val)?;
+        self.last_deferred_onboard = None;
 
         Ok(json!({
             "ok": true,
@@ -2250,7 +2275,7 @@ impl NanoSimSession {
         let due_video = self
             .video
             .as_ref()
-            .is_some_and(|v| self.tick >= v.last_capture_tick + v.stride_ticks);
+            .is_some_and(|v| v.due(self.tick));
         let due_contact = due_video || self.tick % 10 == 0;
         let due_live = self.live_snapshot.is_some() && self.tick % 5 == 0;
         if due_contact || due_live {
@@ -4604,6 +4629,113 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fractional_video_cadence_never_accumulates_tick_error() {
+        for fps in 1..=30 {
+            let mut n = 0;
+            for tick in 0..=10 * TICKS_PER_SECOND {
+                if capture_due(tick, fps, n) {
+                    assert_eq!(tick, (n * TICKS_PER_SECOND).div_ceil(fps as usize));
+                    n += 1;
+                }
+            }
+            assert_eq!(n, 10 * fps as usize + 1);
+        }
+    }
+
+    #[test]
+    #[ignore = "runs the full Nexus physics and camera pipelines"]
+    fn seeded_reset_and_onboard_recording_are_repeatable() {
+        let urdf =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/adora_nano/adora_nano.urdf");
+        let mut env = default_demo_env(0);
+        let red = env.objects.iter_mut().find(|o| o.id == "red_cube").unwrap();
+        red.mass_kg = Some(0.1);
+        let mut sim = NanoSimSession::new(&urdf, env.clone(), None, 128, 96).unwrap();
+        let physical = |sim: &NanoSimSession| {
+            let red = sim.env.objects.iter().find(|o| o.id == "red_cube").unwrap();
+            (red.friction, red.mass_kg.unwrap())
+        };
+        let dr = DomainRandConfig::from_seed_and_request(42, &json!({}));
+        let original = physical(&sim);
+        sim.reset_with_start_and_dr(None, None, None, Some(dr.clone()))
+            .unwrap();
+        let randomized = physical(&sim);
+        assert_ne!(randomized, original);
+        for scene in [None, Some(env.clone())] {
+            sim.reset_with_start_and_dr(scene, None, None, Some(dr.clone()))
+                .unwrap();
+            assert_eq!(physical(&sim), randomized);
+        }
+        sim.reset(None, None).unwrap();
+        assert_eq!(physical(&sim), original);
+        env.objects
+            .iter_mut()
+            .find(|o| o.id == "red_cube")
+            .unwrap()
+            .mass_kg = Some(0.25);
+        sim.reset_with_start_and_dr(Some(env), None, None, Some(dr))
+            .unwrap();
+        sim.reset(None, None).unwrap();
+        assert_eq!(physical(&sim).1, 0.25);
+
+        let tmp = tempfile::tempdir().unwrap();
+        for fps in [30, 20, 25] {
+            let dir = tmp.path().join(fps.to_string());
+            let start = sim.tick;
+            sim.start_video_with_onboard(
+                &dir,
+                fps,
+                "Adora Nano",
+                SimViewWindow::Operator,
+                true,
+                [128, 96],
+                [80, 60],
+            )
+            .unwrap();
+            sim.step_ticks(100, [0.; 3]).unwrap();
+            let stop = sim.stop_video().unwrap();
+            let count = fps as usize + 1;
+            assert_eq!(stop["gpu_frames"], count);
+            assert_eq!(stop["onboard_frames"], count);
+            let raw = dir.join("onboard_raw");
+            std::fs::write(&raw, "temporary conflict").unwrap();
+            assert!(sim.render_deferred_onboard(2).is_err());
+            std::fs::remove_file(&raw).unwrap();
+            let render = sim.render_deferred_onboard(2).unwrap();
+            assert_eq!(render["frames"], count);
+            assert!(sim.last_deferred_onboard.is_none());
+            let load = |name: &str| -> Value {
+                serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap()
+            };
+            let rec = load("recording.json");
+            let gpu = load("gpu_frames.json");
+            assert_eq!(rec["samples"].as_array().unwrap().len(), count);
+            assert_eq!(gpu["frames"].as_array().unwrap().len(), count);
+            assert_eq!(rec["duration_s"], 1.0);
+            for i in 0..count {
+                let offset = (i * TICKS_PER_SECOND).div_ceil(fps as usize);
+                assert_eq!(rec["video_steps"][i], start + offset);
+                assert_eq!(gpu["frames"][i]["tick"], start + offset);
+                assert_eq!(rec["samples"][i]["timestamp_s"], offset as f64 / 100.);
+            }
+            for camera in rec["onboard_cameras"]["cameras"]
+                .as_object()
+                .unwrap()
+                .values()
+            {
+                let file = raw.join(camera["file"].as_str().unwrap());
+                let bytes =
+                    camera["width"].as_u64().unwrap() * camera["height"].as_u64().unwrap() * 3;
+                assert_eq!(std::fs::metadata(file).unwrap().len(), bytes * count as u64);
+            }
+            println!(
+                "Nexus capture at {fps} fps: {count} samples from {start} to {}",
+                sim.tick
+            );
+        }
+    }
+
+    #[test]
     fn rotated_surface_containment_handles_yawed_table() {
         let tbl = NexusEnvObject {
             id: "wood_table".to_owned(),
@@ -5006,16 +5138,33 @@ mod tests {
         let mut pinch = HashMap::new();
         pinch.insert("left_j6_gripper".into(), 0.64);
         sim.act_joint(&pinch, 35, 12).expect("pinch handle");
+        println!(
+            "[drawer pinch] tick={} peak={:?} contacts={:?}",
+            sim.tick, sim.peak_tilt_forensics, sim.env_contacts
+        );
 
-        // Smooth closed-loop reverse pull (`0.265 m` along -X with yaw hold, matching `drive_distance`).
-        for _ in 0..16 {
-            if sim.odom_x_m <= -0.265 {
+        // Match exec_visual_open_drawer and drive_distance: project along the
+        // starting heading, correct yaw every 20 ticks, and brake near the target.
+        let (x0, y0, yaw0) = (sim.odom_x_m, sim.odom_y_m, sim.odom_yaw_rad);
+        let (sin, cos) = yaw0.sin_cos();
+        for _ in 0..90 {
+            let progress = (sim.odom_x_m - x0) * cos + (sim.odom_y_m - y0) * sin;
+            let remaining = 0.265 + progress;
+            if remaining <= 0.012 {
                 break;
             }
-            let yaw_corr = (-sim.odom_yaw_rad * 1.4).clamp(-0.25, 0.25);
-            sim.act_wheel(-0.11, yaw_corr, 40, false).expect("pull drawer step");
+            let speed = (remaining * 1.4).clamp(0.045, 0.072);
+            let yaw = yaw0 - sim.odom_yaw_rad;
+            let correction = (yaw.sin().atan2(yaw.cos()) * 1.5).clamp(-0.35, 0.35);
+            let steps = (remaining / speed / DT as f64).clamp(6., 20.) as usize;
+            sim.act_wheel(-speed, correction, steps, remaining < 0.06)
+                .expect("pull drawer step");
         }
-        sim.act_stop().expect("stop after pull");
+        println!(
+            "[drawer pull] tick={} peak={:?} contacts={:?}",
+            sim.tick, sim.peak_tilt_forensics, sim.env_contacts
+        );
+        sim.act_wheel(0.0, 0.0, 8, true).expect("stop after pull");
         let b_after = [sim.odom_x_m, sim.odom_y_m];
         let p_mid = sim.object_live_pose("Plastic Drawer Tray").expect("tray mid");
         println!(
@@ -5041,6 +5190,10 @@ mod tests {
             &sim.env.objects.iter().find(|o| o.name == "Plastic Drawer Tray").unwrap().clone(),
         );
         let total_contacts: usize = sim.env_contacts.values().sum();
+        println!(
+            "[drawer final] tick={} peak={:?}",
+            sim.tick, sim.peak_tilt_forensics
+        );
         println!(
             "[plastic_drawer test] rgb_handle=[{bx:.3},{by:.3}] tray p0={p0:?} -> p1={p1:?} pulled={pulled_m:.3}m contacts={:?} peak_tilt={:.2}deg",
             sim.env_contacts, sim.peak_tilt_deg
