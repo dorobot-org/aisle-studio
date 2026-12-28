@@ -786,6 +786,11 @@ impl AgentControllable for RobotStore {
                         "Live DDS preflight is available only for the selected G1".into(),
                     ));
                 }
+                if !crate::api::aisle::device_observer_available() {
+                    return Err(AgentError::InvalidArgs(
+                        crate::api::aisle::OBSERVER_SETUP.into(),
+                    ));
+                }
                 if self.preflight_job.is_some() {
                     return Err(AgentError::InvalidArgs(
                         "A device observation is already running".into(),

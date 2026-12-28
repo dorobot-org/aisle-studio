@@ -7,6 +7,8 @@ impl Panel {
         } else {
             w.evidence["robot"] == "G1"
         };
+        let observer = setup && g1 && dorobot_studio_core::api::aisle::device_observer_available();
+        let standing = w.evidence["kind"] == "standing-inspection";
         let matching = w.evidence["robot"] == w.robot.name();
         let selected = w.evidence["task_success"] == true && (!setup || matching);
         self.root
@@ -38,37 +40,36 @@ impl Panel {
         );
         let instructions = if !setup {
             "Open Robot → Hardware preflight to check an adapter for the selected robot."
+        } else if g1 && !observer {
+            dorobot_studio_core::api::aisle::OBSERVER_SETUP
+        } else if g1 && (!selected || !standing) {
+            "Complete a successful G1 standing trial to observe external DDS telemetry. Checking local simulation files does not connect to the device."
         } else if !selected {
             "Hardware preflight checklist (read-only · zero motor commands):\n1. Complete a passing closed-loop simulation for this robot in Run.\n2. L2 Real-Nano stack ready: Feetech STS3215 omni-base [IDs 13,14,15] (dorobot-studio) · 6-DOF arm_node + robot_gate (dorobot) · SE(3) TF tree (dora-pose-tree) · Qwen2-VL bridge (dorobot).\n3. Run `dora_skill_factory --preflight-real-nano` or choose Target: Real Nano Dry-Run in Task → Auto-Learn."
         } else if g1 {
-            "Replay encoders and IMU from the selected simulation or observe an external DDS publisher. Motor output stays disabled."
+            "Check local simulation files offline, or observe read-only G1 LowState telemetry on the selected DDS interface. Neither action sends motor commands."
         } else {
             "Adora Nano L2 Hardware Stack: Feetech STS3215 omni-base [13,14,15] + 250ms BaseGuard (dorobot-studio), 6-DOF arm_node + robot_gate (dorobot), and dora-pose-tree (DPT1). Check adapter measurements with 0 motor commands."
         };
         self.label(cx, ids!(device_info), instructions);
         self.root
             .widget(cx, ids!(device_endpoint))
-            .set_visible(cx, setup && g1);
+            .set_visible(cx, observer);
         self.root
             .widget(cx, ids!(device_listen))
             .set_visible(cx, setup && g1);
         self.root
             .widget(cx, ids!(device_stop))
             .set_visible(cx, setup && w.preflighting());
-        self.root.button(cx, ids!(device_replay)).set_text(
-            cx,
-            if g1 {
-                "Replay through DDS"
-            } else {
-                "Check adapter"
-            },
-        );
+        self.root
+            .button(cx, ids!(device_replay))
+            .set_text(cx, "Check simulation files");
         self.root
             .button(cx, ids!(device_replay))
             .set_enabled(cx, !w.busy() && selected);
         self.root
             .button(cx, ids!(device_listen))
-            .set_enabled(cx, !w.busy() && selected && g1);
+            .set_enabled(cx, !w.busy() && selected && standing && observer);
         self.root
             .widget(cx, ids!(device_replay))
             .set_visible(cx, setup && selected);

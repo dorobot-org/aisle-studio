@@ -656,7 +656,7 @@ script_mod! {
             device_title := Title{}
             device_info := Body{}
             device_endpoint := TextInput{width:Fill height:34 empty_text:"Network interface and DDS domain, e.g. en0@0"}
-            Bar{device_replay := mod.widgets.ux.PrimaryButton{text:"Replay through DDS"} device_listen := mod.widgets.ux.ToolButton{text:"Observe device"} device_stop := mod.widgets.ux.StopButton{text:"Stop"}}
+            Bar{device_replay := mod.widgets.ux.PrimaryButton{text:"Check simulation files"} device_listen := mod.widgets.ux.ToolButton{text:"Observe device"} device_stop := mod.widgets.ux.StopButton{text:"Stop"}}
             run_preflight_trial := FormButton{text:"Open Run"}
             device_result := Body{}
             device_folder := mod.widgets.ux.ToolButton{text:"Open preflight folder"}
@@ -1040,7 +1040,7 @@ script_mod! {
             device_title := Title{}
             device_info := Body{}
             device_endpoint := TextInput{width:Fill height:34 empty_text:"Network interface and DDS domain, e.g. en0@0"}
-            Bar{device_replay := mod.widgets.ux.PrimaryButton{text:"Replay through DDS"} device_listen := mod.widgets.ux.ToolButton{text:"Observe device"} device_stop := mod.widgets.ux.StopButton{text:"Stop"}}
+            Bar{device_replay := mod.widgets.ux.PrimaryButton{text:"Check simulation files"} device_listen := mod.widgets.ux.ToolButton{text:"Observe device"} device_stop := mod.widgets.ux.StopButton{text:"Stop"}}
             device_result := Body{}
             device_folder := mod.widgets.ux.ToolButton{text:"Open preflight folder"}
         }

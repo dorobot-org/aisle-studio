@@ -1,9 +1,11 @@
 //! Local simulation jobs shared by the four AISLE Studio panels.
 mod cohort;
+mod device;
 use cohort::evaluate_native_cohort;
 #[cfg(test)]
 use cohort::load_native_cohort;
 mod room_pair;
+pub use device::{device_observer_available, OBSERVER_SETUP};
 pub use dorobot_nexus_native::{LiveCadenceBasis, LiveViewControl, LiveViewMode, SimViewWindow};
 mod fleet_watch;
 use serde_json::Value;
@@ -2104,7 +2106,6 @@ impl Workbench {
         self.load_preflight();
     }
     fn start_preflight(&mut self, endpoint: Option<String>) -> io::Result<()> {
-        self.preflight = Value::Null;
         if endpoint.is_some()
             && (self.robot != Robot::G1
                 || self.evidence["robot"] != "G1"
@@ -2116,6 +2117,10 @@ impl Workbench {
             ));
         }
         self.device_endpoint = endpoint.as_deref().map(parse_device_endpoint).transpose()?;
+        if endpoint.is_some() {
+            device::Observer::configured()?;
+        }
+        self.preflight = Value::Null;
         self.launch("device-preflight", Planner::Reference, None)
     }
 
@@ -2133,9 +2138,6 @@ impl Workbench {
         onboard_rgb: Option<bool>,
     ) -> Option<io::Result<()>> {
         // Pure-Rust runtime: all supported workbench operations run natively without Python.
-        if op == "device-preflight" && self.device_endpoint.is_some() {
-            return None;
-        }
         if op == "compare-observations" {
             let Some(pair) = &self.transfer_comparison else {
                 return Some(Err(io::Error::other("Select a matched Nano trial")));
@@ -3157,6 +3159,9 @@ impl Workbench {
                     return Some(Err(e));
                 }
                 let run_dir = out_dir.clone();
+                let endpoint = self.device_endpoint.take();
+                let cancel = Arc::new(dorobot_nexus_native::SimCancel::default());
+                let stop = cancel.clone();
                 let handle = std::thread::Builder::new()
                     .name("aisle-native-preflight".into())
                     .spawn(move || {
@@ -3184,8 +3189,11 @@ impl Workbench {
                                 "Select a successful simulation trial with its original controller and model",
                             ));
                         }
-                        let report = serde_json::json!({
+                        let mut report = serde_json::json!({
                             "state": "Simulation files checked",
+                            "motor_commands_sent": 0,
+                            "simulation_result_sha256":dorobot_nexus_native::sha256_file(&res_path)?,
+                            "kind":res["kind"],
                             "physical_qualification": false,
                             "source_kind": "Local simulation files",
                             "read_only": true,
@@ -3197,10 +3205,17 @@ impl Workbench {
                             "trial": trial.file_name().and_then(|s| s.to_str()).unwrap_or(""),
                             "mode": "native-rust-preflight",
                         });
-                        fs::write(
-                            run_dir.join("preflight.json"),
-                            serde_json::to_vec_pretty(&report).unwrap_or_default(),
-                        )?;
+                        if let Some((interface, domain)) = endpoint {
+                            if robot != "G1" || res["kind"] != "standing-inspection" {
+                                return Err(io::Error::other("G1 standing trial required for DDS observation"));
+                            }
+                            device::Observer::configured()?.observe(&interface, domain, &run_dir, &stop, &mut report)?;
+                        }
+                        if stop.begin_publishing() {
+                            let tmp = run_dir.join("preflight.tmp");
+                            fs::write(&tmp, serde_json::to_vec_pretty(&report)?)?;
+                            fs::rename(tmp, run_dir.join("preflight.json"))?;
+                        }
                         Ok(())
                     });
                 let Ok(handle) = handle else {
@@ -3208,7 +3223,7 @@ impl Workbench {
                 };
                 self.status = running_status.to_owned();
                 self.job = Some(Job {
-                    runner: JobRunner::Native(Some(handle)),
+                    runner: JobRunner::NativeRun(Some(handle), cancel),
                     dir: out_dir,
                     op,
                     last: Instant::now(),
