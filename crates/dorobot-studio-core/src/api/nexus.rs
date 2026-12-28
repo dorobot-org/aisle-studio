@@ -387,6 +387,13 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 fn launch(settings: &NexusSettings, kind: NexusKind, folder: &Path) -> io::Result<Child> {
     let root = crate::runtime::root();
+    let worker = root.join("tools/nexus_workflow/worker.py");
+    if !worker.is_file() {
+        return Err(invalid(format!(
+            "Missing SO-101 worker at {}",
+            worker.display()
+        )));
+    }
     let model = root.join("data/so101/so101_new_calib.urdf");
     let scene = root.join("data/so101/cube-to-plate.json");
     let runtime = std::env::var_os("DOROBOT_SO101_RUNTIME")
@@ -458,7 +465,9 @@ fn launch(settings: &NexusSettings, kind: NexusKind, folder: &Path) -> io::Resul
     )?;
     let log = File::create(folder.join("worker.log"))?;
     let mut cmd = Command::new(&settings.python);
-    cmd.arg(config)
+    cmd.arg("-B")
+        .arg(worker)
+        .arg(config)
         .env("DOROBOT_NEXUS_STUDIO_PID", std::process::id().to_string())
         .current_dir(folder)
         .stdin(Stdio::null())
@@ -676,6 +685,30 @@ fn supervise(
 mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
+    #[test]
+    fn training_worker_reads_config_and_reports_empty_dataset() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("one step");
+        let dataset = root.path().join("empty dataset");
+        fs::create_dir(&dataset).unwrap();
+        let settings = NexusSettings {
+            dataset: dataset.display().to_string(),
+            train_steps: "1".into(),
+            ..Default::default()
+        };
+        let mut child = launch(&settings, NexusKind::Train, &folder).unwrap();
+        assert!(!child.wait().unwrap().success());
+        let status: NexusSnapshot =
+            serde_json::from_slice(&fs::read(folder.join("status.json")).unwrap()).unwrap();
+        assert_eq!(status.phase, "failed");
+        assert_eq!(status.total_steps, 1);
+        assert!(
+            status.message.contains("No LeRobot v3 datasets"),
+            "{}",
+            status.message
+        );
+    }
+
     #[test]
     fn unsuccessful_exit_overrides_claimed_completion() {
         let mut snapshot = NexusSnapshot {
