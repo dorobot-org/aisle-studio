@@ -98,6 +98,30 @@ pub struct QueuedRsiTask {
     pub preferred_slot: Option<usize>,
     /// Explicit MuJoCo engine flag so L2 MuJoCo skills never auto-spawn `nano_sim_server`.
     pub is_mujoco: bool,
+    // Keep a pending request separate from the URL owned by an active slot.
+    primary_arena_url: String,
+}
+
+impl QueuedRsiTask {
+    fn uses_mujoco_runner(&self) -> bool {
+        self.extra_args
+            .first()
+            .is_some_and(|arg| arg == "--mujoco-runner")
+    }
+
+    fn arena_for(&self, slot: &WorkerSlot) -> String {
+        let mujoco = dora_factory::mujoco_arena_url();
+        if self.is_mujoco || self.uses_mujoco_runner() {
+            return mujoco;
+        }
+        if slot.idx == 0
+            && !self.primary_arena_url.is_empty()
+            && self.primary_arena_url.trim_end_matches('/') != mujoco.trim_end_matches('/')
+        {
+            return self.primary_arena_url.clone();
+        }
+        format!("http://127.0.0.1:{}", slot.port)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -415,9 +439,6 @@ impl RsiWorkerPool {
     ) -> usize {
         let s = spec.normalized();
         self.max_concurrent = s.max_workers.clamp(1, 4);
-        if !primary_arena_url.trim().is_empty() {
-            self.slots[0].arena_url = primary_arena_url.trim().to_owned();
-        }
         let mut queued = 0usize;
         for sid in &s.scenarios {
             let sc_opt = catalog.iter().find(|c| &c.id == sid);
@@ -441,6 +462,7 @@ impl RsiWorkerPool {
                 gate_trials: s.gate_trials,
                 extra_args,
                 preferred_slot: None,
+                primary_arena_url: primary_arena_url.trim().to_owned(),
                 is_mujoco: sc_opt.is_some_and(|c| c.is_mujoco()),
             });
             queued += 1;
@@ -458,11 +480,6 @@ impl RsiWorkerPool {
         arena_url: &str,
         zh: bool,
     ) {
-        // Stop the old job on its own endpoint before replacing that endpoint.
-        self.slots[0].kill_job();
-        if !arena_url.trim().is_empty() {
-            self.slots[0].arena_url = arena_url.trim().to_owned();
-        }
         let is_mujoco_skill = sc.is_mujoco();
         let is_l2 = sc
             .frozen
@@ -558,12 +575,18 @@ impl RsiWorkerPool {
             gate_trials: 1,
             extra_args: extra,
             preferred_slot: Some(0),
+            primary_arena_url: arena_url.trim().to_owned(),
             is_mujoco: is_mujoco_skill,
         };
-        self.spawn_on_slot(0, task, studio_root, aisle_root);
+        // Live requests use the same endpoint reservation as experiment jobs.
+        // Keep the latest primary request while a simulator is occupied.
+        self.queue.retain(|t| t.preferred_slot != Some(0));
+        self.queue.push_front(task);
+        self.dispatch_pending(studio_root, aisle_root);
     }
 
     pub fn stop_slot(&mut self, slot_idx: usize) {
+        self.queue.retain(|t| t.preferred_slot != Some(slot_idx));
         if let Some(slot) = self.slots.get_mut(slot_idx) {
             slot.kill_job();
         }
@@ -621,58 +644,44 @@ impl RsiWorkerPool {
         any_finished
     }
 
+    fn available_slot(&self, task: &QueuedRsiTask) -> Option<(usize, String)> {
+        self.slots
+            .iter()
+            .filter(|slot| !slot.is_busy() && task.preferred_slot.is_none_or(|idx| slot.idx == idx))
+            .find_map(|slot| {
+                let url = task.arena_for(slot);
+                let busy = self.slots.iter().any(|other| {
+                    other.is_busy()
+                        && other.arena_url.trim_end_matches('/') == url.trim_end_matches('/')
+                });
+                (!busy).then_some((slot.idx, url))
+            })
+    }
+
     fn dispatch_pending(&mut self, studio_root: &Path, aisle_root: &Path) {
         while self.active_count() < self.max_concurrent {
-            let Some(next) = self.queue.front() else {
+            // A fold waiting for MuJoCo must not block work on another simulator.
+            let Some((pos, idx, url)) = self.queue.iter().enumerate().find_map(|(pos, task)| {
+                self.available_slot(task).map(|(idx, url)| (pos, idx, url))
+            }) else {
                 break;
             };
-            if next.is_mujoco
-                && self
-                    .slots
-                    .iter()
-                    .any(|s| s.is_busy() && s.arena_url == dora_factory::mujoco_arena_url())
-            {
-                break;
-            }
-            let target_slot = if let Some(pref) = next.preferred_slot {
-                if pref < self.slots.len() && !self.slots[pref].is_busy() {
-                    Some(pref)
-                } else {
-                    None
-                }
-            } else {
-                self.slots.iter().position(|s| !s.is_busy())
-            };
-            let Some(idx) = target_slot else {
-                break;
-            };
-            let task = self.queue.pop_front().unwrap();
-            self.spawn_on_slot(idx, task, studio_root, aisle_root);
+            let task = self.queue.remove(pos).unwrap();
+            self.spawn_on_slot(idx, url, task, studio_root, aisle_root);
         }
     }
 
     fn spawn_on_slot(
         &mut self,
         slot_idx: usize,
+        arena_url: String,
         task: QueuedRsiTask,
         studio_root: &Path,
         aisle_root: &Path,
     ) {
         let slot = &mut self.slots[slot_idx];
-        let is_mujoco_runner = task
-            .extra_args
-            .first()
-            .is_some_and(|s| s == "--mujoco-runner");
+        let is_mujoco_runner = task.uses_mujoco_runner();
         let is_mujoco = task.is_mujoco || is_mujoco_runner;
-        // Route MuJoCo jobs exclusively to the dedicated MuJoCo arena and restore
-        // Nexus slots to their dedicated WORKER_PORTS so L2 MuJoCo never hits Nexus.
-        let arena_url = if is_mujoco {
-            dora_factory::mujoco_arena_url()
-        } else if slot.arena_url == dora_factory::mujoco_arena_url() {
-            format!("http://127.0.0.1:{}", slot.port)
-        } else {
-            slot.arena_url.clone()
-        };
         slot.arena_url = arena_url.clone();
 
         // Reap any previously exited arena child before potentially spawning a new one.
@@ -871,6 +880,67 @@ impl RsiWorkerPool {
 #[cfg(test)]
 mod worker_tests {
     use super::*;
+
+    #[test]
+    fn live_and_queued_folds_wait_for_the_same_secondary_endpoint() {
+        let mut pool = RsiWorkerPool::default();
+        let url = dora_factory::mujoco_arena_url();
+        let sc = DoraScenarioSummary {
+            id: "fold".into(),
+            title: "fold".into(),
+            instruction: String::new(),
+            scenario_path: PathBuf::new(),
+            source: dora_factory::ScenarioSource::BuiltinDemo,
+            scene_name: None,
+            physics_engine: "MuJoCo".into(),
+            runner_manifest: None,
+            object_count: 0,
+            dynamic_objects: vec![],
+            predicate_names: vec![],
+            training_run_count: 0,
+            frozen: None,
+        };
+        let root = Path::new(".");
+        pool.slots[1].arena_url = url.clone();
+        pool.slots[1].active = Some(ActiveSlotJob {
+            experiment_id: "owner".into(),
+            experiment_name: "owner".into(),
+            scenario_id: sc.id.clone(),
+            scenario_title: sc.title.clone(),
+            arch_tag: String::new(),
+            agent_tag: String::new(),
+            started_at: Instant::now(),
+            phase: "running".into(),
+            round: 1,
+            max_rounds: 1,
+            trial: 1,
+            gate_trials: 1,
+            gate_passed_so_far: 0,
+            message: String::new(),
+        });
+        let mut spec = RsiExperimentSpec::new_draft(vec![sc.id.clone()], false);
+        spec.max_workers = 2;
+        pool.enqueue_experiment(
+            &spec,
+            std::slice::from_ref(&sc),
+            root,
+            root,
+            "http://localhost:9911",
+            false,
+        );
+        assert_eq!(pool.queue.len(), 1);
+        assert_eq!(pool.active_count(), 1);
+        pool.queue.clear();
+        pool.start_live_skill_on_primary(&sc, root, root, &url, false);
+        assert_eq!(pool.active_count(), 1);
+        assert_eq!(pool.queue.len(), 1);
+        assert!(!pool.slots[0].is_busy());
+        assert!(pool.available_slot(&pool.queue[0]).is_none());
+        pool.stop_slot(1);
+        assert_eq!(pool.available_slot(&pool.queue[0]), Some((0, url)));
+        pool.stop_slot(0);
+        assert!(!pool.is_any_running());
+    }
 
     #[test]
     fn stop_before_spawn_prevents_late_launch() {
