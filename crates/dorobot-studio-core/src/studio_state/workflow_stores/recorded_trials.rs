@@ -107,30 +107,26 @@ impl ReplayState {
         {
             return Err(invalid("Provide one of tick, time_s or event"));
         }
-        let target = if let Some(t) = args["tick"].as_u64() {
-            t
-        } else if let Some(seconds) = args["time_s"]
-            .as_f64()
-            .filter(|v| v.is_finite() && *v >= 0.)
-        {
-            let dt = self
-                .dt
-                .ok_or_else(|| invalid("Recording has no physics clock"))?;
-            (seconds / dt).round() as u64
-        } else if args["event"] == "failure" {
-            failure.ok_or_else(|| invalid("This trial has no recorded failure event"))?
+        let i = if let Some(seconds) = args["time_s"].as_f64().filter(|v|v.is_finite() && *v >= 0.) {
+            let dt = self.dt.ok_or_else(|| invalid("Recording has no physics clock"))?;
+            // Compare against the original request, including the last frame.
+            // Rounding to a whole tick first can return a frame before the request.
+            self.steps.partition_point(|&tick| (tick as f64) * dt < seconds)
         } else {
-            return Err(invalid(
-                "Expected a nonnegative tick or time, or event 'failure'",
-            ));
+            let target = if let Some(t) = args["tick"].as_u64() {
+                t
+            } else if args["event"] == "failure" {
+                failure.ok_or_else(|| invalid("This trial has no recorded failure event"))?
+            } else {
+                return Err(invalid("Expected a nonnegative tick or time, or event 'failure'"));
+            };
+            // Diagnosis packets can contain a failure tick without a clock or video.
+            if self.dir.is_none() && args["event"] == "failure" {
+                self.tick = Some(target);
+                return Ok(());
+            }
+            self.steps.partition_point(|&tick| tick < target)
         };
-        // Legacy diagnosis packets can contain a failure tick without a clock
-        // or video. Never invent a timestamp or claim a frame in that case.
-        if self.dir.is_none() && args["event"] == "failure" {
-            self.tick = Some(target);
-            return Ok(());
-        }
-        let i = self.steps.partition_point(|&tick| tick < target);
         let tick = self
             .steps
             .get(i)
@@ -156,6 +152,12 @@ impl ReplayState {
         self.pending_camera = Some(cam);
         Ok(())
     }
+}
+
+fn matches_recorded_controller(result: &Value, digest: &str) -> bool {
+    let legacy_visual = result["engine"].is_null() && result["kind"] == "visual-approach"
+        && result["final_distance_m"].as_f64().is_some_and(f64::is_finite);
+    (result["engine"] == "nexus3d-native" || legacy_visual) && result["controller_hash"] == digest
 }
 
 pub(super) fn safe_trial_id(id: &str) -> bool {
@@ -453,9 +455,9 @@ impl EvidenceStore {
         t.metadata["kind"] = result["kind"].clone();
         t.metadata["scenario_id"] = result["scenario_id"].clone();
         t.metadata["steps"] = result["steps"].clone();
-        if result["kind"] == "table-transfer" || result["placed_count"].is_u64() {
-            t.metadata["placed_count"] = result["placed_count"].clone();
-            t.metadata["target_count"] = result["target_count"].clone();
+        if let Some((placed, total)) = crate::api::aisle::cube_counts(&result) {
+            t.metadata["placed_count"] = json!(placed);
+            t.metadata["target_count"] = json!(total);
         } else {
             t.metadata["measured_delta"] = result["measured_delta"].clone();
         }
@@ -515,9 +517,10 @@ impl EvidenceStore {
             .as_str()
             .or_else(|| variant_result["kind"].as_str())
             .unwrap_or("");
-        let is_transfer = kind == "table-transfer"
-            || parent_result["placed_count"].is_u64()
-            || variant_result["placed_count"].is_u64();
+        let parent_counts = crate::api::aisle::cube_counts(&parent_result);
+        let variant_counts = crate::api::aisle::cube_counts(&variant_result);
+        let is_transfer =
+            kind == "table-transfer" || parent_counts.is_some() || variant_counts.is_some();
         let is_approach = kind == "visual-approach"
             || parent_result["final_distance_m"].is_f64()
             || variant_result["final_distance_m"].is_f64();
@@ -534,13 +537,9 @@ impl EvidenceStore {
             "diff_patch": v.diff_patch,
         });
         if is_transfer {
-            let p_placed = parent_result["placed_count"]
-                .as_i64()
-                .or_else(|| parent_result["measured_delta"].as_f64().map(|v| v.round() as i64));
-            let v_placed = variant_result["placed_count"]
-                .as_i64()
-                .or_else(|| variant_result["measured_delta"].as_f64().map(|v| v.round() as i64));
-            out["delta_placed_cubes"] = json!(p_placed.zip(v_placed).map(|(a, b)| b - a));
+            out["delta_placed_cubes"] = json!(parent_counts
+                .zip(variant_counts)
+                .map(|((a, _), (b, _))| b as i64 - a as i64));
         } else if is_approach {
             let p_dist = parent_result["final_distance_m"]
                 .as_f64()
@@ -567,7 +566,7 @@ impl EvidenceStore {
             .ok_or_else(|| invalid("Missing result"))?;
         let controller = src.dir.join("controller.json");
         let sha = sha256_file(&controller).map_err(invalid)?;
-        if result["engine"] != "nexus3d-native" || result["controller_hash"] != sha {
+        if !matches_recorded_controller(&result, &sha) {
             return Err(invalid("This trial needs its original Nexus controller"));
         }
         let patch = variant
@@ -689,6 +688,33 @@ impl EvidenceStore {
 #[cfg(test)]
 mod replay_tests {
     use super::*;
+
+    #[test]
+    fn original_controller_is_required_for_legacy_visual_trials() {
+        let mut result=json!({"kind":"visual-approach","final_distance_m":0.496,"controller_hash":"original"});
+        assert!(matches_recorded_controller(&result,"original"));
+        assert!(!matches_recorded_controller(&result,"edited"));
+        result["engine"]=json!("nexus3d-native");
+        assert!(matches_recorded_controller(&result,"original"));
+        assert!(!matches_recorded_controller(&result,"edited"));
+        result["engine"]=json!("other");
+        assert!(!matches_recorded_controller(&result,"original"));
+    }
+
+    #[test]
+    fn fractional_seek_never_anticipates_or_clamps_to_the_end() {
+        let mut replay=ReplayState {
+            dt:Some(0.01), steps:(0..25).map(|n|1+n*5).collect(), ..Default::default()
+        };
+        for (seconds,tick) in [(0.01,1),(0.012,6),(0.0149,6),(0.0151,6),(0.06,6),(0.1,11),(1.21,121)] {
+            replay.seek(&json!({"time_s":seconds}),None).unwrap();
+            assert_eq!(replay.tick,Some(tick));
+        }
+        for seconds in [1.211,1.216] {
+            assert!(replay.seek(&json!({"time_s":seconds}),None).is_err());
+            assert_eq!(replay.tick,Some(121));
+        }
+    }
 
     #[test]
     fn replay_uses_the_archive_clock_and_limits_views_to_the_recording() {

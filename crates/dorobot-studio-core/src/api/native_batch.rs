@@ -299,8 +299,13 @@ fn active() -> MutexGuard<'static, Vec<Active>> {
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// One active owner per batch, including a worker with queued repetitions.
+pub fn active_count(root: &Path) -> usize {
+    active().iter().filter(|job| job.root == root).count()
+}
+
 pub fn is_active(root: &Path) -> bool {
-    active().iter().any(|a| a.root == root)
+    active_count(root) != 0
 }
 
 /// Running physics cooperatively observes SimCancel. The stop flag also prevents
@@ -323,7 +328,7 @@ pub(crate) fn trial_dir(folder: &Path, row: &Value) -> Result<PathBuf> {
         .filter(|id| !id.is_empty() && *id != "." && *id != ".." && !id.contains(['/', '\\']))
         .ok_or("Invalid repetition id")?;
     let relative = match row["trial_dir"].as_str() {
-        None => id.to_owned(),
+        None if row["trial_dir"].is_null() => id.to_owned(),
         Some(rel) if rel == id || rel == format!("trials/{id}") => rel.to_owned(),
         _ => return Err("Invalid trial directory".into()),
     };
@@ -370,6 +375,49 @@ fn cancel(row: &mut Value) {
     }
 }
 
+// Retry and execution use the same controller, robot, task and digest checks.
+fn trial_inputs(root: &Path, folder: &Path, doc: &Value, row: &Value)
+    -> io::Result<(Robot,PathBuf,String,Option<PathBuf>)> {
+    let controller_path = controller_file(folder);
+    let controller = read(&controller_path).map_err(io::Error::other)?;
+    let bot = robot(&controller).map_err(io::Error::other)?;
+    if doc["robot"].as_str().is_some_and(|name| name != bot.name()) {
+        return Err(io::Error::other(
+            "Batch robot differs from the prepared controller",
+        ));
+    }
+    let ctrl_sha = sha256_file(&controller_path)?;
+    if row["controller_sha256"]
+        .as_str()
+        .or_else(|| doc["controller_sha256"].as_str())
+        .is_some_and(|s| !s.is_empty() && s != ctrl_sha)
+    {
+        return Err(io::Error::other("Batch controller changed"));
+    }
+    let source = bound_task_source(root, &controller_path).map_err(io::Error::other)?;
+    let task_sha = source.as_deref().map(sha256_file).transpose()?;
+    if row["task_sha256"]
+        .as_str()
+        .or_else(|| doc["task_sha256"].as_str())
+        .is_some_and(|s| !s.is_empty() && Some(s) != task_sha.as_deref())
+    {
+        return Err(io::Error::other("Batch task changed"));
+    }
+    Ok((bot, controller_path, ctrl_sha, source))
+}
+
+pub fn validate_retry(root: &Path, folder: &Path, doc: &Value, row: &Value) -> Result<()> {
+    if !matches!(row["status"].as_str(),Some("cancelled" | "failed" | "stopped")) {
+        return Err("Only a failed or cancelled trial can be retried".into());
+    }
+    trial_dir(folder,row)?;
+    trial_inputs(root,folder,doc,row).map_err(err)?;
+    if !row["seed"].is_u64() {
+        return Err("Missing repetition seed".into());
+    }
+    Ok(())
+}
+
 pub fn request(root: &Path, folder: &Path, id: &str, retry: bool) -> Result<String> {
     request_with_origin(root, folder, id, retry, None)
 }
@@ -400,12 +448,7 @@ pub(crate) fn request_with_origin(
         if stopping {
             return Err("Wait for the batch to stop".into());
         }
-        if !matches!(
-            pre["repetitions"][pre_idx]["status"].as_str(),
-            Some("cancelled" | "failed" | "stopped")
-        ) {
-            return Err("Only a failed or cancelled trial can be retried".into());
-        }
+        validate_retry(root,folder,&pre,&pre["repetitions"][pre_idx])?;
     } else if !matches!(
         pre["repetitions"][pre_idx]["status"].as_str(),
         Some("planned" | "running")
@@ -425,18 +468,15 @@ pub(crate) fn request_with_origin(
         .and_then(|a| a.iter().position(|r| r["run_id"] == id))
         .ok_or("Unknown trial")?;
     let batch_id = doc["batch_id"].clone();
+    if retry {
+        if job.as_ref().is_some_and(|j| j.stopping) {
+            return Err("Wait for the batch to stop".into());
+        }
+        validate_retry(root,folder,&doc,&doc["repetitions"][idx])?;
+    }
     let row = &mut doc["repetitions"][idx];
     trial_dir(folder, row)?;
     if retry {
-        if job.is_some_and(|j| j.stopping) {
-            return Err("Wait for the batch to stop".into());
-        }
-        if !matches!(
-            row["status"].as_str(),
-            Some("cancelled" | "failed" | "stopped")
-        ) {
-            return Err("Only a failed or cancelled trial can be retried".into());
-        }
         // Preserve the parent row and directory, including annotations and hashes.
         let mut child = row.clone();
         let created = stamp();
@@ -696,23 +736,14 @@ fn worker(root: &Path, folder: &Path) -> Result<()> {
                 } else {
                     "Failed"
                 };
-                row["reason"] = json!(if kind == "table-transfer"
-                    || result_doc
-                        .as_ref()
-                        .is_some_and(|r| r["placed_count"].is_u64())
-                {
-                    let placed = result_doc
-                        .as_ref()
-                        .and_then(|r| r["placed_count"].as_u64())
-                        .unwrap_or(outcome.measured_delta.round().max(0.0) as u64);
-                    let target = result_doc
-                        .as_ref()
-                        .and_then(|r| r["target_count"].as_u64())
-                        .unwrap_or(outcome.requested_delta.round().max(0.0) as u64);
+                let counts = result_doc.as_ref().and_then(super::aisle::cube_counts);
+                row["reason"] = json!(if let Some((placed, target)) = counts {
                     format!(
                         "{label} · placed {placed}/{target} cubes ({} steps, {})",
                         outcome.steps, outcome.backend
                     )
+                } else if kind == "table-transfer" {
+                    format!("{label} · placement counts unavailable")
                 } else if kind == "visual-approach"
                     || result_doc
                         .as_ref()
@@ -761,33 +792,9 @@ fn execute(
 ) -> io::Result<dorobot_nexus_native::NativeSimOutcome> {
     let row = &doc["repetitions"][idx];
     let cfg = &doc["configuration"];
-    let controller_path = controller_file(folder);
-    let controller = read(&controller_path).map_err(io::Error::other)?;
-    let bot = robot(&controller).map_err(io::Error::other)?;
-    if doc["robot"].as_str().is_some_and(|name| name != bot.name()) {
-        return Err(io::Error::other(
-            "Batch robot differs from the prepared controller",
-        ));
-    }
-    let ctrl_sha = sha256_file(&controller_path)?;
-    if row["controller_sha256"]
-        .as_str()
-        .or_else(|| doc["controller_sha256"].as_str())
-        .is_some_and(|s| !s.is_empty() && s != ctrl_sha)
-    {
-        return Err(io::Error::other("Batch controller changed"));
-    }
+    let (bot, controller_path, ctrl_sha, source) = trial_inputs(root,folder,doc,row)?;
     if row["recording"]["agent_history"] == true {
         record_launch(dir, row["agent_tx_id"].as_str(), &controller_path)?;
-    }
-    let source = bound_task_source(root, &controller_path).map_err(io::Error::other)?;
-    let task_sha = source.as_deref().map(sha256_file).transpose()?;
-    if row["task_sha256"]
-        .as_str()
-        .or_else(|| doc["task_sha256"].as_str())
-        .is_some_and(|s| !s.is_empty() && Some(s) != task_sha.as_deref())
-    {
-        return Err(io::Error::other("Batch task changed"));
     }
     let task = source
         .as_deref()
@@ -1001,6 +1008,19 @@ mod tests {
         let cfg = json!({"repeat_count": 1, "seed_mode": "sequence", "base_seed": 1});
         assert!(preview(&root, &dora_ctrl, &cfg, &[1]).is_err());
         assert!(create(&root, &dora_ctrl, &cfg, false).is_err());
+
+        fs::copy(&dora_ctrl,batch.join("controller.json")).unwrap();
+        let mut failed = after;
+        failed["repetitions"][0]["status"]=json!("failed");
+        failed["repetitions"][0]["seed"]=json!(55);
+        write(&file,&failed).unwrap();
+        let before=fs::read(&file).unwrap();
+        let reason=validate_retry(&root,&batch,&failed,&failed["repetitions"][0]).unwrap_err();
+        assert!(reason.contains("Dora skill"),"{reason}");
+        assert_eq!(request(&root,&batch,"r1",true).unwrap_err(),reason);
+        assert_eq!(fs::read(&file).unwrap(),before);
+        assert!(!batch.join(OWNER).exists());
+        assert_eq!(active_count(&root),0);
 
         let _ = fs::remove_dir_all(root);
     }

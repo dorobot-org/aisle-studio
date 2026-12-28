@@ -293,7 +293,7 @@ pub fn build_run_entry(orig_idx: usize, dir: &Path) -> RunHistoryEntry {
 
 fn filter_indices(entries: &[RunHistoryEntry], filter: RunFilter) -> Vec<usize> {
     // `entries` is already newest-first.
-    let mut out: Vec<usize> = entries
+    entries
         .iter()
         .enumerate()
         .filter(|(_, e)| match filter {
@@ -302,12 +302,7 @@ fn filter_indices(entries: &[RunHistoryEntry], filter: RunFilter) -> Vec<usize> 
             RunFilter::All => true,
         })
         .map(|(i, _)| i)
-        .collect();
-    if out.is_empty() && filter != RunFilter::All && !entries.is_empty() {
-        // Never leave the user staring at an empty list if none match the default 3D filter.
-        out = (0..entries.len()).collect();
-    }
-    out
+        .collect()
 }
 
 impl RunHistoryList {
@@ -336,6 +331,16 @@ impl Widget for RunHistoryList {
         }
         if filter_changed {
             self.rebuild_filtered();
+            if !self
+                .filtered
+                .iter()
+                .any(|&i| Some(self.entries[i].orig_idx) == self.selected_orig_idx)
+            {
+                self.selected_orig_idx = self.filtered.first().map(|&i| self.entries[i].orig_idx);
+                if let Some(index) = self.selected_orig_idx {
+                    cx.widget_action(uid, RunHistoryAction::Select(index));
+                }
+            }
             self.view.redraw(cx);
         }
         let list = self.view.portal_list(cx, ids!(hist_list));
@@ -420,18 +425,15 @@ impl RunHistoryListRef {
                 .collect();
             inner.rebuild_filtered();
         }
-        inner.selected_orig_idx = selected.and_then(|sel| history.iter().position(|p| p == sel));
-        // If user selected a run that isn't visible under current filter (e.g. via < / >), switch to All.
-        if let Some(sel_idx) = inner.selected_orig_idx {
-            let visible = inner
-                .filtered
-                .iter()
-                .any(|&ei| inner.entries.get(ei).is_some_and(|e| e.orig_idx == sel_idx));
-            if !visible && !inner.entries.is_empty() {
-                inner.filter = RunFilter::All;
-                inner.rebuild_filtered();
-            }
-        }
+        // A hidden external selection must not undo the user's filter.
+        inner.selected_orig_idx = selected
+            .and_then(|sel| history.iter().position(|p| p == sel))
+            .filter(|idx| {
+                inner
+                    .filtered
+                    .iter()
+                    .any(|&i| inner.entries[i].orig_idx == *idx)
+            });
         let shown = inner.filtered.len();
         let total = inner.entries.len();
         inner
@@ -522,6 +524,8 @@ mod tests {
         assert_eq!(filter_indices(&entries, RunFilter::With3D), vec![0, 1]);
         assert_eq!(filter_indices(&entries, RunFilter::Passed), vec![0, 2]);
         assert_eq!(filter_indices(&entries, RunFilter::All), vec![0, 1, 2]);
+        assert!(filter_indices(&entries[1..2], RunFilter::Passed).is_empty());
+        assert!(filter_indices(&entries[2..], RunFilter::With3D).is_empty());
     }
 
     #[test]

@@ -313,6 +313,7 @@ impl StudioControlBus {
         };
         let task_ready = task.prepared_controller_ready();
         let trial_count = evidence.trials.len();
+        let active_batches = crate::api::native_batch::active_count(&self.aisle_root);
 
         json!({
             "active_page": shell.active_page,
@@ -334,7 +335,7 @@ impl StudioControlBus {
                 "robot": "ready",
                 "scene": scene_status,
                 "task": if task_ready { "ready" } else { "next" },
-                "run": if run.sim_running || crate::api::native_batch::is_active(&self.aisle_root) { "running" } else if task_ready { "next" } else { "waiting" },
+                "run": if run.sim_running || active_batches > 0 { "running" } else if task_ready { "next" } else { "waiting" },
                 "evidence": if trial_count > 0 { "ready" } else { "waiting" },
             },
             "state_revs": {
@@ -354,8 +355,9 @@ impl StudioControlBus {
             "pending_questions": shell.pending_questions,
             "running_jobs": {
                 "simulation": run.sim_running,
-                "batches": run.batches.len(),
+                "batches": active_batches,
             },
+            "batch_history_count": run.batches.len(),
         })
     }
 

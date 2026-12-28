@@ -452,8 +452,7 @@ fn format_run_report(
         .or_else(|| result["physics_ticks"].as_f64().map(|t| t * 0.01))
         .or_else(|| result["steps"].as_f64().map(|s| s * 0.01));
     let picked = result["cubes_picked"].as_u64();
-    let placed = result["cubes_placed"].as_u64();
-    let total = result["cubes_total"].as_u64();
+    let (placed, total) = super::aisle::cube_counts(&result).unzip();
     let tilt = result["peak_tilt_deg"].as_f64();
     let contacts = result["robot_furniture_contacts"]
         .as_object()
