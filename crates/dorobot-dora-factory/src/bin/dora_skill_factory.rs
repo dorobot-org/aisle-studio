@@ -29,7 +29,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dorobot_dora_factory::audit::audit_rust_skill_source;
-use dorobot_dora_factory::fastwam_dataset::{merge_fastwam_datasets, FastWamDatasetWriter};
+use dorobot_dora_factory::fastwam_dataset::{
+    merge_fastwam_datasets, FastWamDatasetWriter, VideoEncoder,
+};
 use dorobot_dora_factory::http::{http_bytes, http_json, http_json_timeout};
 use dorobot_dora_factory::l2_graph::{
     audit_l2_plan, compile_scenario_to_l2_plan, write_l2_dataflow_yaml, write_l2_node_manifests,
@@ -322,6 +324,7 @@ struct Cli {
     wrist_dims: [u32; 2],
     render_threads: usize,
     keep_raw: bool,
+    retry_recording: Option<PathBuf>,
     publish_evidence_sample: usize,
     merge_datasets: Option<PathBuf>,
     merge_srcs: Vec<PathBuf>,
@@ -507,6 +510,7 @@ fn parse_cli() -> Result<Cli, String> {
     let mut wrist_dims: [u32; 2] = [240, 180];
     let mut render_threads: usize = 6;
     let mut keep_raw = false;
+    let mut retry_recording = None;
     let mut publish_evidence_sample: usize = 1;
     let mut merge_datasets: Option<PathBuf> = None;
     let mut merge_srcs: Vec<PathBuf> = Vec::new();
@@ -596,12 +600,16 @@ fn parse_cli() -> Result<Cli, String> {
             "--head-dims" => { head_dims = parse_dims(&next(i)?)?; i += 2; }
             "--wrist-dims" => { wrist_dims = parse_dims(&next(i)?)?; i += 2; }
             "--render-threads" => { render_threads = next(i)?.parse().map_err(|_| "bad --render-threads")?; i += 2; }
+            "--retry-recording" => { retry_recording = Some(PathBuf::from(next(i)?)); i += 2; }
             "--keep-raw" => { keep_raw = true; i += 1; }
             "--publish-evidence-sample" => { publish_evidence_sample = next(i)?.parse().map_err(|_| "bad --publish-evidence-sample")?; i += 2; }
             "--merge-datasets" => { merge_datasets = Some(PathBuf::from(next(i)?)); i += 2; }
             "--merge-src" => { merge_srcs.push(PathBuf::from(next(i)?)); i += 2; }
             other => return Err(format!("Unknown argument: {other}")),
         }
+    }
+    if retry_recording.is_some() && (collect_dataset.is_none() || merge_datasets.is_some()) {
+        return Err("--retry-recording requires --collect-dataset and cannot merge".into());
     }
     Ok(Cli {
         studio_root,
@@ -669,6 +677,7 @@ fn parse_cli() -> Result<Cli, String> {
         wrist_dims,
         render_threads: render_threads.clamp(1, 16),
         keep_raw,
+        retry_recording,
         publish_evidence_sample,
         merge_datasets,
         merge_srcs,
@@ -2004,11 +2013,10 @@ fn execute_episode_with_reset(
             "wrist_dims": cli.wrist_dims,
         })),
     ) {
-        let stride = vstart["stride_ticks"]
-            .as_u64()
-            .unwrap_or((100 / gpu_fps) as u64)
-            .max(1);
-        actual_sim_fps = 100.0 / stride as f64;
+        actual_sim_fps = vstart["fps"]
+            .as_f64()
+            .filter(|fps| *fps > 0.0)
+            .unwrap_or(gpu_fps as f64);
     } else {
         let mj_stride = (100 / gpu_fps.max(1)).max(1);
         if http_json(
@@ -3573,6 +3581,45 @@ fn sync_runner_sdk_files(builtin_runner: &Path, dst_runner: &Path) {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PendingExport {
+    scenario_id: String,
+    instruction: String,
+    seed: u64,
+    domain_rand: bool,
+    episode_index: usize,
+    fps: f64,
+}
+
+fn retry_export(cli: &Cli, root: &Path, recording: &Path) -> Result<(), String> {
+    let pending = recording.with_file_name("pending_export.json");
+    let descriptor = fs::read(&pending).map_err(|e| format!("Read {}: {e}", pending.display()))?;
+    let export: PendingExport = serde_json::from_slice(&descriptor).map_err(|e| e.to_string())?;
+    let mut writer = FastWamDatasetWriter::open_or_create(root, export.fps)?;
+    if writer.episode_count() != export.episode_index {
+        return Err(format!(
+            "Expected episode {}, found {}. Check for an already exported recording.",
+            export.episode_index,
+            writer.episode_count()
+        ));
+    }
+    let episode = writer.append_from_recording(
+        recording,
+        &export.scenario_id,
+        &export.instruction,
+        export.seed,
+        export.domain_rand,
+        &cli.ffmpeg_bin,
+        !cli.keep_raw,
+    )?;
+    let _ = fs::remove_file(pending);
+    println!(
+        "[collect] Recovered episode {} ({} frames)",
+        episode.episode_index, episode.length
+    );
+    Ok(())
+}
+
 fn main() {
     let cli = match parse_cli() {
         Ok(c) => c,
@@ -3632,6 +3679,20 @@ fn main() {
                 eprintln!("[collect:merge] Failed: {e}");
                 std::process::exit(1);
             }
+        }
+    }
+
+    if let Some(root) = &cli.collect_dataset {
+        if let Err(err) = VideoEncoder::detect(&cli.ffmpeg_bin) {
+            eprintln!("[collect] {err}");
+            std::process::exit(1);
+        }
+        if let Some(recording) = &cli.retry_recording {
+            if let Err(err) = retry_export(&cli, root, recording) {
+                eprintln!("[collect] Cannot retry export: {err}");
+                std::process::exit(1);
+            }
+            return;
         }
     }
 
@@ -3767,8 +3828,15 @@ fn main() {
             .unwrap_or(sid)
             .to_owned();
 
-        let tmp_root = dataset_root.join(format!(".tmp_collect_{}", std::process::id()));
-        let _ = fs::create_dir_all(&tmp_root);
+        // Private, unique directories also protect retained attempts across PID reuse.
+        let tmp_root = tempfile::Builder::new()
+            .prefix(".tmp_collect_")
+            .tempdir_in(&dataset_root)
+            .unwrap_or_else(|e| {
+                eprintln!("[collect] Cannot create temporary recording directory: {e}");
+                std::process::exit(1);
+            })
+            .keep();
 
         println!(
             "[collect] Starting Pure-Rust FastWAM collection: scenario={sid} target={target_eps} (existing={initial_count}) seed_start={} dr={} fps={} perturb=±{perturb_xy:.3}m/±{perturb_yaw:.1}°",
@@ -3901,6 +3969,29 @@ fn main() {
                             }
                         }
 
+                        // A recoverable error stops collection before a subsequent reset can
+                        // replace the simulator's pending frames or reuse this episode number.
+                        let export = PendingExport {
+                            scenario_id: sid.to_owned(),
+                            instruction: task_instruction.clone(),
+                            seed,
+                            domain_rand: collect_cli.domain_rand,
+                            episode_index: writer.episode_count(),
+                            fps: actual_fps,
+                        };
+                        let pending = ep_dir.join("pending_export.json");
+                        if let Err(e) = serde_json::to_vec_pretty(&export)
+                            .map_err(io::Error::other)
+                            .and_then(|data| fs::write(&pending, data))
+                        {
+                            failed_this_run += 1;
+                            eprintln!(
+                                "[collect] Cannot write {}: {e}. Recording retained.",
+                                pending.display()
+                            );
+                            break;
+                        }
+
                         // Deferred multi-core 3-camera RGB24 render ONLY after Judge PASS!
                         let render_res = http_json_timeout(
                             &collect_cli.arena_url,
@@ -3911,7 +4002,8 @@ fn main() {
                         );
                         if let Err(e) = render_res {
                             failed_this_run += 1;
-                            eprintln!("[collect] Deferred 3-cam render failed on attempt {trial_num}: {e}");
+                            eprintln!("[collect] Deferred 3-cam render failed on attempt {trial_num}: {e}. Retry POST /video/render_onboard before reset, then use --retry-recording {}", ep_dir.join("recording.json").display());
+                            break;
                         } else {
                             let r_wall = render_res
                                 .as_ref()
@@ -3944,7 +4036,8 @@ fn main() {
                                 }
                                 Err(e) => {
                                     failed_this_run += 1;
-                                    eprintln!("[collect] Export failed on attempt {trial_num}: {e}");
+                                    eprintln!("[collect] Export failed on attempt {trial_num}: {e}. Retained input for --collect-dataset {} --retry-recording {}", dataset_root.display(), ep_dir.join("recording.json").display());
+                                    break;
                                 }
                             }
                         }
@@ -3968,14 +4061,14 @@ fn main() {
                 }
             }
 
-            // Immediately delete temporary trial directory so SSD stays clean on remote Mac Studios!
+            // Only committed or rejected trials reach cleanup.
             if !collect_cli.keep_raw {
                 let _ = fs::remove_dir_all(&ep_dir);
                 let _ = fs::remove_file(&plan_file);
             }
         }
         if !collect_cli.keep_raw {
-            let _ = fs::remove_dir_all(&tmp_root);
+            let _ = fs::remove_dir(&tmp_root); // Preserve attempts retained for recovery.
         }
 
         let report = json!({

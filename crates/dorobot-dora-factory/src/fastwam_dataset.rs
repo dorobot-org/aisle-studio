@@ -6,8 +6,7 @@
 //!
 //! Zero Python scripts are required anywhere in the pipeline: raw RGB24 camera streams from
 //! `nano_sim_server` (`cam_high`, `cam_left_wrist`, `cam_right_wrist`) are encoded in parallel
-//! via `ffmpeg` to H.264 MP4 and IMMEDIATELY deleted so peak SSD footprint stays tiny (<500 MB)
-//! even during distributed multi-worker collection on `ms002`–`ms004`.
+//! via ffmpeg to MP4. Source cleanup is deferred until the whole episode is published.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -182,8 +181,66 @@ pub fn compute_nonidle_ranges(states: &[[f32; 14]], odoms: &[[f32; 3]]) -> Vec<[
     }
 }
 
-/// Encodes a raw packed RGB24 file directly into a browser/PyTorch-compatible H.264 MP4 (`yuv420p`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoEncoder {
+    X264,
+    Mpeg4,
+}
+
+impl VideoEncoder {
+    pub fn detect(ffmpeg: &Path) -> Result<Self, String> {
+        let output = Command::new(ffmpeg)
+            .args(["-hide_banner", "-encoders"])
+            .output()
+            .map_err(|err| format!("Cannot inspect {}: {err}", ffmpeg.display()))?;
+        let list = String::from_utf8_lossy(&output.stdout);
+        let has = |codec: &str| {
+            output.status.success()
+                && list
+                    .lines()
+                    .any(|line| line.split_whitespace().nth(1) == Some(codec))
+        };
+        if has("libx264") {
+            Ok(Self::X264)
+        } else if has("mpeg4") {
+            Ok(Self::Mpeg4)
+        } else {
+            Err(format!(
+                "{} needs a libx264 or mpeg4 video encoder",
+                ffmpeg.display()
+            ))
+        }
+    }
+
+    fn codec(self) -> &'static str {
+        match self {
+            Self::X264 => "h264",
+            Self::Mpeg4 => "mpeg4",
+        }
+    }
+}
+
 pub fn encode_rgb24_to_mp4(
+    ffmpeg_bin: &Path,
+    raw_rgb24: &Path,
+    width: u32,
+    height: u32,
+    fps: f64,
+    out_mp4: &Path,
+) -> Result<(), String> {
+    encode_with(
+        VideoEncoder::detect(ffmpeg_bin)?,
+        ffmpeg_bin,
+        raw_rgb24,
+        width,
+        height,
+        fps,
+        out_mp4,
+    )
+}
+
+fn encode_with(
+    encoder: VideoEncoder,
     ffmpeg_bin: &Path,
     raw_rgb24: &Path,
     width: u32,
@@ -199,6 +256,10 @@ pub fn encode_rgb24_to_mp4(
     }
     let size_arg = format!("{width}x{height}");
     let fps_arg = format!("{fps:.3}");
+    let codec_args: &[&str] = match encoder {
+        VideoEncoder::X264 => &["libx264", "-preset", "veryfast", "-crf", "20"],
+        VideoEncoder::Mpeg4 => &["mpeg4", "-q:v", "2"],
+    };
     let out = Command::new(ffmpeg_bin)
         .args([
             "-y",
@@ -215,11 +276,9 @@ pub fn encode_rgb24_to_mp4(
             "-i",
             &raw_rgb24.to_string_lossy(),
             "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "20",
+        ])
+        .args(codec_args)
+        .args([
             "-pix_fmt",
             "yuv420p",
             "-movflags",
@@ -303,7 +362,9 @@ fn write_episode_parquet(
     let schema = parquet_schema();
     let frame_idx: Vec<i64> = (0..n).map(|i| i as i64).collect();
     let ep_idx = vec![episode_index as i64; n];
-    let glob_idx: Vec<i64> = (0..n).map(|i| (global_start_index + i as u64) as i64).collect();
+    let glob_idx: Vec<i64> = (0..n)
+        .map(|i| (global_start_index + i as u64) as i64)
+        .collect();
     let t_idx = vec![task_index as i64; n];
 
     let batch = RecordBatch::try_new(
@@ -345,7 +406,10 @@ struct ReadEpisodeArrays {
     timestamps: Vec<f64>,
 }
 
-fn read_fixed_f32_col<const D: usize>(batch: &RecordBatch, col_name: &str) -> Result<Vec<[f32; D]>, String> {
+fn read_fixed_f32_col<const D: usize>(
+    batch: &RecordBatch,
+    col_name: &str,
+) -> Result<Vec<[f32; D]>, String> {
     let col = batch
         .column_by_name(col_name)
         .ok_or_else(|| format!("Parquet missing column '{col_name}'"))?;
@@ -358,6 +422,9 @@ fn read_fixed_f32_col<const D: usize>(batch: &RecordBatch, col_name: &str) -> Re
         .as_any()
         .downcast_ref::<Float32Array>()
         .ok_or_else(|| format!("Column '{col_name}' inner values are not Float32Array"))?;
+    if list.value_length() != D as i32 || list.null_count() != 0 || values.null_count() != 0 {
+        return Err(format!("Invalid width or null data in '{col_name}'"));
+    }
     let mut out = Vec::with_capacity(list.len());
     for i in 0..list.len() {
         let mut row = [0.0_f32; D];
@@ -405,8 +472,14 @@ fn read_episode_parquet(path: &Path) -> Result<ReadEpisodeArrays, String> {
             }
         }
     }
-    if timestamps.len() != states.len() {
-        timestamps = (0..states.len()).map(|i| i as f64 / 20.0).collect();
+    if timestamps.len() != states.len()
+        || timestamps.iter().any(|v| !v.is_finite())
+        || timestamps.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+        return Err(format!(
+            "Invalid or missing timestamps in {}",
+            path.display()
+        ));
     }
     Ok(ReadEpisodeArrays {
         states,
@@ -536,7 +609,11 @@ impl RunningVectorStats {
         let n = self.count as f64;
         let mean: Vec<f64> = self.sum.iter().map(|&s| s / n).collect();
         let std: Vec<f64> = (0..d)
-            .map(|j| ((self.sum_sq[j] / n - mean[j] * mean[j]).max(0.0)).sqrt().max(1e-4))
+            .map(|j| {
+                ((self.sum_sq[j] / n - mean[j] * mean[j]).max(0.0))
+                    .sqrt()
+                    .max(1e-4)
+            })
             .collect();
         json!({
             "min": self.min,
@@ -558,10 +635,155 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Resumable, atomic pure-Rust LeRobot v2.1 + FastWAM dataset writer.
+/// The camera schema is global across episodes, including on resume and merge.
+#[derive(Debug, Clone, PartialEq)]
+struct VideoSchema {
+    fps: f64,
+    codec: String,
+    dimensions: BTreeMap<String, [u32; 2]>,
+}
+
+impl VideoSchema {
+    fn from_info(info: &Value) -> Result<Self, String> {
+        let fps = info["fps"]
+            .as_f64()
+            .filter(|f| *f > 0.0)
+            .ok_or("Missing or invalid dataset fps")?;
+        let mut dimensions = BTreeMap::new();
+        let mut codec = None;
+        for &key in &ONBOARD_CAMERA_KEYS {
+            let feature = &info["features"][key];
+            let shape = &feature["shape"];
+            let dim = |n: usize| {
+                shape[n]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .filter(|v| *v != 0)
+                    .ok_or_else(|| format!("Missing or invalid camera dimensions for {key}"))
+            };
+            dimensions.insert(key.to_owned(), [dim(1)?, dim(0)?]);
+            let video = &feature["video_info"];
+            let name = video["video.codec"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("Missing codec for {key}"))?;
+            if shape[2] != 3
+                || video["video.fps"].as_f64() != Some(fps)
+                || codec.replace(name).is_some_and(|old| old != name)
+            {
+                return Err(format!("Inconsistent video metadata for {key}"));
+            }
+        }
+        Ok(Self {
+            fps,
+            codec: codec.unwrap().to_owned(),
+            dimensions,
+        })
+    }
+}
+
+fn read_info(root: &Path) -> Result<(Value, VideoSchema), String> {
+    let path = root.join("meta/info.json");
+    let text = fs::read(&path).map_err(|e| format!("Read {}: {e}", path.display()))?;
+    let info: Value =
+        serde_json::from_slice(&text).map_err(|e| format!("Parse {}: {e}", path.display()))?;
+    let schema = VideoSchema::from_info(&info).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((info, schema))
+}
+
+fn read_episodes(root: &Path, info: &Value) -> Result<Vec<EpisodeMetaEntry>, String> {
+    let file = root.join("meta/episodes.jsonl");
+    let lines = fs::read_to_string(&file).map_err(|e| format!("Read {}: {e}", file.display()))?;
+    let mut episodes = Vec::new();
+    let mut frames = 0u64;
+    for line in lines.lines().filter(|s| !s.trim().is_empty()) {
+        let ep: EpisodeMetaEntry =
+            serde_json::from_str(line).map_err(|e| format!("Parse {}: {e}", file.display()))?;
+        if ep.episode_index != episodes.len() as u64
+            || ep.length == 0
+            || ep.active_frames > ep.length
+        {
+            return Err(format!(
+                "Invalid episode {} in {}",
+                ep.episode_index,
+                file.display()
+            ));
+        }
+        frames = frames
+            .checked_add(ep.length)
+            .ok_or("Frame count overflow")?;
+        episodes.push(ep);
+    }
+    if info["total_episodes"].as_u64() != Some(episodes.len() as u64)
+        || info["total_frames"].as_u64() != Some(frames)
+    {
+        return Err(format!("Episode inventory mismatch in {}", root.display()));
+    }
+    Ok(episodes)
+}
+
+// All files are on the same volume. Link new media without clobbering any prior
+// episode. Keep the old metadata until every replacement (info.json last) succeeds.
+fn publish_episode(stage: &Path, root: &Path, media: &[PathBuf]) -> Result<(), String> {
+    let mut installed = Vec::new();
+    let mut replaced = Vec::new();
+    let publish = (|| -> std::io::Result<()> {
+        let previous = stage.join("previous");
+        fs::create_dir(&previous)?;
+        let names = [
+            "tasks.jsonl",
+            "episodes_stats.jsonl",
+            "nonidle_ranges.json",
+            "dataset_stats.json",
+            "episodes.jsonl",
+            "info.json",
+        ];
+        for name in names {
+            fs::hard_link(root.join("meta").join(name), previous.join(name))?;
+        }
+        for src in media {
+            let dst = root.join(src.strip_prefix(stage).expect("staged episode file"));
+            fs::create_dir_all(dst.parent().unwrap())?;
+            fs::hard_link(src, &dst)?;
+            installed.push(dst);
+        }
+        for name in names {
+            let dst = root.join("meta").join(name);
+            fs::rename(stage.join("meta").join(name), &dst)?;
+            replaced.push((previous.join(name), dst));
+        }
+        Ok(())
+    })();
+    if let Err(err) = publish {
+        let mut failures = Vec::new();
+        for (backup, dst) in replaced.into_iter().rev() {
+            if let Err(e) = fs::rename(&backup, &dst) {
+                failures.push(format!("restore {}: {e}", dst.display()));
+            }
+        }
+        for path in installed {
+            if let Err(e) = fs::remove_file(&path) {
+                failures.push(format!("remove {}: {e}", path.display()));
+            }
+        }
+        let detail = if failures.is_empty() {
+            String::new()
+        } else {
+            format!("; rollback errors: {}", failures.join(", "))
+        };
+        return Err(format!(
+            "Failed to publish episode in {}: {err}{detail}",
+            root.display()
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
 pub struct FastWamDatasetWriter {
     root: PathBuf,
     fps: f64,
+    codec: String,
     tasks: Vec<String>,
     episodes: Vec<EpisodeMetaEntry>,
     episode_stats_lines: Vec<Value>,
@@ -575,6 +797,9 @@ pub struct FastWamDatasetWriter {
 
 impl FastWamDatasetWriter {
     pub fn open_or_create(root: impl AsRef<Path>, fps: f64) -> Result<Self, String> {
+        if !fps.is_finite() || fps < 1.0 {
+            return Err("Dataset FPS must be finite and at least 1".into());
+        }
         let root = root.as_ref().to_path_buf();
         fs::create_dir_all(root.join("meta")).map_err(|e| e.to_string())?;
         let mut cam_dims = BTreeMap::new();
@@ -584,7 +809,8 @@ impl FastWamDatasetWriter {
 
         let mut writer = Self {
             root: root.clone(),
-            fps: fps.max(1.0),
+            fps,
+            codec: "h264".to_owned(),
             tasks: Vec::new(),
             episodes: Vec::new(),
             episode_stats_lines: Vec::new(),
@@ -596,62 +822,62 @@ impl FastWamDatasetWriter {
             vel_stats: RunningVectorStats::new(3),
         };
 
-        // Resume existing metadata if present.
-        let tasks_path = root.join("meta/tasks.jsonl");
-        if tasks_path.is_file() {
-            if let Ok(text) = fs::read_to_string(&tasks_path) {
-                for line in text.lines().filter(|l| !l.trim().is_empty()) {
-                    if let Ok(v) = serde_json::from_str::<Value>(line) {
-                        if let Some(t) = v["task"].as_str() {
-                            writer.tasks.push(t.to_owned());
-                        }
-                    }
-                }
+        let meta = root.join("meta");
+        let info_path = meta.join("info.json");
+        if !info_path.exists() {
+            if fs::read_dir(&meta)
+                .map_err(|e| e.to_string())?
+                .next()
+                .is_some()
+                || root.join("data").exists()
+                || root.join("videos").exists()
+            {
+                return Err(format!("Incomplete existing dataset at {}", root.display()));
             }
+            writer.write_meta()?;
+            return Ok(writer);
         }
-        let eps_path = root.join("meta/episodes.jsonl");
-        if eps_path.is_file() {
-            if let Ok(text) = fs::read_to_string(&eps_path) {
-                for line in text.lines().filter(|l| !l.trim().is_empty()) {
-                    if let Ok(e) = serde_json::from_str::<EpisodeMetaEntry>(line) {
-                        writer.episodes.push(e);
-                    }
-                }
-            }
+        let (info, schema) = read_info(&root)?;
+        writer.fps = schema.fps;
+        writer.cam_dims = schema.dimensions;
+        writer.codec = schema.codec;
+        let load = |name: &str| {
+            fs::read_to_string(meta.join(name)).map_err(|e| format!("Read {name}: {e}"))
+        };
+        for line in load("tasks.jsonl")?
+            .lines()
+            .filter(|s| !s.trim().is_empty())
+        {
+            let row: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+            writer.tasks.push(
+                row["task"]
+                    .as_str()
+                    .ok_or("Invalid task metadata")?
+                    .to_owned(),
+            );
         }
-        let ep_stats_path = root.join("meta/episodes_stats.jsonl");
-        if ep_stats_path.is_file() {
-            if let Ok(text) = fs::read_to_string(&ep_stats_path) {
-                for line in text.lines().filter(|l| !l.trim().is_empty()) {
-                    if let Ok(v) = serde_json::from_str::<Value>(line) {
-                        writer.episode_stats_lines.push(v);
-                    }
-                }
-            }
-        }
-        let ni_path = root.join("meta/nonidle_ranges.json");
-        if ni_path.is_file() {
-            if let Ok(text) = fs::read_to_string(&ni_path) {
-                if let Ok(map) = serde_json::from_str::<BTreeMap<String, Vec<[usize; 2]>>>(&text) {
-                    writer.nonidle_ranges = map;
-                }
-            }
-        }
-        // Rebuild running stats from existing Parquets on resume so dataset_stats.json stays exact.
+        writer.episodes = read_episodes(&root, &info)?;
+        writer.episode_stats_lines = load("episodes_stats.jsonl")?
+            .lines()
+            .filter(|s| !s.trim().is_empty())
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+        writer.nonidle_ranges =
+            serde_json::from_str(&load("nonidle_ranges.json")?).map_err(|e| e.to_string())?;
         for ep in &writer.episodes {
             let pq = root
                 .join("data")
                 .join(chunk_dir(ep.episode_index))
                 .join(format!("{}.parquet", episode_stem(ep.episode_index)));
-            if let Ok(arr) = read_episode_parquet(&pq) {
-                writer.state_stats.update(&arr.states);
-                writer.action_stats.update(&arr.actions);
-                writer.odom_stats.update(&arr.odoms);
-                writer.vel_stats.update(&arr.base_vels);
+            let arr = read_episode_parquet(&pq)?;
+            if arr.states.len() as u64 != ep.length {
+                return Err(format!("Unexpected frame count in {}", pq.display()));
             }
-        }
-        if writer.episodes.is_empty() {
-            writer.write_meta()?;
+            writer.state_stats.update(&arr.states);
+            writer.action_stats.update(&arr.actions);
+            writer.odom_stats.update(&arr.odoms);
+            writer.vel_stats.update(&arr.base_vels);
         }
         Ok(writer)
     }
@@ -676,9 +902,8 @@ impl FastWamDatasetWriter {
         (self.tasks.len() - 1) as u64
     }
 
-    /// Converts one passing `recording.json` + 3 raw `.rgb24` onboard camera streams into a
-    /// committed LeRobot v2.1 / FastWAM episode, encoding H.264 in parallel and immediately
-    /// deleting raw `.rgb24` files to keep SSD usage minimal.
+    /// Encode in a sibling staging area. Publish metadata last and retain
+    /// the recording on every failure so the same attempt can be retried.
     #[allow(clippy::too_many_arguments)]
     pub fn append_from_recording(
         &mut self,
@@ -690,12 +915,89 @@ impl FastWamDatasetWriter {
         ffmpeg_bin: &Path,
         delete_raw_after_encode: bool,
     ) -> Result<AppendedEpisodeSummary, String> {
+        let lock = File::open(&self.root).map_err(|e| e.to_string())?;
+        lock.try_lock()
+            .map_err(|e| format!("Dataset is in use: {e}"))?;
+        let (info, _) = read_info(&self.root)?;
+        if info["total_episodes"].as_u64() != Some(self.episode_count() as u64) {
+            return Err("Dataset has changed. Reopen before appending.".into());
+        }
+        let stage = tempfile::Builder::new()
+            .prefix(".episode-")
+            .tempdir_in(&self.root)
+            .map_err(|err| err.to_string())?;
+        let mut next = self.clone();
+        next.root = stage.path().to_owned();
+        let (mut summary, sources) = next.stage_episode(
+            recording_json_path,
+            scenario_id,
+            task_instruction,
+            seed,
+            domain_rand,
+            ffmpeg_bin,
+        )?;
+        let mut paths = vec![summary.parquet_path.clone()];
+        paths.extend(summary.video_paths.values().cloned());
+        publish_episode(stage.path(), &self.root, &paths)?;
+        for path in
+            std::iter::once(&mut summary.parquet_path).chain(summary.video_paths.values_mut())
+        {
+            *path = self.root.join(
+                path.strip_prefix(stage.path())
+                    .expect("staged episode file"),
+            );
+        }
+        next.root.clone_from(&self.root);
+        *self = next;
+        if delete_raw_after_encode {
+            // Never recursively delete a directory named by recording metadata.
+            let raw = recording_json_path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join("onboard_raw");
+            if raw.is_dir() && !raw.is_symlink() {
+                for input in sources {
+                    if raw.canonicalize().is_ok_and(|dir| {
+                        input.parent().and_then(|p| p.canonicalize().ok()).as_ref() == Some(&dir)
+                    }) {
+                        let _ = fs::remove_file(input);
+                    }
+                }
+                let _ = fs::remove_dir(raw);
+            }
+        }
+        Ok(summary)
+    }
+
+    fn stage_episode(
+        &mut self,
+        recording_json_path: &Path,
+        scenario_id: &str,
+        task_instruction: &str,
+        seed: u64,
+        domain_rand: bool,
+        ffmpeg_bin: &Path,
+    ) -> Result<(AppendedEpisodeSummary, Vec<PathBuf>), String> {
         let rec_text = fs::read_to_string(recording_json_path)
             .map_err(|e| format!("Read {} failed: {e}", recording_json_path.display()))?;
         let rec: Value = serde_json::from_str(&rec_text)
             .map_err(|e| format!("Parse {} failed: {e}", recording_json_path.display()))?;
 
-        let rec_fps = rec["fps"].as_f64().unwrap_or(self.fps).max(1.0);
+        let rec_fps = rec["fps"]
+            .as_f64()
+            .filter(|v| *v > 0.0)
+            .ok_or("Missing or invalid recording fps")?;
+        let encoder = VideoEncoder::detect(ffmpeg_bin)?;
+        if !self.episodes.is_empty() && (self.fps != rec_fps || self.codec != encoder.codec()) {
+            return Err(format!(
+                "Recording is {} fps {}, dataset is {} fps {}",
+                rec_fps,
+                encoder.codec(),
+                self.fps,
+                self.codec
+            ));
+        }
+        self.codec = encoder.codec().to_owned();
         self.fps = rec_fps;
         let dt_s = rec["dt_s"].as_f64().unwrap_or(0.01);
 
@@ -759,7 +1061,10 @@ impl FastWamDatasetWriter {
         // Compute body-frame base velocity `[vx, vy, omega]` from consecutive base_odom frames.
         let mut base_vels = vec![[0.0_f32; 3]; n];
         for t in 0..n.saturating_sub(1) {
-            let dt = (timestamps[t + 1] - timestamps[t]).max(1.0 / rec_fps);
+            let dt = timestamps[t + 1] - timestamps[t];
+            if dt <= 0.0 {
+                return Err("Non-increasing recording timestamps".into());
+            }
             let dx = (odoms[t + 1][0] - odoms[t][0]) as f64;
             let dy = (odoms[t + 1][1] - odoms[t][1]) as f64;
             let yaw = odoms[t][2] as f64;
@@ -772,15 +1077,36 @@ impl FastWamDatasetWriter {
 
         // Locate & validate all 3 synchronized onboard raw RGB24 camera streams.
         let onboard = &rec["onboard_cameras"];
-        let raw_dir_str = onboard["raw_dir"]
-            .as_str()
-            .ok_or_else(|| "recording.json missing onboard_cameras.raw_dir (enable capture_onboard_cameras)".to_owned())?;
+        let raw_dir_str = onboard["raw_dir"].as_str().ok_or_else(|| {
+            "recording.json missing onboard_cameras.raw_dir (enable capture_onboard_cameras)"
+                .to_owned()
+        })?;
+        if onboard["fps"].as_f64().is_some_and(|rate| rate != rec_fps)
+            || onboard["frames"]
+                .as_u64()
+                .is_some_and(|count| count != n as u64)
+        {
+            return Err("Camera frame count or fps does not match recording".into());
+        }
         let raw_dir = PathBuf::from(raw_dir_str);
+        let raw_dir = if raw_dir.is_relative() && !raw_dir.exists() {
+            recording_json_path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join(raw_dir)
+        } else {
+            raw_dir
+        };
         let cams_obj = onboard["cameras"]
             .as_object()
             .ok_or_else(|| "recording.json missing onboard_cameras.cameras".to_owned())?;
 
-        let ep_idx = self.episodes.iter().map(|e| e.episode_index + 1).max().unwrap_or(0);
+        let ep_idx = self
+            .episodes
+            .iter()
+            .map(|e| e.episode_index + 1)
+            .max()
+            .unwrap_or(0);
         let stem = episode_stem(ep_idx);
         let chunk = chunk_dir(ep_idx);
 
@@ -792,16 +1118,29 @@ impl FastWamDatasetWriter {
             let fname = cinfo["file"]
                 .as_str()
                 .ok_or_else(|| format!("camera '{cam_key}' missing file"))?;
-            let w = cinfo["width"].as_u64().unwrap_or(240) as u32;
-            let h = cinfo["height"].as_u64().unwrap_or(180) as u32;
+            if Path::new(fname).file_name().and_then(|n| n.to_str()) != Some(fname) {
+                return Err(format!("Invalid camera filename for {cam_key}"));
+            }
+            let dim = |key: &str| {
+                cinfo[key]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .filter(|v| *v > 0 && *v <= 16_384 && *v % 2 == 0)
+                    .ok_or_else(|| format!("Invalid {key} for camera {cam_key}"))
+            };
+            let w = dim("width")?;
+            let h = dim("height")?;
+            if !self.episodes.is_empty() && self.cam_dims.get(cam_key) != Some(&[w, h]) {
+                return Err(format!("Camera dimensions changed for {cam_key}"));
+            }
             let raw_path = raw_dir.join(fname);
             let expected_bytes = (n as u64) * (w as u64) * (h as u64) * 3;
             let actual_bytes = fs::metadata(&raw_path)
                 .map_err(|e| format!("Stat {} failed: {e}", raw_path.display()))?
                 .len();
-            if actual_bytes < expected_bytes {
+            if actual_bytes != expected_bytes {
                 return Err(format!(
-                    "Truncated raw video {}: got {actual_bytes}B, expected >= {expected_bytes}B ({n} frames @ {w}x{h})",
+                    "Incorrect raw video size {}: got {actual_bytes}B, expected {expected_bytes}B ({n} frames @ {w}x{h})",
                     raw_path.display()
                 ));
             }
@@ -815,7 +1154,7 @@ impl FastWamDatasetWriter {
             encode_jobs.push((cam_key.to_owned(), raw_path, w, h, dst_mp4));
         }
 
-        // Encode all 3 onboard cameras in parallel (3x faster) using ffmpeg H.264.
+        // Encode all cameras with the same codec.
         let mut video_paths = BTreeMap::new();
         std::thread::scope(|scope| -> Result<(), String> {
             let mut handles = Vec::new();
@@ -824,7 +1163,7 @@ impl FastWamDatasetWriter {
                     key.clone(),
                     dst_mp4.clone(),
                     scope.spawn(move || {
-                        encode_rgb24_to_mp4(ffmpeg_bin, raw_path, *w, *h, rec_fps, dst_mp4)
+                        encode_with(encoder, ffmpeg_bin, raw_path, *w, *h, rec_fps, dst_mp4)
                     }),
                 ));
             }
@@ -839,11 +1178,6 @@ impl FastWamDatasetWriter {
             }
             Ok(())
         })?;
-
-        // IMMEDIATELY reclaim raw .rgb24 disk space (~150-300 MB/ep) once MP4s succeed!
-        if delete_raw_after_encode && raw_dir.is_dir() {
-            let _ = fs::remove_dir_all(&raw_dir);
-        }
 
         let task_idx = self.task_index(task_instruction);
         let global_start = self.total_frames();
@@ -901,14 +1235,20 @@ impl FastWamDatasetWriter {
 
         self.write_meta()?;
 
-        Ok(AppendedEpisodeSummary {
-            episode_index: ep_idx,
-            length: n as u64,
-            active_frames,
-            nonidle_ranges: ranges,
-            parquet_path,
-            video_paths,
-        })
+        Ok((
+            AppendedEpisodeSummary {
+                episode_index: ep_idx,
+                length: n as u64,
+                active_frames,
+                nonidle_ranges: ranges,
+                parquet_path,
+                video_paths,
+            },
+            encode_jobs
+                .into_iter()
+                .map(|(_, raw, _, _, _)| raw)
+                .collect(),
+        ))
     }
 
     pub fn write_meta(&self) -> Result<(), String> {
@@ -962,7 +1302,7 @@ impl FastWamDatasetWriter {
                         "names": ["height", "width", "channels"],
                         "video_info": {
                             "video.fps": self.fps,
-                            "video.codec": "h264",
+                            "video.codec": self.codec,
                             "video.pix_fmt": "yuv420p",
                             "video.is_depth_map": false,
                             "has_audio": false
@@ -1046,52 +1386,130 @@ impl FastWamDatasetWriter {
 /// Merges multiple LeRobot v2.1 / FastWAM shards into one unified dataset with contiguous
 /// `episode_index`, global `index`, unified `tasks.jsonl`, `nonidle_ranges.json`, and exact
 /// global `dataset_stats.json` (including exact `q01`/`q99` quantiles!).
-pub fn merge_fastwam_datasets(dst_root: &Path, src_roots: &[PathBuf]) -> Result<MergeSummary, String> {
+pub fn merge_fastwam_datasets(
+    dst_root: &Path,
+    src_roots: &[PathBuf],
+) -> Result<MergeSummary, String> {
     if src_roots.is_empty() {
         return Err("merge_fastwam_datasets requires at least one source shard".to_owned());
     }
-    if dst_root.exists() {
-        let _ = fs::remove_dir_all(dst_root);
+    if dst_root.is_symlink()
+        || (dst_root.exists()
+            && fs::read_dir(dst_root)
+                .map_err(|e| format!("Invalid destination: {e}"))?
+                .next()
+                .is_some())
+    {
+        return Err(format!(
+            "Destination must be new or empty: {}",
+            dst_root.display()
+        ));
     }
-    fs::create_dir_all(dst_root.join("meta")).map_err(|e| e.to_string())?;
+    let parent = dst_root
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut shards = Vec::new();
+    let mut schema = None;
+    let mut features = None;
+    let mut inventory = 0;
+    for input in src_roots {
+        let src = input
+            .canonicalize()
+            .map_err(|e| format!("Invalid shard {}: {e}", input.display()))?;
+        if shards
+            .iter()
+            .any(|(root, _): &(PathBuf, _)| src.starts_with(root) || root.starts_with(&src))
+        {
+            return Err(format!(
+                "Duplicate or overlapping shards: {}",
+                src.display()
+            ));
+        }
+        let (info, video) = read_info(&src)?;
+        if schema.as_ref().is_some_and(|expected| expected != &video)
+            || features
+                .as_ref()
+                .is_some_and(|expected| expected != &info["features"])
+        {
+            return Err(format!(
+                "Incompatible shard FPS, camera dimensions, codec or features: {}",
+                src.display()
+            ));
+        }
+        features = Some(info["features"].clone());
+        schema = Some(video);
+        let episodes = read_episodes(&src, &info)?;
+        if episodes.is_empty() {
+            return Err(format!("Empty dataset shard: {}", src.display()));
+        }
+        inventory += episodes.len();
+        shards.push((src, episodes));
+    }
 
-    let mut writer = FastWamDatasetWriter::open_or_create(dst_root, 20.0)?;
+    // Resolve aliases before creating a staging directory, including when only
+    // an ancestor of a nested destination exists.
+    let absolute = std::path::absolute(dst_root).map_err(|e| e.to_string())?;
+    let ancestor = absolute
+        .ancestors()
+        .find(|p| p.exists())
+        .ok_or("Invalid destination")?;
+    let suffix = absolute.strip_prefix(ancestor).unwrap();
+    if suffix
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err("Ambiguous destination path".into());
+    }
+    let destination = ancestor
+        .canonicalize()
+        .map_err(|e| e.to_string())?
+        .join(suffix);
+    if shards
+        .iter()
+        .any(|(src, _)| destination.starts_with(src) || src.starts_with(&destination))
+    {
+        return Err("Merge destination must not overlap a source".into());
+    }
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let stage = tempfile::Builder::new()
+        .prefix(".merge-")
+        .tempdir_in(parent)
+        .map_err(|e| e.to_string())?;
+    let mut summary = merge_into(stage.path(), shards, schema.unwrap())?;
+    let (info, _) = read_info(stage.path())?;
+    if read_episodes(stage.path(), &info)?.len() != inventory {
+        return Err("Merged episode count mismatch".into());
+    }
+    fs::rename(stage.path(), dst_root)
+        .map_err(|e| format!("Publish {}: {e}", dst_root.display()))?;
+    summary.dst_root = dst_root.to_owned();
+    Ok(summary)
+}
+
+fn merge_into(
+    dst_root: &Path,
+    shards: Vec<(PathBuf, Vec<EpisodeMetaEntry>)>,
+    schema: VideoSchema,
+) -> Result<MergeSummary, String> {
+    let mut writer = FastWamDatasetWriter::open_or_create(dst_root, schema.fps)?;
+    writer.cam_dims = schema.dimensions;
+    writer.codec = schema.codec;
     let mut all_states: Vec<[f32; 14]> = Vec::new();
     let mut all_actions: Vec<[f32; 14]> = Vec::new();
     let mut all_odoms: Vec<[f32; 3]> = Vec::new();
     let mut all_vels: Vec<[f32; 3]> = Vec::new();
 
-    for src in src_roots {
-        let info_path = src.join("meta/info.json");
-        if !info_path.is_file() {
-            continue;
-        }
-        if let Ok(text) = fs::read_to_string(&info_path) {
-            if let Ok(info) = serde_json::from_str::<Value>(&text) {
-                if let Some(f) = info["fps"].as_f64().filter(|&v| v > 0.0) {
-                    writer.fps = f;
-                }
-                for &cam_key in &ONBOARD_CAMERA_KEYS {
-                    if let (Some(h), Some(w)) = (
-                        info["features"][cam_key]["shape"][0].as_u64(),
-                        info["features"][cam_key]["shape"][1].as_u64(),
-                    ) {
-                        writer.cam_dims.insert(cam_key.to_owned(), [w as u32, h as u32]);
-                    }
-                }
-            }
-        }
-        let eps_text = fs::read_to_string(src.join("meta/episodes.jsonl"))
-            .map_err(|e| format!("Read {}/meta/episodes.jsonl failed: {e}", src.display()))?;
-        let src_nonidle: BTreeMap<String, Vec<[usize; 2]>> =
-            fs::read_to_string(src.join("meta/nonidle_ranges.json"))
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default();
+    for (src, episodes) in shards {
+        let ranges_path = src.join("meta/nonidle_ranges.json");
+        let src_nonidle: BTreeMap<String, Vec<[usize; 2]>> = match fs::read(&ranges_path) {
+            Ok(data) => serde_json::from_slice(&data)
+                .map_err(|e| format!("{}: {e}", ranges_path.display()))?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(err) => return Err(format!("{}: {err}", ranges_path.display())),
+        };
 
-        for line in eps_text.lines().filter(|l| !l.trim().is_empty()) {
-            let src_ep: EpisodeMetaEntry = serde_json::from_str(line)
-                .map_err(|e| format!("Parse episodes.jsonl in {} failed: {e}", src.display()))?;
+        for src_ep in episodes {
             let src_chunk = chunk_dir(src_ep.episode_index);
             let src_stem = episode_stem(src_ep.episode_index);
             let src_pq = src
@@ -1099,6 +1517,9 @@ pub fn merge_fastwam_datasets(dst_root: &Path, src_roots: &[PathBuf]) -> Result<
                 .join(&src_chunk)
                 .join(format!("{src_stem}.parquet"));
             let arr = read_episode_parquet(&src_pq)?;
+            if arr.states.len() as u64 != src_ep.length {
+                return Err(format!("Unexpected frame count in {}", src_pq.display()));
+            }
 
             // Verify all 3 MP4s exist before allocating destination index.
             let mut src_mp4s = Vec::new();
@@ -1108,7 +1529,7 @@ pub fn merge_fastwam_datasets(dst_root: &Path, src_roots: &[PathBuf]) -> Result<
                     .join(&src_chunk)
                     .join(cam_key)
                     .join(format!("{src_stem}.mp4"));
-                if !p.is_file() {
+                if !p.is_file() || p.metadata().map_err(|e| e.to_string())?.len() == 0 {
                     return Err(format!("Missing video during merge: {}", p.display()));
                 }
                 src_mp4s.push((cam_key, p));
@@ -1163,6 +1584,16 @@ pub fn merge_fastwam_datasets(dst_root: &Path, src_roots: &[PathBuf]) -> Result<
                 .get(&src_stem)
                 .cloned()
                 .unwrap_or_else(|| compute_nonidle_ranges(&arr.states, &arr.odoms));
+            if ranges
+                .iter()
+                .any(|r| r[0] >= r[1] || r[1] > arr.states.len())
+                || ranges.windows(2).any(|w| w[0][1] > w[1][0])
+            {
+                return Err(format!(
+                    "Invalid nonidle ranges in {}",
+                    ranges_path.display()
+                ));
+            }
             let active_frames: u64 = ranges.iter().map(|r| (r[1] - r[0]) as u64).sum();
 
             writer.state_stats.update(&arr.states);
@@ -1247,11 +1678,8 @@ mod tests {
 
     #[test]
     fn parquet_write_read_and_shard_merge_roundtrip() {
-        let root = std::env::temp_dir().join(format!(
-            "test_fastwam_dataset_merge_{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
         let shard_a = root.join("shard_a");
         let shard_b = root.join("shard_b");
         let merged = root.join("merged");
@@ -1270,7 +1698,10 @@ mod tests {
             let pq = shard.join("data/chunk-000/episode_000000.parquet");
             write_episode_parquet(&pq, &states, &actions, &odoms, &vels, &ts, 0, 0, 0).unwrap();
             for &cam in &ONBOARD_CAMERA_KEYS {
-                let mp4 = shard.join("videos/chunk-000").join(cam).join("episode_000000.mp4");
+                let mp4 = shard
+                    .join("videos/chunk-000")
+                    .join(cam)
+                    .join("episode_000000.mp4");
                 fs::create_dir_all(mp4.parent().unwrap()).unwrap();
                 fs::write(&mp4, b"FAKE_MP4_BYTES").unwrap();
             }
@@ -1285,7 +1716,8 @@ mod tests {
                 domain_rand: true,
                 task_index: tid,
             });
-            w.nonidle_ranges.insert("episode_000000".to_owned(), vec![[0, 25]]);
+            w.nonidle_ranges
+                .insert("episode_000000".to_owned(), vec![[0, 25]]);
             w.state_stats.update(&states);
             w.action_stats.update(&actions);
             w.odom_stats.update(&odoms);
@@ -1293,11 +1725,14 @@ mod tests {
             w.write_meta().unwrap();
         }
 
-        let summary = merge_fastwam_datasets(&merged, &[shard_a, shard_b]).unwrap();
+        let shards = [shard_a.clone(), shard_b.clone()];
+        let summary = merge_fastwam_datasets(&merged, &shards).unwrap();
         assert_eq!(summary.total_episodes, 2);
         assert_eq!(summary.total_frames, 50);
         assert_eq!(summary.total_tasks, 2);
-        assert!(merged.join("data/chunk-000/episode_000001.parquet").is_file());
+        assert!(merged
+            .join("data/chunk-000/episode_000001.parquet")
+            .is_file());
         assert!(merged
             .join("videos/chunk-000/observation.images.cam_right_wrist/episode_000001.mp4")
             .is_file());
@@ -1305,9 +1740,123 @@ mod tests {
             &fs::read_to_string(merged.join("meta/dataset_stats.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(stats["observation.state"]["q01"].as_array().unwrap().len(), 14);
-        assert_eq!(stats["observation.state"]["q99"].as_array().unwrap().len(), 14);
+        assert_eq!(
+            stats["observation.state"]["q01"].as_array().unwrap().len(),
+            14
+        );
+        assert_eq!(
+            stats["observation.state"]["q99"].as_array().unwrap().len(),
+            14
+        );
 
-        let _ = fs::remove_dir_all(&root);
+        let marker = merged.join("keep.txt");
+        fs::write(&marker, "existing").unwrap();
+        let original = fs::read(merged.join("meta/info.json")).unwrap();
+        let missing = root.join("missing");
+        let bad_dst = root.join("rejected");
+        let empty = root.join("empty");
+        FastWamDatasetWriter::open_or_create(&empty, 20.).unwrap();
+        for bad in [
+            vec![missing.clone()],
+            vec![empty],
+            vec![shard_a.clone(), missing],
+            vec![shard_a.clone(), shard_a.clone()],
+        ] {
+            assert!(merge_fastwam_datasets(&merged, &bad).is_err());
+            assert!(merge_fastwam_datasets(&bad_dst, &bad).is_err());
+            assert!(!bad_dst.exists());
+        }
+        assert!(merge_fastwam_datasets(&merged, &shards).is_err());
+        assert_eq!(fs::read(&marker).unwrap(), b"existing");
+        assert_eq!(fs::read(merged.join("meta/info.json")).unwrap(), original);
+        assert!(merge_fastwam_datasets(&shard_a, &shards).is_err());
+        assert!(merge_fastwam_datasets(&shard_a.join("nested/out"), &shards).is_err());
+        assert!(!shard_a.join("nested").exists());
+
+        let mut modified = FastWamDatasetWriter::open_or_create(&shard_b, 20.).unwrap();
+        modified.fps = 30.;
+        modified.write_meta().unwrap();
+        assert!(merge_fastwam_datasets(&bad_dst, &shards).is_err());
+        assert!(merge_fastwam_datasets(&bad_dst, &[shard_b.clone(), shard_a.clone()]).is_err());
+        modified.fps = 20.;
+        modified
+            .cam_dims
+            .insert(ONBOARD_CAMERA_KEYS[0].to_owned(), [128, 96]);
+        modified.write_meta().unwrap();
+        assert!(merge_fastwam_datasets(&bad_dst, &shards).is_err());
+        modified
+            .cam_dims
+            .insert(ONBOARD_CAMERA_KEYS[0].to_owned(), [320, 240]);
+        modified.write_meta().unwrap();
+        let video = shard_b
+            .join("videos/chunk-000")
+            .join(ONBOARD_CAMERA_KEYS[2])
+            .join("episode_000000.mp4");
+        fs::remove_file(video).unwrap();
+        assert!(merge_fastwam_datasets(&bad_dst, &shards).is_err());
+        assert!(!bad_dst.exists());
+        fs::remove_file(shard_b.join("meta/episodes.jsonl")).unwrap();
+        assert!(merge_fastwam_datasets(&bad_dst, &shards).is_err());
+        assert!(!bad_dst.exists());
+    }
+
+    #[test]
+    #[ignore = "requires ffmpeg capable of encoding raw RGB24"]
+    fn failed_export_is_retryable_and_commits_once() {
+        let ffmpeg =
+            PathBuf::from(std::env::var_os("FFMPEG_BIN").unwrap_or_else(|| "ffmpeg".into()));
+        let encoder = VideoEncoder::detect(&ffmpeg).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("dataset");
+        let recording = tmp.path().join("recording.json");
+        let raw = tmp.path().join("onboard_raw");
+        fs::create_dir(&raw).unwrap();
+        let mut cameras = json!({});
+        for name in ONBOARD_CAMERA_KEYS {
+            let file = format!("{name}.rgb24");
+            fs::write(raw.join(&file), vec![131u8; 11 * 32 * 32 * 3]).unwrap();
+            cameras[name] = json!({"file":file,"width":32,"height":32});
+        }
+        let samples = (0..11)
+            .map(|i| json!({"step":i*5,"state":vec![0.;14]}))
+            .collect::<Vec<_>>();
+        let rec = json!({"fps":20,"dt_s":0.01,"joints":CANONICAL_BIMANUAL_JOINTS,"samples":samples,
+            "onboard_cameras":{"raw_dir":raw,"frames":11,"fps":20,"cameras":cameras}});
+        fs::write(&recording, rec.to_string()).unwrap();
+        let mut writer = FastWamDatasetWriter::open_or_create(&root, 20.).unwrap();
+        let mut stale = FastWamDatasetWriter::open_or_create(&root, 20.).unwrap();
+        let append = |writer: &mut FastWamDatasetWriter| {
+            writer.append_from_recording(&recording, "demo", "move", 42, false, &ffmpeg, true)
+        };
+        let conflict = root.join("data/chunk-000");
+        fs::create_dir(root.join("data")).unwrap();
+        fs::write(&conflict, b"do not overwrite").unwrap();
+        let before = fs::read(root.join("meta/info.json")).unwrap();
+        assert!(append(&mut writer).is_err());
+        assert_eq!(writer.episode_count(), 0);
+        assert_eq!(fs::read_dir(&raw).unwrap().count(), 3);
+        assert_eq!(fs::read(root.join("meta/info.json")).unwrap(), before);
+        assert_eq!(fs::read(&conflict).unwrap(), b"do not overwrite");
+        assert!(!root.join("videos").exists());
+        fs::remove_file(conflict).unwrap();
+        let late = root.join("videos/chunk-000").join(ONBOARD_CAMERA_KEYS[2]);
+        fs::create_dir_all(late.parent().unwrap()).unwrap();
+        fs::write(&late, b"conflict").unwrap();
+        assert!(append(&mut writer).is_err());
+        assert!(!root.join("data/chunk-000/episode_000000.parquet").exists());
+        assert_eq!(fs::read_dir(&raw).unwrap().count(), 3);
+        fs::remove_file(late).unwrap();
+        let done = append(&mut writer).unwrap();
+        assert!(done.parquet_path.is_file());
+        assert!(done.video_paths.values().all(|p| p.is_file()));
+        assert_eq!(done.episode_index, 0);
+        assert_eq!(writer.episode_count(), 1);
+        assert!(!raw.exists());
+        let (info, schema) = read_info(&root).unwrap();
+        assert_eq!(schema.codec, encoder.codec());
+        assert_eq!(read_episodes(&root, &info).unwrap().len(), 1);
+        assert!(append(&mut stale)
+            .unwrap_err()
+            .contains("Dataset has changed"));
     }
 }
