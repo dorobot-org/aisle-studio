@@ -82,17 +82,8 @@ impl ExperimentPane {
             self.workers.identity.clear();
             if self.workers.ready {
                 info.set_text(cx, "Local Nexus simulation");
-            } else if let Some(path) = &self.controller {
-                match self.command() {
-                    Ok(mut cmd) => {
-                        cmd.arg("worker").arg(root()).arg(alias).arg(path);
-                        self.workers.probe = Some(background(cmd));
-                        info.set_text(cx, "Checking worker and robot model…");
-                    }
-                    Err(err) => info.set_text(cx, &err),
-                }
             } else {
-                info.set_text(cx, "Prepare a controller to check worker compatibility");
+                info.set_text(cx, "Remote Python workers removed — select local pure-Rust worker");
             }
         }
         if let Some(result) = take_reply(&mut self.workers.probe) {

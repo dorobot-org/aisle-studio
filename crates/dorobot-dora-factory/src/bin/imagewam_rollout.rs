@@ -1,0 +1,168 @@
+//! Pure-Rust AISLE Studio ImageWAM Inner-Loop Rollout CLI.
+//!
+//! Connects to `ms001` over `OASP/1.0-draft` (`ws://.../v1/oasp/ws`) or HTTP (`/v1/robotics/predict_action`),
+//! streams live onboard 3-camera RGB (`head`, `left_wrist`, `right_wrist`) + proprio from a live
+//! AISLE Studio simulator (`mujoco_sim_server.py` or `nano_sim_server`), retargets the 14-DoF
+//! Aloha-AgileX action chunks to Adora Nano's dual 5-DoF arms, evaluates the independent simulator
+//! Judge, and publishes full native 3D Evidence Replay artifacts (`gpu_frames.json`, `result.json`,
+//! `imagewam_trace.json`) for AISLE Studio's 2x2 replay screen.
+
+use std::fs;
+use std::path::PathBuf;
+
+use dorobot_dora_factory::imagewam_client::{
+    run_imagewam_inner_loop_episode, AlohaNanoWorkspace, ImageWamRolloutConfig,
+};
+
+fn usage() -> ! {
+    eprintln!(
+        "Usage: imagewam_rollout --arena <URL> --endpoint <ws://.../v1/oasp/ws|http://...> \
+         --model <ID> --scenario <PATH> --prompt <TEXT> [options]\n\
+         Options:\n\
+         --token <BEARER_TOKEN>       OASP/OminiX-API Bearer token\n\
+         --publish-dir <DIR>          Evidence Replay output directory (e.g. ~/Library/Application Support/AISLE Studio/aisle)\n\
+         --cycles <N>                 Closed-loop replan cycles (default: 10)\n\
+         --exec-horizon <N>           Actions executed per 16-step chunk (default: 8)\n\
+         --sim-steps <N>              Physics ticks per executed action (default: 8)\n\
+         --flow-steps <N>             Flow Matching ODE steps (default: 10)\n\
+         --seed <U64>                 Base RNG seed (default: 42)\n\
+         --workspace <bimanual|nano>  Workspace preset (default: auto from scenario)\n\
+         --center-y <F64>             Workbench target Y for bimanual cloth (default: 0.38)\n\
+         --approach-base <X,Y,YAW>    Initial base pose in MuJoCo (e.g. 0.035,0.38,0.0)\n\
+         --head-tilt <RAD>            Head tilt angle in rad (default: 0.80)\n\
+         --summary-out <PATH>         Write full JSON rollout summary to file"
+    );
+    std::process::exit(2);
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut arena = String::from("http://127.0.0.1:8767");
+    let mut endpoint = String::from("ws://127.0.0.1:8001/v1/oasp/ws");
+    let mut token: Option<String> = std::env::var("OMINIX_API_KEY").ok();
+    let mut model = String::from("ImageWAM-FLUX.2-9B-RoboTwin");
+    let mut scenario: Option<PathBuf> = None;
+    let mut prompt = String::from("fold the t-shirt neatly");
+    let mut publish_dir: Option<PathBuf> = None;
+    let mut cycles: usize = 10;
+    let mut exec_horizon: usize = 8;
+    let mut sim_steps: usize = 8;
+    let mut flow_steps: usize = 10;
+    let mut seed: u64 = 42;
+    let mut ws_mode = String::from("auto");
+    let mut center_y: f64 = 0.38;
+    let mut approach_base: Option<[f64; 3]> = None;
+    let mut head_tilt: f64 = 0.80;
+    let mut summary_out: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let next = |idx: &mut usize| -> String {
+            *idx += 1;
+            args.get(*idx).cloned().unwrap_or_else(|| usage())
+        };
+        match args[i].as_str() {
+            "--arena" => arena = next(&mut i),
+            "--endpoint" => endpoint = next(&mut i),
+            "--token" => token = Some(next(&mut i)),
+            "--model" => model = next(&mut i),
+            "--scenario" => scenario = Some(PathBuf::from(next(&mut i))),
+            "--prompt" => prompt = next(&mut i),
+            "--publish-dir" => publish_dir = Some(PathBuf::from(next(&mut i))),
+            "--cycles" => cycles = next(&mut i).parse().unwrap_or(10),
+            "--exec-horizon" => exec_horizon = next(&mut i).parse().unwrap_or(8),
+            "--sim-steps" => sim_steps = next(&mut i).parse().unwrap_or(8),
+            "--flow-steps" => flow_steps = next(&mut i).parse().unwrap_or(10),
+            "--seed" => seed = next(&mut i).parse().unwrap_or(42),
+            "--workspace" => ws_mode = next(&mut i),
+            "--center-y" => center_y = next(&mut i).parse().unwrap_or(0.38),
+            "--approach-base" => {
+                let raw = next(&mut i);
+                let parts: Vec<f64> = raw
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<f64>().ok())
+                    .collect();
+                if parts.len() == 3 {
+                    approach_base = Some([parts[0], parts[1], parts[2]]);
+                }
+            }
+            "--head-tilt" => head_tilt = next(&mut i).parse().unwrap_or(0.80),
+            "--summary-out" => summary_out = Some(PathBuf::from(next(&mut i))),
+            "-h" | "--help" => usage(),
+            other => {
+                eprintln!("Unknown arg: {other}");
+                usage();
+            }
+        }
+        i += 1;
+    }
+
+    let scenario_path = scenario.unwrap_or_else(|| usage());
+    let sc_text = fs::read_to_string(&scenario_path).expect("read scenario");
+    let sc_doc: serde_json::Value = serde_json::from_str(&sc_text).expect("parse scenario");
+    let is_mujoco = match ws_mode.as_str() {
+        "bimanual" => true,
+        "nano" => false,
+        _ => sc_doc["physics_engine"].as_str() == Some("mujoco"),
+    };
+    let workspace = if is_mujoco {
+        AlohaNanoWorkspace::bimanual_workbench(center_y, 0.260)
+    } else {
+        AlohaNanoWorkspace::nano_base_tabletop(0.035, 0.440)
+    };
+
+    let cfg = ImageWamRolloutConfig {
+        arena_url: arena,
+        imagewam_endpoint: endpoint,
+        bearer_token: token,
+        model,
+        prompt,
+        scenario_path,
+        publish_dir,
+        replan_cycles: cycles,
+        exec_horizon,
+        sim_steps_per_action: sim_steps,
+        flow_steps,
+        seed,
+        head_tilt_rad: head_tilt,
+        approach_base_pose: approach_base,
+        workspace,
+    };
+
+    println!(
+        "[imagewam_rollout] model={} endpoint={} scenario={} cycles={} exec_horizon={}",
+        cfg.model,
+        cfg.imagewam_endpoint,
+        cfg.scenario_path.display(),
+        cfg.replan_cycles,
+        cfg.exec_horizon
+    );
+
+    match run_imagewam_inner_loop_episode(&cfg) {
+        Ok(summary) => {
+            println!(
+                "\n[imagewam_rollout] DONE model={} transport={} avg_infer={:.1}ms avg_rt={:.1}ms actions={} ticks={} judge_passed={}",
+                summary.model,
+                summary.transport,
+                summary.avg_infer_ms,
+                summary.avg_roundtrip_ms,
+                summary.actions_executed,
+                summary.sim_ticks,
+                summary.judge_passed
+            );
+            if let Some(ref pub_dir) = summary.published_run_dir {
+                println!("[imagewam_rollout] Published 3D Evidence Replay -> {pub_dir}");
+            }
+            if let Some(out_path) = summary_out {
+                let _ = fs::write(
+                    &out_path,
+                    serde_json::to_vec_pretty(&summary).unwrap_or_default(),
+                );
+            }
+        }
+        Err(e) => {
+            eprintln!("[imagewam_rollout] ERROR: {e}");
+            std::process::exit(1);
+        }
+    }
+}

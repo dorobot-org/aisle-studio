@@ -451,7 +451,7 @@ class MuJoCoNanoSession:
     def __init__(self, urdf_path: str, initial_scene_path: str | None = None):
         self.urdf_path = os.path.abspath(urdf_path)
         self.fixed_links = parse_urdf_fixed_links(self.urdf_path)
-        self.sim_lock = threading.Lock()
+        self.sim_lock = threading.RLock()
         self.snap_lock = threading.Lock()
 
         self.env_id = 1

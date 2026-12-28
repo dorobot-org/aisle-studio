@@ -209,44 +209,6 @@ pub fn load_recording_channels(trial_dir: &Path) -> Option<RecordingChannels> {
     })
 }
 
-pub fn python_command(studio: &Path) -> io::Result<Command> {
-    let resources = crate::runtime::resources();
-    let python = std::env::var_os("DOROBOT_AISLE_PYTHON")
-        .map(PathBuf::from)
-        .or_else(|| resources.as_ref().map(|r| r.join("runtime/python/bin/python3")))
-        .unwrap_or_else(|| {
-            let local = studio.join(".venv-aisle/bin/python");
-            if local.is_file() { local } else { PathBuf::from("python3") }
-        });
-    let repo = std::env::var_os("DOROBOT_AISLE_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let workbench = studio.join("../aisle-workbench-runtime");
-            if workbench.join("src/aisle").is_dir() {
-                workbench
-            } else {
-                studio.join("../AISLE")
-            }
-        });
-    let mut cmd = Command::new(python);
-    crate::runtime::configure(&mut cmd);
-    if repo.join("src/aisle").is_dir() {
-        let mut paths = vec![repo.join("src")];
-        if resources.is_some() {
-            // Keep the installed worker independent of user packages and the app read-only.
-            cmd.env_remove("PYTHONHOME")
-                .env("PYTHONNOUSERSITE", "1")
-                .env("PYTHONDONTWRITEBYTECODE", "1")
-                .env("DOROBOT_AISLE_ROOT", &repo);
-        } else {
-            paths.extend(std::env::split_paths(&std::env::var_os("PYTHONPATH").unwrap_or_default()));
-        }
-        cmd.env("PYTHONPATH", std::env::join_paths(paths).map_err(io::Error::other)?);
-    } else if resources.is_some() || std::env::var_os("DOROBOT_AISLE_ROOT").is_some() {
-        return Err(io::Error::other(format!("Missing AISLE runtime at {}", repo.display())));
-    }
-    Ok(cmd)
-}
 
 /// Controller settings a coding agent proposed for "Ask Codex" / "Revise · Codex".
 #[derive(Debug, Default, PartialEq)]
@@ -2121,11 +2083,8 @@ impl Workbench {
         running_status: &str,
         onboard_rgb: Option<bool>,
     ) -> Option<io::Result<()>> {
-        // The Rust check below only verifies local files. An explicitly requested
-        // device observation needs the read-only DDS subscriber in the worker.
-        if (op == "device-preflight" && self.device_endpoint.is_some())
-            || std::env::var("DOROBOT_USE_PYTHON_WORKER").as_deref() == Ok("1")
-        {
+        // Pure-Rust runtime: all supported workbench operations run natively without Python.
+        if op == "device-preflight" && self.device_endpoint.is_some() {
             return None;
         }
         if op == "compare-observations" {
@@ -3241,16 +3200,13 @@ impl Workbench {
         };
         let running_status = format!("Running · {robot_name} · {op}");
         let dir = self.root.join(format!("{now}-{robot_name}-{op}"));
-        let studio = crate::runtime::root();
 
         // Pure-native Rust Nexus3D + native coding-agent + native LeRobot export + native
-        // trainers/calibration path! Runs with ZERO Python and ZERO MCP across all 4 simulation
-        // recipes (`joint-inspection`, `visual-approach`, `table-transfer`, `standing-inspection`)
-        // unless `DOROBOT_USE_PYTHON_WORKER=1` is explicitly set.
+        // trainers/calibration path (ZERO Python and ZERO MCP).
         if let Some(native_res) = self.try_launch_native(
             op,
             planner,
-            feedback.clone(),
+            feedback,
             &robot_name,
             &dir,
             &running_status,
@@ -3258,263 +3214,9 @@ impl Workbench {
         ) {
             return native_res;
         }
-        if onboard_rgb.is_some() {
-            return Err(io::Error::other(
-                "Explicit controller perception requires the Nexus worker",
-            ));
-        }
-
-        let worker = studio.join("tools/aisle_workbench/worker.py");
-        if !worker.is_file() {
-            return Err(io::Error::other(
-                "Install the AISLE workbench source checkout and its Python environment",
-            ));
-        }
-        let mut cmd=python_command(&studio)?;
-        cmd.arg(worker)
-            .arg(if op == "fleet-watch" { "fleet" } else { op })
-            .arg("--out")
-            .arg(&dir)
-            .arg("--robot")
-            .arg(&robot_name);
-        if op == "calibrate" {
-            cmd.arg("--camera-survey").arg(self.calibration_request.take().ok_or_else(|| io::Error::other("Choose a camera survey"))?);
-        }
-        if op == "prepare" && self.robot == Robot::Nano && !self.robot_calibration.is_null() {
-            cmd.arg("--camera-profile").arg(self.root.join("nano-camera-profile.json"));
-        }
-        if let Some(run) = feedback.as_ref().filter(|_| op != "export") {
-            cmd.arg("--feedback").arg(run);
-        }
-        if op == "device-preflight" {
-            let trial = self
-                .selected
-                .as_ref()
-                .ok_or_else(|| io::Error::other("Select a simulation trial first"))?;
-            cmd.arg("--trial").arg(trial);
-            if let Some((interface, domain)) = &self.device_endpoint {
-                cmd.args([
-                    "--device-mode",
-                    "subscribe",
-                    "--device-interface",
-                    interface,
-                    "--dds-domain",
-                    &domain.to_string(),
-                ]);
-            }
-        }
-        if op == "compare-observations" {
-            let pair = self
-                .transfer_comparison
-                .as_ref()
-                .ok_or_else(|| io::Error::other("Select a matched Nano trial"))?;
-            for (flag, packet) in ["--previous-packet", "--current-packet"]
-                .into_iter()
-                .zip(&pair.packets)
-            {
-                if let Some((dir, tick)) = packet {
-                    cmd.arg(flag).arg(dir).arg(tick.to_string());
-                }
-            }
-        }
-        if op == "evaluate" {
-            if self.evaluation_archive.is_empty() || self.evaluation_baseline.as_deref() == Some("")
-            {
-                return Err(io::Error::other(
-                    "Enter the archive path for each selected cohort",
-                ));
-            }
-            cmd.arg("--archive").arg(&self.evaluation_archive);
-            if let Some(path) = &self.evaluation_baseline {
-                cmd.arg("--baseline").arg(path);
-            }
-        }
-        if op == "room-apply" {
-            cmd.arg("--room-revision")
-                .arg(
-                    self.room_draft_path
-                        .as_deref()
-                        .ok_or_else(|| io::Error::other("Review a draft first"))?,
-                )
-                .arg("--room-hash")
-                .arg(
-                    self.room_draft_receipt["sha256"]
-                        .as_str()
-                        .ok_or_else(|| io::Error::other("Missing draft hash"))?,
-                )
-                .arg("--seed")
-                .arg(self.layout_seed.to_string());
-        }
-        if op == "room-draft" {
-            cmd.arg("--provider").arg(planner.name());
-        }
-        if matches!(op, "room" | "room-draft") {
-            match self.room_request.take() {
-                Some(RoomRequest::Survey { source, edit }) => {
-                    if !source.trim().is_empty() {
-                        cmd.arg("--room-source").arg(source.trim());
-                    }
-                    if !edit.trim().is_empty() {
-                        cmd.arg("--room-edit").arg(edit.trim());
-                    }
-                }
-                Some(RoomRequest::Environment { ambient, friction }) if self.room_path.is_some() => {
-                    cmd.arg(format!("--room-ambient={}", ambient.trim()));
-                    cmd.arg(format!("--floor-friction={}", friction.trim()));
-                }
-                _ => return Err(io::Error::other("Choose a survey or edit the selected room")),
-            }
-            cmd.arg("--seed").arg(self.layout_seed.to_string());
-        }
-        let mobile =
-            self.plan["kind"] == "table-transfer" || self.plan["kind"] == "visual-approach";
-        let capture_onboard = op == "prepare"
-            && self.onboard_context
-            && self.robot == Robot::Nano
-            && planner != Planner::Reference;
-        if capture_onboard {
-            cmd.arg("--onboard-context")
-                .arg("--seed")
-                .arg(self.layout_seed.to_string());
-        }
-        let submitting = op == "fleet"
-            && matches!(
-                self.worker_action,
-                WorkerAction::Stream | WorkerAction::Observations
-            );
-        if matches!(op, "fleet" | "fleet-watch") {
-            let action = if op == "fleet-watch" {
-                WorkerAction::Watch
-            } else {
-                self.worker_action
-            };
-            cmd.args(["--fleet-action", action.name(), "--node", &self.worker_node]);
-            if matches!(action, WorkerAction::Observations) {
-                cmd.arg("--observation-period-s")
-                    .arg(self.background_period_s.to_string())
-                    .args(["--observation-clock", self.observation_clock.name()]);
-            }
-            if self.fleet["node"].as_str() == Some(&self.worker_node) {
-                if let Some(id) = self.fleet["selected"]["id"].as_str() {
-                    cmd.args(["--job-id", id]);
-                }
-            }
-        }
-        let active_bound=if op=="prepare" || op=="run" || submitting {
-            crate::survey::Survey::new(self.root.join("survey")).active_task_for(self.robot.name()).map_err(io::Error::other)?
-        }else{None};
-        if let Some((sha,path))=&active_bound {
-            if op!="prepare" && self.plan["bound_task_sha256"].as_str()!=Some(sha.as_str()){
-                return Err(io::Error::other("Prepare a controller for the selected scene task first"));
-            }
-            cmd.arg("--bound-task").arg(path).arg("--bound-task-sha256").arg(sha);
-        }else if (op=="run"||submitting) && self.plan["bound_task_sha256"].is_string(){
-            return Err(io::Error::other("Select this controller’s bound task or prepare a new controller for the active scene"));
-        }
-        if active_bound.is_none() && (op == "room" || ((op == "run" || submitting) && mobile) || capture_onboard) {
-            if let Some(path) = &self.room_path {
-                cmd.arg("--room-revision").arg(path).arg("--room-hash").arg(
-                    self.room_selection["sha256"]
-                        .as_str()
-                        .ok_or_else(|| io::Error::other("Missing room revision hash"))?,
-                );
-            }
-        }
-        if matches!(op, "train-reach" | "train-grasp") {
-            cmd.arg("--dataset").arg(
-                self.dataset
-                    .as_ref()
-                    .ok_or_else(|| io::Error::other("Export the selected episode first"))?,
-            );
-        }
-        if matches!(op, "export" | "train-reach" | "train-grasp") {
-            cmd.arg("--trial").arg(
-                feedback
-                    .as_ref()
-                    .filter(|_| op == "export")
-                    .or(self.selected.as_ref())
-                    .ok_or_else(|| io::Error::other("Select a recorded trial"))?,
-            );
-        }
-        if op == "prepare" {
-            cmd.args(["--provider", planner.name(), "--task", &self.task]);
-        }
-        if op == "run" && self.plan["kind"] == "table-transfer" {
-            cmd.arg("--live-preview");
-        }
-        if op == "run" || submitting {
-            if self.compact_visuals && self.plan["kind"] == "table-transfer" {
-                cmd.args(["--visual-profile", "compact-v1"]);
-            }
-            if mobile {
-                cmd.arg("--rgb-timing").arg(self.rgb_timing.name());
-                cmd.arg("--target-motion").arg(self.target_motion.name());
-            }
-            cmd.arg("--seed").arg(self.layout_seed.to_string());
-            cmd.args([
-                "--fixture",
-                if self.plan["kind"] == "standing-inspection" && self.impact {
-                    "impact"
-                } else if self.compliant {
-                    "compliant"
-                } else {
-                    "standard"
-                },
-            ]);
-        }
-        if op == "compare-controller" {
-            if let Some(i) = self.revision_index().and_then(|i| i.checked_sub(1)) {
-                cmd.arg("--baseline").arg(&self.revisions[i]);
-            }
-        }
-        if op == "run" || submitting || op == "compare-controller" {
-            cmd.arg("--controller-sha256").arg(
-                self.prepared_sha256
-                    .as_ref()
-                    .ok_or_else(|| io::Error::other("Select a controller in Task first"))?,
-            );
-            cmd.arg("--controller").arg(
-                self.prepared
-                    .as_ref()
-                    .ok_or_else(|| io::Error::other("Prepare a controller for this robot first"))?,
-            );
-        }
-        fs::create_dir(&dir)?;
-        cmd.arg("--reserved");
-        let log = fs::File::create(dir.join("worker.log"))?;
-        #[cfg(unix)]
-        cmd.process_group(0);
-        let child = cmd
-            .stdin(Stdio::piped())
-            .stdout(log.try_clone()?)
-            .stderr(log)
-            .spawn()
-            .inspect_err(|e| {
-                let _ = fs::write(
-                    dir.join("error.json"),
-                    serde_json::json!({"message":e.to_string()}).to_string(),
-                );
-            });
-        if op == "run" {
-            self.live = Some(dir.clone());
-            self.progress = Value::Null;
-            self.history.push(dir.clone());
-            self.select_run(dir.clone());
-        }
-        let job = Job {
-            runner: JobRunner::Subprocess(child?),
-            dir,
-            op,
-            last: Instant::now(),
-        };
-        if op == "fleet-watch" {
-            self.worker_preview = Some(job.dir.clone());
-            self.watcher = Some(job);
-        } else {
-            self.status = running_status;
-            self.job = Some(job);
-        }
-        Ok(())
+        Err(io::Error::other(format!(
+            "Operation '{op}' is not available in pure-Rust AISLE Studio (legacy Python worker removed)"
+        )))
     }
     pub fn dispatch(&mut self, action: Action) {
         if matches!(action, Action::Stop) {

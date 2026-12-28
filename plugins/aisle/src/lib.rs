@@ -2068,13 +2068,7 @@ impl PluginPanel for Panel {
                 (ids!(browse_baseline), DIALOG_BASELINE, "Choose baseline evaluation archive"),
             ] {
                 if self.root.button(cx, btn).clicked(actions) {
-                    // Offer what Verify can read: the local evaluation reads a batch through its
-                    // batch.json; only the Python worker reads ZIP archives.
-                    let (kind, extension) = if std::env::var_os("DOROBOT_USE_PYTHON_WORKER").is_some() {
-                        ("Evaluation ZIP", "zip")
-                    } else {
-                        ("Experiment batch (batch.json)", "json")
-                    };
+                    let (kind, extension) = ("Experiment batch (batch.json)", "json");
                     cx.open_select_file_dialog(
                         FileDialog::new()
                             .set_id(dialog)

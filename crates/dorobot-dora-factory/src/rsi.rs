@@ -937,6 +937,19 @@ pub fn build_perturbed_trial_reset(
     trial_idx: usize,
     cfg: &GateConfig,
 ) -> (u64, Value, Value) {
+    build_perturbed_trial_reset_ex(scenario, trial_idx, cfg, 0, false)
+}
+
+/// Extended reset builder supporting explicit `seed_offset` and Sim2Real `domain_rand`
+/// (lighting, colors, camera extrinsics, friction, mass, motor Kp, action latency) +
+/// pairwise clearance between perturbed floor objects for large-scale dataset collection.
+pub fn build_perturbed_trial_reset_ex(
+    scenario: &Value,
+    trial_idx: usize,
+    cfg: &GateConfig,
+    seed_offset: u64,
+    domain_rand: bool,
+) -> (u64, Value, Value) {
     let sid = scenario["id"].as_str().unwrap_or("scenario");
     let stitle = scenario["title"]
         .as_str()
@@ -952,7 +965,7 @@ pub fn build_perturbed_trial_reset(
         .take(140)
         .collect();
     let seed = fnv1a_64(sid.as_bytes())
-        .wrapping_add((trial_idx as u64).wrapping_mul(0x9e3779b97f4a7c15));
+        .wrapping_add((trial_idx as u64 + seed_offset).wrapping_mul(0x9e3779b97f4a7c15));
     let mut scene = scenario["scene"].clone();
     let mut robot_start = [
         scenario["robot_start"][0].as_f64().unwrap_or(0.0),
@@ -960,8 +973,10 @@ pub fn build_perturbed_trial_reset(
         scenario["robot_start"][2].as_f64().unwrap_or(0.0),
     ];
 
-    if trial_idx <= 1 || (cfg.perturb_xy_m <= 1e-6 && cfg.perturb_yaw_deg <= 1e-6) {
-        let payload = json!({
+    if (trial_idx <= 1 && seed_offset == 0 && !domain_rand)
+        || (cfg.perturb_xy_m <= 1e-6 && cfg.perturb_yaw_deg <= 1e-6)
+    {
+        let mut payload = json!({
             "scene": scene,
             "robot_start": robot_start,
             "dynamic_objects": scenario.get("dynamic_objects").cloned().unwrap_or_else(|| json!([])),
@@ -970,8 +985,15 @@ pub fn build_perturbed_trial_reset(
             "task_summary": task_summary,
             "run_source": format!("Dora Gate · Trial {trial_idx}/{}", cfg.trials),
         });
+        if domain_rand {
+            payload["domain_rand"] = json!({
+                "enabled": true,
+                "seed": seed,
+            });
+        }
         let summary = json!({
-            "nominal": true,
+            "nominal": !domain_rand,
+            "domain_rand": domain_rand,
             "robot_delta": [0.0, 0.0, 0.0],
             "objects_perturbed": 0
         });
@@ -1012,6 +1034,7 @@ pub fn build_perturbed_trial_reset(
 
     let mut objs_perturbed = 0usize;
     let mut placed_cloth: Vec<(f64, f64, f64)> = Vec::new();
+    let mut placed_floor: Vec<(f64, f64, f64)> = Vec::new();
     if let Some(objs) = scene["objects"].as_array_mut() {
         for obj in objs.iter_mut() {
             if !obj["movable"].as_bool().unwrap_or(false) {
@@ -1087,19 +1110,34 @@ pub fn build_perturbed_trial_reset(
                 objs_perturbed += 1;
                 continue;
             }
-            for _ in 0..8 {
+            let mut placed_xy = (ox, oy);
+            for _ in 0..12 {
                 let dx = rng.next_signed() * cfg.perturb_xy_m;
                 let dy = rng.next_signed() * cfg.perturb_xy_m;
-                if point_clear_of_static_obstacles(ox + dx, oy + dy, half + 0.04, &static_refs) {
-                    obj["position_m"] = json!([ox + dx, oy + dy, oz]);
+                let nx = ox + dx;
+                let ny = oy + dy;
+                let clear_static =
+                    point_clear_of_static_obstacles(nx, ny, half + 0.05, &static_refs);
+                let clear_robot = (nx - robot_start[0]).hypot(ny - robot_start[1]) >= 0.36;
+                let clear_siblings = placed_floor
+                    .iter()
+                    .all(|&(px, py, ph)| (nx - px).hypot(ny - py) >= half + ph + 0.14);
+                if clear_static && clear_robot && clear_siblings {
+                    placed_xy = (nx, ny);
+                    obj["position_m"] = json!([nx, ny, oz]);
+                    if domain_rand && cfg.perturb_yaw_deg > 0.0 {
+                        let orig_yaw = obj["yaw_deg"].as_f64().unwrap_or(0.0);
+                        obj["yaw_deg"] = json!(orig_yaw + rng.next_signed() * cfg.perturb_yaw_deg);
+                    }
                     objs_perturbed += 1;
                     break;
                 }
             }
+            placed_floor.push((placed_xy.0, placed_xy.1, half));
         }
     }
 
-    let payload = json!({
+    let mut payload = json!({
         "scene": scene,
         "robot_start": robot_start,
         "dynamic_objects": scenario.get("dynamic_objects").cloned().unwrap_or_else(|| json!([])),
@@ -1108,8 +1146,15 @@ pub fn build_perturbed_trial_reset(
         "task_summary": task_summary,
         "run_source": format!("Dora Gate · Trial {trial_idx}/{}", cfg.trials),
     });
+    if domain_rand {
+        payload["domain_rand"] = json!({
+            "enabled": true,
+            "seed": seed,
+        });
+    }
     let summary = json!({
         "nominal": false,
+        "domain_rand": domain_rand,
         "robot_delta": [
             (r_dx * 1000.0).round() / 1000.0,
             (r_dy * 1000.0).round() / 1000.0,

@@ -1435,11 +1435,14 @@ dependencies = [
 name = "dorobot-dora-factory"
 version = "0.1.0-rc.3"
 dependencies = [
+ "arrow-array 56.2.0",
+ "arrow-schema 56.2.0",
  "dora-node-api",
  "dora-pose-tree",
  "dora-pose-tree-wire",
  "dorobot-agent-bridge",
  "libc",
+ "parquet",
  "png",
  "serde",
  "serde_json",

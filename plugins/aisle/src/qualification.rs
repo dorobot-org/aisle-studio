@@ -67,9 +67,7 @@ impl Panel {
         let name = self.root.text_input(cx, ids!(qa_reviewer)).text();
         let reason = self.root.text_input(cx, ids!(qa_reason)).text();
         let expected = s(&self.qualification.catalog, "verdict_sha256").to_owned();
-        let case = self.qualification.catalog["failures"]
-            .get(self.qualification.failed_index)
-            .and_then(|r| r["index"].as_u64());
+        let _ = &self.qualification.failed_index;
         let retry = self.qualification.inspected_retry.clone();
         let case_index = self.qualification.case_index;
         let exposure_index = self.qualification.exposure_index;
@@ -79,9 +77,8 @@ impl Panel {
         self.qualification.message.clear();
         std::thread::spawn(move || {
             let result = (|| {
-                if std::env::var("DOROBOT_USE_PYTHON_WORKER").as_deref() != Ok("1")
-                    && matches!(op, "list" | "inspect" | "approve" | "reject" | "handoff")
-                {
+                let _ = &root;
+                if matches!(op, "list" | "inspect" | "approve" | "reject" | "handoff") {
                     use dorobot_studio_core::api::qualification::{review, Request};
                     let (data, frame) = review(Request {
                         op,
@@ -99,92 +96,9 @@ impl Panel {
                     .map_err(|e| e.to_string())?;
                     return Ok(QualificationReply { data, frame });
                 }
-                let mut cmd = dorobot_studio_core::api::aisle::python_command(&root)
-                    .map_err(|e| e.to_string())?;
-                if op == "inspect" {
-                    let id = id.as_deref().ok_or("Select a verified qualification")?;
-                    cmd.arg(root.join("tools/skill_qualification/inspect_case.py"))
-                        .arg("--state")
-                        .arg(&state)
-                        .args(["--id", id, "--expected-verdict", &expected, "--case"])
-                        .arg(case_index.to_string())
-                        .arg("--exposure")
-                        .arg(exposure_index.to_string());
-                    if let Some((trial, receipt)) = retry {
-                        cmd.args(["--retry", &trial, "--expected-receipt", &receipt]);
-                    }
-                } else if op == "replay" {
-                    let id = id.as_deref().ok_or("Choose a disclosed registration")?;
-                    let index = case.ok_or("Choose a failed layout")?;
-                    let base = state.join(id);
-                    let stamp = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_err(|e| e.to_string())?
-                        .as_nanos();
-                    let out =
-                        replay_folder(id, index).join(format!("{stamp}-{}", std::process::id()));
-                    cmd.arg(root.join("tools/skill_qualification/replay_case.py"))
-                        .arg("--baseline")
-                        .arg(&base)
-                        .arg("--published-verdict")
-                        .arg(base.join("verification.json"))
-                        .arg("--expected-verdict")
-                        .arg(&expected)
-                        .arg("--case")
-                        .arg(index.to_string())
-                        .arg("--out")
-                        .arg(out)
-                        .arg("--remember");
-                } else {
-                    cmd.arg(root.join("tools/skill_qualification/review.py"))
-                        .arg(op)
-                        .args(["--robot", robot.name(), "--state"])
-                        .arg(state);
-                    if let Some(id) = id {
-                        cmd.arg("--id").arg(id);
-                    }
-                }
-                if let Some(path) = controller.filter(|_| op != "inspect") {
-                    cmd.arg("--controller").arg(path);
-                }
-                if matches!(op, "approve" | "reject" | "handoff") {
-                    cmd.arg("--reviewer")
-                        .arg(name)
-                        .arg("--rationale")
-                        .arg(reason)
-                        .arg("--expected")
-                        .arg(expected);
-                }
-                let out = cmd.output().map_err(|e| e.to_string())?;
-                if !out.status.success() {
-                    return Err(String::from_utf8_lossy(&out.stderr)
-                        .lines()
-                        .last()
-                        .unwrap_or("Qualification worker stopped")
-                        .trim_start_matches("ValueError: ")
-                        .to_owned());
-                }
-                let mut payload = out.stdout;
-                let frame = if op == "inspect" {
-                    let header = payload
-                        .iter()
-                        .position(|b| *b == b'\n')
-                        .ok_or("The evidence reader returned an incomplete response")?;
-                    payload.split_off(header + 1)
-                } else {
-                    Vec::new()
-                };
-                let data: Value = serde_json::from_slice(&payload).map_err(|e| e.to_string())?;
-                if op == "inspect" {
-                    let width = data["width"].as_u64().unwrap_or(0);
-                    let height = data["height"].as_u64().unwrap_or(0);
-                    if width.checked_mul(height).and_then(|n| n.checked_mul(3))
-                        != Some(frame.len() as u64)
-                    {
-                        return Err("The RGB view differs from its recorded dimensions".into());
-                    }
-                }
-                Ok(QualificationReply { data, frame })
+                Err(format!(
+                    "Qualification operation '{op}' is not available in pure-Rust mode (legacy Python worker removed)"
+                ))
             })();
             let _ = tx.send(result);
             SignalToUI::set_ui_signal();

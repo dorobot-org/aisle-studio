@@ -31,9 +31,10 @@ use dorobot_dora_factory::l2_graph::{
 };
 use dorobot_dora_factory::l2_skills::{
     dist2, exec_face_heading, exec_safe_nav_corridor, exec_visual_align_and_push,
-    exec_visual_dock_and_place_with_policy, exec_visual_dock_and_toss_with_policy,
-    exec_visual_open_drawer, exec_visual_servo_grasp_with_policy, safe_retreat_from_receptacle,
-    scan_for_color, sense_pose, L2ServiceClient,
+    exec_visual_close_drawer_arm, exec_visual_dock_and_place_with_policy_arm,
+    exec_visual_dock_and_toss_with_policy_arm, exec_visual_open_drawer_arm,
+    exec_visual_servo_grasp_with_policy_arm, safe_retreat_from_receptacle, scan_for_color,
+    sense_pose, L2ServiceClient,
 };
 use dorobot_dora_factory::pose_tree::NanoPoseTree;
 use dorobot_dora_factory::real_nano::{
@@ -86,47 +87,96 @@ fn nav_posture() -> Value {
     })
 }
 
-fn observe_posture() -> Value {
-    // Active right-arm deep rearward counterweight (`deep_3`: avgX = -0.063m, -13.0 cm behind nav,
-    // r_fa = [-0.249, +0.004, 0.478], maxR = 0.255m < nav's 0.278m, ret_nav = 200):
+fn observe_posture_for_arm(is_right: bool) -> Value {
+    // Active opposite-arm deep rearward counterweight (`deep_3`: avgX = -0.063m, -13.0 cm behind nav,
+    // r_fa = [-0.249, ±0.004, 0.478], maxR = 0.255m < nav's 0.278m, ret_nav = 200):
     // shifts combined CoM far behind the 8.2 cm front-wheel fulcrum with zero side protrusion!
-    json!({
-        "head_pan_joint": 0.0,
-        "head_tilt_joint": 0.62,
-        "left_j1_yaw": 0.20,
-        "left_j2_pitch": 0.0,
-        "left_j3_pitch": 0.35,
-        "left_j4_pitch": -1.00,
-        "left_j5_roll": 0.0,
-        "left_j6_gripper": -0.25,
-        "right_j1_yaw": -2.55,
-        "right_j2_pitch": 1.80,
-        "right_j3_pitch": -1.55,
-        "right_j4_pitch": -0.40,
-        "right_j5_roll": 0.0,
-        "right_j6_gripper": 0.40,
-    })
+    if is_right {
+        json!({
+            "head_pan_joint": 0.0,
+            "head_tilt_joint": 0.62,
+            "right_j1_yaw": 0.20,
+            "right_j2_pitch": 0.0,
+            "right_j3_pitch": 0.35,
+            "right_j4_pitch": -1.00,
+            "right_j5_roll": 0.0,
+            "right_j6_gripper": -0.25,
+            "left_j1_yaw": -2.55,
+            "left_j2_pitch": 1.80,
+            "left_j3_pitch": -1.55,
+            "left_j4_pitch": -0.40,
+            "left_j5_roll": 0.0,
+            "left_j6_gripper": 0.40,
+        })
+    } else {
+        json!({
+            "head_pan_joint": 0.0,
+            "head_tilt_joint": 0.62,
+            "left_j1_yaw": 0.20,
+            "left_j2_pitch": 0.0,
+            "left_j3_pitch": 0.35,
+            "left_j4_pitch": -1.00,
+            "left_j5_roll": 0.0,
+            "left_j6_gripper": -0.25,
+            "right_j1_yaw": -2.55,
+            "right_j2_pitch": 1.80,
+            "right_j3_pitch": -1.55,
+            "right_j4_pitch": -0.40,
+            "right_j5_roll": 0.0,
+            "right_j6_gripper": 0.40,
+        })
+    }
 }
 
-fn carry_posture() -> Value {
-    // Verified zero-flip same-branch compact carry pose (`CUP-G`: grip = [0.282, 0.239, 0.577],
+fn observe_posture() -> Value {
+    observe_posture_for_arm(false)
+}
+
+fn carry_posture_for_arm(is_right: bool) -> Value {
+    // Verified zero-flip same-branch compact carry pose (`CUP-G`: grip = [0.282, ±0.239, 0.577],
     // +60° upward cradle, 0.6° lateral level, safely behind dock standoff) paired with deep
-    // rearward right-arm counterweight (`deep_3`, r_fa.x = -0.249m, maxR = 0.255m).
-    json!({
-        "head_pan_joint": 0.0,
-        "head_tilt_joint": 0.45,
-        "left_j1_yaw": 0.05,
-        "left_j2_pitch": -2.60,
-        "left_j3_pitch": 0.85,
-        "left_j4_pitch": 0.70,
-        "left_j5_roll": 1.55,
-        "right_j1_yaw": -2.55,
-        "right_j2_pitch": 1.80,
-        "right_j3_pitch": -1.55,
-        "right_j4_pitch": -0.40,
-        "right_j5_roll": 0.0,
-        "right_j6_gripper": 0.40,
-    })
+    // rearward opposite-arm counterweight (`deep_3`, r_fa.x = -0.249m, maxR = 0.255m).
+    if is_right {
+        json!({
+            "head_pan_joint": 0.0,
+            "head_tilt_joint": 0.45,
+            "right_j1_yaw": 0.05,
+            "right_j2_pitch": -2.60,
+            "right_j3_pitch": 0.85,
+            "right_j4_pitch": 0.70,
+            "right_j5_roll": 1.55,
+            "left_j1_yaw": -2.55,
+            "left_j2_pitch": 1.80,
+            "left_j3_pitch": -1.55,
+            "left_j4_pitch": -0.40,
+            "left_j5_roll": 0.0,
+            "left_j6_gripper": 0.40,
+        })
+    } else {
+        json!({
+            "head_pan_joint": 0.0,
+            "head_tilt_joint": 0.45,
+            "left_j1_yaw": 0.05,
+            "left_j2_pitch": -2.60,
+            "left_j3_pitch": 0.85,
+            "left_j4_pitch": 0.70,
+            "left_j5_roll": 1.55,
+            "right_j1_yaw": -2.55,
+            "right_j2_pitch": 1.80,
+            "right_j3_pitch": -1.55,
+            "right_j4_pitch": -0.40,
+            "right_j5_roll": 0.0,
+            "right_j6_gripper": 0.40,
+        })
+    }
+}
+
+fn arm_joint_map(pairs: &[(&str, &str, f64)]) -> Value {
+    let mut m = Map::new();
+    for &(prefix, suffix, val) in pairs {
+        m.insert(format!("{prefix}_{suffix}"), json!(val));
+    }
+    Value::Object(m)
 }
 
 fn home_posture() -> Value {
@@ -933,10 +983,11 @@ impl MotionExecutor {
         settle_steps: usize,
         gripper: Option<f64>,
     ) -> Value {
-        self.move_arm_ik_yaw(xyz, mode, cube_width_m, steps, settle_steps, gripper, None)
+        self.move_arm_ik_yaw_for_arm(xyz, mode, cube_width_m, steps, settle_steps, gripper, None, "left")
     }
 
-    fn move_arm_ik_yaw(
+    #[allow(clippy::too_many_arguments)]
+    fn move_arm_ik_yaw_for_arm(
         &mut self,
         xyz: [f64; 3],
         mode: &str,
@@ -945,14 +996,30 @@ impl MotionExecutor {
         settle_steps: usize,
         gripper: Option<f64>,
         jaw_close_yaw_base: Option<f64>,
+        arm: &str,
     ) -> Value {
-        let mut req = json!({ "target_xyz": xyz, "mode": mode, "cube_width_m": cube_width_m });
+        let arm_str = if arm.eq_ignore_ascii_case("right") {
+            "right"
+        } else {
+            "left"
+        };
+        let mut req = json!({
+            "target_xyz": xyz,
+            "mode": mode,
+            "arm": arm_str,
+            "cube_width_m": cube_width_m
+        });
         if let Some(jy) = jaw_close_yaw_base {
             req["jaw_close_yaw_base"] = json!(jy);
         }
         let mut ik = self.arena_call("ik", req);
         if (!ik["ok"].as_bool().unwrap_or(true) || !ik["values"].is_object()) && mode == "nearby" {
-            let mut req2 = json!({ "target_xyz": xyz, "mode": "down", "cube_width_m": cube_width_m });
+            let mut req2 = json!({
+                "target_xyz": xyz,
+                "mode": "down",
+                "arm": arm_str,
+                "cube_width_m": cube_width_m
+            });
             if let Some(jy) = jaw_close_yaw_base {
                 req2["jaw_close_yaw_base"] = json!(jy);
             }
@@ -962,7 +1029,7 @@ impl MotionExecutor {
             return json!({ "ok": false, "error": ik["error"], "ik": ik });
         };
         if let Some(g) = gripper {
-            vals.insert("left_j6_gripper".to_owned(), json!(g));
+            vals.insert(format!("{arm_str}_j6_gripper"), json!(g));
         }
         let ack = self.act_joint(Value::Object(vals), steps, settle_steps);
         json!({
@@ -1035,66 +1102,77 @@ impl MotionExecutor {
         Self::grip_pinch_rad(obj_w)
     }
 
-    /// If the left arm is currently on the elbow-down zero-flip branch (`j2 < -1.0`), route
+    /// If either arm is currently on the elbow-down zero-flip branch (`j2 < -1.0`), route it
     /// cleanly through the verified collision-free `outward_curled` bridge before moving to an
     /// elbow-up posture (`nav_posture`, `observe_posture`, `home_posture`).
     fn bridge_to_elbow_up_if_needed(&mut self) {
         let sense = self.arena_call("sense", json!({}));
-        let j2 = sense["encoders_by_name"]["left_j2_pitch"]
-            .as_f64()
-            .unwrap_or(0.0);
-        if j2 < -1.0 {
-            // Rotate jaws vertical (`j5=0.0`) AND open wide before bridging so any un-released
-            // prop drops cleanly straight down instead of riding `left_finger_a` as a catapult!
-            let _ = self.act_joint(
-                json!({
-                    "left_j5_roll": 0.0,
-                    "left_j6_gripper": GRIP_OPEN_RAD,
-                }),
-                45,
-                14,
-            );
-            for (j1, j2t, j3t, j4t, st) in [
-                (-0.11, -1.89, 1.94, -0.57, 45usize),
-                (-0.35, 2.10, -1.10, -1.30, 50usize),
-                (-0.35, 0.15, -1.40, -0.65, 40usize),
-            ] {
+        for arm in ["left", "right"] {
+            let j2 = sense["encoders_by_name"][format!("{arm}_j2_pitch")]
+                .as_f64()
+                .unwrap_or(0.0);
+            if j2 < -1.0 {
+                // Rotate jaws vertical (`j5=0.0`) AND open wide before bridging so any un-released
+                // prop drops cleanly straight down instead of riding `finger_a` as a catapult!
                 let _ = self.act_joint(
-                    json!({
-                        "left_j1_yaw": j1,
-                        "left_j2_pitch": j2t,
-                        "left_j3_pitch": j3t,
-                        "left_j4_pitch": j4t,
-                        "left_j6_gripper": GRIP_OPEN_RAD,
-                    }),
-                    st,
-                    4,
+                    arm_joint_map(&[
+                        (arm, "j5_roll", 0.0),
+                        (arm, "j6_gripper", GRIP_OPEN_RAD),
+                    ]),
+                    45,
+                    14,
                 );
+                for (j1, j2t, j3t, j4t, st) in [
+                    (-0.11, -1.89, 1.94, -0.57, 45usize),
+                    (-0.35, 2.10, -1.10, -1.30, 50usize),
+                    (-0.35, 0.15, -1.40, -0.65, 40usize),
+                ] {
+                    let _ = self.act_joint(
+                        arm_joint_map(&[
+                            (arm, "j1_yaw", j1),
+                            (arm, "j2_pitch", j2t),
+                            (arm, "j3_pitch", j3t),
+                            (arm, "j4_pitch", j4t),
+                            (arm, "j6_gripper", GRIP_OPEN_RAD),
+                        ]),
+                        st,
+                        4,
+                    );
+                }
             }
         }
     }
 
-    fn cradle_carry_lift(&mut self, cube_width_m: f64) -> Value {
-        self.cradle_carry_lift_with_policy(
+    fn cradle_carry_lift_for_arm(&mut self, cube_width_m: f64, arm: &str) -> Value {
+        self.cradle_carry_lift_with_policy_arm(
             cube_width_m,
             0.040,
             Self::grip_pinch_rad(cube_width_m),
             None,
+            arm,
         )
     }
 
-    fn cradle_carry_lift_with_policy(
+    fn cradle_carry_lift_with_policy_arm(
         &mut self,
         cube_width_m: f64,
         obj_h: f64,
         pinch_rad: f64,
         grasp_policy: Option<&Value>,
+        arm: &str,
     ) -> Value {
-        // Adaptive compliant hold from onboard `left_j6_gripper` encoder (overridable online via
-        // `grasp_policy.compliant_delta_rad`: `Some(0.0)` grants full `pinch_rad` follow-through
-        // for compressible thin soft_cloth/tools so hanging cloth cannot slide out as it thins).
+        let is_right = arm.eq_ignore_ascii_case("right");
+        let (act, cw) = if is_right {
+            ("right", "left")
+        } else {
+            ("left", "right")
+        };
+        let y_sign = if is_right { -1.0 } else { 1.0 };
+
+        // Adaptive compliant hold from onboard gripper encoder (overridable online via
+        // `grasp_policy.compliant_delta_rad`).
         let s0 = self.arena_call("sense", json!({}));
-        let q6_settled = s0["encoders_by_name"]["left_j6_gripper"]
+        let q6_settled = s0["encoders_by_name"][format!("{act}_j6_gripper")]
             .as_f64()
             .unwrap_or(pinch_rad);
         let comp_delta = grasp_policy
@@ -1112,9 +1190,13 @@ impl MotionExecutor {
                 .clamp(-0.15, 0.855),
         };
         let fk = self.arena_call("fk", json!({}));
-        let gp = &fk["left_grip_xyz_base"];
+        let gp = if is_right {
+            &fk["right_grip_xyz_base"]
+        } else {
+            &fk["left_grip_xyz_base"]
+        };
         let gx = gp[0].as_f64().unwrap_or(0.338);
-        let gy = gp[1].as_f64().unwrap_or(0.206);
+        let gy = gp[1].as_f64().unwrap_or(y_sign * 0.206);
         let gz = gp[2].as_f64().unwrap_or(0.0);
 
         let lift_dz = grasp_policy
@@ -1123,40 +1205,45 @@ impl MotionExecutor {
             .map(|d| d.clamp(0.03, 0.12))
             .unwrap_or(0.045);
         let l1_steps = if obj_h <= 0.026 { 85usize } else { 40usize };
-        let lift_ack = self.move_arm_ik(
+        let lift_ack = self.move_arm_ik_yaw_for_arm(
             [gx, gy, (gz + lift_dz).max(0.035)],
             "nearby",
             cube_width_m,
             l1_steps,
             8,
             Some(hold_rad),
+            None,
+            act,
         );
         if !lift_ack["ok"].as_bool().unwrap_or(false) {
-            let _ = self.move_arm_ik(
-                [gx.max(0.334), gy.max(0.205), (gz + 0.045).max(0.035)],
+            let safe_gy = if is_right {
+                gy.min(-0.205)
+            } else {
+                gy.max(0.205)
+            };
+            let _ = self.move_arm_ik_yaw_for_arm(
+                [gx.max(0.334), safe_gy, (gz + 0.045).max(0.035)],
                 "nearby",
                 cube_width_m,
                 l1_steps,
                 8,
                 Some(hold_rad),
+                None,
+                act,
             );
         }
 
         let sense = self.arena_call("sense", json!({}));
         let enc = &sense["encoders_by_name"];
-        let j2 = enc["left_j2_pitch"].as_f64().unwrap_or(-0.5);
-        let j3 = enc["left_j3_pitch"].as_f64().unwrap_or(0.9);
-        let j5_0 = enc["left_j5_roll"].as_f64().unwrap_or(0.0);
+        let j2 = enc[format!("{act}_j2_pitch")].as_f64().unwrap_or(-0.5);
+        let j3 = enc[format!("{act}_j3_pitch")].as_f64().unwrap_or(0.9);
+        let j5_0 = enc[format!("{act}_j5_roll")].as_f64().unwrap_or(0.0);
         // Unified Zero-Flip Monotonic Lift (`curl -> ZF-STEP1 -> ZF-STEP2-UP -> CUP-G`):
-        // stays strictly on the `j2 < -1.5` elbow-down branch with ZERO 242° shoulder flip and
-        // monotonically rising wrist pitch (`tip.z: +0.52 -> +0.72 -> +0.87`, ZERO `j4=+1.10` dip!).
+        // exact XZ-mirror symmetry makes every joint angle numerically identical for left & right!
         if j2 < -0.5 {
             let thin = obj_h <= 0.026;
             let _ = self.act_joint(
-                json!({
-                    "left_j1_yaw": -0.11,
-                    "left_j6_gripper": hold_rad,
-                }),
+                arm_joint_map(&[(act, "j1_yaw", -0.11), (act, "j6_gripper", hold_rad)]),
                 if thin { 55 } else { 40 },
                 6,
             );
@@ -1173,45 +1260,42 @@ impl MotionExecutor {
             for (j4v, frac) in curl_stages {
                 let j5v = j5_0 + (1.35 - j5_0) * frac;
                 let _ = self.act_joint(
-                    json!({
-                        "left_j1_yaw": -0.11,
-                        "left_j4_pitch": j4v,
-                        "left_j5_roll": j5v,
-                        "left_j6_gripper": hold_rad,
-                    }),
+                    arm_joint_map(&[
+                        (act, "j1_yaw", -0.11),
+                        (act, "j4_pitch", j4v),
+                        (act, "j5_roll", j5v),
+                        (act, "j6_gripper", hold_rad),
+                    ]),
                     curl_steps,
                     5,
                 );
             }
             let _ = self.act_joint(
-                json!({
-                    "left_j1_yaw": -0.11,
-                    "left_j2_pitch": -1.89,
-                    "left_j3_pitch": 1.94,
-                    "left_j4_pitch": -0.57,
-                    "left_j5_roll": 1.35,
-                    "left_j6_gripper": hold_rad,
-                }),
+                arm_joint_map(&[
+                    (act, "j1_yaw", -0.11),
+                    (act, "j2_pitch", -1.89),
+                    (act, "j3_pitch", 1.94),
+                    (act, "j4_pitch", -0.57),
+                    (act, "j5_roll", 1.35),
+                    (act, "j6_gripper", hold_rad),
+                ]),
                 if thin { 65 } else { 50 },
                 8,
             );
             let _ = self.act_joint(
-                json!({
-                    "left_j1_yaw": -0.11,
-                    "left_j2_pitch": -2.35,
-                    "left_j3_pitch": 1.50,
-                    "left_j4_pitch": 0.30,
-                    "left_j5_roll": 1.35,
-                    "left_j6_gripper": hold_rad,
-                }),
+                arm_joint_map(&[
+                    (act, "j1_yaw", -0.11),
+                    (act, "j2_pitch", -2.35),
+                    (act, "j3_pitch", 1.50),
+                    (act, "j4_pitch", 0.30),
+                    (act, "j5_roll", 1.35),
+                    (act, "j6_gripper", hold_rad),
+                ]),
                 if thin { 130 } else { 100 },
                 8,
             );
-            // Re-sample onboard gripper encoder before CUP-G so carry squeeze tracks compressible
-            // thin cloth/cubes smoothly (`compliant_delta_rad <= 0.0` preserves full `pinch_rad`
-            // follow-through for compressible 12 mm soft cloth).
             let s_mid = self.arena_call("sense", json!({}));
-            let q6_mid = s_mid["encoders_by_name"]["left_j6_gripper"]
+            let q6_mid = s_mid["encoders_by_name"][format!("{act}_j6_gripper")]
                 .as_f64()
                 .unwrap_or(hold_rad);
             let carry_rad = match comp_delta {
@@ -1225,35 +1309,31 @@ impl MotionExecutor {
                     .max((q6_mid + 0.025).min(pinch_rad))
                     .clamp(-0.15, 0.855),
             };
-            // Monotonic midpoint `ZF-STEP2-UP`: j2=-2.48, j3=1.18, j4=0.50, j5=1.45 (`tip.z=+0.72`,
-            // zero dip to j4=1.10, zero -10° lateral slope!) with rearward right-arm counterweight.
             let _ = self.act_joint(
-                json!({
-                    "left_j1_yaw": -0.03,
-                    "left_j2_pitch": -2.48,
-                    "left_j3_pitch": 1.18,
-                    "left_j4_pitch": 0.50,
-                    "left_j5_roll": 1.45,
-                    "left_j6_gripper": carry_rad,
-                    "right_j1_yaw": -2.55,
-                    "right_j2_pitch": 1.80,
-                    "right_j3_pitch": -1.55,
-                    "right_j4_pitch": -0.40,
-                }),
+                arm_joint_map(&[
+                    (act, "j1_yaw", -0.03),
+                    (act, "j2_pitch", -2.48),
+                    (act, "j3_pitch", 1.18),
+                    (act, "j4_pitch", 0.50),
+                    (act, "j5_roll", 1.45),
+                    (act, "j6_gripper", carry_rad),
+                    (cw, "j1_yaw", -2.55),
+                    (cw, "j2_pitch", 1.80),
+                    (cw, "j3_pitch", -1.55),
+                    (cw, "j4_pitch", -0.40),
+                ]),
                 if thin { 115 } else { 95 },
                 8,
             );
-            // Smooth arrival into zero-lateral-slope vertical cup (`CUP-G`: tip.z=+0.87,
-            // grip_z=0.577 m, compliant carry_rad -> zero-drop through 360° spins + hard brakes!).
             let ack = self.act_joint(
-                json!({
-                    "left_j1_yaw": 0.05,
-                    "left_j2_pitch": -2.60,
-                    "left_j3_pitch": 0.85,
-                    "left_j4_pitch": 0.70,
-                    "left_j5_roll": 1.55,
-                    "left_j6_gripper": carry_rad,
-                }),
+                arm_joint_map(&[
+                    (act, "j1_yaw", 0.05),
+                    (act, "j2_pitch", -2.60),
+                    (act, "j3_pitch", 0.85),
+                    (act, "j4_pitch", 0.70),
+                    (act, "j5_roll", 1.55),
+                    (act, "j6_gripper", carry_rad),
+                ]),
                 90,
                 12,
             );
@@ -1266,30 +1346,29 @@ impl MotionExecutor {
         }
 
         let carry_rad = hold_rad;
-
         let j4_curl = clamp(-0.84 - j2 - j3, -2.0, 2.0);
         self.act_joint(
-            json!({
-                "left_j4_pitch": j4_curl,
-                "left_j5_roll": 1.35,
-                "left_j6_gripper": hold_rad,
-            }),
+            arm_joint_map(&[
+                (act, "j4_pitch", j4_curl),
+                (act, "j5_roll", 1.35),
+                (act, "j6_gripper", hold_rad),
+            ]),
             160,
             10,
         );
         let ack = self.act_joint(
-            json!({
-                "left_j1_yaw": 0.20,
-                "left_j2_pitch": 0.65,
-                "left_j3_pitch": -0.95,
-                "left_j4_pitch": -1.27,
-                "left_j5_roll": 1.35,
-                "left_j6_gripper": carry_rad,
-                "right_j1_yaw": -2.55,
-                "right_j2_pitch": 1.80,
-                "right_j3_pitch": -1.55,
-                "right_j4_pitch": -0.40,
-            }),
+            arm_joint_map(&[
+                (act, "j1_yaw", 0.20),
+                (act, "j2_pitch", 0.65),
+                (act, "j3_pitch", -0.95),
+                (act, "j4_pitch", -1.27),
+                (act, "j5_roll", 1.35),
+                (act, "j6_gripper", carry_rad),
+                (cw, "j1_yaw", -2.55),
+                (cw, "j2_pitch", 1.80),
+                (cw, "j3_pitch", -1.55),
+                (cw, "j4_pitch", -0.40),
+            ]),
             120,
             14,
         );
@@ -1301,7 +1380,8 @@ impl MotionExecutor {
         })
     }
 
-    fn grasp_floor_object(
+    #[allow(clippy::too_many_arguments)]
+    fn grasp_floor_object_for_arm(
         &mut self,
         tx: f64,
         ty: f64,
@@ -1309,50 +1389,54 @@ impl MotionExecutor {
         obj_h: f64,
         jaw_close_yaw_base: Option<f64>,
         grasp_policy: Option<&Value>,
+        arm: &str,
     ) -> Value {
-        // Always open full 79 mm (`GRIP_OPEN_RAD`) during descent so wide objects, tools, and
-        // articulated SoftCloth patches land cleanly inside the jaws; center narrow tools closer
-        // to fixed `left_finger_a` so `left_finger_b` sweeps them cleanly with minimal floor drag.
+        let is_right = arm.eq_ignore_ascii_case("right");
+        let (act, cw) = if is_right {
+            ("right", "left")
+        } else {
+            ("left", "right")
+        };
+        let y_sign = if is_right { -1.0 } else { 1.0 };
+
         let open_q = GRIP_OPEN_RAD;
         let descent_w = if obj_w >= 0.036 { 0.068 } else { 0.056 };
 
-        // Swing right arm deep behind base_link (`deep_3`: avgX = -0.063m, r_fa.x = -0.249m,
-        // maxR = 0.255m) before extending left arm forward — plants rear wheel_1 firmly so
-        // floor curl, wp1->wp2->wp2_mid, and carry turns cannot tip the floating base!
+        // Swing opposite arm deep behind base_link (`deep_3`) before extending active arm forward.
         self.act_joint(
-            json!({
-                "right_j1_yaw": -2.55,
-                "right_j2_pitch": 1.80,
-                "right_j3_pitch": -1.55,
-                "right_j4_pitch": -0.40,
-                "right_j5_roll": 0.0,
-                "right_j6_gripper": 0.40,
-                "left_j6_gripper": open_q,
-            }),
+            arm_joint_map(&[
+                (cw, "j1_yaw", -2.55),
+                (cw, "j2_pitch", 1.80),
+                (cw, "j3_pitch", -1.55),
+                (cw, "j4_pitch", -0.40),
+                (cw, "j5_roll", 0.0),
+                (cw, "j6_gripper", 0.40),
+                (act, "j6_gripper", open_q),
+            ]),
             70,
             10,
         );
 
-        // Compensate for actual settled wheel height (`base_z ≈ 0.0338 m` vs spawn `0.036 m`):
-        // keeping GRIP_POINT in `[19.5 mm, 24.5 mm]` world Z (`z_base ∈ [-0.0143, -0.0093]`)
-        // lets beveled `left_finger_b` close from 79 mm -> 0 mm cleanly above the floor while
-        // deeply engaging 12 mm cloth, 16 mm wrench, 18 mm gloves, 20 mm pen, and tall plush.
         let z_grasp = grasp_policy
             .and_then(|p| p.get("z_grasp_m"))
             .and_then(|v| v.as_f64())
             .map(|z| -0.0338 + z.clamp(0.015, 0.045))
             .unwrap_or_else(|| (-0.0338 + obj_h * 0.5).clamp(-0.0338 + 0.0195, -0.0338 + 0.0245));
-        let mut g_req = json!({ "target_xyz": [tx, ty, z_grasp], "mode": "down", "cube_width_m": descent_w });
+        let mut g_req = json!({
+            "target_xyz": [tx, ty, z_grasp],
+            "mode": "down",
+            "arm": act,
+            "cube_width_m": descent_w
+        });
         if let Some(jy) = jaw_close_yaw_base {
             g_req["jaw_close_yaw_base"] = json!(jy);
         }
         let grasp_ik = self.arena_call("ik", g_req);
         let Some(grasp_vals) = grasp_ik["values"].as_object().cloned() else {
-            return json!({ "ok": false, "stage": "grasp_ik", "detail": grasp_ik });
+            return json!({ "ok": false, "stage": "grasp_ik", "arm": act, "detail": grasp_ik });
         };
 
-        // Collision-free elbow-up pre-hover before descending onto elbow-down grasp branch.
-        let hov = self.move_arm_ik_yaw(
+        let hov = self.move_arm_ik_yaw_for_arm(
             [tx, ty, 0.10],
             "down",
             descent_w,
@@ -1360,11 +1444,20 @@ impl MotionExecutor {
             6,
             Some(open_q),
             jaw_close_yaw_base,
+            act,
         );
         if !hov["ok"].as_bool().unwrap_or(false) {
-            // Route via safe high elbow-up waypoint when transitioning from observe/nav posture.
-            let _ = self.move_arm_ik([0.32, 0.22, 0.18], "free", descent_w, 45, 4, Some(open_q));
-            let _ = self.move_arm_ik_yaw(
+            let _ = self.move_arm_ik_yaw_for_arm(
+                [0.32, y_sign * 0.22, 0.18],
+                "free",
+                descent_w,
+                45,
+                4,
+                Some(open_q),
+                None,
+                act,
+            );
+            let _ = self.move_arm_ik_yaw_for_arm(
                 [tx, ty, 0.10],
                 "down",
                 descent_w,
@@ -1372,6 +1465,7 @@ impl MotionExecutor {
                 6,
                 Some(open_q),
                 jaw_close_yaw_base,
+                act,
             );
         }
 
@@ -1406,6 +1500,7 @@ impl MotionExecutor {
                     json!({
                         "target_xyz": [tx, ty, z_grasp + dz],
                         "mode": "nearby",
+                        "arm": act,
                         "cube_width_m": descent_w,
                         "encoders": make_seed(&prev),
                     }),
@@ -1420,7 +1515,7 @@ impl MotionExecutor {
 
         let n = descent_wps.len();
         for (i, mut wp) in descent_wps.into_iter().enumerate() {
-            wp.insert("left_j6_gripper".to_owned(), json!(open_q));
+            wp.insert(format!("{act}_j6_gripper"), json!(open_q));
             let steps = if i == 0 { 55 } else { 16 };
             let settle = if i == 0 {
                 6
@@ -1431,21 +1526,19 @@ impl MotionExecutor {
             };
             let mut ack = self.act_joint(Value::Object(wp.clone()), steps, settle);
             if i == 0 && !ack["ok"].as_bool().unwrap_or(false) {
-                // Verified collision-free outward-curled elbow-up -> elbow-down bridge (exact
-                // reverse of `cradle_carry_lift` at `j1=-0.35`) for any `(tx, ty, j5_roll)`.
                 for (j2, j3, j4, st) in [
                     (0.15, -1.40, -0.65, 40usize),
                     (2.10, -1.10, -1.30, 45usize),
                     (-1.89, 1.94, -0.57, 50usize),
                 ] {
                     let _ = self.act_joint(
-                        json!({
-                            "left_j1_yaw": -0.35,
-                            "left_j2_pitch": j2,
-                            "left_j3_pitch": j3,
-                            "left_j4_pitch": j4,
-                            "left_j6_gripper": open_q,
-                        }),
+                        arm_joint_map(&[
+                            (act, "j1_yaw", -0.35),
+                            (act, "j2_pitch", j2),
+                            (act, "j3_pitch", j3),
+                            (act, "j4_pitch", j4),
+                            (act, "j6_gripper", open_q),
+                        ]),
                         st,
                         4,
                     );
@@ -1453,68 +1546,60 @@ impl MotionExecutor {
                 ack = self.act_joint(Value::Object(wp), steps, settle);
             }
             if !ack["ok"].as_bool().unwrap_or(false) {
-                return json!({ "ok": false, "stage": "descend", "detail": ack });
+                return json!({ "ok": false, "stage": "descend", "arm": act, "detail": ack });
             }
         }
 
-        // 2-stage smooth compliant pinch: gently sweeps objects into center contact without
-        // billiard-ball kick, then applies steady hold squeeze.
         let pinch = grasp_policy
             .and_then(|p| p.get("pinch_rad"))
             .and_then(|v| v.as_f64())
             .map(|q| q.clamp(0.24, 0.855))
             .unwrap_or_else(|| Self::grip_pinch_rad_for(obj_w, obj_h));
         let pre_pinch = (open_q + (pinch - open_q) * 0.58).min(pinch);
-        self.act_joint(json!({ "left_j6_gripper": pre_pinch }), 28, 12);
-        self.act_joint(json!({ "left_j6_gripper": pinch }), 28, 65);
-        let mut lift_res = self.cradle_carry_lift_with_policy(obj_w, obj_h, pinch, grasp_policy);
+        self.act_joint(arm_joint_map(&[(act, "j6_gripper", pre_pinch)]), 28, 12);
+        self.act_joint(arm_joint_map(&[(act, "j6_gripper", pinch)]), 28, 65);
+        let mut lift_res =
+            self.cradle_carry_lift_with_policy_arm(obj_w, obj_h, pinch, grasp_policy, act);
         if let Some(m) = lift_res.as_object_mut() {
             m.insert("grasp_ik_error_m".to_owned(), grasp_ik["error_m"].clone());
         }
         lift_res
     }
 
-    fn cradle_place_on_surface(
+    #[allow(clippy::too_many_arguments)]
+    fn cradle_place_on_surface_for_arm(
         &mut self,
         surface_z_m: f64,
         reach_x_m: f64,
         reach_y_m: f64,
         cube_width_m: f64,
         release_policy: Option<&Value>,
+        arm: &str,
     ) -> Value {
+        let is_right = arm.eq_ignore_ascii_case("right");
+        let act = if is_right { "right" } else { "left" };
+        let y_sign = if is_right { -1.0 } else { 1.0 };
+
         let sense = self.arena_call("sense", json!({}));
         let enc = &sense["encoders_by_name"];
-        let j2_cur = enc["left_j2_pitch"].as_f64().unwrap_or(0.0);
+        let j2_cur = enc[format!("{act}_j2_pitch")].as_f64().unwrap_or(0.0);
         let q6_max = Self::grip_carry_rad(cube_width_m);
-        let q6_cur = enc["left_j6_gripper"]
+        let q6_cur = enc[format!("{act}_j6_gripper")]
             .as_f64()
             .map(|q| (q + 0.035).min(q6_max).clamp(-0.15, 0.855))
             .unwrap_or(q6_max);
 
-        // Same-Branch Zero-Flip Placement (`ZF-PLACE`) with closed-jaw vertical rotation (`j5=0.0`)
-        // BEFORE opening: keeps `left_wrist_roll` strictly behind the furniture front rim, carries
-        // the object deep (`+5.4..+9.5 cm`) inside the target surface while pinched, rotates jaws
-        // vertical (`j5=0.0`) & level/slightly-inward so spherical apples & flat props NEVER roll
-        // backward, then opens purely horizontally (`dz=0.000 m`) for a clean 2–5 cm vertical drop!
         if j2_cur < -1.0 {
             let (j2_p, j3_ext, j4_ext, j3_rel, j4_rel): (f64, f64, f64, f64, f64) =
                 if surface_z_m >= 0.415 {
-                // High tabletop (Coffee Table 0.44m, dock>=0.372m): grip=(0.436,0.185,z=0.477),
-                // ftip_z=0.492 (+5.2 cm above tabletop, +5.4 cm inside rim, 0 contacts!).
-                (-2.60, 1.28, 0.85, 1.28, 1.00)
-            } else if surface_z_m >= 0.375 {
-                // High seats (Bedroom Chair 0.40m, Living Sofa 0.385m): grip_x=0.449, grip_z=0.438,
-                // ftip_z=0.443 (+4.3..+5.8 cm above seat, +8.4 cm inside rim, 0 contacts!).
-                (-2.55, 1.30, 0.90, 1.30, 1.12)
-            } else if surface_z_m >= 0.345 {
-                // Shelves (0.355m under 0.653m roof): grip=(0.460,0.180,z=0.402), ftip_z=0.399
-                // (+4.4 cm above shelf, +9.5 cm deep inside, tip.z=-0.08 inward so spheres stay in!).
-                (-2.55, 1.35, 0.95, 1.38, 1.25)
-            } else {
-                // Low trays & open bins (Wooden Drawer 0.33m lip 0.38m, Baskets/Boxes 0.22–0.30m):
-                // grip=(0.455,0.181,z=0.419), ftip_z=0.419 (+3.9 cm above 0.38m drawer lip, +9 cm in!).
-                (-2.55, 1.34, 0.95, 1.34, 1.20)
-            };
+                    (-2.60, 1.28, 0.85, 1.28, 1.00)
+                } else if surface_z_m >= 0.375 {
+                    (-2.55, 1.30, 0.90, 1.30, 1.12)
+                } else if surface_z_m >= 0.345 {
+                    (-2.55, 1.35, 0.95, 1.38, 1.25)
+                } else {
+                    (-2.55, 1.34, 0.95, 1.34, 1.20)
+                };
             let (mut j1_ext, mut j2_p, mut j3_ext, mut j4_ext, mut j5_ext) =
                 (-0.20, j2_p, j3_ext, j4_ext, 1.55);
             if let Some(arr) = release_policy
@@ -1550,39 +1635,33 @@ impl MotionExecutor {
                     }
                 }
             }
-            // 1. Extend into target footprint while still cradled (overridable via `release_policy`).
             let _ = self.act_joint(
-                json!({
-                    "left_j1_yaw": j1_ext,
-                    "left_j2_pitch": j2_p,
-                    "left_j3_pitch": j3_ext,
-                    "left_j4_pitch": j4_ext,
-                    "left_j5_roll": j5_ext,
-                    "left_j6_gripper": q6_cur,
-                }),
+                arm_joint_map(&[
+                    (act, "j1_yaw", j1_ext),
+                    (act, "j2_pitch", j2_p),
+                    (act, "j3_pitch", j3_ext),
+                    (act, "j4_pitch", j4_ext),
+                    (act, "j5_roll", j5_ext),
+                    (act, "j6_gripper", q6_cur),
+                ]),
                 60,
                 6,
             );
-            // 2. Rotate jaws vertical & pitch to release attitude WHILE STILL PINCHED.
             let _ = self.act_joint(
-                json!({
-                    "left_j3_pitch": j3_r,
-                    "left_j4_pitch": j4_r,
-                    "left_j5_roll": j5_r,
-                    "left_j6_gripper": q6_cur,
-                }),
+                arm_joint_map(&[
+                    (act, "j3_pitch", j3_r),
+                    (act, "j4_pitch", j4_r),
+                    (act, "j5_roll", j5_r),
+                    (act, "j6_gripper", q6_cur),
+                ]),
                 55,
                 8,
             );
-            // 3. Open wide purely horizontally so gravity drops every shape straight down.
             let _ = self.act_joint(
-                json!({
-                    "left_j6_gripper": GRIP_OPEN_RAD,
-                }),
+                arm_joint_map(&[(act, "j6_gripper", GRIP_OPEN_RAD)]),
                 32,
                 22,
             );
-            // 3b. Optional post-open downward tip-off wrist motion to clear hooked objects.
             if let Some(arr) = release_policy
                 .and_then(|p| p.get("tip_off_joints"))
                 .and_then(|v| v.as_array())
@@ -1590,38 +1669,37 @@ impl MotionExecutor {
                 if arr.len() == 2 {
                     if let (Some(tj3), Some(tj4)) = (arr[0].as_f64(), arr[1].as_f64()) {
                         let _ = self.act_joint(
-                            json!({
-                                "left_j3_pitch": tj3.clamp(0.60, 1.80),
-                                "left_j4_pitch": tj4.clamp(0.60, 1.80),
-                                "left_j5_roll": j5_r,
-                                "left_j6_gripper": GRIP_OPEN_RAD,
-                            }),
+                            arm_joint_map(&[
+                                (act, "j3_pitch", tj3.clamp(0.60, 1.80)),
+                                (act, "j4_pitch", tj4.clamp(0.60, 1.80)),
+                                (act, "j5_roll", j5_r),
+                                (act, "j6_gripper", GRIP_OPEN_RAD),
+                            ]),
                             36,
                             16,
                         );
                     }
                 }
             }
-            // 4. Gentle upward clear before retracting on the SAME branch behind dock rim.
             let _ = self.act_joint(
-                json!({
-                    "left_j3_pitch": (j3_r - 0.08).max(0.85),
-                    "left_j4_pitch": (j4_r - 0.15).max(0.55),
-                    "left_j5_roll": j5_r,
-                    "left_j6_gripper": GRIP_OPEN_RAD,
-                }),
+                arm_joint_map(&[
+                    (act, "j3_pitch", (j3_r - 0.08).max(0.85)),
+                    (act, "j4_pitch", (j4_r - 0.15).max(0.55)),
+                    (act, "j5_roll", j5_r),
+                    (act, "j6_gripper", GRIP_OPEN_RAD),
+                ]),
                 32,
                 8,
             );
             let ack = self.act_joint(
-                json!({
-                    "left_j1_yaw": 0.05,
-                    "left_j2_pitch": -2.60,
-                    "left_j3_pitch": 0.85,
-                    "left_j4_pitch": 0.70,
-                    "left_j5_roll": 1.55,
-                    "left_j6_gripper": GRIP_OPEN_RAD,
-                }),
+                arm_joint_map(&[
+                    (act, "j1_yaw", 0.05),
+                    (act, "j2_pitch", -2.60),
+                    (act, "j3_pitch", 0.85),
+                    (act, "j4_pitch", 0.70),
+                    (act, "j5_roll", 1.55),
+                    (act, "j6_gripper", GRIP_OPEN_RAD),
+                ]),
                 55,
                 10,
             );
@@ -1638,33 +1716,71 @@ impl MotionExecutor {
         let hover_z = clamp(place_z + 0.028, 0.33, 0.612);
         let raise_z = clamp(hover_z, 0.54, 0.62);
 
-        let r1 = self.move_arm_ik([0.22, 0.21, raise_z], "supported", cube_width_m, 55, 8, Some(carry_rad));
+        let r1 = self.move_arm_ik_yaw_for_arm(
+            [0.22, y_sign * 0.21, raise_z],
+            "supported",
+            cube_width_m,
+            55,
+            8,
+            Some(carry_rad),
+            None,
+            act,
+        );
         if !r1["ok"].as_bool().unwrap_or(false) {
             return json!({ "ok": false, "stage": "raise", "detail": r1 });
         }
         let mid_z = clamp(0.5 * (raise_z + hover_z), 0.44, 0.60);
-        let _ = self.move_arm_ik([0.34, 0.5 * (0.21 + reach_y_m), mid_z], "supported", cube_width_m, 40, 4, Some(carry_rad));
-        let r2 = self.move_arm_ik([reach_x_m, reach_y_m, hover_z], "supported", cube_width_m, 50, 8, Some(carry_rad));
+        let _ = self.move_arm_ik_yaw_for_arm(
+            [0.34, 0.5 * (y_sign * 0.21 + reach_y_m), mid_z],
+            "supported",
+            cube_width_m,
+            40,
+            4,
+            Some(carry_rad),
+            None,
+            act,
+        );
+        let r2 = self.move_arm_ik_yaw_for_arm(
+            [reach_x_m, reach_y_m, hover_z],
+            "supported",
+            cube_width_m,
+            50,
+            8,
+            Some(carry_rad),
+            None,
+            act,
+        );
         if !r2["ok"].as_bool().unwrap_or(false) {
             return json!({ "ok": false, "stage": "hover", "detail": r2 });
         }
-        let r3 = self.move_arm_ik([reach_x_m, reach_y_m, place_z], "supported", cube_width_m, 40, 10, Some(carry_rad));
+        let r3 = self.move_arm_ik_yaw_for_arm(
+            [reach_x_m, reach_y_m, place_z],
+            "supported",
+            cube_width_m,
+            40,
+            10,
+            Some(carry_rad),
+            None,
+            act,
+        );
         if !r3["ok"].as_bool().unwrap_or(false) {
             return json!({ "ok": false, "stage": "place", "detail": r3 });
         }
-        self.act_joint(json!({ "left_j6_gripper": GRIP_OPEN_RAD }), 35, 8);
+        self.act_joint(arm_joint_map(&[(act, "j6_gripper", GRIP_OPEN_RAD)]), 35, 8);
         self.act_joint(
-            json!({ "left_j5_roll": -1.00, "left_j6_gripper": GRIP_OPEN_RAD }),
+            arm_joint_map(&[(act, "j5_roll", -1.00), (act, "j6_gripper", GRIP_OPEN_RAD)]),
             60,
             20,
         );
-        self.move_arm_ik(
+        self.move_arm_ik_yaw_for_arm(
             [(reach_x_m - 0.14).max(0.20), reach_y_m, (place_z + 0.02).min(0.60)],
             "free",
             cube_width_m,
             45,
             10,
             Some(GRIP_OPEN_RAD),
+            None,
+            act,
         );
         let ack = self.act_joint(nav_posture(), 60, 25);
         json!({
@@ -1675,30 +1791,29 @@ impl MotionExecutor {
         })
     }
 
-    /// Real-physics ballistic pick-and-toss primitive for TidyBot bins/baskets/storage boxes.
-    /// Elevates the held item well above the receptacle rim, extends over the drop target, and
-    /// releases with a clean wrist roll so gravity lands and settles the item inside the bin.
-    fn toss_object(
+    #[allow(clippy::too_many_arguments)]
+    fn toss_object_for_arm(
         &mut self,
         surface_z_m: f64,
         reach_x_m: f64,
         reach_y_m: f64,
         cube_width_m: f64,
         release_policy: Option<&Value>,
+        arm: &str,
     ) -> Value {
+        let is_right = arm.eq_ignore_ascii_case("right");
+        let act = if is_right { "right" } else { "left" };
+        let y_sign = if is_right { -1.0 } else { 1.0 };
+
         let sense = self.arena_call("sense", json!({}));
         let enc = &sense["encoders_by_name"];
-        let j2_cur = enc["left_j2_pitch"].as_f64().unwrap_or(0.0);
+        let j2_cur = enc[format!("{act}_j2_pitch")].as_f64().unwrap_or(0.0);
         let q6_max = Self::grip_carry_rad(cube_width_m);
-        let q6_cur = enc["left_j6_gripper"]
+        let q6_cur = enc[format!("{act}_j6_gripper")]
             .as_f64()
             .map(|q| (q + 0.035).min(q6_max).clamp(-0.15, 0.855))
             .unwrap_or(q6_max);
 
-        // Same-Branch Zero-Flip Ballistic Drop (`ZF-TOSS`): extends `+9.5 cm` past bin rim
-        // (`grip_world ≈ [0.460, 0.160, 0.466]`), rotates jaws vertical (`j5=0.0`) & pitches
-        // downward (`j4=1.35`) WHILE STILL PINCHED, then opens purely horizontally (`dz=0.000 m`)
-        // so gravity drops every item cleanly straight into the bin!
         if j2_cur < -1.0 {
             let (mut j1_ext, mut j2_ext, mut j3_ext, mut j4_ext, mut j5_ext) =
                 (-0.20, -2.50, 1.48, 0.72, 1.55);
@@ -1736,31 +1851,29 @@ impl MotionExecutor {
                 }
             }
             let _ = self.act_joint(
-                json!({
-                    "left_j1_yaw": j1_ext,
-                    "left_j2_pitch": j2_ext,
-                    "left_j3_pitch": j3_ext,
-                    "left_j4_pitch": j4_ext,
-                    "left_j5_roll": j5_ext,
-                    "left_j6_gripper": q6_cur,
-                }),
+                arm_joint_map(&[
+                    (act, "j1_yaw", j1_ext),
+                    (act, "j2_pitch", j2_ext),
+                    (act, "j3_pitch", j3_ext),
+                    (act, "j4_pitch", j4_ext),
+                    (act, "j5_roll", j5_ext),
+                    (act, "j6_gripper", q6_cur),
+                ]),
                 60,
                 6,
             );
             let _ = self.act_joint(
-                json!({
-                    "left_j3_pitch": j3_r,
-                    "left_j4_pitch": j4_r,
-                    "left_j5_roll": j5_r,
-                    "left_j6_gripper": q6_cur,
-                }),
+                arm_joint_map(&[
+                    (act, "j3_pitch", j3_r),
+                    (act, "j4_pitch", j4_r),
+                    (act, "j5_roll", j5_r),
+                    (act, "j6_gripper", q6_cur),
+                ]),
                 55,
                 8,
             );
             let _ = self.act_joint(
-                json!({
-                    "left_j6_gripper": GRIP_OPEN_RAD,
-                }),
+                arm_joint_map(&[(act, "j6_gripper", GRIP_OPEN_RAD)]),
                 32,
                 24,
             );
@@ -1771,12 +1884,12 @@ impl MotionExecutor {
                 if arr.len() == 2 {
                     if let (Some(tj3), Some(tj4)) = (arr[0].as_f64(), arr[1].as_f64()) {
                         let _ = self.act_joint(
-                            json!({
-                                "left_j3_pitch": tj3.clamp(0.60, 1.80),
-                                "left_j4_pitch": tj4.clamp(0.60, 1.80),
-                                "left_j5_roll": j5_r,
-                                "left_j6_gripper": GRIP_OPEN_RAD,
-                            }),
+                            arm_joint_map(&[
+                                (act, "j3_pitch", tj3.clamp(0.60, 1.80)),
+                                (act, "j4_pitch", tj4.clamp(0.60, 1.80)),
+                                (act, "j5_roll", j5_r),
+                                (act, "j6_gripper", GRIP_OPEN_RAD),
+                            ]),
                             36,
                             16,
                         );
@@ -1784,14 +1897,14 @@ impl MotionExecutor {
                 }
             }
             let ack = self.act_joint(
-                json!({
-                    "left_j1_yaw": 0.05,
-                    "left_j2_pitch": -2.60,
-                    "left_j3_pitch": 0.85,
-                    "left_j4_pitch": 0.70,
-                    "left_j5_roll": 1.55,
-                    "left_j6_gripper": GRIP_OPEN_RAD,
-                }),
+                arm_joint_map(&[
+                    (act, "j1_yaw", 0.05),
+                    (act, "j2_pitch", -2.60),
+                    (act, "j3_pitch", 0.85),
+                    (act, "j4_pitch", 0.70),
+                    (act, "j5_roll", 1.55),
+                    (act, "j6_gripper", GRIP_OPEN_RAD),
+                ]),
                 55,
                 10,
             );
@@ -1807,50 +1920,58 @@ impl MotionExecutor {
         let release_z = clamp((surface_z_m + cube_width_m * 0.5 + 0.165) - BASE_Z_M, 0.39, 0.58);
         let prep_z = clamp(release_z + 0.04, 0.54, 0.62);
 
-        let r1 = self.move_arm_ik(
-            [0.22, 0.21, prep_z],
+        let r1 = self.move_arm_ik_yaw_for_arm(
+            [0.22, y_sign * 0.21, prep_z],
             "supported",
             cube_width_m,
             48,
             6,
             Some(carry_rad),
+            None,
+            act,
         );
         if !r1["ok"].as_bool().unwrap_or(false) {
             return json!({ "ok": false, "stage": "toss_raise", "detail": r1 });
         }
         let mid_z = clamp(0.5 * (prep_z + release_z), 0.46, 0.60);
-        let _ = self.move_arm_ik(
-            [0.34, 0.5 * (0.21 + reach_y_m), mid_z],
+        let _ = self.move_arm_ik_yaw_for_arm(
+            [0.34, 0.5 * (y_sign * 0.21 + reach_y_m), mid_z],
             "supported",
             cube_width_m,
             38,
             4,
             Some(carry_rad),
+            None,
+            act,
         );
-        let r2 = self.move_arm_ik(
+        let r2 = self.move_arm_ik_yaw_for_arm(
             [reach_x_m, reach_y_m, release_z],
             "supported",
             cube_width_m,
             45,
             8,
             Some(carry_rad),
+            None,
+            act,
         );
         if !r2["ok"].as_bool().unwrap_or(false) {
             return json!({ "ok": false, "stage": "toss_aim", "detail": r2 });
         }
-        self.act_joint(json!({ "left_j6_gripper": GRIP_OPEN_RAD }), 35, 10);
+        self.act_joint(arm_joint_map(&[(act, "j6_gripper", GRIP_OPEN_RAD)]), 35, 10);
         self.act_joint(
-            json!({ "left_j5_roll": -0.95, "left_j6_gripper": GRIP_OPEN_RAD }),
+            arm_joint_map(&[(act, "j5_roll", -0.95), (act, "j6_gripper", GRIP_OPEN_RAD)]),
             55,
             30,
         );
-        self.move_arm_ik(
+        self.move_arm_ik_yaw_for_arm(
             [(reach_x_m - 0.14).max(0.20), reach_y_m, (release_z + 0.05).min(0.60)],
             "free",
             cube_width_m,
             40,
             8,
             Some(GRIP_OPEN_RAD),
+            None,
+            act,
         );
         let ack = self.act_joint(nav_posture(), 55, 22);
         json!({
@@ -1929,11 +2050,21 @@ impl MotionExecutor {
                 self.act_joint(nav_posture(), args["steps"].as_u64().unwrap_or(55) as usize, 12)
             }
             "observe_posture" => {
+                let is_right = args["arm"].as_str().unwrap_or("left").eq_ignore_ascii_case("right");
                 self.bridge_to_elbow_up_if_needed();
-                self.act_joint(observe_posture(), args["steps"].as_u64().unwrap_or(55) as usize, 12)
+                self.act_joint(
+                    observe_posture_for_arm(is_right),
+                    args["steps"].as_u64().unwrap_or(55) as usize,
+                    12,
+                )
             }
             "carry_posture" => {
-                self.act_joint(carry_posture(), args["steps"].as_u64().unwrap_or(55) as usize, 12)
+                let is_right = args["arm"].as_str().unwrap_or("left").eq_ignore_ascii_case("right");
+                self.act_joint(
+                    carry_posture_for_arm(is_right),
+                    args["steps"].as_u64().unwrap_or(55) as usize,
+                    12,
+                )
             }
             "home_posture" => {
                 self.bridge_to_elbow_up_if_needed();
@@ -2026,10 +2157,12 @@ impl MotionExecutor {
             }
             "move_arm_ik" => {
                 let xyz = &args["target_xyz"];
-                self.move_arm_ik_yaw(
+                let arm = args["arm"].as_str().unwrap_or("left");
+                let default_y = if arm.eq_ignore_ascii_case("right") { -0.17 } else { 0.17 };
+                self.move_arm_ik_yaw_for_arm(
                     [
                         xyz[0].as_f64().unwrap_or(0.31),
-                        xyz[1].as_f64().unwrap_or(0.17),
+                        xyz[1].as_f64().unwrap_or(default_y),
                         xyz[2].as_f64().unwrap_or(0.0),
                     ],
                     args["mode"].as_str().unwrap_or("down"),
@@ -2038,61 +2171,93 @@ impl MotionExecutor {
                     args["settle_steps"].as_u64().unwrap_or(12) as usize,
                     args["gripper"].as_f64(),
                     args["jaw_close_yaw_base"].as_f64(),
+                    arm,
                 )
             }
             "arm_relative" => {
                 let dxyz = &args["delta_xyz"];
+                let arm = args["arm"].as_str().unwrap_or("left");
+                let is_right = arm.eq_ignore_ascii_case("right");
                 let fk = self.arena_call("fk", json!({}));
-                let cur = fk["left_grip_xyz_base"]
+                let grip_key = if is_right { "right_grip_xyz_base" } else { "left_grip_xyz_base" };
+                let ee_key = if is_right { "right_ee_xyz" } else { "left_ee_xyz" };
+                let default_y = if is_right { -0.16 } else { 0.16 };
+                let cur = fk[grip_key]
                     .as_array()
-                    .or_else(|| fk["left_ee_xyz"].as_array())
+                    .or_else(|| fk[ee_key].as_array())
                     .filter(|a| a.len() >= 3)
                     .map(|a| {
                         [
                             a[0].as_f64().unwrap_or(0.30),
-                            a[1].as_f64().unwrap_or(0.16),
+                            a[1].as_f64().unwrap_or(default_y),
                             a[2].as_f64().unwrap_or(0.30),
                         ]
                     })
-                    .unwrap_or([0.30, 0.16, 0.30]);
+                    .unwrap_or([0.30, default_y, 0.30]);
                 let target = [
                     cur[0] + dxyz[0].as_f64().unwrap_or(0.0),
                     cur[1] + dxyz[1].as_f64().unwrap_or(0.0),
                     cur[2] + dxyz[2].as_f64().unwrap_or(0.0),
                 ];
-                self.move_arm_ik(
+                self.move_arm_ik_yaw_for_arm(
                     target,
                     args["mode"].as_str().unwrap_or("nearby"),
                     args["cube_width_m"].as_f64().unwrap_or(0.04),
                     args["steps"].as_u64().unwrap_or(60) as usize,
                     args["settle_steps"].as_u64().unwrap_or(10) as usize,
                     args["gripper"].as_f64(),
+                    None,
+                    arm,
                 )
             }
-            "open_gripper" => self.act_joint(
-                json!({ "left_j6_gripper": args["val"].as_f64().or_else(|| args["value"].as_f64()).unwrap_or(GRIP_OPEN_RAD) }),
-                35,
-                8,
-            ),
-            "close_gripper" => self.act_joint(
-                json!({ "left_j6_gripper": args["val"].as_f64().unwrap_or(GRIP_CLOSED_RAD) }),
-                40,
-                16,
-            ),
+            "open_gripper" => {
+                let arm = if args["arm"].as_str().unwrap_or("left").eq_ignore_ascii_case("right") {
+                    "right"
+                } else {
+                    "left"
+                };
+                self.act_joint(
+                    arm_joint_map(&[(
+                        arm,
+                        "j6_gripper",
+                        args["val"].as_f64().or_else(|| args["value"].as_f64()).unwrap_or(GRIP_OPEN_RAD),
+                    )]),
+                    35,
+                    8,
+                )
+            }
+            "close_gripper" => {
+                let arm = if args["arm"].as_str().unwrap_or("left").eq_ignore_ascii_case("right") {
+                    "right"
+                } else {
+                    "left"
+                };
+                self.act_joint(
+                    arm_joint_map(&[(
+                        arm,
+                        "j6_gripper",
+                        args["val"].as_f64().unwrap_or(GRIP_CLOSED_RAD),
+                    )]),
+                    40,
+                    16,
+                )
+            }
             "set_joints" => self.act_joint(
                 args["values"].clone(),
                 args["steps"].as_u64().unwrap_or(55) as usize,
                 args["settle_steps"].as_u64().unwrap_or(10) as usize,
             ),
             "grasp_floor_object" => {
+                let arm = args["arm"].as_str().unwrap_or("left");
+                let default_y = if arm.eq_ignore_ascii_case("right") { -0.17 } else { 0.17 };
                 let xy = if args["target_xy"].is_array() {
                     &args["target_xy"]
                 } else {
                     &args["target_xy_base"]
                 };
-                self.grasp_floor_object(
+                self.grasp_floor_object_for_arm(
                     xy[0].as_f64().unwrap_or(0.31),
-                    xy[1].as_f64().unwrap_or(0.17),
+                    xy[1].as_f64().unwrap_or(default_y),
                     args["object_width_m"]
                         .as_f64()
                         .or_else(|| args["obj_width_m"].as_f64())
@@ -2103,23 +2268,37 @@ impl MotionExecutor {
                         .unwrap_or(0.04),
                     args["jaw_close_yaw_base"].as_f64(),
                     args.get("grasp_policy").filter(|v| v.is_object()),
+                    arm,
                 )
             }
-            "cradle_carry_lift" => self.cradle_carry_lift(args["cube_width_m"].as_f64().unwrap_or(0.04)),
-            "cradle_place_on_surface" => self.cradle_place_on_surface(
-                args["surface_z_m"].as_f64().unwrap_or(0.44),
-                args["reach_x_m"].as_f64().unwrap_or(0.445),
-                args["reach_y_m"].as_f64().unwrap_or(0.16),
+            "cradle_carry_lift" => self.cradle_carry_lift_for_arm(
                 args["cube_width_m"].as_f64().unwrap_or(0.04),
-                args.get("release_policy").filter(|v| v.is_object()),
+                args["arm"].as_str().unwrap_or("left"),
             ),
-            "toss_object" => self.toss_object(
-                args["surface_z_m"].as_f64().unwrap_or(0.24),
-                args["reach_x_m"].as_f64().unwrap_or(0.46),
-                args["reach_y_m"].as_f64().unwrap_or(0.16),
-                args["cube_width_m"].as_f64().unwrap_or(0.04),
-                args.get("release_policy").filter(|v| v.is_object()),
-            ),
+            "cradle_place_on_surface" => {
+                let arm = args["arm"].as_str().unwrap_or("left");
+                let default_y = if arm.eq_ignore_ascii_case("right") { -0.16 } else { 0.16 };
+                self.cradle_place_on_surface_for_arm(
+                    args["surface_z_m"].as_f64().unwrap_or(0.44),
+                    args["reach_x_m"].as_f64().unwrap_or(0.445),
+                    args["reach_y_m"].as_f64().unwrap_or(default_y),
+                    args["cube_width_m"].as_f64().unwrap_or(0.04),
+                    args.get("release_policy").filter(|v| v.is_object()),
+                    arm,
+                )
+            }
+            "toss_object" => {
+                let arm = args["arm"].as_str().unwrap_or("left");
+                let default_y = if arm.eq_ignore_ascii_case("right") { -0.16 } else { 0.16 };
+                self.toss_object_for_arm(
+                    args["surface_z_m"].as_f64().unwrap_or(0.24),
+                    args["reach_x_m"].as_f64().unwrap_or(0.46),
+                    args["reach_y_m"].as_f64().unwrap_or(default_y),
+                    args["cube_width_m"].as_f64().unwrap_or(0.04),
+                    args.get("release_policy").filter(|v| v.is_object()),
+                    arm,
+                )
+            }
             "push_sweep" => {
                 let a = &args["approach_xyz"];
                 let xyz = [
@@ -2833,7 +3012,17 @@ fn run_l2_skill_node_role(skill_role: &str) -> Result<(), String> {
                 let ow = args["obj_width_m"].as_f64().unwrap_or(0.04);
                 let oh = args["obj_height_m"].as_f64().unwrap_or(0.04);
                 let gp = args.get("grasp_policy").filter(|v| v.is_object());
-                match exec_visual_servo_grasp_with_policy(&mut client, &obs, color, hint, ow, oh, gp) {
+                let arm = args["arm"].as_str().unwrap_or("left");
+                match exec_visual_servo_grasp_with_policy_arm(
+                    &mut client,
+                    &obs,
+                    color,
+                    hint,
+                    ow,
+                    oh,
+                    gp,
+                    arm,
+                ) {
                     Ok(()) => json!({ "ok": true }),
                     Err(e) => json!({ "ok": false, "error": e }),
                 }
@@ -2845,8 +3034,9 @@ fn run_l2_skill_node_role(skill_role: &str) -> Result<(), String> {
                 let ow = args["cube_width_m"].as_f64().unwrap_or(0.04);
                 let oh = args["obj_height_m"].as_f64().unwrap_or(0.04);
                 let rp = args.get("release_policy").filter(|v| v.is_object());
+                let arm = args["arm"].as_str().unwrap_or("left");
                 match serde_json::from_value::<L2ReceptacleSpec>(args["receptacle"].clone()) {
-                    Ok(rec) => match exec_visual_dock_and_place_with_policy(
+                    Ok(rec) => match exec_visual_dock_and_place_with_policy_arm(
                         &mut client,
                         &obs,
                         color,
@@ -2855,6 +3045,7 @@ fn run_l2_skill_node_role(skill_role: &str) -> Result<(), String> {
                         ow,
                         oh,
                         rp,
+                        arm,
                     ) {
                         Ok(delivered) => json!({ "ok": true, "delivered": delivered }),
                         Err(e) => json!({ "ok": false, "error": e }),
@@ -2869,8 +3060,9 @@ fn run_l2_skill_node_role(skill_role: &str) -> Result<(), String> {
                 let ow = args["cube_width_m"].as_f64().unwrap_or(0.04);
                 let oh = args["obj_height_m"].as_f64().unwrap_or(0.04);
                 let rp = args.get("release_policy").filter(|v| v.is_object());
+                let arm = args["arm"].as_str().unwrap_or("left");
                 match serde_json::from_value::<L2ReceptacleSpec>(args["receptacle"].clone()) {
-                    Ok(rec) => match exec_visual_dock_and_toss_with_policy(
+                    Ok(rec) => match exec_visual_dock_and_toss_with_policy_arm(
                         &mut client,
                         &obs,
                         color,
@@ -2879,6 +3071,7 @@ fn run_l2_skill_node_role(skill_role: &str) -> Result<(), String> {
                         ow,
                         oh,
                         rp,
+                        arm,
                     ) {
                         Ok(delivered) => json!({ "ok": true, "delivered": delivered }),
                         Err(e) => json!({ "ok": false, "error": e }),
@@ -2897,7 +3090,8 @@ fn run_l2_skill_node_role(skill_role: &str) -> Result<(), String> {
                     let handle_z = args["handle_z_m"].as_f64().unwrap_or(0.257);
                     let approach_yaw = args["approach_yaw_deg"].as_f64().unwrap_or(0.0);
                     let pull_dist = args["pull_distance_m"].as_f64().unwrap_or(0.24);
-                    match exec_visual_open_drawer(
+                    let arm = args["arm"].as_str().unwrap_or("left");
+                    match exec_visual_open_drawer_arm(
                         &mut client,
                         &obs,
                         handle_color,
@@ -2905,11 +3099,45 @@ fn run_l2_skill_node_role(skill_role: &str) -> Result<(), String> {
                         handle_z,
                         approach_yaw,
                         pull_dist,
+                        arm,
                     ) {
-                        Ok((handle_world_xy, pulled_m)) => json!({
+                        Ok((init_handle_xy, handle_world_xy, pulled_m)) => json!({
                             "ok": true,
+                            "init_handle_world_xy": init_handle_xy,
                             "handle_world_xy": handle_world_xy,
                             "pulled_m": pulled_m,
+                        }),
+                        Err(e) => json!({ "ok": false, "error": e }),
+                    }
+                } else if op == "visual_close_drawer" {
+                    let handle_color = args["handle_color"].as_str().unwrap_or("cyan");
+                    let open_hint = [
+                        args["open_handle_hint_xy"][0].as_f64().unwrap_or(0.89),
+                        args["open_handle_hint_xy"][1].as_f64().unwrap_or(0.05),
+                    ];
+                    let closed_hint = [
+                        args["closed_handle_hint_xy"][0].as_f64().unwrap_or(1.13),
+                        args["closed_handle_hint_xy"][1].as_f64().unwrap_or(0.05),
+                    ];
+                    let handle_z = args["handle_z_m"].as_f64().unwrap_or(0.257);
+                    let approach_yaw = args["approach_yaw_deg"].as_f64().unwrap_or(0.0);
+                    let push_dist = args["push_distance_m"].as_f64().unwrap_or(0.24);
+                    let arm = args["arm"].as_str().unwrap_or("right");
+                    match exec_visual_close_drawer_arm(
+                        &mut client,
+                        &obs,
+                        handle_color,
+                        open_hint,
+                        closed_hint,
+                        handle_z,
+                        approach_yaw,
+                        push_dist,
+                        arm,
+                    ) {
+                        Ok((handle_world_xy, pushed_m)) => json!({
+                            "ok": true,
+                            "handle_world_xy": handle_world_xy,
+                            "pushed_m": pushed_m,
                         }),
                         Err(e) => json!({ "ok": false, "error": e }),
                     }
@@ -3085,15 +3313,19 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
     // 0B. Execute closed-drawer opening rules (`plan.open_drawer_rules`) before sorting rules,
     //     then dynamically sync the opened drawer's live receptacle pose & obstacle footprint!
     let mut active_obstacles = plan.obstacles.clone();
-    let mut opened_drawers: std::collections::BTreeMap<String, ([f64; 2], f64, f64)> =
-        std::collections::BTreeMap::new();
+    // Map: drawer_name_lc -> (tray_center, half_depth, approach_yaw, init_closed_handle_xy, opened_handle_xy, pulled_m)
+    let mut opened_drawers: std::collections::BTreeMap<
+        String,
+        ([f64; 2], f64, f64, [f64; 2], [f64; 2], f64),
+    > = std::collections::BTreeMap::new();
     for (d_idx, dr) in plan.open_drawer_rules.iter().enumerate() {
         let obs_val = serde_json::to_value(&active_obstacles).unwrap_or_else(|_| json!([]));
         println!(
-            "[l2:phase] drawer={}/{} name={} stage=visual_open_drawer pull={:.2}m",
+            "[l2:phase] drawer={}/{} name={} arm={} stage=visual_open_drawer pull={:.2}m",
             d_idx + 1,
             plan.open_drawer_rules.len(),
             dr.drawer_name,
+            dr.arm.as_str(),
             dr.pull_distance_m
         );
         let open_res = client.call_port(
@@ -3107,6 +3339,7 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                 "handle_z_m": dr.handle_z_m,
                 "approach_yaw_deg": dr.approach_yaw_deg,
                 "pull_distance_m": dr.pull_distance_m,
+                "arm": dr.arm.as_str(),
             }),
         )?;
         if !open_res["ok"].as_bool().unwrap_or(false) {
@@ -3119,6 +3352,14 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
         let pulled_m = open_res["pulled_m"].as_f64().unwrap_or(dr.pull_distance_m);
         let (sy, cy) = dr.approach_yaw_deg.to_radians().sin_cos();
         let fwd = [cy, sy];
+        let init_handle_xy = [
+            open_res["init_handle_world_xy"][0]
+                .as_f64()
+                .unwrap_or(dr.handle_hint_xy[0]),
+            open_res["init_handle_world_xy"][1]
+                .as_f64()
+                .unwrap_or(dr.handle_hint_xy[1]),
+        ];
         let handle_xy = [
             open_res["handle_world_xy"][0]
                 .as_f64()
@@ -3147,7 +3388,7 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
         );
         opened_drawers.insert(
             dr.drawer_name.to_ascii_lowercase(),
-            (tray_center, half_depth, dr.approach_yaw_deg),
+            (tray_center, half_depth, dr.approach_yaw_deg, init_handle_xy, handle_xy, pulled_m),
         );
         // Add the pulled-open tray + protruding handle to `active_obstacles` so A* stays clear!
         let obs_center = [
@@ -3181,6 +3422,7 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
             }
         }
         let obs_val = serde_json::to_value(&step_obs).unwrap_or_else(|_| json!([]));
+        let rule_arm = rule.arm.as_str();
 
         match rule.primitive {
             L2ManipPrimitive::Place | L2ManipPrimitive::Toss => {
@@ -3190,7 +3432,7 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                     .ok_or_else(|| format!("Rule '{}' missing receptacle", rule.color))?;
                 // If this receptacle is a drawer we just physically opened via onboard RGB,
                 // sync its live opened center/front depth and ensure safe handle standoff!
-                if let Some(&(tray_center, half_depth, app_yaw)) =
+                if let Some(&(tray_center, half_depth, app_yaw, _, _, _)) =
                     opened_drawers.get(&rec.name.to_ascii_lowercase())
                 {
                     rec.center_xy = tray_center;
@@ -3207,20 +3449,17 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                     } else {
                         let _ = safe_retreat_from_receptacle(&mut client, rec.approach_yaw_deg);
                         let _ = client.call_manip("home_posture", json!({ "steps": 55 }))?;
-                        let _ = client.call_manip("open_gripper", json!({ "val": -0.295 }))?;
+                        let _ = client.call_manip("open_gripper", json!({ "val": -0.295, "arm": rule_arm }))?;
                         let _ = client.call_manip("nav_posture", json!({ "steps": 55 }))?;
-                        let _ = client.call_manip("observe_posture", json!({ "steps": 55 }))?;
+                        let _ = client.call_manip("observe_posture", json!({ "steps": 55, "arm": rule_arm }))?;
                         let _ = client.call_manip("head_look", json!({ "pan_rad": 0.0, "tilt_rad": 0.60, "steps": 25 }))?;
-                        // If the item dropped near the receptacle, re-acquire it from the live view;
-                        // if it slipped earlier along transit (behind the robot), fall back to the
-                        // rule's search hint so `skill_visual_grasp` navigates back and re-scans.
                         scan_for_color(&mut client, &rule.color, rule.obj_height_m, None)
                             .map(|(_, w_rec, _)| w_rec)
                             .unwrap_or(rule.search_hint_xy)
                     };
 
                     println!(
-                        "[l2:phase] rule={}/{} color={} stage=grasp_start try={}",
+                        "[l2:phase] rule={}/{} color={} arm={rule_arm} stage=grasp_start try={}",
                         rule_idx + 1,
                         plan.rules.len(),
                         rule.color,
@@ -3232,6 +3471,7 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                         "search_hint_xy": grasp_hint,
                         "obj_width_m": rule.obj_width_m,
                         "obj_height_m": rule.obj_height_m,
+                        "arm": rule_arm,
                     });
                     if let Some(gp) = &rule.grasp_policy {
                         if let Ok(v) = serde_json::to_value(gp) {
@@ -3246,11 +3486,11 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                     )?;
                     if !grasp_res["ok"].as_bool().unwrap_or(false) {
                         println!(
-                            "[l2:failed_rule] idx={rule_idx} color={} stage=grasp",
+                            "[l2:failed_rule] idx={rule_idx} color={} arm={rule_arm} stage=grasp",
                             rule.color
                         );
                         return Err(format!(
-                            "L2 skill_visual_grasp({}) failed: {}",
+                            "L2 skill_visual_grasp({}, arm={rule_arm}) failed: {}",
                             rule.color,
                             grasp_res["error"].as_str().unwrap_or("unknown")
                         ));
@@ -3262,7 +3502,7 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                         ("place_req", "place_res", "visual_dock_and_place")
                     };
                     println!(
-                        "[l2:phase] rule={}/{} color={} stage={op_name} rec={} standoff={:.3}",
+                        "[l2:phase] rule={}/{} color={} arm={rule_arm} stage={op_name} rec={} standoff={:.3}",
                         rule_idx + 1,
                         plan.rules.len(),
                         rule.color,
@@ -3276,6 +3516,7 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                         "slot_offset_m": rule.slot_offset_m,
                         "cube_width_m": rule.obj_width_m,
                         "obj_height_m": rule.obj_height_m,
+                        "arm": rule_arm,
                     });
                     if let Some(rp) = &rule.release_policy {
                         if let Ok(v) = serde_json::to_value(rp) {
@@ -3290,18 +3531,18 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                     )?;
                     if !dock_res["ok"].as_bool().unwrap_or(false) {
                         println!(
-                            "[l2:failed_rule] idx={rule_idx} color={} stage={op_name}",
+                            "[l2:failed_rule] idx={rule_idx} color={} arm={rule_arm} stage={op_name}",
                             rule.color
                         );
                         return Err(format!(
-                            "L2 {op_name}({}) failed: {}",
+                            "L2 {op_name}({}, arm={rule_arm}) failed: {}",
                             rule.color,
                             dock_res["error"].as_str().unwrap_or("unknown")
                         ));
                     }
                     if dock_res["delivered"].as_bool().unwrap_or(true) {
                         println!(
-                            "[l2:phase] rule={}/{} color={} stage=delivered",
+                            "[l2:phase] rule={}/{} color={} arm={rule_arm} stage=delivered",
                             rule_idx + 1,
                             plan.rules.len(),
                             rule.color
@@ -3312,7 +3553,7 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                 }
                 if !delivered {
                     println!(
-                        "[l2:failed_rule] idx={rule_idx} color={} stage=not_delivered",
+                        "[l2:failed_rule] idx={rule_idx} color={} arm={rule_arm} stage=not_delivered",
                         rule.color
                     );
                     return Err(format!("L2 orchestrator failed to deliver '{}'", rule.color));
@@ -3347,6 +3588,66 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
         }
     }
 
+    // 1B. Execute drawer-closing rules (`plan.close_drawer_rules`) after items are placed inside.
+    if only_rule_idx.is_none() {
+        for (c_idx, cr) in plan.close_drawer_rules.iter().enumerate() {
+            let obs_val = serde_json::to_value(&active_obstacles).unwrap_or_else(|_| json!([]));
+            let (sy, cy) = cr.approach_yaw_deg.to_radians().sin_cos();
+            let fwd = [cy, sy];
+            let (closed_hint, open_hint, push_dist) = if let Some(&(_, _, _, init_h, open_h, pulled)) =
+                opened_drawers.get(&cr.drawer_name.to_ascii_lowercase())
+            {
+                (init_h, open_h, pulled.max(0.10))
+            } else {
+                (
+                    cr.closed_handle_hint_xy,
+                    [
+                        cr.closed_handle_hint_xy[0] - fwd[0] * cr.push_distance_m,
+                        cr.closed_handle_hint_xy[1] - fwd[1] * cr.push_distance_m,
+                    ],
+                    cr.push_distance_m,
+                )
+            };
+            println!(
+                "[l2:phase] drawer_close={}/{} name={} arm={} stage=visual_close_drawer push={:.2}m",
+                c_idx + 1,
+                plan.close_drawer_rules.len(),
+                cr.drawer_name,
+                cr.arm.as_str(),
+                push_dist
+            );
+            let close_res = client.call_port(
+                "push_req",
+                "push_res",
+                "visual_close_drawer",
+                json!({
+                    "obstacles": obs_val,
+                    "handle_color": cr.handle_color,
+                    "open_handle_hint_xy": open_hint,
+                    "closed_handle_hint_xy": closed_hint,
+                    "handle_z_m": cr.handle_z_m,
+                    "approach_yaw_deg": cr.approach_yaw_deg,
+                    "push_distance_m": push_dist,
+                    "arm": cr.arm.as_str(),
+                }),
+            )?;
+            if !close_res["ok"].as_bool().unwrap_or(false) {
+                return Err(format!(
+                    "L2 visual_close_drawer({}) failed: {}",
+                    cr.drawer_name,
+                    close_res["error"].as_str().unwrap_or("unknown")
+                ));
+            }
+            println!(
+                "[l2:phase] drawer_close={}/{} name={} stage=closed pushed={:.3}m",
+                c_idx + 1,
+                plan.close_drawer_rules.len(),
+                cr.drawer_name,
+                close_res["pushed_m"].as_f64().unwrap_or(push_dist)
+            );
+        }
+    }
+
     // 2. Execute any explicit free-form L2 skill invocations (`plan.steps`).
     let obs_all = serde_json::to_value(&active_obstacles).unwrap_or_else(|_| json!([]));
     for step in &plan.steps {
@@ -3368,7 +3669,7 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                 "face_heading",
                 json!({ "target_yaw_deg": target_yaw_deg, "max_rate": max_rate }),
             )?,
-            L2SkillStep::VisualGrasp { color, search_hint_xy, obj_width_m, obj_height_m } => {
+            L2SkillStep::VisualGrasp { color, search_hint_xy, obj_width_m, obj_height_m, arm } => {
                 client.call_port(
                     "grasp_req",
                     "grasp_res",
@@ -3379,10 +3680,11 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                         "search_hint_xy": search_hint_xy,
                         "obj_width_m": obj_width_m,
                         "obj_height_m": obj_height_m,
+                        "arm": arm.as_str(),
                     }),
                 )?
             }
-            L2SkillStep::DockPlace { color, receptacle, slot_offset_m, cube_width_m } => {
+            L2SkillStep::DockPlace { color, receptacle, slot_offset_m, cube_width_m, arm } => {
                 client.call_port(
                     "place_req",
                     "place_res",
@@ -3394,10 +3696,11 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                         "slot_offset_m": slot_offset_m,
                         "cube_width_m": cube_width_m,
                         "obj_height_m": cube_width_m,
+                        "arm": arm.as_str(),
                     }),
                 )?
             }
-            L2SkillStep::DockToss { color, receptacle, slot_offset_m, cube_width_m } => {
+            L2SkillStep::DockToss { color, receptacle, slot_offset_m, cube_width_m, arm } => {
                 client.call_port(
                     "toss_req",
                     "toss_res",
@@ -3409,6 +3712,7 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                         "slot_offset_m": slot_offset_m,
                         "cube_width_m": cube_width_m,
                         "obj_height_m": cube_width_m,
+                        "arm": arm.as_str(),
                     }),
                 )?
             }
@@ -3440,6 +3744,7 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                 handle_z_m,
                 approach_yaw_deg,
                 pull_distance_m,
+                arm,
             } => client.call_port(
                 "push_req",
                 "push_res",
@@ -3451,8 +3756,39 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                     "handle_z_m": handle_z_m,
                     "approach_yaw_deg": approach_yaw_deg,
                     "pull_distance_m": pull_distance_m,
+                    "arm": arm.as_str(),
                 }),
             )?,
+            L2SkillStep::CloseDrawer {
+                drawer_name: _,
+                handle_color,
+                closed_handle_hint_xy,
+                handle_z_m,
+                approach_yaw_deg,
+                push_distance_m,
+                arm,
+            } => {
+                let (sy, cy) = approach_yaw_deg.to_radians().sin_cos();
+                let open_hint = [
+                    closed_handle_hint_xy[0] - cy * push_distance_m,
+                    closed_handle_hint_xy[1] - sy * push_distance_m,
+                ];
+                client.call_port(
+                    "push_req",
+                    "push_res",
+                    "visual_close_drawer",
+                    json!({
+                        "obstacles": obs_all,
+                        "handle_color": handle_color,
+                        "open_handle_hint_xy": open_hint,
+                        "closed_handle_hint_xy": closed_handle_hint_xy,
+                        "handle_z_m": handle_z_m,
+                        "approach_yaw_deg": approach_yaw_deg,
+                        "push_distance_m": push_distance_m,
+                        "arm": arm.as_str(),
+                    }),
+                )?
+            }
         };
         if !res["ok"].as_bool().unwrap_or(false) {
             return Err(format!(

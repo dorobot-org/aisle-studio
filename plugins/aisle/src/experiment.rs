@@ -1094,47 +1094,13 @@ impl ExperimentPane {
         Ok(p)
     }
     pub(super) fn use_native(&self) -> bool {
-        std::env::var_os("DOROBOT_USE_PYTHON_WORKER").is_none() && self.worker_alias() == "local"
-    }
-    fn command(&self) -> Result<Command, String> {
-        let repo = runtime::root();
-        let mut cmd =
-            dorobot_studio_core::api::aisle::python_command(&repo).map_err(|e| e.to_string())?;
-        cmd.arg(repo.join("tools/aisle_workbench/experiment_job.py"))
-            .stdin(Stdio::null());
-        Ok(cmd)
-    }
-    fn output(&self, cmd: &mut Command) -> Result<String, String> {
-        let p = cmd.output().map_err(|e| e.to_string())?;
-        if !p.status.success() {
-            let msg = String::from_utf8_lossy(&p.stderr);
-            return Err(msg
-                .lines()
-                .last()
-                .unwrap_or("Experiment command failed")
-                .into());
-        }
-        Ok(String::from_utf8_lossy(&p.stdout).trim().into())
+        self.worker_alias() == "local"
     }
     fn supervise(&mut self, folder: &Path) -> Result<(), String> {
         if self.use_native() {
             return native_batch::supervise(&root(), folder);
         }
-        let log = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(folder.join("supervisor.log"))
-            .map_err(|e| e.to_string())?;
-        self.children.push(
-            self.command()?
-                .arg("run")
-                .arg(folder)
-                .stdout(log.try_clone().map_err(|e| e.to_string())?)
-                .stderr(log)
-                .spawn()
-                .map_err(|e| e.to_string())?,
-        );
-        Ok(())
+        Err("Remote Python batch workers have been removed; select the local pure-Rust worker.".into())
     }
     fn actions(&mut self, cx: &mut Cx, a: &Actions) -> Result<(), String> {
         macro_rules! clicked {
@@ -1357,27 +1323,17 @@ impl ExperimentPane {
                 .as_ref()
                 .ok_or("Prepare a controller in Task first")?
                 .clone();
-            if self.use_native() {
-                let cfg = json_file(&config).map_err(|e| e.to_string())?;
-                let folder = native_batch::create(&root(), &controller, &cfg, self.compliant)?;
-                self.batch = Some(folder.clone());
-                self.selected = 0;
-                self.job = Value::Null;
-                self.archives(cx).map_err(|e| e.to_string())?;
-                self.supervise(&folder)?;
-                self.note(cx, "Native batch started");
-                return Ok(());
+            if !self.use_native() {
+                return Err("Remote Python batch workers have been removed; select the local pure-Rust worker.".into());
             }
-            let mut command = self.command()?;
-            command
-                .arg("create")
-                .arg(root().join("experiments"))
-                .arg(config)
-                .arg(controller)
-                .arg("--controller-sha256")
-                .arg(&self.controller_sha);
-            self.workers.start = Some(worker::background(command));
-            self.note(cx, "Preparing batch");
+            let cfg = json_file(&config).map_err(|e| e.to_string())?;
+            let folder = native_batch::create(&root(), &controller, &cfg, self.compliant)?;
+            self.batch = Some(folder.clone());
+            self.selected = 0;
+            self.job = Value::Null;
+            self.archives(cx).map_err(|e| e.to_string())?;
+            self.supervise(&folder)?;
+            self.note(cx, "Native batch started");
             return Ok(());
         }
         let row_list = self.view.portal_list(cx, ids!(exp_row_list));
@@ -1408,38 +1364,20 @@ impl ExperimentPane {
                 .as_str()
                 .ok_or("Select a trial")?
                 .to_owned();
-            if self.use_native() {
-                let selected = native_batch::request(&root(), &folder, &id, retry)?;
-                self.poll(cx);
-                if let Some(i) = self.job["repetitions"]
-                    .as_array()
-                    .and_then(|rows| rows.iter().position(|r| r["run_id"] == selected))
-                {
-                    self.selected = i;
-                    self.rows(cx);
-                }
-            } else {
-                self.output(
-                    self.command()?
-                        .arg(if retry { "retry" } else { "cancel" })
-                        .arg(&folder)
-                        .arg(&id),
-                )?;
-                self.supervise(&folder)?;
+            if !self.use_native() {
+                return Err("Remote Python batch workers have been removed; select the local pure-Rust worker.".into());
             }
-            if self.use_native() {
-                // The selected row already displays the current status and reason.
-                self.note(cx, "");
-            } else {
-                self.note(
-                    cx,
-                    if retry {
-                        "Retry requested"
-                    } else {
-                        "Cancellation requested"
-                    },
-                );
+            let selected = native_batch::request(&root(), &folder, &id, retry)?;
+            self.poll(cx);
+            if let Some(i) = self.job["repetitions"]
+                .as_array()
+                .and_then(|rows| rows.iter().position(|r| r["run_id"] == selected))
+            {
+                self.selected = i;
+                self.rows(cx);
             }
+            // The selected row already displays the current status and reason.
+            self.note(cx, "");
         }
         Ok(())
     }

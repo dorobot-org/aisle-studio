@@ -40,6 +40,8 @@ pub const NAVIGATION_POSTURE: &[(&str, f64)] = &[
 /// `GRIP_POINT.z = -0.108` with `+7.5 mm` clearance from fixed `left_finger_a`'s tip hook so
 /// vertical descent never brushes the cube's top edge before `left_finger_b` sweeps it in).
 pub const LEFT_GRIP_LOCAL_OFFSET: [f64; 3] = [0.0194, 0.0047, -0.108];
+/// Exact XZ-plane mirror of `LEFT_GRIP_LOCAL_OFFSET` in `right_wrist_housing` local coordinates.
+pub const RIGHT_GRIP_LOCAL_OFFSET: [f64; 3] = [0.0194, -0.0047, -0.108];
 
 /// Optimal grip center in `left_wrist_housing` coordinates for a cube of width `cube_width_m`.
 /// Fixed `left_finger_a`'s flat rubber pad inner face sits at `n = -0.009 m`; centering at
@@ -49,6 +51,13 @@ pub fn left_grip_offset_for_cube(cube_width_m: f64) -> [f64; 3] {
     let half = (cube_width_m * 0.5).clamp(0.010, 0.040);
     let n = (-0.009 + half + 0.003).max(0.008);
     [n * 0.971944, n * 0.235211, -0.108]
+}
+
+/// Optimal grip center in `right_wrist_housing` coordinates (exact Y-mirror of left gripper).
+pub fn right_grip_offset_for_cube(cube_width_m: f64) -> [f64; 3] {
+    let half = (cube_width_m * 0.5).clamp(0.010, 0.040);
+    let n = (-0.009 + half + 0.003).max(0.008);
+    [n * 0.971944, -n * 0.235211, -0.108]
 }
 
 /// Target `left_j6_gripper` closed joint angle (rad) to firmly pinch a cube of width `cube_width_m`.
@@ -210,6 +219,7 @@ pub struct NanoKinematics {
     pub name_to_idx: HashMap<String, usize>,
     joints: Vec<ChainJoint>,
     left_arm_indices: [usize; 5],
+    right_arm_indices: [usize; 5],
 }
 
 impl NanoKinematics {
@@ -264,6 +274,19 @@ impl NanoKinematics {
                 io::Error::other(format!("URDF is missing expected Nano arm joint {aname}"))
             })?;
         }
+        let right_arm_names = [
+            "right_j1_yaw",
+            "right_j2_pitch",
+            "right_j3_pitch",
+            "right_j4_pitch",
+            "right_j5_roll",
+        ];
+        let mut right_arm_indices = [0usize; 5];
+        for (k, aname) in right_arm_names.iter().enumerate() {
+            right_arm_indices[k] = *name_to_idx.get(*aname).ok_or_else(|| {
+                io::Error::other(format!("URDF is missing expected Nano right arm joint {aname}"))
+            })?;
+        }
 
         Ok(Self {
             names,
@@ -271,6 +294,7 @@ impl NanoKinematics {
             name_to_idx,
             joints,
             left_arm_indices,
+            right_arm_indices,
         })
     }
 
@@ -353,6 +377,12 @@ impl NanoKinematics {
     /// shoulder turrets, floor, itself, and the right arm).
     pub fn left_arm_self_collision_report(&self, q: &[f64]) -> SelfCollisionReport {
         self.self_collision_report_filtered(q, true, false)
+    }
+
+    /// Evaluates kinematic self-collision clearance strictly for the right arm (against body,
+    /// shoulder turrets, floor, itself, and the left arm).
+    pub fn right_arm_self_collision_report(&self, q: &[f64]) -> SelfCollisionReport {
+        self.self_collision_report_filtered(q, false, true)
     }
 
     fn self_collision_report_filtered(
@@ -705,6 +735,29 @@ impl NanoKinematics {
         Ok((wrist.transform_point(grip_offset), wrist))
     }
 
+    /// Position of an arbitrary grip-point offset in `right_wrist_housing` expressed in `base_link`.
+    pub fn right_grip_point_with_offset(
+        &self,
+        q: &[f64],
+        grip_offset: [f64; 3],
+    ) -> io::Result<([f64; 3], Transform3)> {
+        let wrist = self.fk("right_wrist_housing", q)?;
+        Ok((wrist.transform_point(grip_offset), wrist))
+    }
+
+    fn arm_grip_point_with_offset(
+        &self,
+        is_right: bool,
+        q: &[f64],
+        grip_offset: [f64; 3],
+    ) -> io::Result<([f64; 3], Transform3)> {
+        if is_right {
+            self.right_grip_point_with_offset(q, grip_offset)
+        } else {
+            self.left_grip_point_with_offset(q, grip_offset)
+        }
+    }
+
     /// Adjusts `left_j5_roll` so the downward-pointing gripper jaw's closing axis (`+X` of
     /// `left_wrist_housing`) aligns parallel to a flat face of a square cube at `cube_yaw_world`
     /// (modulo `pi/2`), preventing diagonal corner grasps that twist the cube out of the fingers.
@@ -867,6 +920,101 @@ impl NanoKinematics {
         aligned
     }
 
+    /// Right-arm symmetric jaw alignment (modulo `pi`) using `right_wrist_housing` closing axis
+    /// `[+0.971944321, -0.235211045, 0.0]`.
+    pub fn align_right_jaw_to_closing_yaw_base(&self, q: &[f64], close_yaw_base: f64) -> Vec<f64> {
+        let mut aligned = q.to_vec();
+        let j5 = self.right_arm_indices[4];
+        let Ok(wrist) = self.fk("right_wrist_housing", q) else {
+            return aligned;
+        };
+        let jaw_base_yaw = |w: &Transform3| -> f64 {
+            let v = w.rotate_vec([0.971944321, -0.235211045, 0.0]);
+            v[1].atan2(v[0])
+        };
+        let half_turn_err = |a: f64, b: f64| -> f64 {
+            let mut d = (b - a).rem_euclid(std::f64::consts::PI);
+            if d > std::f64::consts::FRAC_PI_2 {
+                d -= std::f64::consts::PI;
+            }
+            d
+        };
+        let cur_yaw = jaw_base_yaw(&wrist);
+        let delta = half_turn_err(cur_yaw, close_yaw_base);
+        let [lo, hi] = self.limits[j5];
+        let mut best_err = f64::INFINITY;
+        let mut best_roll = q[j5];
+        for k in -2..=2 {
+            let step = (k as f64) * std::f64::consts::PI;
+            for cand in [q[j5] + delta + step, q[j5] - delta + step] {
+                if cand < lo + 0.05 || cand > hi - 0.05 {
+                    continue;
+                }
+                aligned[j5] = cand;
+                if let Ok(w2) = self.fk("right_wrist_housing", &aligned) {
+                    let err = half_turn_err(jaw_base_yaw(&w2), close_yaw_base).abs();
+                    if err + 0.02 < best_err
+                        || ((err - best_err).abs() <= 0.02 && cand.abs() < best_roll.abs())
+                    {
+                        best_err = err;
+                        best_roll = cand;
+                    }
+                }
+            }
+        }
+        aligned[j5] = best_roll;
+        aligned
+    }
+
+    /// Right-arm directed jaw alignment (modulo `2*pi`) for drawer handle hooking.
+    pub fn align_right_jaw_to_closing_yaw_base_directed(
+        &self,
+        q: &[f64],
+        close_yaw_base: f64,
+    ) -> Vec<f64> {
+        let mut aligned = q.to_vec();
+        let j5 = self.right_arm_indices[4];
+        let Ok(wrist) = self.fk("right_wrist_housing", q) else {
+            return aligned;
+        };
+        let jaw_base_yaw = |w: &Transform3| -> f64 {
+            let v = w.rotate_vec([0.971944321, -0.235211045, 0.0]);
+            v[1].atan2(v[0])
+        };
+        let full_turn_err = |a: f64, b: f64| -> f64 {
+            let mut d = (b - a).rem_euclid(2.0 * std::f64::consts::PI);
+            if d > std::f64::consts::PI {
+                d -= 2.0 * std::f64::consts::PI;
+            }
+            d
+        };
+        let cur_yaw = jaw_base_yaw(&wrist);
+        let delta = full_turn_err(cur_yaw, close_yaw_base);
+        let [lo, hi] = self.limits[j5];
+        let mut best_err = f64::INFINITY;
+        let mut best_roll = q[j5];
+        for k in -2..=2 {
+            let step = (k as f64) * 2.0 * std::f64::consts::PI;
+            for cand in [q[j5] + delta + step, q[j5] - delta + step] {
+                if cand < lo + 0.05 || cand > hi - 0.05 {
+                    continue;
+                }
+                aligned[j5] = cand;
+                if let Ok(w2) = self.fk("right_wrist_housing", &aligned) {
+                    let err = full_turn_err(jaw_base_yaw(&w2), close_yaw_base).abs();
+                    if err + 0.02 < best_err
+                        || ((err - best_err).abs() <= 0.02 && cand.abs() < best_roll.abs())
+                    {
+                        best_err = err;
+                        best_roll = cand;
+                    }
+                }
+            }
+        }
+        aligned[j5] = best_roll;
+        aligned
+    }
+
     /// Solves 4-DoF left-arm IK (holding `left_j5_roll` fixed) starting strictly from `seed_q`.
     pub fn solve_left_arm_ik_from_seed(
         &self,
@@ -890,13 +1038,39 @@ impl NanoKinematics {
         approach_down: bool,
         seed_q: &[f64],
     ) -> io::Result<Vec<f64>> {
+        self.solve_arm_ik_from_seed_with_offset(false, goal, grip_offset, approach_down, seed_q)
+    }
+
+    /// Solves 4-DoF right-arm IK for an explicit `grip_offset` starting strictly from `seed_q`.
+    pub fn solve_right_arm_ik_from_seed_with_offset(
+        &self,
+        goal: [f64; 3],
+        grip_offset: [f64; 3],
+        approach_down: bool,
+        seed_q: &[f64],
+    ) -> io::Result<Vec<f64>> {
+        self.solve_arm_ik_from_seed_with_offset(true, goal, grip_offset, approach_down, seed_q)
+    }
+
+    fn solve_arm_ik_from_seed_with_offset(
+        &self,
+        is_right: bool,
+        goal: [f64; 3],
+        grip_offset: [f64; 3],
+        approach_down: bool,
+        seed_q: &[f64],
+    ) -> io::Result<Vec<f64>> {
         let dir_weight = if approach_down { 0.10 } else { 0.0 };
         let target_dir = [0.0, 0.0, -dir_weight];
         let local_axis = [0.0, 0.0, -1.0];
-        let active = &self.left_arm_indices[..4];
+        let active = if is_right {
+            &self.right_arm_indices[..4]
+        } else {
+            &self.left_arm_indices[..4]
+        };
 
         let eval = |q: &[f64]| -> io::Result<[f64; 6]> {
-            let (pt, wrist) = self.left_grip_point_with_offset(q, grip_offset)?;
+            let (pt, wrist) = self.arm_grip_point_with_offset(is_right, q, grip_offset)?;
             let dir = if approach_down {
                 let d = wrist.rotate_vec(local_axis);
                 [d[0] * dir_weight, d[1] * dir_weight, d[2] * dir_weight]
@@ -994,13 +1168,41 @@ impl NanoKinematics {
         approach_down: bool,
         initial: &[f64],
     ) -> io::Result<Vec<f64>> {
+        self.solve_arm_ik_with_offset(false, goal, grip_offset, approach_down, initial)
+    }
+
+    /// Multi-seed 4-DoF right-arm IK for an explicit `grip_offset` in `right_wrist_housing`.
+    pub fn solve_right_arm_ik_with_offset(
+        &self,
+        goal: [f64; 3],
+        grip_offset: [f64; 3],
+        approach_down: bool,
+        initial: &[f64],
+    ) -> io::Result<Vec<f64>> {
+        self.solve_arm_ik_with_offset(true, goal, grip_offset, approach_down, initial)
+    }
+
+    fn solve_arm_ik_with_offset(
+        &self,
+        is_right: bool,
+        goal: [f64; 3],
+        grip_offset: [f64; 3],
+        approach_down: bool,
+        initial: &[f64],
+    ) -> io::Result<Vec<f64>> {
         let dir_weight = if approach_down { 0.10 } else { 0.0 };
         let target_dir = [0.0, 0.0, -dir_weight];
         let local_axis = [0.0, 0.0, -1.0];
-        let active = &self.left_arm_indices[..4];
+        let active = if is_right {
+            &self.right_arm_indices[..4]
+        } else {
+            &self.left_arm_indices[..4]
+        };
+        let own_shoulder = if is_right { "right_shoulder" } else { "left_shoulder" };
+        let arm_label = if is_right { "Right" } else { "Left" };
 
         let eval = |q: &[f64]| -> io::Result<[f64; 6]> {
-            let (pt, wrist) = self.left_grip_point_with_offset(q, grip_offset)?;
+            let (pt, wrist) = self.arm_grip_point_with_offset(is_right, q, grip_offset)?;
             let dir = if approach_down {
                 let d = wrist.rotate_vec(local_axis);
                 [d[0] * dir_weight, d[1] * dir_weight, d[2] * dir_weight]
@@ -1017,8 +1219,6 @@ impl NanoKinematics {
         let mut best_grazing_valid: Option<(f64, f64, Vec<f64>)> = None;
         let mut worst_rejected: Option<SelfCollisionReport> = None;
 
-        // Diverse arm seeds: current pose + high-clearance elbow-up branches + low-floor pickup +
-        // elevated table reach so collision-free elbow-up solutions are always explored.
         let seeds: [[f64; 4]; 12] = [
             [
                 initial[active[0]],
@@ -1054,33 +1254,34 @@ impl NanoKinematics {
                 let pos_err = (err[0] * err[0] + err[1] * err[1] + err[2] * err[2]).sqrt();
                 let ori_err = (err[3] * err[3] + err[4] * err[4] + err[5] * err[5]).sqrt();
                 if pos_err < best_err && (!approach_down || ori_err < 0.045) {
-                    let rep = self.left_arm_self_collision_report(&q);
+                    let rep = if is_right {
+                        self.right_arm_self_collision_report(&q)
+                    } else {
+                        self.left_arm_self_collision_report(&q)
+                    };
                     if rep.min_margin_m >= -0.005 {
                         best_err = pos_err;
                         best_q = q.clone();
                     }
                 }
                 if pos_err < 0.004 && (!approach_down || ori_err < 0.025) {
-                    let rep = self.left_arm_self_collision_report(&q);
+                    let rep = if is_right {
+                        self.right_arm_self_collision_report(&q)
+                    } else {
+                        self.left_arm_self_collision_report(&q)
+                    };
                     let j_dist: f64 = active
                         .iter()
                         .map(|&idx| (q[idx] - initial[idx]).powi(2))
                         .sum();
                     if rep.min_margin_m >= 0.0 {
-                        // Strictly prefer collision-free branches (e.g., elbow-up over elbow-down);
-                        // among collision-free branches pick the one closest to `initial`.
                         if best_clear_valid.as_ref().is_none_or(|(bd, _)| j_dist < *bd) {
                             best_clear_valid = Some((j_dist, q.clone()));
                         }
                     } else if rep.body_margin_m >= -0.005
                         || (rep.body_margin_m >= -0.020
-                            && (rep.part_b == "base_wings" || rep.part_b == "left_shoulder"))
+                            && (rep.part_b == "base_wings" || rep.part_b == own_shoulder))
                     {
-                        // Body/screen/head/base_core/floor are strictly protected (<= 5 mm);
-                        // close-in under-shoulder `base_wings`/`left_shoulder` graze is only
-                        // accepted if no fully clear branch exists (for pickup.rs 0.305 m dock).
-                        // Interactive ARP/HTTP endpoints (`sim_server.rs`) additionally enforce
-                        // strict `min_margin_m >= -0.004`.
                         if best_grazing_valid
                             .as_ref()
                             .is_none_or(|(bm, bd, _)| {
@@ -1148,7 +1349,7 @@ impl NanoKinematics {
             Ok(best_q)
         } else if let Some(rep) = worst_rejected {
             Err(io::Error::other(format!(
-                "Left arm IK rejected for local target [{:.3}, {:.3}, {:.3}]: {} would penetrate {} by {:.1} mm (try repositioning base so target sits in x=[0.29,0.36], y=[0.18,0.26])",
+                "{arm_label} arm IK rejected for local target [{:.3}, {:.3}, {:.3}]: {} would penetrate {} by {:.1} mm",
                 goal[0],
                 goal[1],
                 goal[2],
@@ -1158,7 +1359,7 @@ impl NanoKinematics {
             )))
         } else {
             Err(io::Error::other(format!(
-                "Left arm IK unreachable for local target [{:.3}, {:.3}, {:.3}] (best error {:.3} m)",
+                "{arm_label} arm IK unreachable for local target [{:.3}, {:.3}, {:.3}] (best error {:.3} m)",
                 goal[0], goal[1], goal[2], best_err
             )))
         }
@@ -1189,13 +1390,41 @@ impl NanoKinematics {
         tilt_up_sin: f64,
         initial: &[f64],
     ) -> io::Result<Vec<f64>> {
-        let active = &self.left_arm_indices[..4];
-        let j5 = self.left_arm_indices[4];
+        self.solve_arm_supported_grasp_tilted(false, goal, grip_offset, tilt_up_sin, initial)
+    }
+
+    pub fn solve_right_supported_grasp_with_offset(
+        &self,
+        goal: [f64; 3],
+        grip_offset: [f64; 3],
+        initial: &[f64],
+    ) -> io::Result<Vec<f64>> {
+        self.solve_arm_supported_grasp_tilted(true, goal, grip_offset, 0.0, initial)
+    }
+
+    fn solve_arm_supported_grasp_tilted(
+        &self,
+        is_right: bool,
+        goal: [f64; 3],
+        grip_offset: [f64; 3],
+        tilt_up_sin: f64,
+        initial: &[f64],
+    ) -> io::Result<Vec<f64>> {
+        let active = if is_right {
+            &self.right_arm_indices[..4]
+        } else {
+            &self.left_arm_indices[..4]
+        };
+        let j5 = if is_right {
+            self.right_arm_indices[4]
+        } else {
+            self.left_arm_indices[4]
+        };
         let roll_val = 1.35f64.clamp(self.limits[j5][0], self.limits[j5][1]);
         let target_r22 = -tilt_up_sin.clamp(-0.50, 0.50);
 
         let eval = |q: &[f64]| -> io::Result<[f64; 4]> {
-            let (pt, wrist) = self.left_grip_point_with_offset(q, grip_offset)?;
+            let (pt, wrist) = self.arm_grip_point_with_offset(is_right, q, grip_offset)?;
             // Residual: 3D position + wrist fingertip pitch (`rot[2][2] == -tilt_up_sin`)
             Ok([pt[0], pt[1], pt[2], (wrist.rot[2][2] - target_r22) * 0.25])
         };
@@ -1237,7 +1466,7 @@ impl NanoKinematics {
                     err[i] = target[i] - cur[i];
                 }
                 let pos_err = (err[0] * err[0] + err[1] * err[1] + err[2] * err[2]).sqrt();
-                let (_, wrist) = self.left_grip_point_with_offset(&q, grip_offset)?;
+                let (_, wrist) = self.arm_grip_point_with_offset(is_right, &q, grip_offset)?;
                 let branch_ok = !prefer_upper_branch || q[active[2]] < -0.05;
                 let level_ok = branch_ok
                     && (wrist.rot[2][2] - target_r22).abs() < 0.06
@@ -1316,17 +1545,44 @@ impl NanoKinematics {
         goal: [f64; 3],
         initial: &[f64],
     ) -> io::Result<Vec<f64>> {
+        self.solve_arm_push(false, goal, initial)
+    }
+
+    pub fn solve_right_arm_push(
+        &self,
+        goal: [f64; 3],
+        initial: &[f64],
+    ) -> io::Result<Vec<f64>> {
+        self.solve_arm_push(true, goal, initial)
+    }
+
+    fn solve_arm_push(
+        &self,
+        is_right: bool,
+        goal: [f64; 3],
+        initial: &[f64],
+    ) -> io::Result<Vec<f64>> {
         let dir_weight = 0.08f64;
-        // Forward-downward wrist -Z axis (~33 deg forward of straight down) so the solid closed
-        // fingers present a broad front face at low floor-crate heights (z = 0.03..0.14 m).
         let target_dir = [0.55 * dir_weight, 0.0, -0.835 * dir_weight];
         let local_axis = [0.0, 0.0, -1.0];
-        let grip_offset = [0.012, 0.003, -0.105];
-        let active = &self.left_arm_indices[..4];
-        let j5 = self.left_arm_indices[4];
+        let grip_offset = if is_right {
+            [0.012, -0.003, -0.105]
+        } else {
+            [0.012, 0.003, -0.105]
+        };
+        let active = if is_right {
+            &self.right_arm_indices[..4]
+        } else {
+            &self.left_arm_indices[..4]
+        };
+        let j5 = if is_right {
+            self.right_arm_indices[4]
+        } else {
+            self.left_arm_indices[4]
+        };
 
         let eval = |q: &[f64]| -> io::Result<[f64; 6]> {
-            let (pt, wrist) = self.left_grip_point_with_offset(q, grip_offset)?;
+            let (pt, wrist) = self.arm_grip_point_with_offset(is_right, q, grip_offset)?;
             let d = wrist.rotate_vec(local_axis);
             Ok([
                 pt[0],
@@ -2193,5 +2449,50 @@ mod tests {
             kin.solve_left_arm_ik([-0.08, 0.05, 0.30], true, &nav).is_err(),
             "rear-screen target must be rejected"
         );
+    }
+
+    #[test]
+    fn right_arm_ik_mirrors_left_arm_and_clears_self_collision() {
+        let urdf = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/adora_nano/adora_nano.urdf");
+        let kin = NanoKinematics::from_urdf_path(&urdf).expect("load Nano URDF");
+        let nav = kin.nav_posture();
+
+        // 1. Exact Y-mirror FK check: identical joint angles on left vs right yield exact (x, -y, z).
+        let mut q_test = nav.clone();
+        for (k, &v) in [-0.20, -2.50, 1.40, 0.80, 1.35].iter().enumerate() {
+            q_test[kin.left_arm_indices[k]] = v;
+            q_test[kin.right_arm_indices[k]] = v;
+        }
+        let (pl, wl) = kin
+            .left_grip_point_with_offset(&q_test, LEFT_GRIP_LOCAL_OFFSET)
+            .expect("left fk");
+        let (pr, wr) = kin
+            .right_grip_point_with_offset(&q_test, RIGHT_GRIP_LOCAL_OFFSET)
+            .expect("right fk");
+        assert!((pl[0] - pr[0]).abs() < 1e-4, "x mirror mismatch: {pl:?} vs {pr:?}");
+        assert!((pl[1] + pr[1]).abs() < 1e-4, "y mirror mismatch: {pl:?} vs {pr:?}");
+        assert!((pl[2] - pr[2]).abs() < 1e-4, "z mirror mismatch: {pl:?} vs {pr:?}");
+        assert!((wl.rot[2][2] - wr.rot[2][2]).abs() < 1e-4);
+
+        // 2. Right-arm IK for mirrored floor grasp target [0.338, -0.206, -0.012] and elevated hover.
+        let r_hov = kin
+            .solve_right_arm_ik_with_offset([0.338, -0.206, 0.10], right_grip_offset_for_cube(0.044), true, &nav)
+            .expect("right hover IK");
+        let (ach, _) = kin
+            .right_grip_point_with_offset(&r_hov, right_grip_offset_for_cube(0.044))
+            .expect("right achieved");
+        assert!((ach[0] - 0.338).abs() < 0.008 && (ach[1] + 0.206).abs() < 0.008 && (ach[2] - 0.10).abs() < 0.008);
+        let rep = kin.right_arm_self_collision_report(&r_hov);
+        assert!(rep.min_margin_m >= 0.0, "right hover must clear self-collision: {rep:?}");
+
+        // 3. Right-arm directed jaw alignment for drawer handle hook (`close_yaw_base = PI`).
+        let r_hook = kin
+            .solve_right_arm_ik_with_offset([0.355, -0.175, 0.223], right_grip_offset_for_cube(0.024), true, &nav)
+            .expect("right hook IK");
+        let aligned = kin.align_right_jaw_to_closing_yaw_base_directed(&r_hook, std::f64::consts::PI);
+        let (_, wa) = kin.right_grip_point_with_offset(&aligned, right_grip_offset_for_cube(0.024)).unwrap();
+        let v = wa.rotate_vec([0.971944321, -0.235211045, 0.0]);
+        assert!(v[0] < -0.95, "directed right jaw should point along -X, got {v:?}");
     }
 }

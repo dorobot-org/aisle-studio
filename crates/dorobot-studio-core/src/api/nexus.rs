@@ -387,7 +387,6 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 fn launch(settings: &NexusSettings, kind: NexusKind, folder: &Path) -> io::Result<Child> {
     let root = crate::runtime::root();
-    let worker = root.join("tools/nexus_workflow/worker.py");
     let model = root.join("data/so101/so101_new_calib.urdf");
     let scene = root.join("data/so101/cube-to-plate.json");
     let runtime = std::env::var_os("DOROBOT_SO101_RUNTIME")
@@ -405,12 +404,6 @@ fn launch(settings: &NexusSettings, kind: NexusKind, folder: &Path) -> io::Resul
     };
     if !folder.is_absolute() {
         return Err(invalid("Choose an absolute output directory."));
-    }
-    if !worker.is_file() {
-        return Err(invalid(format!(
-            "Missing LeRobot worker at {}",
-            worker.display()
-        )));
     }
     if kind != NexusKind::Train {
         for (label, path) in [
@@ -465,9 +458,7 @@ fn launch(settings: &NexusSettings, kind: NexusKind, folder: &Path) -> io::Resul
     )?;
     let log = File::create(folder.join("worker.log"))?;
     let mut cmd = Command::new(&settings.python);
-    cmd.arg("-u")
-        .arg(worker)
-        .arg(config)
+    cmd.arg(config)
         .env("DOROBOT_NEXUS_STUDIO_PID", std::process::id().to_string())
         .current_dir(folder)
         .stdin(Stdio::null())

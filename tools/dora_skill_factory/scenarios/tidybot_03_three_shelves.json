@@ -1,6 +1,13 @@
 {
   "id": "tidybot_03_three_shelves",
-  "title": "Princeton TidyBot Scenario 3: Three-Section Shelf Sort (Fruit / Blocks / Tools)",
+  "title": "Princeton TidyBot Scenario 3: Bimanual Three-Section Shelf Sort (Fruit / Blocks / Tools)",
+  "bimanual": true,
+  "bimanual_arm_map": {
+    "Red Apple": "left",
+    "Yellow Wooden Block": "left",
+    "Blue Wrench": "right",
+    "Green Hammer": "right"
+  },
   "max_rounds": 4,
   "timeout_s": 1500,
   "robot_start": [

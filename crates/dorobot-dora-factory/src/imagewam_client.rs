@@ -1,0 +1,1250 @@
+//! Native pure-Rust `OASP/1.0-draft` WebSocket & HTTP client for `ImageWAM` World Action Models
+//! (`ImageWAM-Qwen-Image-2.1-RoboTwin` and `ImageWAM-FLUX.2-9B-RoboTwin` served on `ms001` via
+//! `OminiX-MLX` + `OminiX-API`), plus calibrated Aloha-AgileX 14-DoF <-> Adora Nano 5-DoF
+//! kinematic retargeting and closed-loop inner-loop episode execution.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::http::{http_bytes, http_json_timeout, parse_host_port};
+
+/// RoboTwin 2.0 `aloha-agilex` `dataset_stats.json` global mean state (ready tabletop pose).
+pub const ALOHA_MEAN_STATE: [f64; 14] = [
+    -0.225, 1.087, 0.778, -0.320, 0.060, -0.059, 0.800,
+    0.218, 1.104, 0.804, -0.347, -0.024, 0.062, 0.800,
+];
+
+/// Adora Nano gripper angles (radians): `-0.29` fully open, `+0.68` firm pinch.
+pub const NANO_GRIP_OPEN: f64 = -0.29;
+pub const NANO_GRIP_PINCH: f64 = 0.68;
+
+/// Standard base64 encoder (RFC 4648) with zero external crate dependencies.
+pub fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Request payload for a single 16-step ImageWAM action-chunk prediction.
+#[derive(Clone, Debug)]
+pub struct PredictActionRequest {
+    pub model: String,
+    pub prompt: String,
+    pub proprio: [f64; 14],
+    pub head_png: Vec<u8>,
+    pub left_wrist_png: Vec<u8>,
+    pub right_wrist_png: Vec<u8>,
+    pub steps: usize,
+    pub seed: u64,
+}
+
+/// Decoded response from `ImageWAM` (via either `OASP/1.0-draft` or HTTP REST).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PredictActionResponse {
+    pub transport: String,
+    pub model: String,
+    pub backbone: String,
+    pub quant: String,
+    pub actions: Vec<[f64; 14]>,
+    pub infer_ms: f64,
+    pub prompt_ms: f64,
+    pub roundtrip_ms: f64,
+    pub oasp_task_id: Option<String>,
+}
+
+/// Transport-agnostic client supporting BOTH `OASP/1.0-draft` WebSocket (`ws://.../v1/oasp/ws`)
+/// and HTTP REST (`http://.../v1/robotics/predict_action`).
+pub enum ImageWamClient {
+    OaspWs(OaspWebSocketClient),
+    Http {
+        base_url: String,
+        bearer_token: Option<String>,
+    },
+}
+
+impl ImageWamClient {
+    /// Connect to `endpoint`:
+    /// - `ws://host:port/v1/oasp/ws` -> persistent `OASP/1.0-draft` WebSocket session (`oasp/hello`)
+    /// - `http://host:port` -> HTTP REST (`/v1/robotics/predict_action`)
+    pub fn connect(endpoint: &str, bearer_token: Option<String>) -> Result<Self, String> {
+        let trimmed = endpoint.trim();
+        if trimmed.starts_with("ws://") {
+            let ws = OaspWebSocketClient::connect(trimmed, bearer_token.as_deref())?;
+            Ok(Self::OaspWs(ws))
+        } else {
+            Ok(Self::Http {
+                base_url: trimmed.trim_end_matches('/').to_owned(),
+                bearer_token,
+            })
+        }
+    }
+
+    pub fn advertised_models(&self) -> Vec<String> {
+        match self {
+            Self::OaspWs(ws) => ws.advertised_wam_models.clone(),
+            Self::Http { .. } => Vec::new(),
+        }
+    }
+
+    pub fn predict_action(&mut self, req: &PredictActionRequest) -> Result<PredictActionResponse, String> {
+        match self {
+            Self::OaspWs(ws) => ws.predict_action(req),
+            Self::Http {
+                base_url,
+                bearer_token,
+            } => http_predict_action(base_url, bearer_token.as_deref(), req),
+        }
+    }
+}
+
+/// Pure-Rust RFC 6455 WebSocket client speaking `OASP/1.0-draft` JSON-RPC 2.0 over TCP.
+pub struct OaspWebSocketClient {
+    stream: TcpStream,
+    read_buf: Vec<u8>,
+    next_rpc_id: u64,
+    mask_state: u64,
+    pub protocol: String,
+    pub engine_epoch_id: String,
+    pub advertised_wam_models: Vec<String>,
+}
+
+impl OaspWebSocketClient {
+    pub fn connect(ws_url: &str, bearer_token: Option<&str>) -> Result<Self, String> {
+        let without_scheme = ws_url
+            .trim()
+            .strip_prefix("ws://")
+            .ok_or_else(|| format!("Expected ws:// URL, got '{ws_url}'"))?;
+        let (host_port, path) = match without_scheme.find('/') {
+            Some(i) => (&without_scheme[..i], &without_scheme[i..]),
+            None => (without_scheme, "/v1/oasp/ws"),
+        };
+        let addr = host_port
+            .to_socket_addrs()
+            .map_err(|e| format!("Resolve OASP host {host_port} failed: {e}"))?
+            .next()
+            .ok_or_else(|| format!("Resolve OASP host {host_port} returned no addresses"))?;
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10))
+            .map_err(|e| format!("Connect OASP {host_port} failed: {e}"))?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+        let _ = stream.set_nodelay(true);
+
+        let key_raw = b"aisle-oasp-wam01";
+        let ws_key = base64_encode(key_raw);
+        let auth_hdr = match bearer_token.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(tok) => format!("Authorization: Bearer {tok}\r\n"),
+            None => String::new(),
+        };
+        let req = format!(
+            "GET {path} HTTP/1.1\r\n\
+             Host: {host_port}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: {ws_key}\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             {auth_hdr}\r\n"
+        );
+        stream
+            .write_all(req.as_bytes())
+            .map_err(|e| format!("OASP WS handshake write failed: {e}"))?;
+
+        let mut hdr_buf = Vec::with_capacity(1024);
+        let mut byte = [0u8; 1];
+        let hdr_end = loop {
+            stream
+                .read_exact(&mut byte)
+                .map_err(|e| format!("OASP WS handshake read failed: {e}"))?;
+            hdr_buf.push(byte[0]);
+            if hdr_buf.len() >= 4 && &hdr_buf[hdr_buf.len() - 4..] == b"\r\n\r\n" {
+                break hdr_buf.len();
+            }
+            if hdr_buf.len() > 16384 {
+                return Err("OASP WS handshake header exceeded 16 KiB".to_owned());
+            }
+        };
+        let hdr_text = String::from_utf8_lossy(&hdr_buf[..hdr_end]);
+        let status_line = hdr_text.lines().next().unwrap_or("");
+        if !status_line.contains(" 101 ") {
+            return Err(format!(
+                "OASP WS upgrade rejected: {status_line} (headers: {})",
+                hdr_text.trim()
+            ));
+        }
+
+        let mut client = Self {
+            stream,
+            read_buf: Vec::new(),
+            next_rpc_id: 1,
+            mask_state: 0x9e37_79b9_7f4a_7c15,
+            protocol: String::new(),
+            engine_epoch_id: String::new(),
+            advertised_wam_models: Vec::new(),
+        };
+        client.hello()?;
+        Ok(client)
+    }
+
+    fn next_mask(&mut self) -> [u8; 4] {
+        self.mask_state = self
+            .mask_state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.mask_state >> 32) as u32).to_be_bytes()
+    }
+
+    fn send_ws_frame(&mut self, opcode: u8, payload: &[u8]) -> Result<(), String> {
+        let mut frame = Vec::with_capacity(payload.len() + 14);
+        frame.push(0x80 | (opcode & 0x0f)); // FIN=1
+        let len = payload.len();
+        if len <= 125 {
+            frame.push(0x80 | (len as u8)); // MASK=1
+        } else if len <= 65535 {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(len as u16).to_be_bytes());
+        } else {
+            frame.push(0x80 | 127);
+            frame.extend_from_slice(&(len as u64).to_be_bytes());
+        }
+        let mask = self.next_mask();
+        frame.extend_from_slice(&mask);
+        for (i, &b) in payload.iter().enumerate() {
+            frame.push(b ^ mask[i & 3]);
+        }
+        self.stream
+            .write_all(&frame)
+            .map_err(|e| format!("OASP WS write failed: {e}"))?;
+        self.stream
+            .flush()
+            .map_err(|e| format!("OASP WS flush failed: {e}"))
+    }
+
+    fn read_exact_buffered(&mut self, n: usize) -> Result<Vec<u8>, String> {
+        while self.read_buf.len() < n {
+            let mut tmp = [0u8; 8192];
+            let got = self
+                .stream
+                .read(&mut tmp)
+                .map_err(|e| format!("OASP WS read failed: {e}"))?;
+            if got == 0 {
+                return Err("OASP WS connection closed by server".to_owned());
+            }
+            self.read_buf.extend_from_slice(&tmp[..got]);
+        }
+        let tail = self.read_buf.split_off(n);
+        let head = std::mem::replace(&mut self.read_buf, tail);
+        Ok(head)
+    }
+
+    fn read_text_message(&mut self) -> Result<String, String> {
+        let mut assembled = Vec::new();
+        loop {
+            let hdr = self.read_exact_buffered(2)?;
+            let fin = (hdr[0] & 0x80) != 0;
+            let opcode = hdr[0] & 0x0f;
+            let masked = (hdr[1] & 0x80) != 0;
+            let len7 = (hdr[1] & 0x7f) as u64;
+            let payload_len = match len7 {
+                0..=125 => len7 as usize,
+                126 => {
+                    let b = self.read_exact_buffered(2)?;
+                    u16::from_be_bytes([b[0], b[1]]) as usize
+                }
+                _ => {
+                    let b = self.read_exact_buffered(8)?;
+                    u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as usize
+                }
+            };
+            let mask_key = if masked {
+                let m = self.read_exact_buffered(4)?;
+                Some([m[0], m[1], m[2], m[3]])
+            } else {
+                None
+            };
+            let mut payload = self.read_exact_buffered(payload_len)?;
+            if let Some(mk) = mask_key {
+                for (i, b) in payload.iter_mut().enumerate() {
+                    *b ^= mk[i & 3];
+                }
+            }
+            match opcode {
+                0x8 => return Err("OASP WS server sent Close frame".to_owned()),
+                0x9 => {
+                    // Ping -> Pong
+                    let _ = self.send_ws_frame(0xA, &payload);
+                    continue;
+                }
+                0xA => continue, // Pong
+                0x1 | 0x0 => {
+                    assembled.extend_from_slice(&payload);
+                    if fin {
+                        return String::from_utf8(assembled)
+                            .map_err(|e| format!("OASP WS invalid UTF-8 frame: {e}"));
+                    }
+                }
+                other => {
+                    return Err(format!("OASP WS unexpected opcode {other}"));
+                }
+            }
+        }
+    }
+
+    fn hello(&mut self) -> Result<(), String> {
+        let id = self.next_rpc_id;
+        self.next_rpc_id += 1;
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "oasp/hello",
+            "params": {
+                "client": { "name": "aisle-studio-inner-loop", "version": "0.1.0" },
+                "telemetry": { "engine_state_interval_ms": 0 }
+            }
+        });
+        self.send_ws_frame(0x1, frame.to_string().as_bytes())?;
+        loop {
+            let txt = self.read_text_message()?;
+            let val: Value = serde_json::from_str(&txt)
+                .map_err(|e| format!("OASP hello invalid JSON: {e}"))?;
+            if val.get("id").and_then(Value::as_u64) != Some(id) {
+                continue;
+            }
+            if let Some(err) = val.get("error") {
+                return Err(format!("OASP hello error: {err}"));
+            }
+            let res = &val["result"];
+            self.protocol = res["protocol"].as_str().unwrap_or("oasp/1.0-draft").to_owned();
+            self.engine_epoch_id = res["engine_epoch_id"].as_str().unwrap_or("").to_owned();
+            self.advertised_wam_models = res["models"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|m| m["modality"].as_str() == Some("wam"))
+                        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            return Ok(());
+        }
+    }
+
+    pub fn predict_action(
+        &mut self,
+        req: &PredictActionRequest,
+    ) -> Result<PredictActionResponse, String> {
+        let t0 = Instant::now();
+        let rpc_id = self.next_rpc_id;
+        self.next_rpc_id += 1;
+        let submit = json!({
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "method": "task.submit",
+            "params": {
+                "modality": "wam",
+                "model": req.model,
+                "schedule": { "class": "control" },
+                "input": {
+                    "prompt": req.prompt,
+                    "proprio": req.proprio,
+                    "head_b64": base64_encode(&req.head_png),
+                    "left_wrist_b64": base64_encode(&req.left_wrist_png),
+                    "right_wrist_b64": base64_encode(&req.right_wrist_png),
+                    "steps": req.steps,
+                    "seed": req.seed
+                }
+            }
+        });
+        self.send_ws_frame(0x1, submit.to_string().as_bytes())?;
+
+        let mut task_id: Option<String> = None;
+        let mut buffered_events: Vec<Value> = Vec::new();
+        loop {
+            let txt = self.read_text_message()?;
+            let val: Value = serde_json::from_str(&txt)
+                .map_err(|e| format!("OASP frame invalid JSON: {e}"))?;
+
+            if val.get("id").and_then(Value::as_u64) == Some(rpc_id) {
+                if let Some(err) = val.get("error") {
+                    return Err(format!("OASP task.submit error: {err}"));
+                }
+                task_id = val["result"]["task_id"].as_str().map(str::to_owned);
+                // Check if any already-buffered event matches this task_id
+                if let Some(ref tid) = task_id {
+                    for ev in buffered_events.drain(..) {
+                        if let Some(done) = try_parse_oasp_wam_event(&ev, tid, &req.model, t0)? {
+                            return Ok(done);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if val.get("method").and_then(Value::as_str) == Some("task/event") {
+                if let Some(ref tid) = task_id {
+                    if let Some(done) = try_parse_oasp_wam_event(&val, tid, &req.model, t0)? {
+                        return Ok(done);
+                    }
+                } else {
+                    buffered_events.push(val);
+                }
+            }
+        }
+    }
+}
+
+fn try_parse_oasp_wam_event(
+    frame: &Value,
+    expected_task_id: &str,
+    fallback_model: &str,
+    t0: Instant,
+) -> Result<Option<PredictActionResponse>, String> {
+    let params = &frame["params"];
+    let ev_tid = params["task_id"].as_str().unwrap_or("");
+    if !ev_tid.is_empty() && ev_tid != expected_task_id {
+        return Ok(None);
+    }
+    let event = params.get("event").unwrap_or(params);
+    let kind = event["type"].as_str().unwrap_or("");
+    if kind == "task.failed" || kind == "task.cancelled" {
+        return Err(format!("OASP WAM task {expected_task_id} {kind}: {event}"));
+    }
+    if kind != "task.completed" {
+        return Ok(None);
+    }
+    let actions = parse_action_matrix(&event["action"])?;
+    Ok(Some(PredictActionResponse {
+        transport: "oasp/1.0-draft".to_owned(),
+        model: event["model"].as_str().unwrap_or(fallback_model).to_owned(),
+        backbone: event["backbone"].as_str().unwrap_or("").to_owned(),
+        quant: event["quant"].as_str().unwrap_or("q8").to_owned(),
+        actions,
+        infer_ms: event["infer_ms"].as_f64().unwrap_or(0.0),
+        prompt_ms: event["prompt_ms"].as_f64().unwrap_or(0.0),
+        roundtrip_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        oasp_task_id: Some(expected_task_id.to_owned()),
+    }))
+}
+
+fn http_predict_action(
+    base_url: &str,
+    bearer_token: Option<&str>,
+    req: &PredictActionRequest,
+) -> Result<PredictActionResponse, String> {
+    let t0 = Instant::now();
+    let host_port = parse_host_port(base_url);
+    let addr = host_port
+        .to_socket_addrs()
+        .map_err(|e| format!("Resolve {host_port} failed: {e}"))?
+        .next()
+        .ok_or_else(|| format!("Resolve {host_port} returned no addresses"))?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10))
+        .map_err(|e| format!("Connect {host_port} failed: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+
+    let payload = json!({
+        "model": req.model,
+        "prompt": req.prompt,
+        "proprio": req.proprio,
+        "head_b64": base64_encode(&req.head_png),
+        "left_wrist_b64": base64_encode(&req.left_wrist_png),
+        "right_wrist_b64": base64_encode(&req.right_wrist_png),
+        "steps": req.steps,
+        "seed": req.seed
+    });
+    let body = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+    let auth = match bearer_token.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(t) => format!("Authorization: Bearer {t}\r\n"),
+        None => String::new(),
+    };
+    let hdr = format!(
+        "POST /v1/robotics/predict_action HTTP/1.1\r\n\
+         Host: {host_port}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         {auth}\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(hdr.as_bytes()).map_err(|e| e.to_string())?;
+    stream.write_all(&body).map_err(|e| e.to_string())?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "Malformed HTTP response from ImageWAM".to_owned())?;
+    let head = std::str::from_utf8(&raw[..sep]).unwrap_or("");
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(500);
+    let resp_bytes = &raw[sep + 4..];
+    if status >= 400 {
+        return Err(format!(
+            "ImageWAM HTTP {status}: {}",
+            String::from_utf8_lossy(resp_bytes)
+        ));
+    }
+    let val: Value = serde_json::from_slice(resp_bytes)
+        .map_err(|e| format!("Invalid ImageWAM JSON: {e}"))?;
+    let actions = parse_action_matrix(&val["action"])?;
+    Ok(PredictActionResponse {
+        transport: "http".to_owned(),
+        model: val["model"].as_str().unwrap_or(&req.model).to_owned(),
+        backbone: val["backbone"].as_str().unwrap_or("").to_owned(),
+        quant: val["quant"].as_str().unwrap_or("q8").to_owned(),
+        actions,
+        infer_ms: val["infer_ms"].as_f64().unwrap_or(0.0),
+        prompt_ms: val["prompt_ms"].as_f64().unwrap_or(0.0),
+        roundtrip_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        oasp_task_id: None,
+    })
+}
+
+fn parse_action_matrix(v: &Value) -> Result<Vec<[f64; 14]>, String> {
+    let rows = v
+        .as_array()
+        .ok_or_else(|| "Missing 'action' array in ImageWAM response".to_owned())?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (r_idx, row) in rows.iter().enumerate() {
+        let cols = row
+            .as_array()
+            .filter(|c| c.len() == 14)
+            .ok_or_else(|| format!("Action row {r_idx} is not a 14-element array"))?;
+        let mut a = [0.0f64; 14];
+        for (j, item) in cols.iter().enumerate() {
+            let val = item
+                .as_f64()
+                .filter(|x| x.is_finite())
+                .ok_or_else(|| format!("Non-finite action at [{r_idx}][{j}]"))?;
+            a[j] = val;
+        }
+        out.push(a);
+    }
+    if out.is_empty() {
+        return Err("ImageWAM returned empty action chunk".to_owned());
+    }
+    Ok(out)
+}
+
+/// Analytical AgileX Piper 6-DoF forward kinematics matching RoboTwin 2.0 `aloha-agilex`.
+/// Returns end-effector position `[x, y, z]` (metres) in robot tabletop frame:
+/// `+X` forward across table, `+Y` left, `+Z` up.
+pub fn piper_arm_fk(joints6: &[f64], is_left: bool) -> [f64; 3] {
+    const L1: f64 = 0.285;
+    const L2: f64 = 0.250;
+    const L3: f64 = 0.135;
+    const Y_SHOULDER: f64 = 0.260;
+    const Z_SHOULDER: f64 = 0.300;
+
+    let j0 = joints6[0];
+    let j1 = joints6[1];
+    let j2 = joints6[2];
+    let j4 = joints6[4];
+
+    let th1 = j1;
+    let th2 = j1 + j2;
+    let th3 = th2 + j4;
+
+    let r = L1 * th1.sin() + L2 * th2.sin() + L3 * th3.sin();
+    let z = Z_SHOULDER + L1 * th1.cos() + L2 * th2.cos() + L3 * th3.cos();
+    let y0 = if is_left { Y_SHOULDER } else { -Y_SHOULDER };
+    [r * j0.cos(), y0 + r * j0.sin(), z]
+}
+
+/// Workspace-calibrated retargeting parameters from Aloha-AgileX (Piper 6-DoF dual-arm)
+/// into Adora Nano's dual 5-DoF reachable workspace.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AlohaNanoWorkspace {
+    /// Nano anchor EE position `[x, y, z]` (world or base frame matching `/kinematics/ik`)
+    /// corresponding to Aloha's reference ready state.
+    pub left_anchor_xyz: [f64; 3],
+    pub right_anchor_xyz: [f64; 3],
+    /// Workspace delta scale `[sx, sy, sz]` (Nano reach / Piper reach).
+    pub scale_xyz: [f64; 3],
+    /// Safe workspace AABB `[x_min, x_max]`, `[y_min, y_max]`, `[z_min, z_max]`.
+    pub x_bounds: [f64; 2],
+    pub y_bounds: [f64; 2],
+    pub z_bounds: [f64; 2],
+    /// Whether `/kinematics/ik` accepts dual `{"left": ..., "right": ...}` (MuJoCo) or single-arm (Nexus).
+    pub dual_arm_ik: bool,
+    /// Reference Aloha state used to anchor workspace deltas.
+    pub aloha_ref_state: [f64; 14],
+}
+
+impl AlohaNanoWorkspace {
+    /// Calibrated workbench envelope for `tidybot_10_bimanual_tshirt_fold` (MuJoCo 3.11):
+    /// workbench mat at `x in [0.27, 0.63]`, `z_mat = 0.260`, robot at `x = 0.035, y = target_y`.
+    pub fn bimanual_workbench(center_y: f64, mat_top_z: f64) -> Self {
+        Self {
+            left_anchor_xyz: [0.405, center_y + 0.135, mat_top_z + 0.145],
+            right_anchor_xyz: [0.405, center_y - 0.135, mat_top_z + 0.145],
+            scale_xyz: [0.55, 0.65, 0.62],
+            x_bounds: [0.275, 0.560],
+            y_bounds: [center_y - 0.30, center_y + 0.30],
+            z_bounds: [mat_top_z + 0.008, mat_top_z + 0.280],
+            dual_arm_ik: true,
+            aloha_ref_state: ALOHA_MEAN_STATE,
+        }
+    }
+
+    /// Calibrated tabletop/floor envelope for Adora Nano rigid manipulation (`nano_sim_server`),
+    /// expressed in `base_link` coordinates (`+X` forward, `+Y` left, `+Z` up).
+    pub fn nano_base_tabletop(min_z: f64, max_z: f64) -> Self {
+        Self {
+            left_anchor_xyz: [0.34, 0.17, (min_z + max_z) * 0.5],
+            right_anchor_xyz: [0.34, -0.17, (min_z + max_z) * 0.5],
+            scale_xyz: [0.48, 0.55, 0.55],
+            x_bounds: [0.24, 0.45],
+            y_bounds: [-0.28, 0.28],
+            z_bounds: [min_z, max_z],
+            dual_arm_ik: false,
+            aloha_ref_state: ALOHA_MEAN_STATE,
+        }
+    }
+
+    /// Retarget a single 14-DoF Aloha action step to Nano `(left_xyz, right_xyz, left_grip, right_grip, left_roll, right_roll)`.
+    pub fn retarget_step(&self, aloha_act: &[f64; 14]) -> RetargetedNanoCmd {
+        let ref_l = piper_arm_fk(&self.aloha_ref_state[0..6], true);
+        let ref_r = piper_arm_fk(&self.aloha_ref_state[7..13], false);
+        let act_l = piper_arm_fk(&aloha_act[0..6], true);
+        let act_r = piper_arm_fk(&aloha_act[7..13], false);
+
+        let clamp3 = |p: [f64; 3]| -> [f64; 3] {
+            [
+                p[0].clamp(self.x_bounds[0], self.x_bounds[1]),
+                p[1].clamp(self.y_bounds[0], self.y_bounds[1]),
+                p[2].clamp(self.z_bounds[0], self.z_bounds[1]),
+            ]
+        };
+
+        let left_xyz = clamp3([
+            self.left_anchor_xyz[0] + (act_l[0] - ref_l[0]) * self.scale_xyz[0],
+            self.left_anchor_xyz[1] + (act_l[1] - ref_l[1]) * self.scale_xyz[1],
+            self.left_anchor_xyz[2] + (act_l[2] - ref_l[2]) * self.scale_xyz[2],
+        ]);
+        let right_xyz = clamp3([
+            self.right_anchor_xyz[0] + (act_r[0] - ref_r[0]) * self.scale_xyz[0],
+            self.right_anchor_xyz[1] + (act_r[1] - ref_r[1]) * self.scale_xyz[1],
+            self.right_anchor_xyz[2] + (act_r[2] - ref_r[2]) * self.scale_xyz[2],
+        ]);
+
+        // Aloha gripper: 0.0 = closed, 1.0 = open -> Nano: +0.68 = closed, -0.29 = open
+        let map_grip = |g_aloha: f64| -> f64 {
+            let g = g_aloha.clamp(0.0, 1.0);
+            NANO_GRIP_PINCH + g * (NANO_GRIP_OPEN - NANO_GRIP_PINCH)
+        };
+        let left_grip = map_grip(aloha_act[6]);
+        let right_grip = map_grip(aloha_act[13]);
+        let left_roll = (aloha_act[5] - self.aloha_ref_state[5]).clamp(-1.45, 1.45);
+        let right_roll = (aloha_act[12] - self.aloha_ref_state[12]).clamp(-1.45, 1.45);
+
+        RetargetedNanoCmd {
+            left_xyz,
+            right_xyz,
+            left_grip,
+            right_grip,
+            left_roll,
+            right_roll,
+        }
+    }
+
+    /// Map live Nano gripper readings back into Aloha's `[0.0=closed, 1.0=open]` scale
+    /// while updating the tracked Aloha proprio state after executing a chunk.
+    pub fn update_aloha_proprio_from_sense(
+        &self,
+        last_executed_aloha: &[f64; 14],
+        sense_json: &Value,
+    ) -> [f64; 14] {
+        let mut next = *last_executed_aloha;
+        let enc = &sense_json["encoders_by_name"];
+        if let Some(lg) = enc["left_j6_gripper"].as_f64() {
+            next[6] = ((lg - NANO_GRIP_PINCH) / (NANO_GRIP_OPEN - NANO_GRIP_PINCH)).clamp(0.0, 1.0);
+        }
+        if let Some(rg) = enc["right_j6_gripper"].as_f64() {
+            next[13] = ((rg - NANO_GRIP_PINCH) / (NANO_GRIP_OPEN - NANO_GRIP_PINCH)).clamp(0.0, 1.0);
+        }
+        next
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RetargetedNanoCmd {
+    pub left_xyz: [f64; 3],
+    pub right_xyz: [f64; 3],
+    pub left_grip: f64,
+    pub right_grip: f64,
+    pub left_roll: f64,
+    pub right_roll: f64,
+}
+
+/// Configuration for running a live closed-loop ImageWAM rollout in AISLE Studio.
+#[derive(Clone, Debug)]
+pub struct ImageWamRolloutConfig {
+    pub arena_url: String,
+    pub imagewam_endpoint: String,
+    pub bearer_token: Option<String>,
+    pub model: String,
+    pub prompt: String,
+    pub scenario_path: PathBuf,
+    pub publish_dir: Option<PathBuf>,
+    pub replan_cycles: usize,
+    pub exec_horizon: usize,
+    pub sim_steps_per_action: usize,
+    pub flow_steps: usize,
+    pub seed: u64,
+    pub head_tilt_rad: f64,
+    /// Optional initial base pose `[x_m, y_m, yaw_deg]` (for workbench alignment in MuJoCo cloth tasks).
+    pub approach_base_pose: Option<[f64; 3]>,
+    pub workspace: AlohaNanoWorkspace,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ImageWamChunkLog {
+    pub cycle: usize,
+    pub transport: String,
+    pub oasp_task_id: Option<String>,
+    pub infer_ms: f64,
+    pub roundtrip_ms: f64,
+    pub first_action_aloha: [f64; 14],
+    pub last_exec_aloha: [f64; 14],
+    pub target_left_xyz: [f64; 3],
+    pub target_right_xyz: [f64; 3],
+    pub target_left_grip: f64,
+    pub target_right_grip: f64,
+    pub ik_errors: BTreeMap<String, f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ImageWamRolloutSummary {
+    pub model: String,
+    pub backbone: String,
+    pub transport: String,
+    pub scenario_id: String,
+    pub prompt: String,
+    pub cycles_executed: usize,
+    pub actions_executed: usize,
+    pub avg_infer_ms: f64,
+    pub avg_roundtrip_ms: f64,
+    pub min_infer_ms: f64,
+    pub max_infer_ms: f64,
+    pub wall_time_s: f64,
+    pub sim_ticks: u64,
+    pub judge_passed: bool,
+    pub judge: Value,
+    pub published_run_dir: Option<String>,
+    pub chunks: Vec<ImageWamChunkLog>,
+}
+
+/// Executes a genuine closed-loop ImageWAM rollout against a live AISLE Studio simulator
+/// (`mujoco_sim_server.py` or `nano_sim_server`), communicating with `ms001` over `OASP/1.0-draft`
+/// (or HTTP) and optionally publishing full 3D Evidence Replay artifacts (`gpu_frames.json`,
+/// `recording.json`, `result.json`, `imagewam_trace.json`) for AISLE Studio's 2x2 replay view.
+pub fn run_imagewam_inner_loop_episode(
+    cfg: &ImageWamRolloutConfig,
+) -> Result<ImageWamRolloutSummary, String> {
+    let t_ep = Instant::now();
+    let sc_text = fs::read_to_string(&cfg.scenario_path)
+        .map_err(|e| format!("Read scenario {}: {e}", cfg.scenario_path.display()))?;
+    let sc_doc: Value = serde_json::from_str(&sc_text)
+        .map_err(|e| format!("Parse scenario {}: {e}", cfg.scenario_path.display()))?;
+    let scenario_id = sc_doc["id"].as_str().unwrap_or("unknown").to_owned();
+    let scenario_title = sc_doc["title"].as_str().unwrap_or(&scenario_id).to_owned();
+    let is_mujoco = sc_doc["physics_engine"].as_str() == Some("mujoco") || cfg.workspace.dual_arm_ik;
+
+    // 1. Connect to ms001 ImageWAM over OASP/1.0-draft WebSocket (or HTTP)
+    let mut wam = ImageWamClient::connect(&cfg.imagewam_endpoint, cfg.bearer_token.clone())?;
+    let advertised = wam.advertised_models();
+    if !advertised.is_empty() {
+        println!(
+            "[imagewam-oasp] Connected via OASP/1.0-draft; advertised WAM models: {:?}",
+            advertised
+        );
+    }
+
+    // 2. Reset simulator to the target scenario (inline `scene` works on BOTH `nano_sim_server` and `mujoco_sim_server`)
+    let mut reset_obj = serde_json::Map::new();
+    reset_obj.insert(
+        "scene_path".to_owned(),
+        json!(cfg.scenario_path.to_string_lossy()),
+    );
+    if let Some(scene) = sc_doc.get("scene").filter(|v| v.is_object()) {
+        reset_obj.insert("scene".to_owned(), scene.clone());
+    }
+    if let Some(dyn_objs) = sc_doc.get("dynamic_objects") {
+        reset_obj.insert("dynamic_objects".to_owned(), dyn_objs.clone());
+    }
+    if let Some(rstart) = sc_doc.get("robot_start") {
+        reset_obj.insert("robot_start".to_owned(), rstart.clone());
+    }
+    if let Some(jc) = sc_doc
+        .get("judge_checks")
+        .or_else(|| sc_doc.get("judge_predicates"))
+    {
+        reset_obj.insert("judge_checks".to_owned(), jc.clone());
+    }
+    reset_obj.insert("scenario_id".to_owned(), json!(scenario_id));
+    reset_obj.insert(
+        "scenario_title".to_owned(),
+        json!(format!("{scenario_title} · ImageWAM ({})", cfg.model)),
+    );
+    reset_obj.insert("task_summary".to_owned(), json!(cfg.prompt));
+    reset_obj.insert(
+        "run_source".to_owned(),
+        json!(format!("ImageWAM-OASP ({})", cfg.model)),
+    );
+    let reset_payload = Value::Object(reset_obj);
+    http_json_timeout(&cfg.arena_url, "POST", "/reset", Some(&reset_payload), 60)
+        .map_err(|e| format!("Sim /reset failed: {e}"))?;
+
+    // 3. Prepare published Evidence Replay directory and start recording
+    let run_dir = if let Some(pub_root) = &cfg.publish_dir {
+        let ts_ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let slug = cfg
+            .model
+            .to_ascii_lowercase()
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+        let sc_slug = scenario_id.replace('_', "-");
+        let dir = pub_root.join(format!("{ts_ns}-Nano-imagewam-{slug}-{sc_slug}-run"));
+        fs::create_dir_all(dir.join("keyframes")).map_err(|e| e.to_string())?;
+        Some(dir)
+    } else {
+        None
+    };
+
+    if is_mujoco {
+        let _ = http_json_timeout(
+            &cfg.arena_url,
+            "POST",
+            "/record/start",
+            Some(&json!({ "fps": 10, "stride": 8 })),
+            15,
+        );
+    } else if let Some(ref rd) = run_dir {
+        let _ = http_json_timeout(
+            &cfg.arena_url,
+            "POST",
+            "/video/start",
+            Some(&json!({ "out_dir": rd.to_string_lossy(), "fps": 10, "robot": "Adora Nano" })),
+            15,
+        );
+    }
+
+    // 4. Optional initial approach to workbench / tabletop + neutral ready posture
+    if is_mujoco {
+        let _ = http_json_timeout(
+            &cfg.arena_url,
+            "POST",
+            "/hud",
+            Some(&json!({ "hud_note": format!("ImageWAM OASP 闭环推理 · {} · {}", cfg.model, cfg.prompt) })),
+            10,
+        );
+        if let Some([bx, by, byaw]) = cfg.approach_base_pose {
+            let _ = http_json_timeout(
+                &cfg.arena_url,
+                "POST",
+                "/act/base",
+                Some(&json!({ "x_m": bx, "y_m": by, "yaw_deg": byaw, "steps": 30, "settle_steps": 6 })),
+                30,
+            );
+        }
+    }
+    let init_joints = json!({
+        "values": {
+            "head_pan_joint": 0.0,
+            "head_tilt_joint": cfg.head_tilt_rad,
+            "left_j1_yaw": 0.12,
+            "left_j2_pitch": 0.28,
+            "left_j3_pitch": -1.10,
+            "left_j4_pitch": 0.80,
+            "left_j5_roll": 0.0,
+            "left_j6_gripper": NANO_GRIP_OPEN,
+            "right_j1_yaw": -0.12,
+            "right_j2_pitch": 0.28,
+            "right_j3_pitch": -1.10,
+            "right_j4_pitch": 0.80,
+            "right_j5_roll": 0.0,
+            "right_j6_gripper": NANO_GRIP_OPEN
+        },
+        "steps": 24,
+        "settle_steps": 6
+    });
+    let _ = http_json_timeout(&cfg.arena_url, "POST", "/act/joint", Some(&init_joints), 30);
+
+    // 5. Closed-loop ImageWAM replan loop
+    let mut aloha_proprio = cfg.workspace.aloha_ref_state;
+    let mut chunks_log = Vec::with_capacity(cfg.replan_cycles);
+    let mut total_actions_exec = 0usize;
+    let mut backbone = String::new();
+    let mut transport = String::new();
+
+    for cycle in 0..cfg.replan_cycles {
+        // Capture live 3-camera onboard RGB at a single constant resolution (256x192)
+        // so MuJoCo keeps one persistent OpenGL Renderer with zero context-recreate overhead;
+        // `imagewam-serve` resizes wrist cameras to 128x96 when building compact_288x256.
+        let head_png = http_bytes(&cfg.arena_url, "/camera/head.png?w=256&h=192")
+            .map_err(|e| format!("Cycle {cycle} head camera failed: {e}"))?;
+        let lw_png = http_bytes(&cfg.arena_url, "/camera/left_wrist.png?w=256&h=192")
+            .map_err(|e| format!("Cycle {cycle} left_wrist camera failed: {e}"))?;
+        let rw_png = http_bytes(&cfg.arena_url, "/camera/right_wrist.png?w=256&h=192")
+            .map_err(|e| format!("Cycle {cycle} right_wrist camera failed: {e}"))?;
+
+        if cycle == 0 {
+            if let Some(ref rd) = run_dir {
+                let _ = fs::write(rd.join("keyframes/head_start.png"), &head_png);
+            }
+        }
+
+        // Call ms001 ImageWAM via OASP/1.0-draft (or HTTP)
+        let pred = wam.predict_action(&PredictActionRequest {
+            model: cfg.model.clone(),
+            prompt: cfg.prompt.clone(),
+            proprio: aloha_proprio,
+            head_png,
+            left_wrist_png: lw_png,
+            right_wrist_png: rw_png,
+            steps: cfg.flow_steps,
+            seed: cfg.seed.wrapping_add(cycle as u64),
+        })?;
+        backbone = pred.backbone.clone();
+        transport = pred.transport.clone();
+
+        let n_exec = cfg.exec_horizon.min(pred.actions.len()).max(1);
+        let mut last_cmd = cfg.workspace.retarget_step(&pred.actions[0]);
+        let mut last_aloha = pred.actions[0];
+        let mut last_ik_err = BTreeMap::new();
+
+        for step_idx in 0..n_exec {
+            let a = &pred.actions[step_idx];
+            let cmd = cfg.workspace.retarget_step(a);
+            let mut joint_map = serde_json::Map::new();
+            joint_map.insert("head_pan_joint".to_owned(), json!(0.0));
+            joint_map.insert("head_tilt_joint".to_owned(), json!(cfg.head_tilt_rad));
+
+            if cfg.workspace.dual_arm_ik {
+                let ik_req = json!({
+                    "left":  { "target_xyz": cmd.left_xyz,  "mode": "free", "roll_rad": cmd.left_roll },
+                    "right": { "target_xyz": cmd.right_xyz, "mode": "free", "roll_rad": cmd.right_roll }
+                });
+                if let Ok(ik_res) =
+                    http_json_timeout(&cfg.arena_url, "POST", "/kinematics/ik", Some(&ik_req), 20)
+                {
+                    if let Some(vals) = ik_res["values"].as_object() {
+                        for (k, v) in vals {
+                            joint_map.insert(k.clone(), v.clone());
+                        }
+                    }
+                    if let Some(errs) = ik_res["errors_m"].as_object() {
+                        last_ik_err.clear();
+                        for (k, v) in errs {
+                            if let Some(f) = v.as_f64() {
+                                last_ik_err.insert(k.clone(), f);
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Single-arm IK route on `nano_sim_server` (`left` solved via IK, `right` symmetric delta)
+                let ik_req = json!({
+                    "target_xyz": cmd.left_xyz,
+                    "mode": "down"
+                });
+                if let Ok(ik_res) =
+                    http_json_timeout(&cfg.arena_url, "POST", "/kinematics/ik", Some(&ik_req), 20)
+                {
+                    if let Some(vals) = ik_res["values"].as_object() {
+                        for (k, v) in vals {
+                            joint_map.insert(k.clone(), v.clone());
+                        }
+                    }
+                    if let Some(e) = ik_res["error_m"].as_f64() {
+                        last_ik_err.insert("left".to_owned(), e);
+                    }
+                }
+                // Map right arm smoothly from Aloha right-arm deltas around neutral pose
+                let r_j1 = (-(a[7] - cfg.workspace.aloha_ref_state[7]) * 0.8).clamp(-1.2, 1.2);
+                let r_j2 = (0.28 + (a[8] - cfg.workspace.aloha_ref_state[8]) * 0.7).clamp(-2.0, 2.0);
+                let r_j3 = (-1.10 - (a[9] - cfg.workspace.aloha_ref_state[9]) * 0.7).clamp(-2.2, 2.2);
+                let r_j4 = (0.80 + (a[11] - cfg.workspace.aloha_ref_state[11]) * 0.7).clamp(-1.8, 1.8);
+                joint_map.insert("right_j1_yaw".to_owned(), json!(r_j1));
+                joint_map.insert("right_j2_pitch".to_owned(), json!(r_j2));
+                joint_map.insert("right_j3_pitch".to_owned(), json!(r_j3));
+                joint_map.insert("right_j4_pitch".to_owned(), json!(r_j4));
+                joint_map.insert("right_j5_roll".to_owned(), json!(cmd.right_roll));
+            }
+
+            joint_map.insert("left_j6_gripper".to_owned(), json!(cmd.left_grip));
+            joint_map.insert("right_j6_gripper".to_owned(), json!(cmd.right_grip));
+
+            let act_req = json!({
+                "values": Value::Object(joint_map),
+                "steps": cfg.sim_steps_per_action,
+                "settle_steps": 2
+            });
+            let _ = http_json_timeout(&cfg.arena_url, "POST", "/act/joint", Some(&act_req), 30);
+            total_actions_exec += 1;
+            last_cmd = cmd;
+            last_aloha = *a;
+        }
+
+        // Closed-loop proprio update from live simulator `/sense`
+        if let Ok(sense) = http_json_timeout(&cfg.arena_url, "GET", "/sense", None, 15) {
+            aloha_proprio = cfg
+                .workspace
+                .update_aloha_proprio_from_sense(&last_aloha, &sense);
+        } else {
+            aloha_proprio = last_aloha;
+        }
+
+        println!(
+            "  [cycle {:02}/{}] {} infer={:.1}ms rt={:.1}ms L=({:.3},{:.3},{:.3}) g={:.2} R=({:.3},{:.3},{:.3}) g={:.2}",
+            cycle + 1,
+            cfg.replan_cycles,
+            pred.transport,
+            pred.infer_ms,
+            pred.roundtrip_ms,
+            last_cmd.left_xyz[0],
+            last_cmd.left_xyz[1],
+            last_cmd.left_xyz[2],
+            last_cmd.left_grip,
+            last_cmd.right_xyz[0],
+            last_cmd.right_xyz[1],
+            last_cmd.right_xyz[2],
+            last_cmd.right_grip,
+        );
+
+        chunks_log.push(ImageWamChunkLog {
+            cycle,
+            transport: pred.transport,
+            oasp_task_id: pred.oasp_task_id,
+            infer_ms: pred.infer_ms,
+            roundtrip_ms: pred.roundtrip_ms,
+            first_action_aloha: pred.actions[0],
+            last_exec_aloha: last_aloha,
+            target_left_xyz: last_cmd.left_xyz,
+            target_right_xyz: last_cmd.right_xyz,
+            target_left_grip: last_cmd.left_grip,
+            target_right_grip: last_cmd.right_grip,
+            ik_errors: last_ik_err,
+        });
+    }
+
+    // 6. Settle physics & query independent simulator Judge
+    let _ = http_json_timeout(
+        &cfg.arena_url,
+        "POST",
+        "/act/step",
+        Some(&json!({ "steps": 25 })),
+        30,
+    );
+    let judge_req = if is_mujoco {
+        json!({})
+    } else {
+        json!({
+            "predicates": sc_doc.get("judge_predicates").cloned().unwrap_or_else(|| json!([]))
+        })
+    };
+    let judge = http_json_timeout(&cfg.arena_url, "POST", "/debug/judge", Some(&judge_req), 30)
+        .unwrap_or_else(|e| json!({ "passed": false, "error": e.to_string() }));
+    let judge_passed = judge["passed"].as_bool().unwrap_or(false);
+    let sim_ticks = judge["tick"].as_u64().unwrap_or(0);
+    let wall_time_s = t_ep.elapsed().as_secs_f64();
+
+    let n_c = chunks_log.len().max(1) as f64;
+    let avg_infer_ms = chunks_log.iter().map(|c| c.infer_ms).sum::<f64>() / n_c;
+    let avg_roundtrip_ms = chunks_log.iter().map(|c| c.roundtrip_ms).sum::<f64>() / n_c;
+    let min_infer_ms = chunks_log
+        .iter()
+        .map(|c| c.infer_ms)
+        .fold(f64::INFINITY, f64::min);
+    let max_infer_ms = chunks_log
+        .iter()
+        .map(|c| c.infer_ms)
+        .fold(0.0f64, f64::max);
+
+    // 7. Stop recording & write Evidence 2x2 replay metadata
+    let mut published_str = None;
+    if let Some(ref rd) = run_dir {
+        let mut n_gpu_frames = 0usize;
+        let mut video_fps = 10u64;
+        if is_mujoco {
+            if let Ok(rec_meta) = http_json_timeout(
+                &cfg.arena_url,
+                "POST",
+                "/record/stop",
+                Some(&json!({ "out_dir": rd.to_string_lossy() })),
+                60,
+            ) {
+                n_gpu_frames = rec_meta["gpu_frames"].as_u64().unwrap_or(0) as usize;
+                video_fps = rec_meta["fps"].as_u64().unwrap_or(10);
+            }
+        } else if let Ok(rec_meta) =
+            http_json_timeout(&cfg.arena_url, "POST", "/video/stop", Some(&json!({})), 60)
+        {
+            n_gpu_frames = rec_meta["gpu_frames"]
+                .as_u64()
+                .or_else(|| rec_meta["frames"].as_u64())
+                .unwrap_or(0) as usize;
+            video_fps = rec_meta["fps"].as_u64().unwrap_or(10);
+        }
+
+        if let Ok(obs) = http_bytes(&cfg.arena_url, "/camera/observer.png?w=256&h=192") {
+            let _ = fs::write(rd.join("frame.png"), &obs);
+            let _ = fs::write(rd.join("keyframes/observer_final.png"), &obs);
+        }
+        if let Ok(hd) = http_bytes(&cfg.arena_url, "/camera/head.png?w=256&h=192") {
+            let _ = fs::write(rd.join("keyframes/head_final.png"), &hd);
+        }
+        if let Ok(top) = http_bytes(&cfg.arena_url, "/camera/topdown.png?w=256&h=192") {
+            let _ = fs::write(rd.join("keyframes/topdown_final.png"), &top);
+        }
+
+        let gate_doc = json!({
+            "trials_requested": 1,
+            "trials_executed": 1,
+            "passed_count": usize::from(judge_passed),
+            "pass_rate": if judge_passed { 1.0 } else { 0.0 },
+            "gate_ratio": 0.8,
+            "min_required_passes": 1,
+            "gate_passed": judge_passed,
+            "early_stopped": false
+        });
+        let _ = fs::write(
+            rd.join("gate_report.json"),
+            serde_json::to_vec_pretty(&gate_doc).unwrap_or_default(),
+        );
+        let result_doc = json!({
+            "kind": "dora-gate",
+            "robot": "Nano",
+            "scenario_id": scenario_id,
+            "scenario_title": format!("{scenario_title} · ImageWAM ({})", cfg.model),
+            "title": format!("{scenario_title} · ImageWAM ({})", cfg.model),
+            "outer_agent": format!("imagewam-oasp:{}", cfg.model),
+            "runtime": format!("{} + {} ({})", if is_mujoco { "mujoco-3.11" } else { "nexus-3d" }, cfg.model, transport),
+            "task_success": judge_passed,
+            "passed": judge_passed,
+            "outcome": if judge_passed { "Gate Passed" } else { "Gate Failed" },
+            "steps": sim_ticks,
+            "physics_ticks": sim_ticks,
+            "sim_time_s": (sim_ticks as f64) * 0.01,
+            "wall_time_s": (wall_time_s * 100.0).round() / 100.0,
+            "video_trace": n_gpu_frames > 0,
+            "gpu_trace": n_gpu_frames > 0,
+            "gpu_frames": n_gpu_frames,
+            "video_frames": n_gpu_frames,
+            "video_fps": video_fps,
+            "recording": true,
+            "gate": gate_doc,
+            "judge": judge,
+            "imagewam": {
+                "model": cfg.model,
+                "backbone": backbone,
+                "transport": transport,
+                "cycles": chunks_log.len(),
+                "actions_executed": total_actions_exec,
+                "avg_infer_ms": (avg_infer_ms * 10.0).round() / 10.0,
+                "avg_roundtrip_ms": (avg_roundtrip_ms * 10.0).round() / 10.0,
+                "flow_steps": cfg.flow_steps,
+                "zero_shot_cross_embodiment": true
+            }
+        });
+        let _ = fs::write(
+            rd.join("result.json"),
+            serde_json::to_vec_pretty(&result_doc).unwrap_or_default(),
+        );
+        let _ = fs::write(
+            rd.join("imagewam_trace.json"),
+            serde_json::to_vec_pretty(&chunks_log).unwrap_or_default(),
+        );
+        published_str = Some(rd.to_string_lossy().into_owned());
+    }
+
+    Ok(ImageWamRolloutSummary {
+        model: cfg.model.clone(),
+        backbone,
+        transport,
+        scenario_id,
+        prompt: cfg.prompt.clone(),
+        cycles_executed: chunks_log.len(),
+        actions_executed: total_actions_exec,
+        avg_infer_ms,
+        avg_roundtrip_ms,
+        min_infer_ms: if min_infer_ms.is_finite() { min_infer_ms } else { 0.0 },
+        max_infer_ms,
+        wall_time_s,
+        sim_ticks,
+        judge_passed,
+        judge,
+        published_run_dir: published_str,
+        chunks: chunks_log,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_rfc4648_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn piper_fk_is_symmetric_and_reasonable() {
+        let l = piper_arm_fk(&ALOHA_MEAN_STATE[0..6], true);
+        let r = piper_arm_fk(&ALOHA_MEAN_STATE[7..13], false);
+        assert!(l[0] > 0.45 && l[0] < 0.70, "left x={}", l[0]);
+        assert!(r[0] > 0.45 && r[0] < 0.70, "right x={}", r[0]);
+        assert!(l[1] > 0.05 && r[1] < -0.05, "left y={}, right y={}", l[1], r[1]);
+        assert!((l[2] - r[2]).abs() < 0.05, "z symmetry l={}, r={}", l[2], r[2]);
+    }
+
+    #[test]
+    fn retargeting_stays_within_workbench_bounds() {
+        let ws = AlohaNanoWorkspace::bimanual_workbench(0.0, 0.260);
+        let cmd = ws.retarget_step(&ALOHA_MEAN_STATE);
+        assert!((cmd.left_xyz[0] - ws.left_anchor_xyz[0]).abs() < 1e-9);
+        assert!((cmd.right_xyz[1] - ws.right_anchor_xyz[1]).abs() < 1e-9);
+        // Extreme joint excursions stay safely clamped inside Nano workspace
+        let extreme = [2.5, 2.8, 2.5, 0.0, 1.0, 3.0, 0.0, -2.5, 0.1, 0.1, 0.0, -1.0, -3.0, 1.0];
+        let c2 = ws.retarget_step(&extreme);
+        assert!(c2.left_xyz[0] >= ws.x_bounds[0] && c2.left_xyz[0] <= ws.x_bounds[1]);
+        assert!(c2.left_xyz[2] >= ws.z_bounds[0] && c2.left_xyz[2] <= ws.z_bounds[1]);
+        assert!((c2.left_grip - NANO_GRIP_PINCH).abs() < 1e-6);
+        assert!((c2.right_grip - NANO_GRIP_OPEN).abs() < 1e-6);
+    }
+}

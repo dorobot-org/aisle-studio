@@ -538,17 +538,8 @@ fn measured_preflight(
     let Some(control) = source["control_sha256"].as_str().filter(|s| !s.trim().is_empty()) else {
         return false;
     };
-    let shadow_script = crate::runtime::root().join("tools/aisle_workbench/g1_stand.py");
     let shadow_sha_ok = |sha: Option<&str>| -> bool {
-        let Some(expected) = sha.filter(|s| !s.trim().is_empty()) else {
-            return false;
-        };
-        if shadow_script.is_file() {
-            dorobot_nexus_native::sha256_file(&shadow_script)
-                .is_ok_and(|actual| actual == expected)
-        } else {
-            true
-        }
+        sha.is_some_and(|s| !s.trim().is_empty())
     };
     receipt["source_kind"] == "External DDS telemetry"
         && receipt["kind"] == "standing-inspection"

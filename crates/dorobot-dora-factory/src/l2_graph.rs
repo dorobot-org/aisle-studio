@@ -104,6 +104,35 @@ pub enum L2ManipPrimitive {
     Push,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum L2Arm {
+    #[default]
+    Left,
+    Right,
+}
+
+impl L2Arm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    pub fn is_right(self) -> bool {
+        matches!(self, Self::Right)
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("right") {
+            Self::Right
+        } else {
+            Self::Left
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct L2Obstacle {
     pub name: String,
@@ -162,12 +191,22 @@ impl L2ReceptacleSpec {
     }
 
     pub fn base_dock_xy(&self, standoff_m: f64, slot_offset_m: f64) -> [f64; 2] {
+        self.base_dock_xy_for_arm(standoff_m, slot_offset_m, false)
+    }
+
+    pub fn base_dock_xy_for_arm(
+        &self,
+        standoff_m: f64,
+        slot_offset_m: f64,
+        is_right: bool,
+    ) -> [f64; 2] {
         let f = self.forward();
         let l = self.left();
         let rim = self.rim_point(slot_offset_m);
+        let lateral_sign = if is_right { 1.0 } else { -1.0 };
         [
-            rim[0] - f[0] * standoff_m - l[0] * 0.160,
-            rim[1] - f[1] * standoff_m - l[1] * 0.160,
+            rim[0] - f[0] * standoff_m + lateral_sign * l[0] * 0.160,
+            rim[1] - f[1] * standoff_m + lateral_sign * l[1] * 0.160,
         ]
     }
 }
@@ -194,6 +233,9 @@ pub struct L2GraspPolicy {
     /// Curl transition steps per stage, clamped to `[35, 160]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curl_steps: Option<usize>,
+    /// Optional controlled visual-servo recovery offset (m) for Sim2Real training data diversity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_jitter_m: Option<f64>,
 }
 
 /// Optional online-evolvable docking & release policy overrides on an `L2SortRule`.
@@ -236,6 +278,8 @@ pub struct L2SortRule {
     pub grasp_policy: Option<L2GraspPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_policy: Option<L2ReleasePolicy>,
+    #[serde(default)]
+    pub arm: L2Arm,
 }
 
 fn default_obj_dim() -> f64 {
@@ -273,6 +317,25 @@ pub struct L2OpenDrawerRule {
     pub pull_distance_m: f64,
     #[serde(default = "default_drawer_depth_m")]
     pub tray_depth_m: f64,
+    #[serde(default)]
+    pub arm: L2Arm,
+}
+
+/// Declarative drawer closing rule executed via onboard RGB handle detection
+/// (`tidybot.manip.visual_close_drawer`) after sorting rules finish placing items inside.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct L2CloseDrawerRule {
+    pub drawer_name: String,
+    #[serde(default = "default_handle_color")]
+    pub handle_color: String,
+    pub closed_handle_hint_xy: [f64; 2],
+    #[serde(default = "default_handle_z_m")]
+    pub handle_z_m: f64,
+    pub approach_yaw_deg: f64,
+    #[serde(default = "default_pull_distance_m")]
+    pub push_distance_m: f64,
+    #[serde(default)]
+    pub arm: L2Arm,
 }
 
 /// Optional explicit step invocation when composing L2 skill nodes outside standard TidyBot rules.
@@ -298,6 +361,8 @@ pub enum L2SkillStep {
         obj_width_m: f64,
         #[serde(default = "default_obj_dim")]
         obj_height_m: f64,
+        #[serde(default)]
+        arm: L2Arm,
     },
     DockPlace {
         color: String,
@@ -306,6 +371,8 @@ pub enum L2SkillStep {
         slot_offset_m: f64,
         #[serde(default = "default_obj_dim")]
         cube_width_m: f64,
+        #[serde(default)]
+        arm: L2Arm,
     },
     DockToss {
         color: String,
@@ -314,6 +381,8 @@ pub enum L2SkillStep {
         slot_offset_m: f64,
         #[serde(default = "default_obj_dim")]
         cube_width_m: f64,
+        #[serde(default)]
+        arm: L2Arm,
     },
     AlignPush {
         color: String,
@@ -333,6 +402,21 @@ pub enum L2SkillStep {
         approach_yaw_deg: f64,
         #[serde(default = "default_pull_distance_m")]
         pull_distance_m: f64,
+        #[serde(default)]
+        arm: L2Arm,
+    },
+    CloseDrawer {
+        drawer_name: String,
+        #[serde(default = "default_handle_color")]
+        handle_color: String,
+        closed_handle_hint_xy: [f64; 2],
+        #[serde(default = "default_handle_z_m")]
+        handle_z_m: f64,
+        approach_yaw_deg: f64,
+        #[serde(default = "default_pull_distance_m")]
+        push_distance_m: f64,
+        #[serde(default)]
+        arm: L2Arm,
     },
 }
 
@@ -365,6 +449,8 @@ pub struct L2Plan {
     pub obstacles: Vec<L2Obstacle>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_drawer_rules: Vec<L2OpenDrawerRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub close_drawer_rules: Vec<L2CloseDrawerRule>,
     #[serde(default)]
     pub rules: Vec<L2SortRule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -388,6 +474,10 @@ impl L2Plan {
         };
         if !self.open_drawer_rules.is_empty() {
             push_unique("tidybot.manip.visual_open_drawer");
+            push_unique("tidybot.nav.safe_corridor");
+        }
+        if !self.close_drawer_rules.is_empty() {
+            push_unique("tidybot.manip.visual_close_drawer");
             push_unique("tidybot.nav.safe_corridor");
         }
         if !self.rules.is_empty() {
@@ -430,6 +520,10 @@ impl L2Plan {
                     push_unique("tidybot.manip.visual_open_drawer");
                     push_unique("tidybot.nav.safe_corridor");
                 }
+                L2SkillStep::CloseDrawer { .. } => {
+                    push_unique("tidybot.manip.visual_close_drawer");
+                    push_unique("tidybot.nav.safe_corridor");
+                }
             }
         }
         if !self.bimanual_fold_rules.is_empty() {
@@ -451,12 +545,13 @@ pub fn audit_l2_plan(plan: &L2Plan) -> Vec<String> {
         ));
     }
     if plan.open_drawer_rules.is_empty()
+        && plan.close_drawer_rules.is_empty()
         && plan.rules.is_empty()
         && plan.steps.is_empty()
         && plan.bimanual_fold_rules.is_empty()
     {
         issues.push(
-            "L2 plan must contain at least one `open_drawer_rules`, `rules`, `steps`, or `bimanual_fold_rules` entry"
+            "L2 plan must contain at least one `open_drawer_rules`, `close_drawer_rules`, `rules`, `steps`, or `bimanual_fold_rules` entry"
                 .to_owned(),
         );
     }
@@ -466,6 +561,7 @@ pub fn audit_l2_plan(plan: &L2Plan) -> Vec<String> {
         "title": &plan.title,
         "obstacles": &plan.obstacles,
         "open_drawer_rules": &plan.open_drawer_rules,
+        "close_drawer_rules": &plan.close_drawer_rules,
         "rules": &plan.rules,
         "steps": &plan.steps,
         "bimanual_fold_rules": &plan.bimanual_fold_rules,
@@ -545,6 +641,30 @@ pub fn audit_l2_plan(plan: &L2Plan) -> Vec<String> {
             issues.push(format!(
                 "OpenDrawer rule #{idx} ('{}') pull_distance_m={:.3} outside safe range [0.10, 0.35]",
                 dr.drawer_name, dr.pull_distance_m
+            ));
+        }
+    }
+    for (idx, cr) in plan.close_drawer_rules.iter().enumerate() {
+        if cr.drawer_name.trim().is_empty() || cr.handle_color.trim().is_empty() {
+            issues.push(format!("CloseDrawer rule #{idx} missing drawer_name or handle_color"));
+        }
+        if !cr.closed_handle_hint_xy[0].is_finite()
+            || !cr.closed_handle_hint_xy[1].is_finite()
+            || cr.closed_handle_hint_xy[0].abs() > 3.0
+            || cr.closed_handle_hint_xy[1].abs() > 3.0
+        {
+            issues.push(format!("CloseDrawer rule #{idx} ('{}') closed_handle_hint_xy out of bounds", cr.drawer_name));
+        }
+        if !cr.handle_z_m.is_finite() || !(0.10..=0.55).contains(&cr.handle_z_m) {
+            issues.push(format!(
+                "CloseDrawer rule #{idx} ('{}') handle_z_m={:.3} outside safe range [0.10, 0.55]",
+                cr.drawer_name, cr.handle_z_m
+            ));
+        }
+        if !cr.push_distance_m.is_finite() || !(0.10..=0.35).contains(&cr.push_distance_m) {
+            issues.push(format!(
+                "CloseDrawer rule #{idx} ('{}') push_distance_m={:.3} outside safe range [0.10, 0.35]",
+                cr.drawer_name, cr.push_distance_m
             ));
         }
     }
@@ -683,13 +803,16 @@ pub fn compile_scenario_to_l2_plan(
         .as_array()
         .or_else(|| scenario["judge"]["predicates"].as_array());
     let mut open_drawer_rules: Vec<L2OpenDrawerRule> = Vec::new();
+    let mut close_drawer_rules: Vec<L2CloseDrawerRule> = Vec::new();
     let mut rules: Vec<L2SortRule> = Vec::new();
     let mut rec_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut untouched_objects: Vec<String> = Vec::new();
+    let bimanual_requested = scenario["bimanual"].as_bool().unwrap_or(false);
+    let arm_map = scenario["bimanual_arm_map"].as_object();
 
     if let Some(preds) = predicates {
         // First pass: count how many items share each receptacle, collect untouched objects,
-        // and detect any closed sliding plastic drawer that must be opened first.
+        // and detect any closed sliding plastic drawer that must be opened (and optionally closed).
         for p in preds {
             let ptype = p["type"].as_str().unwrap_or("");
             if ptype == "object_on_surface" {
@@ -700,13 +823,14 @@ pub fn compile_scenario_to_l2_plan(
                 if let Some(obj) = p["object"].as_str() {
                     untouched_objects.push(obj.to_owned());
                 }
-            } else if ptype == "object_moved_by" {
+            } else if ptype == "object_moved_by" || ptype == "object_peak_moved_by" {
                 if let Some(obj_name) = p["object"].as_str() {
                     if let Some(o) = by_name.get(obj_name) {
                         let aid = o["asset_id"].as_str().unwrap_or("").to_ascii_lowercase();
-                        if aid == "plastic_drawer_tray"
+                        if (aid == "plastic_drawer_tray"
                             || (o["movable"].as_bool().unwrap_or(false)
-                                && obj_name.to_ascii_lowercase().contains("drawer"))
+                                && obj_name.to_ascii_lowercase().contains("drawer")))
+                            && !open_drawer_rules.iter().any(|d| d.drawer_name == obj_name)
                         {
                             let px = o["position_m"][0].as_f64().unwrap_or(0.0);
                             let py = o["position_m"][1].as_f64().unwrap_or(0.0);
@@ -718,6 +842,11 @@ pub fn compile_scenario_to_l2_plan(
                             let min_dist = p["min_distance_m"].as_f64().unwrap_or(0.18);
                             let pull_dist = (min_dist + 0.06).clamp(0.18, 0.27);
                             let approach_yaw = ((yaw_deg + 180.0) + 180.0).rem_euclid(360.0) - 180.0;
+                            let open_arm = arm_map
+                                .and_then(|m| m.get("open_drawer"))
+                                .and_then(|v| v.as_str())
+                                .map(L2Arm::parse)
+                                .unwrap_or(L2Arm::Left);
                             open_drawer_rules.push(L2OpenDrawerRule {
                                 drawer_name: obj_name.to_owned(),
                                 handle_color: "cyan".to_owned(),
@@ -729,6 +858,53 @@ pub fn compile_scenario_to_l2_plan(
                                 approach_yaw_deg: approach_yaw,
                                 pull_distance_m: pull_dist,
                                 tray_depth_m: dx,
+                                arm: open_arm,
+                            });
+                        }
+                    }
+                }
+            } else if ptype == "object_returned_near" {
+                if let Some(obj_name) = p["object"].as_str() {
+                    if let Some(o) = by_name.get(obj_name) {
+                        let aid = o["asset_id"].as_str().unwrap_or("").to_ascii_lowercase();
+                        if (aid == "plastic_drawer_tray"
+                            || (o["movable"].as_bool().unwrap_or(false)
+                                && obj_name.to_ascii_lowercase().contains("drawer")))
+                            && !close_drawer_rules.iter().any(|d| d.drawer_name == obj_name)
+                        {
+                            let px = o["position_m"][0].as_f64().unwrap_or(0.0);
+                            let py = o["position_m"][1].as_f64().unwrap_or(0.0);
+                            let pz = o["position_m"][2].as_f64().unwrap_or(0.172);
+                            let dx = o["dimensions_m"][0].as_f64().unwrap_or(0.42);
+                            let dz = o["dimensions_m"][2].as_f64().unwrap_or(0.146);
+                            let yaw_deg = o["yaw_deg"].as_f64().unwrap_or(180.0);
+                            let (sy, cy) = yaw_deg.to_radians().sin_cos();
+                            let approach_yaw = ((yaw_deg + 180.0) + 180.0).rem_euclid(360.0) - 180.0;
+                            let pull_dist = open_drawer_rules
+                                .iter()
+                                .find(|d| d.drawer_name == obj_name)
+                                .map(|d| d.pull_distance_m)
+                                .unwrap_or(0.24);
+                            let close_arm = arm_map
+                                .and_then(|m| m.get("close_drawer"))
+                                .and_then(|v| v.as_str())
+                                .map(L2Arm::parse)
+                                .unwrap_or(if bimanual_requested {
+                                    L2Arm::Right
+                                } else {
+                                    L2Arm::Right
+                                });
+                            close_drawer_rules.push(L2CloseDrawerRule {
+                                drawer_name: obj_name.to_owned(),
+                                handle_color: "cyan".to_owned(),
+                                closed_handle_hint_xy: [
+                                    px + cy * (dx * 0.5 + 0.080),
+                                    py + sy * (dx * 0.5 + 0.080),
+                                ],
+                                handle_z_m: pz + dz * 0.58,
+                                approach_yaw_deg: approach_yaw,
+                                push_distance_m: pull_dist,
+                                arm: close_arm,
                             });
                         }
                     }
@@ -862,6 +1038,29 @@ pub fn compile_scenario_to_l2_plan(
                     span * (1.0 - 2.0 * frac)
                 };
 
+                let rule_idx_now = rules.len();
+                let assigned_arm = if let Some(explicit) = arm_map
+                    .and_then(|m| m.get(obj_name))
+                    .and_then(|v| v.as_str())
+                {
+                    L2Arm::parse(explicit)
+                } else if bimanual_requested || !close_drawer_rules.is_empty() {
+                    if !open_drawer_rules.is_empty() {
+                        // Left opened drawer -> alternate Right, Left, Right...
+                        if rule_idx_now % 2 == 0 {
+                            L2Arm::Right
+                        } else {
+                            L2Arm::Left
+                        }
+                    } else if rule_idx_now % 2 == 0 {
+                        L2Arm::Left
+                    } else {
+                        L2Arm::Right
+                    }
+                } else {
+                    L2Arm::Left
+                };
+
                 rules.push(L2SortRule {
                     color,
                     vlm_label: Some(obj_name.to_owned()),
@@ -893,6 +1092,7 @@ pub fn compile_scenario_to_l2_plan(
                     push_params: None,
                     grasp_policy: None,
                     release_policy: None,
+                    arm: assigned_arm,
                 });
             } else if ptype == "object_in_region" || ptype == "object_in_zone" {
                 let pname_lc = p["name"].as_str().unwrap_or("").to_ascii_lowercase();
@@ -959,6 +1159,7 @@ pub fn compile_scenario_to_l2_plan(
                     push_params: Some([push_yaw, push_dist, target_along]),
                     grasp_policy: None,
                     release_policy: None,
+                    arm: L2Arm::Left,
                 });
             }
         }
@@ -1018,7 +1219,11 @@ pub fn compile_scenario_to_l2_plan(
         }
     }
 
-    if open_drawer_rules.is_empty() && rules.is_empty() && bimanual_fold_rules.is_empty() {
+    if open_drawer_rules.is_empty()
+        && close_drawer_rules.is_empty()
+        && rules.is_empty()
+        && bimanual_fold_rules.is_empty()
+    {
         return Err(format!(
             "Scenario '{sid}' has no object_on_surface/object_in_region/cloth_folded predicates for deterministic L2 plan (author a custom steps plan instead)"
         ));
@@ -1033,6 +1238,7 @@ pub fn compile_scenario_to_l2_plan(
         execution_target,
         obstacles,
         open_drawer_rules,
+        close_drawer_rules,
         rules,
         steps: Vec::new(),
         bimanual_fold_rules,
