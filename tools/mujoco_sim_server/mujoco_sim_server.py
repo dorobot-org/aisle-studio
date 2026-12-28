@@ -33,6 +33,8 @@ import mujoco
 import numpy as np
 
 BASE_SPAWN_Z = 0.036
+# Keep the XML framebuffer and the public camera size limit in sync.
+MAX_CAMERA_WIDTH, MAX_CAMERA_HEIGHT = 1280, 800
 DEFAULT_EMPTY_SCENE = {"gravity_z": -9.81, "friction": 0.9, "objects": []}
 
 
@@ -973,7 +975,7 @@ class MuJoCoNanoSession:
                 f'<mujoco model="aisle_mujoco">'
                 f'<size memory="128M"/>'
                 f'<option timestep="0.002" gravity="0 0 {grav_z:.3f}" solver="Newton" tolerance="1e-6" iterations="60" integrator="implicitfast"/>'
-                f'<visual><global offwidth="640" offheight="400"/>'
+                f'<visual><global offwidth="{MAX_CAMERA_WIDTH}" offheight="{MAX_CAMERA_HEIGHT}"/>'
                 f'<headlight ambient="0.38 0.40 0.44" diffuse="0.72 0.72 0.72" specular="0.2 0.2 0.2"/></visual>'
                 f"<worldbody>"
                 f"{''.join(body_xml_parts)}"
@@ -1957,8 +1959,8 @@ class MuJoCoNanoSession:
             return {"ok": True, "tick": self.tick}
 
     def _render_on_main_thread(self, name: str, w: int, h: int) -> bytes:
-        rw = min(max(64, int(w)), 1280)
-        rh = min(max(64, int(h)), 800)
+        rw = min(max(64, int(w)), MAX_CAMERA_WIDTH)
+        rh = min(max(64, int(h)), MAX_CAMERA_HEIGHT)
         with self.sim_lock:
             assert self.m is not None and self.d is not None
             cur_dims = getattr(self, "renderer_dims", None)
