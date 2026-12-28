@@ -24,6 +24,7 @@ pub fn files(dir: &Path) -> Result<Vec<PathBuf>> {
 #[derive(Clone)]
 pub struct Entry {
     pub batch: PathBuf,
+    pub standalone: bool,
     pub batch_name: String,
     pub scene_name: String,
     pub instruction: String,
@@ -40,14 +41,32 @@ impl Entry {
         format!("{}:{}", self.batch.display(), self.id())
     }
 
+    pub fn parent_id(&self) -> Option<&str> {
+        // A batch row must keep its batch and digest constraints, even if a
+        // later Evidence annotation also assigned it a global display ID.
+        self.row["parent_run_id"]
+            .as_str()
+            .or_else(|| self.row["retry_of"].as_str())
+            .or_else(|| self.row["parent_evidence_id"].as_str())
+    }
+
     pub fn parent<'a>(&self, entries: &'a [Self]) -> Option<&'a Self> {
-        let run = self.row["parent_run_id"].as_str()?;
+        let id = self.parent_id()?;
         let mut possible = entries.iter().filter(|p| {
-            p.id() == run
-                && self.row["parent_batch_id"].as_str().is_none_or(|b| {
-                    p.row["batch_id"].as_str() == Some(b)
-                        || p.batch.file_name().and_then(|v| v.to_str()) == Some(b)
-                })
+            let batch = p.row["batch_id"]
+                .as_str()
+                .or_else(|| p.batch.file_name().and_then(|n| n.to_str()));
+            let matches = if !self.row["parent_run_id"].is_string() && !self.row["retry_of"].is_string() {
+                p.row["evidence_id"].as_str() == Some(id)
+                    || batch.is_some_and(|b| format!("{b}:{}", p.id()) == id)
+            } else {
+                !p.standalone
+                    && p.id() == id
+                    && self.row["parent_batch_id"].as_str().is_none_or(|b| {
+                        batch == Some(b) || p.batch.file_name().and_then(|n| n.to_str()) == Some(b)
+                    })
+            };
+            matches
                 && self.row["parent_result_sha256"]
                     .as_str()
                     .is_none_or(|sha| p.row["outcome"]["result_sha256"].as_str() == Some(sha))
@@ -59,6 +78,13 @@ impl Entry {
     /// The trial's folder: `trials/<run id>` in a worker batch, `<run id>` beside `batch.json`
     /// in a batch simulated by the native engine.
     pub fn trial(&self) -> PathBuf {
+        if self.standalone {
+            return self.batch.join(self.id());
+        }
+        if self.row["trial_dir"].is_string() {
+            // Rows with invalid declared paths are excluded at catalog load time.
+            return self.batch.join(self.row["trial_dir"].as_str().unwrap());
+        }
         let worker = self.batch.join("trials").join(self.id());
         let native = self.batch.join(self.id());
         if !worker.is_dir() && native.is_dir() && !self.id().is_empty() {
@@ -132,12 +158,16 @@ pub fn catalog(root: &Path) -> Result<Vec<Entry>> {
             .as_array()
             .context("Missing trial index")?
         {
+            if super::native_batch::trial_dir(&batch, row).is_err() {
+                continue;
+            }
             let title = match row["retry_of"].as_str() {
                 Some(id) => format!("{name} · {} · Retry of {id}", row["repetition"]),
                 None => format!("{name} · {}", row["repetition"]),
             };
             let mut e = Entry {
                 batch: batch.clone(),
+                standalone: false,
                 batch_name: name.into(),
                 scene_name: task["scene"]["name"].as_str().unwrap_or("").into(),
                 instruction: task["instruction"].as_str().unwrap_or("").into(),
@@ -158,6 +188,7 @@ pub fn catalog(root: &Path) -> Result<Vec<Entry>> {
             }
             if !has_row_parent {
                 for (key, value) in [
+                    ("parent_evidence_id", &job["parent"]["evidence_id"]),
                     ("parent_batch_id", &job["parent"]["batch_id"]),
                     ("parent_run_id", &job["parent"]["run_id"]),
                     (
@@ -178,6 +209,43 @@ pub fn catalog(root: &Path) -> Result<Vec<Entry>> {
                 e.notes = read(p)?;
             }
             entries.push(e);
+        }
+    }
+    // A variant can originate from a single run beside experiments/. Include
+    // those recordings as read-only parents without duplicating all run history.
+    let parents: std::collections::BTreeSet<_> = entries
+        .iter()
+        .filter_map(|e| e.row["parent_evidence_id"].as_str())
+        .filter(|id| id.ends_with("-run") && !id.contains(['/', '\\']))
+        .map(str::to_owned)
+        .collect();
+    if let Some(studio) = root.parent() {
+        for id in parents {
+            let dir = studio.join(&id);
+            let file = dir.join("result.json");
+            if dir.is_symlink() || file.is_symlink() || !file.is_file() {
+                continue;
+            }
+            let Ok(data) = fs::read(&file) else { continue };
+            let Ok(result) = serde_json::from_slice::<Value>(&data) else {
+                continue;
+            };
+            let Some(passed) = result["task_success"].as_bool() else {
+                continue;
+            };
+            let title = result["title"].as_str().unwrap_or(&id);
+            entries.push(Entry {
+                standalone:true, batch:studio.to_owned(), batch_name:"Standalone run".into(),
+                scene_name:result["scene_name"].as_str().unwrap_or("").into(),
+                instruction:result["instruction"].as_str().unwrap_or("").into(),
+                row:json!({
+                    "run_id":id,"evidence_id":id,"robot":result["robot"],"seed":result["seed"],
+                    "status":if passed {"completed"} else {"failed"},
+                    "outcome":{"passed":passed, "physics_ticks":result["physics_ticks"].as_u64().or_else(|| result["steps"].as_u64()),
+                       "result_sha256":dorobot_nexus_native::sha256_bytes(&data)}
+                }),
+                notes:json!({"name":title,"fields":{},"revision":0}),
+            });
         }
     }
     entries.sort_by(|a, b| {
@@ -262,7 +330,8 @@ impl Replay {
             })
             .map(String::from)
             .collect();
-        if has_gpu && cameras.is_empty() {
+        if has_gpu {
+            cameras.clear();
             cameras.extend([
                 "operator".to_owned(),
                 "topdown".to_owned(),
@@ -422,6 +491,7 @@ mod tests {
             let rec = read(&dir.join("recording.json")).unwrap();
             let entry = Entry {
                 batch: batch.clone(),
+                standalone: false,
                 batch_name: String::new(),
                 scene_name: String::new(),
                 instruction: String::new(),
@@ -530,6 +600,36 @@ mod tests {
         let waiting = Replay::open(find("Unbound")).expect("a planned trial opens");
         assert!(waiting.steps.is_empty() && waiting.cameras.is_empty() && waiting.camera_frames == 0);
         assert!(waiting.gpu_frames_path.is_none());
+    }
+
+    #[test]
+    fn catalog_resolves_single_run_parents_and_requires_the_recorded_digest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let studio = tmp.path();
+        let root = studio.join("experiments");
+        let run = "123-Nano-run";
+        let file = studio.join(run).join("result.json");
+        write(
+            &file,
+            json!({"robot":"Nano","task_success":true,"steps":17}),
+        );
+        let sha = dorobot_nexus_native::sha256_file(&file).unwrap();
+        let batch = root.join("derived");
+        write(
+            &batch.join("batch.json"),
+            json!({"batch_id":"derived","parent":{"evidence_id":run,"measured_result_sha256":sha},
+            "repetitions":[{"run_id":"rep-0001","trial_dir":"trials/rep-0001","status":"completed"}]}),
+        );
+        let entries = catalog(&root).unwrap();
+        let child = entries.iter().find(|e| !e.standalone).unwrap();
+        assert_eq!(child.trial(), batch.join("trials/rep-0001"));
+        assert_eq!(child.parent(&entries).unwrap().trial(), studio.join(run));
+        write(&file, json!({"robot":"Nano","task_success":false}));
+        let changed = catalog(&root).unwrap();
+        assert_eq!(child.parent_id(), Some(run));
+        assert!(child.parent(&changed).is_none());
+        fs::remove_file(file).unwrap();
+        assert!(child.parent(&catalog(&root).unwrap()).is_none());
     }
 
     #[test]

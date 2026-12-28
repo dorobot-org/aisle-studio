@@ -15,7 +15,7 @@ use dorobot_studio_core::{
 use dorobot_studio_plugin::*;
 use serde_json::{json, Value};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -106,6 +106,8 @@ pub struct TrialEvidence {
     #[rust]
     clip: Option<Replay>,
     #[rust]
+    last_cursor: Option<ArchiveCursor>,
+    #[rust]
     replay: ReplayCursor,
     #[rust]
     layout: Value,
@@ -114,6 +116,14 @@ pub struct TrialEvidence {
     #[rust]
     next_poll: Option<Instant>,
 }
+#[derive(Clone, PartialEq)]
+pub(super) struct ArchiveCursor {
+    pub dir: PathBuf,
+    pub index: usize,
+    pub tick: Option<u64>,
+    pub camera: Option<String>,
+}
+
 type Res<T> = Result<T, String>;
 fn msg(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -341,6 +351,9 @@ impl TrialEvidence {
                 r["robot"].as_str().unwrap_or(""),
                 "Nexus",
                 r["seed"]
+                    .as_u64()
+                    .map(|seed| seed.to_string())
+                    .unwrap_or_else(|| "—".into())
             ),
         );
         self.label(
@@ -369,6 +382,19 @@ impl TrialEvidence {
             &self.view.widget(cx, ids!(ev_parent)),
             e.parent(&self.entries).is_some(),
         );
+        for id in [
+            ids!(ev_original) as &[LiveId],
+            ids!(ev_edited),
+            ids!(ev_save_variant),
+            ids!(ev_save_notes),
+            ids!(ev_edit_scene),
+        ] {
+            dorobot_studio_core::ui::frame::set_button_enabled(
+                cx,
+                &self.view.widget(cx, id),
+                !e.standalone,
+            );
+        }
         self.layout = file_or_null(&e.trial().join("sampled-layout.json"));
         for (id, key) in [
             (ids!(ev_name) as &[LiveId], "name"),
@@ -466,6 +492,7 @@ impl TrialEvidence {
             0,
         );
         self.position(cx);
+        let standalone = e.standalone;
         let clip = Replay::open(e).map_err(msg)?;
         let ev_replay = self.view.metal_replay_view(cx, ids!(trial_replay));
         if let Some(gpu_path) = &clip.gpu_frames_path {
@@ -554,11 +581,19 @@ impl TrialEvidence {
         self.clip = Some(clip);
         self.history(cx);
         self.frame(cx)?;
-        self.label(cx, ids!(ev_feedback), "");
+        self.label(
+            cx,
+            ids!(ev_feedback),
+            if standalone {
+                "Standalone parent · read-only replay"
+            } else {
+                ""
+            },
+        );
         Ok(())
     }
     fn comparison(&self, e: &Entry) -> String {
-        let Some(id) = e.row["parent_run_id"].as_str() else {
+        let Some(id) = e.parent_id() else {
             return "Original execution".into();
         };
         let Some(p) = e.parent(&self.entries) else {
@@ -1174,11 +1209,67 @@ impl TrialEvidenceRef {
                 .map(Entry::key)
         };
         if let Some(id) = key {
+            s.set(cx, ids!(ev_search), "");
             if let Err(e) = s.load(cx, Some(&id)) {
                 s.label(cx, ids!(ev_feedback), &e);
             }
         }
     }
+    pub(super) fn sync_replay(
+        &self,
+        cx: &mut Cx,
+        request: Option<(PathBuf, Option<usize>, Option<&str>)>,
+    ) -> Option<ArchiveCursor> {
+        if let Some((dir, position, camera)) = request {
+            self.select_dir(cx, &dir);
+            let mut s = self.borrow_mut()?;
+            if s.entry().ok()?.trial() != dir {
+                return None;
+            }
+            if let Some(index) = position {
+                s.replay.pause();
+                s.replay.seek_index(index);
+                s.view.button(cx, ids!(ev_play)).set_text(cx, "Play");
+            }
+            if let Some(view) = camera {
+                if let Some(index) = s
+                    .clip
+                    .as_ref()?
+                    .cameras
+                    .iter()
+                    .position(|name| name == view)
+                {
+                    s.view
+                        .drop_down(cx, ids!(ev_camera))
+                        .set_selected_item(cx, index);
+                }
+            }
+            if let Err(error) = s.frame(cx) {
+                s.label(cx, ids!(ev_feedback), &error);
+                return None;
+            }
+        }
+        let mut s = self.borrow_mut()?;
+        let clip = s.clip.as_ref()?;
+        let index = s.replay.index;
+        let tick = clip.steps.get(index).copied().or_else(|| {
+            s.view
+                .metal_replay_view(cx, ids!(trial_replay))
+                .frame_step_at(index)
+        });
+        let cursor = ArchiveCursor {
+            dir: s.entry().ok()?.trial(),
+            index,
+            tick,
+            camera: clip.cameras.get(s.index(cx, ids!(ev_camera))).cloned(),
+        };
+        if tick.is_none() || s.last_cursor.as_ref() == Some(&cursor) {
+            return None;
+        }
+        s.last_cursor = Some(cursor.clone());
+        Some(cursor)
+    }
+
     pub fn update(&self, cx: &mut Cx, workbench: &Workbench) {
         if let Some(mut s) = self.borrow_mut() {
             s.prepared = workbench

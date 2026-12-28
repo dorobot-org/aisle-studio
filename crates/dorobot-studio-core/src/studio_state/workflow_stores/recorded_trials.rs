@@ -190,8 +190,61 @@ impl EvidenceStore {
         Some(dir)
     }
 
-    pub fn take_catalog_selection(&mut self) -> Option<PathBuf> {
-        self.pending_catalog_selection.take()
+    /// The standard player may have consumed a seek before the archive tab
+    /// opened. Restore the complete selection, including its current camera.
+    pub fn take_catalog_selection(
+        &mut self,
+    ) -> Option<(PathBuf, Option<usize>, Option<&'static str>)> {
+        let dir = self.pending_catalog_selection.take()?;
+        if self.replay.dir.as_ref() != Some(&dir) {
+            return None;
+        }
+        self.take_replay_request(&dir);
+        Some((dir, self.replay.index, self.replay.camera))
+    }
+
+    /// The archive owns the cursor while visible. Mirror it to the control API
+    /// immediately and queue the same position for the standard player.
+    pub fn observe_catalog_replay(
+        &mut self,
+        dir: &Path,
+        index: usize,
+        tick: Option<u64>,
+        camera: Option<&str>,
+    ) {
+        if self.pending_catalog_selection.is_some() {
+            return;
+        }
+        let changed_dir = self.replay.dir.as_deref() != Some(dir);
+        if changed_dir {
+            let lookup = |store: &Self| {
+                store
+                    .recordings
+                    .iter()
+                    .find(|(_, r)| r.dir == dir)
+                    .map(|(k, _)| k.clone())
+            };
+            let Some(id) = lookup(self).or_else(|| {
+                self.refresh_batches();
+                lookup(self)
+            }) else {
+                return;
+            };
+            self.select_recording(&id);
+            self.pending_ui_selection = Some(dir.to_path_buf());
+            self.state_rev += 1;
+        }
+        let r = &mut self.replay;
+        let camera = r.cameras.iter().copied().find(|&name| Some(name) == camera);
+        let tick = tick.or_else(|| r.steps.get(index).copied());
+        if !changed_dir && (r.index, r.tick, r.camera) == (Some(index), tick, camera) {
+            return;
+        }
+        r.index = Some(index);
+        r.tick = tick;
+        r.camera = camera;
+        r.pending_index = Some(index);
+        r.pending_camera = camera;
     }
 
     pub fn requested_trial_index(&self, w: &Workbench) -> Option<usize> {
@@ -227,12 +280,22 @@ impl EvidenceStore {
         if r.dir.as_deref() != Some(dir) {
             return;
         }
+        let previous = (r.index, r.tick, r.camera);
         if r.pending_index.is_none() {
             r.tick = tick.or_else(|| r.steps.get(index).copied());
             r.index = Some(index);
         }
         if r.pending_camera.is_none() {
             r.camera = r.cameras.iter().copied().find(|&c| Some(c) == camera);
+        }
+        if (r.index, r.tick, r.camera) != previous
+            && self
+                .selected_trial_id
+                .as_ref()
+                .and_then(|id| self.recordings.get(id))
+                .is_some_and(|rec| rec.batch.is_some())
+        {
+            self.pending_catalog_selection = Some(dir.to_owned());
         }
     }
 
@@ -756,6 +819,22 @@ mod replay_tests {
         store.observe_replay(dir, 6, Some(41), Some("side"));
         assert_eq!(store.replay.camera, Some("side"));
         assert_eq!(store.replay.tick, Some(41));
+        store.pending_catalog_selection = Some(dir.to_path_buf());
+        assert_eq!(
+            store.take_catalog_selection(),
+            Some((dir.to_path_buf(), Some(6), Some("side")))
+        );
+        store.observe_catalog_replay(dir, 3, Some(11), Some("topdown"));
+        assert_eq!(store.replay.snapshot()["tick"], 11);
+        assert_eq!(store.replay.snapshot()["camera_id"], "topdown");
+        assert_eq!(store.take_replay_request(dir), (Some(3), Some("topdown")));
+        store.replay.seek(&json!({"tick":31}), None).unwrap();
+        store.pending_catalog_selection = Some(dir.to_path_buf());
+        store.observe_catalog_replay(dir, 0, Some(0), Some("side"));
+        assert_eq!(
+            store.take_catalog_selection(),
+            Some((dir.to_path_buf(), Some(5), Some("topdown")))
+        );
         fs::remove_file(dir.join("gpu_frames.json")).unwrap();
         let mut disabled = ReplayState::open(dir);
         assert!(disabled.camera(&json!({"camera_id":"operator"})).is_err());

@@ -1742,13 +1742,23 @@ impl PluginPanel for Panel {
             if in_catalog {
                 let catalog = self.root.trial_evidence(cx, ids!(ev_catalog));
                 catalog.update(cx, w);
-                if let Some(dir) = context.control_bus.and_then(|b| {
-                    b.evidence
+                if let Some(bus) = context.control_bus {
+                    let request = bus
+                        .evidence
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .take_catalog_selection()
-                }) {
-                    catalog.select_dir(cx, &dir);
+                        .take_catalog_selection();
+                    if let Some(cursor) = catalog.sync_replay(cx, request) {
+                        bus.evidence
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .observe_catalog_replay(
+                                &cursor.dir,
+                                cursor.index,
+                                cursor.tick,
+                                cursor.camera.as_deref(),
+                            );
+                    }
                 }
                 return;
             }
