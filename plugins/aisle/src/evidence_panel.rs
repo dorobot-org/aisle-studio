@@ -84,6 +84,50 @@ pub(crate) fn replay_step_ms(timeline_len: usize, duration_s: Option<f64>, video
     }
 }
 
+fn approach_summary(result: &serde_json::Value) -> String {
+    let mut distances = vec![format!(
+        "{} cube",
+        result["color"].as_str().unwrap_or("Target")
+    )];
+    if let Some(v) = result["standoff_m"].as_f64() {
+        distances.push(format!("requested {v:.3} m"));
+    }
+    if let Some(v) = result["final_distance_m"].as_f64() {
+        distances.push(format!("final distance {v:.3} m"));
+    }
+    let mut detail = distances.join(" · ");
+    let mut counts = Vec::new();
+    let total = result["physics_ticks"]
+        .as_u64()
+        .or_else(|| result["steps"].as_u64());
+    if let Some((supported, n)) = result["wheel_supported_ticks"].as_u64().zip(total) {
+        counts.push(format!("Wheel support {supported}/{n} physics steps"));
+    } else {
+        if let Some(steps) = total {
+            counts.push(format!("{steps} physics steps"));
+        }
+        // The legacy wheel guard increments on contact probes, which may
+        // sample several times in one physics step or skip steps entirely.
+        if let Some(supported) = result["wheel_guard"]["supported_ticks"].as_u64() {
+            counts.push(format!("Wheel support observed in {supported} samples"));
+        }
+    }
+    if let Some(contact) = result["obstacle_contact_ticks"].as_u64() {
+        counts.push(format!("{contact} obstacle-contact steps"));
+    } else if let Some(contacts) = result["contacts"].as_object() {
+        if contacts.is_empty() {
+            counts.push("No obstacle contacts recorded".into());
+        } else {
+            counts.push(format!("Obstacles contacted {}", contacts.len()));
+        }
+    }
+    if !counts.is_empty() {
+        detail.push('\n');
+        detail.push_str(&counts.join(" · "));
+    }
+    detail
+}
+
 impl Panel {
     pub(crate) fn sync_evidence(
         &mut self,
@@ -618,36 +662,21 @@ impl Panel {
             }
             lines.join("\n")
         } else if mobile {
-            let mut detail = format!(
-                "{} cube · requested {:.3} m · final distance {:.3} m",
-                w.evidence["color"].as_str().unwrap_or(""),
-                w.evidence["standoff_m"].as_f64().unwrap_or_default(),
-                w.evidence["final_distance_m"].as_f64().unwrap_or_default(),
-            );
-            let mut counts = Vec::new();
-            let total = w.evidence["physics_ticks"]
-                .as_u64()
-                .or_else(|| w.evidence["steps"].as_u64());
-            if let Some((supported, n)) = w.evidence["wheel_supported_ticks"].as_u64().zip(total) {
-                counts.push(format!("Wheel support {supported}/{n} physics steps"));
-            } else if let Some(steps) = total {
-                counts.push(format!("{steps} physics steps"));
-            }
-            if let Some(contact) = w.evidence["obstacle_contact_ticks"].as_u64() {
-                counts.push(format!("{contact} obstacle-contact steps"));
-            }
-            if !counts.is_empty() {
-                detail.push('\n');
-                detail.push_str(&counts.join(" · "));
-            }
+            let mut detail = approach_summary(&w.evidence);
             let motion = &w.evidence["target_motion"];
             if let Some(displacement) = motion["displacement_y_m"].as_f64() {
                 detail.push_str(&format!(
-                    "\nCube travel {:+.1} cm along Y · localized in {}/{} moving exposures",
-                    displacement * 100.,
-                    motion["localized_moving_exposures"],
-                    motion["moving_exposures"]
+                    "\nCube travel {:+.1} cm along Y",
+                    displacement * 100.
                 ));
+                if let Some((localized, total)) = motion["localized_moving_exposures"]
+                    .as_u64()
+                    .zip(motion["moving_exposures"].as_u64())
+                {
+                    detail.push_str(&format!(
+                        " · localized in {localized}/{total} moving exposures"
+                    ));
+                }
                 if let Some(error) = motion["max_moving_error_m"].as_f64() {
                     detail.push_str(&format!(" · worst error {:.1} mm", error * 1000.));
                 }
@@ -1793,6 +1822,26 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::{replay_step_ms, sample_for_frame};
+
+    #[test]
+    fn approach_separates_contact_samples_from_physics_steps() {
+        let mut result = serde_json::json!({"color":"red","steps":457,"wheel_guard":{"supported_ticks":67},"contacts":{}});
+        let detail = super::approach_summary(&result);
+        assert!(detail.contains("457 physics steps"));
+        assert!(detail.contains("67 samples"));
+        assert!(detail.contains("No obstacle contacts recorded"));
+        assert!(!detail.contains("67/457") && !detail.contains("null"));
+        result["wheel_supported_ticks"] = serde_json::json!(452);
+        result["obstacle_contact_ticks"] = serde_json::json!(3);
+        let detail = super::approach_summary(&result);
+        assert!(detail.contains("452/457 physics steps"));
+        assert!(detail.contains("3 obstacle-contact steps"));
+        assert!(!detail.contains("samples"));
+        assert_eq!(
+            super::approach_summary(&serde_json::json!({})),
+            "Target cube"
+        );
+    }
 
     #[test]
     fn standing_warmup_never_shows_future_measurements() {

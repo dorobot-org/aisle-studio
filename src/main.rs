@@ -7209,6 +7209,7 @@ impl App {
                         "aisle_evidence.ev_catalog.ev_event_detail",
                         "aisle_evidence.ev_catalog.ev_feedback",
                         "aisle_evidence.verdict",
+                        "aisle_evidence.detail",
                         "aisle_evidence.export",
                         "aisle_evidence.replay",
                         "aisle_evidence.trial_mode",
