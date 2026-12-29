@@ -210,6 +210,12 @@ fn remove_runtime_feature(features: &mut Value, key: &str) -> Res<()> {
 fn file_or_null(path: &Path) -> Value {
     read(path).unwrap_or(Value::Null)
 }
+fn recorded_number(value: &Value) -> String {
+    value
+        .as_u64()
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "—".into())
+}
 fn pose_text(value: &Value) -> String {
     value
         .as_array()
@@ -350,10 +356,7 @@ impl TrialEvidence {
                 e.scene_name,
                 r["robot"].as_str().unwrap_or(""),
                 "Nexus",
-                r["seed"]
-                    .as_u64()
-                    .map(|seed| seed.to_string())
-                    .unwrap_or_else(|| "—".into())
+                recorded_number(&r["seed"])
             ),
         );
         self.label(
@@ -420,7 +423,14 @@ impl TrialEvidence {
             ids!(ev_variant_name),
             &format!("{} variant", e.notes["name"].as_str().unwrap_or("Trial")),
         );
-        self.set(cx, ids!(ev_seed), &r["seed"].to_string());
+        self.set(
+            cx,
+            ids!(ev_seed),
+            &r["seed"]
+                .as_u64()
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+        );
         let cfg = file_or_null(&e.batch.join("batch.json"))["configuration"].clone();
         let features = if cfg["parameters"].is_array() { cfg["parameters"].clone() } else { json!([]) };
         self.set(cx, ids!(ev_params), &features.to_string());
@@ -610,9 +620,27 @@ impl TrialEvidence {
             ),
             format!(
                 "Measured steps   {}  |  {}",
-                p.row["outcome"]["physics_ticks"], e.row["outcome"]["physics_ticks"]
+                recorded_number(&p.row["outcome"]["physics_ticks"]),
+                recorded_number(&e.row["outcome"]["physics_ticks"])
             ),
         ];
+        if e.row["seed"] != p.row["seed"] {
+            lines.push(format!(
+                "Seed {} → {}",
+                recorded_number(&p.row["seed"]),
+                recorded_number(&e.row["seed"])
+            ));
+        }
+        let p_result = file_or_null(&p.trial().join("result.json"));
+        let result = file_or_null(&e.trial().join("result.json"));
+        if let (Some((before, first)), Some((after, second))) = (
+            dorobot_studio_core::api::aisle::cube_counts(&p_result),
+            dorobot_studio_core::api::aisle::cube_counts(&result),
+        ) {
+            lines.push(format!(
+                "Cubes placed   {before}/{first}  |  {after}/{second}"
+            ));
+        }
         for item in current["scene"]["instances"]
             .as_array()
             .into_iter()
@@ -632,8 +660,6 @@ impl TrialEvidence {
                 }
             }
         }
-        let p_result = file_or_null(&p.trial().join("result.json"));
-        let result = file_or_null(&e.trial().join("result.json"));
         if let Some(cubes) = result["cubes"].as_object() {
             for (color, cube) in cubes {
                 if let (Some(old), Some(new)) = (
@@ -643,9 +669,6 @@ impl TrialEvidence {
                     lines.push(format!("{color} tabletop contact · {old} | {new} ticks"));
                 }
             }
-        }
-        if e.row["seed"] != p.row["seed"] {
-            lines.push(format!("Seed {} → {}", p.row["seed"], e.row["seed"]));
         }
         lines.join("\n")
     }
@@ -700,7 +723,7 @@ impl TrialEvidence {
             let c = &v["configuration"];
             lines.push(format!(
                 "Seed {} · parent {}",
-                c["seeds"][0],
+                recorded_number(&c["seeds"][0]),
                 v["parent"]["run_id"]
                     .as_str()
                     .unwrap_or("")
@@ -1302,6 +1325,13 @@ impl Widget for TrialEvidence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lineage_distinguishes_an_absent_seed_or_clock_from_zero() {
+        assert_eq!(recorded_number(&Value::Null), "—");
+        assert_eq!(recorded_number(&json!(0)), "0");
+        assert_eq!(recorded_number(&json!(41)), "41");
+    }
 
     #[test]
     fn runtime_features_are_edited_as_the_list_a_batch_stores() {
