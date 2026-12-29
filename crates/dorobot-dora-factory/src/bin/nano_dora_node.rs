@@ -1178,11 +1178,13 @@ impl MotionExecutor {
         let comp_delta = grasp_policy
             .and_then(|p| p.get("compliant_delta_rad"))
             .and_then(|v| v.as_f64());
-        // For ALL thin flat tools (`obj_h <= 0.026`, e.g. Blue Wrench 32x16mm & Green Hammer
-        // 48x24mm), over-squeezing (+0.125..0.22 rad) drives lateral jaw-wedge shear past 0.80x
-        // DR friction and pops the thin tool out during curl/ZF3/transit, whereas a gentle
-        // constant `+0.055 rad` offset holds 6/6=100% across all yaw angles without ratcheting.
-        let thin_tool = obj_h <= 0.026;
+        // Only jaws closed into the narrow V-wedge regime (`q6_settled >= 0.42`, e.g. Blue Wrench
+        // 32x16mm or Green Hammer grasped by its 16mm handle) risk lateral wedge expulsion from
+        // over-squeezing (+0.125 rad) and need gentle constant `+0.055 rad`. When a wider thin
+        // tool (Green Hammer's 48mm heavy steel head, `q6_settled ≈ 0.25..0.38`) is grasped in
+        // wide parallel jaws, `+0.055` is too weak against 0.09 kg gravity × 0.80x DR friction and
+        // oozes out at ~1 mm/64 ticks during transit — parallel jaws need full `+0.125/+0.115`!
+        let thin_tool = obj_h <= 0.026 && q6_settled >= 0.42;
         let hold_rad = match comp_delta {
             Some(d) if d <= 0.0 => pinch_rad.clamp(-0.15, 0.855),
             Some(d) => pinch_rad
