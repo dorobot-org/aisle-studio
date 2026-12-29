@@ -1178,13 +1178,11 @@ impl MotionExecutor {
         let comp_delta = grasp_policy
             .and_then(|p| p.get("compliant_delta_rad"))
             .and_then(|v| v.as_f64());
-        // For narrow thin flat tools (`obj_h <= 0.026 && cube_width_m <= 0.038`, e.g. Blue Wrench
-        // 32x16mm), the closed jaws at `q6 >= 0.50` form a ~10° V-wedge. A large over-squeeze
-        // (`+0.18..0.22`) drives lateral wedge shear past 0.80x DR friction and pops the tool out
-        // during curl/ZF3, whereas a gentle compliant `+0.055 rad` offset holds rock-solid across
-        // all yaw angles without ratcheting past the V-wedge threshold. Wider flat tools (e.g.
-        // Green Hammer 48x24mm, `q6 ≈ 0.36` parallel jaws) keep full `+0.125 rad` anti-slip grip.
-        let narrow_thin = obj_h <= 0.026 && cube_width_m <= 0.038;
+        // For ALL thin flat tools (`obj_h <= 0.026`, e.g. Blue Wrench 32x16mm & Green Hammer
+        // 48x24mm), over-squeezing (+0.125..0.22 rad) drives lateral jaw-wedge shear past 0.80x
+        // DR friction and pops the thin tool out during curl/ZF3/transit, whereas a gentle
+        // constant `+0.055 rad` offset holds 6/6=100% across all yaw angles without ratcheting.
+        let thin_tool = obj_h <= 0.026;
         let hold_rad = match comp_delta {
             Some(d) if d <= 0.0 => pinch_rad.clamp(-0.15, 0.855),
             Some(d) => pinch_rad
@@ -1192,7 +1190,7 @@ impl MotionExecutor {
                 .max((q6_settled + 0.035).min(pinch_rad))
                 .clamp(-0.15, 0.855),
             None => {
-                if narrow_thin {
+                if thin_tool {
                     pinch_rad
                         .min(q6_settled + 0.055)
                         .max((q6_settled + 0.045).min(pinch_rad))
@@ -1339,9 +1337,9 @@ impl MotionExecutor {
                     .max((q6_mid + 0.025).min(pinch_rad))
                     .clamp(-0.15, 0.855),
                 None => {
-                    if narrow_thin {
-                        // Keep constant gentle `hold_rad` through ZF3/CUP-G (never ratchet a narrow
-                        // V-wedge tool past `0.62 rad` where the jaws pop it out).
+                    if thin_tool {
+                        // Keep constant gentle `hold_rad` through ZF3/CUP-G (never ratchet a thin
+                        // flat tool into V-wedge expulsion).
                         hold_rad
                     } else {
                         pinch_rad
@@ -1615,6 +1613,7 @@ impl MotionExecutor {
         reach_x_m: f64,
         reach_y_m: f64,
         cube_width_m: f64,
+        obj_height_m: f64,
         release_policy: Option<&Value>,
         arm: &str,
     ) -> Value {
@@ -1629,14 +1628,15 @@ impl MotionExecutor {
         let q6_cur = enc[format!("{act}_j6_gripper")]
             .as_f64()
             .map(|q| {
-                // Thin tools (`<= 0.038 m`, e.g. Blue Wrench) need a gentle `+0.045 rad` hold
-                // capped at `0.615 rad` (never loosened back to `grip_carry_rad(0.032)=0.525`
-                // and never squeezed past the V-wedge pop threshold). Wider objects (Apple,
-                // Blocks, Cubes, Hammer) keep full `+0.115 rad` anti-slip margin up to `q6_max`.
-                if cube_width_m <= 0.038 {
+                // Thin flat tools (`cube_width_m <= 0.038 || obj_height_m <= 0.026`, e.g. Blue
+                // Wrench 32x16mm & Green Hammer 48x24mm) MUST hold gently at `(q + 0.045)` capped
+                // at `0.615` and NEVER loosen down to `grip_carry_rad(0.048)=0.415` (which opens
+                // the jaws +10 mm outside the shelf!) or jump +0.115 into V-wedge pop!
+                // Taller objects keep `+0.115 rad` anti-slip margin up to `q6_max` and never loosen.
+                if cube_width_m <= 0.038 || obj_height_m <= 0.026 {
                     (q + 0.045).min(0.615).max(q).clamp(-0.15, 0.855)
                 } else {
-                    (q + 0.115).min(q6_max).clamp(-0.15, 0.855)
+                    (q + 0.115).min(q6_max).max(q + 0.045).clamp(-0.15, 0.855)
                 }
             })
             .unwrap_or(q6_max);
@@ -1879,6 +1879,7 @@ impl MotionExecutor {
         reach_x_m: f64,
         reach_y_m: f64,
         cube_width_m: f64,
+        obj_height_m: f64,
         release_policy: Option<&Value>,
         arm: &str,
     ) -> Value {
@@ -1893,14 +1894,10 @@ impl MotionExecutor {
         let q6_cur = enc[format!("{act}_j6_gripper")]
             .as_f64()
             .map(|q| {
-                // Thin tools (`<= 0.038 m`, e.g. Blue Wrench) need a gentle `+0.045 rad` hold
-                // capped at `0.615 rad` (never loosened back to `grip_carry_rad(0.032)=0.525`
-                // and never squeezed past the V-wedge pop threshold). Wider objects (Apple,
-                // Blocks, Cubes, Hammer) keep full `+0.115 rad` anti-slip margin up to `q6_max`.
-                if cube_width_m <= 0.038 {
+                if cube_width_m <= 0.038 || obj_height_m <= 0.026 {
                     (q + 0.045).min(0.615).max(q).clamp(-0.15, 0.855)
                 } else {
-                    (q + 0.115).min(q6_max).clamp(-0.15, 0.855)
+                    (q + 0.115).min(q6_max).max(q + 0.045).clamp(-0.15, 0.855)
                 }
             })
             .unwrap_or(q6_max);
@@ -2389,6 +2386,7 @@ impl MotionExecutor {
                     args["reach_x_m"].as_f64().unwrap_or(0.445),
                     args["reach_y_m"].as_f64().unwrap_or(default_y),
                     args["cube_width_m"].as_f64().unwrap_or(0.04),
+                    args["obj_height_m"].as_f64().unwrap_or(0.04),
                     args.get("release_policy").filter(|v| v.is_object()),
                     arm,
                 )
@@ -2401,6 +2399,7 @@ impl MotionExecutor {
                     args["reach_x_m"].as_f64().unwrap_or(0.46),
                     args["reach_y_m"].as_f64().unwrap_or(default_y),
                     args["cube_width_m"].as_f64().unwrap_or(0.04),
+                    args["obj_height_m"].as_f64().unwrap_or(0.04),
                     args.get("release_policy").filter(|v| v.is_object()),
                     arm,
                 )

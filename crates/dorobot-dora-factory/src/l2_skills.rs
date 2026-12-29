@@ -1219,6 +1219,7 @@ pub fn exec_visual_dock_and_place_with_policy_arm(
         "reach_x_m": rec.reach_x_m,
         "reach_y_m": if is_right { -0.16 } else { 0.16 },
         "cube_width_m": cube_width_m,
+        "obj_height_m": obj_height_m,
         "arm": arm_str,
     });
     if let Some(rp) = release_policy {
@@ -1319,6 +1320,7 @@ pub fn exec_visual_dock_and_toss_with_policy_arm(
         "reach_x_m": (rec.reach_x_m + 0.020).min(0.490),
         "reach_y_m": if is_right { -0.16 } else { 0.16 },
         "cube_width_m": cube_width_m,
+        "obj_height_m": obj_height_m,
         "arm": arm_str,
     });
     if let Some(rp) = release_policy {
