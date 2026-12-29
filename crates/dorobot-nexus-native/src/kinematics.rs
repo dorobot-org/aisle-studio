@@ -685,27 +685,59 @@ impl NanoKinematics {
         }
 
         // Outward-curled 3-step elbow-up -> elbow-down bridge (exact collision-free reverse of
-        // `cradle_carry_lift` at outward `left_j1_yaw = -0.35`): handles any `(tx, ty, j5_roll)`
-        // floor-grasp transition without clipping the robot wings or torso.
-        if let Some(&j2_idx) = self.name_to_idx.get("left_j2_pitch") {
-            if goal[j2_idx] < -1.0 {
-                let mut out_j1 = start.to_vec();
+        // `cradle_carry_lift` at outward `j1_yaw = -0.35`): handles any `(tx, ty, j5_roll)`
+        // floor-grasp transition for both left and right arms without clipping wings or torso.
+        let arm_needs_bridge = |prefix: &str| -> bool {
+            let Some(&j2_idx) = self.name_to_idx.get(&format!("{prefix}_j2_pitch")) else {
+                return false;
+            };
+            if goal[j2_idx] >= -1.0 {
+                return false;
+            }
+            ["j1_yaw", "j2_pitch", "j3_pitch", "j4_pitch", "j5_roll"]
+                .iter()
+                .any(|suffix| {
+                    self.name_to_idx
+                        .get(&format!("{prefix}_{suffix}"))
+                        .is_some_and(|&i| (goal[i] - start[i]).abs() > 0.05)
+                })
+        };
+        let need_left_bridge = arm_needs_bridge("left");
+        let need_right_bridge = arm_needs_bridge("right");
+        if need_left_bridge || need_right_bridge {
+            let mut out_j1 = start.to_vec();
+            if need_left_bridge {
                 if let Some(&j1_idx) = self.name_to_idx.get("left_j1_yaw") {
                     out_j1[j1_idx] = -0.35f64.clamp(self.limits[j1_idx][0], self.limits[j1_idx][1]);
                 }
-                let b1 = set_arm_tuck(start, &out_j1, "left", 0.15, -1.40, -0.65);
-                let b2 = set_arm_tuck(&b1, &out_j1, "left", 2.10, -1.10, -1.30);
-                let b3 = set_arm_tuck(&b2, &out_j1, "left", -1.89, 1.94, -0.57);
-                if self.self_collision_report(&b1).body_margin_m >= body_tol
-                    && self.self_collision_report(&b2).body_margin_m >= body_tol
-                    && self.self_collision_report(&b3).body_margin_m >= body_tol
-                    && seg_body_clear(start, &b1)
-                    && seg_body_clear(&b1, &b2)
-                    && seg_body_clear(&b2, &b3)
-                    && seg_body_clear(&b3, goal)
-                {
-                    return Ok(vec![b1, b2, b3, goal.to_vec()]);
+            }
+            if need_right_bridge {
+                if let Some(&j1_idx) = self.name_to_idx.get("right_j1_yaw") {
+                    out_j1[j1_idx] = -0.35f64.clamp(self.limits[j1_idx][0], self.limits[j1_idx][1]);
                 }
+            }
+            let apply_bridge = |base: &[f64], j2: f64, j3: f64, j4: f64| -> Vec<f64> {
+                let mut v = base.to_vec();
+                if need_left_bridge {
+                    v = set_arm_tuck(&v, &out_j1, "left", j2, j3, j4);
+                }
+                if need_right_bridge {
+                    v = set_arm_tuck(&v, &out_j1, "right", j2, j3, j4);
+                }
+                v
+            };
+            let b1 = apply_bridge(start, 0.15, -1.40, -0.65);
+            let b2 = apply_bridge(&b1, 2.10, -1.10, -1.30);
+            let b3 = apply_bridge(&b2, -1.89, 1.94, -0.57);
+            if self.self_collision_report(&b1).body_margin_m >= body_tol
+                && self.self_collision_report(&b2).body_margin_m >= body_tol
+                && self.self_collision_report(&b3).body_margin_m >= body_tol
+                && seg_body_clear(start, &b1)
+                && seg_body_clear(&b1, &b2)
+                && seg_body_clear(&b2, &b3)
+                && seg_body_clear(&b3, goal)
+            {
+                return Ok(vec![b1, b2, b3, goal.to_vec()]);
             }
         }
 

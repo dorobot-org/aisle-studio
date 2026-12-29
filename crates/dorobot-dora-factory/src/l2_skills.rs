@@ -1015,8 +1015,8 @@ fn dock_to_receptacle_arm(
     let nav_clr = nav_clearance_override.unwrap_or(0.31).clamp(0.26, 0.42);
     // Gentle smooth carry speed & angular rate for thin compressible soft cloth (`<= 26 mm`)
     // prevents centrifugal/jerk slip during large in-place turns.
-    let carry_speed = if obj_height_m <= 0.026 { 0.115 } else { 0.145 };
-    let turn_rate = if obj_height_m <= 0.026 { 0.28 } else { 0.40 };
+    let carry_speed = if obj_height_m <= 0.026 { 0.115 } else { 0.140 };
+    let turn_rate = if obj_height_m <= 0.026 { 0.28 } else { 0.34 };
     exec_safe_nav_corridor(c, obstacles, stage_xy, nav_clr, carry_speed)?;
     exec_face_heading(c, rec.approach_yaw_deg, turn_rate)?;
 
@@ -1034,7 +1034,10 @@ fn dock_to_receptacle_arm(
     }
 
     let mut plane: Option<(f64, f64, XY, XY)> = None;
+    let mut rim_scanned = false;
     let mut detected_height = rec.height_m;
+    let rec_lc = rec.name.to_ascii_lowercase();
+    let skip_rim_scan = rec_lc.contains("drawer") || rec_lc.contains("shelf");
 
     for _ in 0..7 {
         let (p, yaw) = sense_pose(c)?;
@@ -1046,15 +1049,16 @@ fn dock_to_receptacle_arm(
             )?;
             continue;
         }
-        if plane.is_none() {
+        if plane.is_none() && !rim_scanned && !skip_rim_scan {
+            rim_scanned = true;
             if let Some((edge, origin, obs_yaw)) = scan_receptacle_rim(c, color, rec)? {
                 let ang = edge.normal[1].atan2(edge.normal[0]).to_degrees();
                 let normal_yaw = wrap_deg(obs_yaw + ang);
                 let (ns, nc) = normal_yaw.to_radians().sin_cos();
-                detected_height = clamp(edge.height_m, rec.height_m - 0.04, rec.height_m + 0.04);
+                detected_height = clamp(edge.height_m, rec.height_m - 0.012, rec.height_m + 0.025);
                 plane = Some((edge.distance_m, detected_height, origin, [nc, ns]));
                 if ang.abs() > 3.0 {
-                    exec_face_heading(c, normal_yaw, turn_rate.min(0.38))?;
+                    exec_face_heading(c, normal_yaw, turn_rate.min(0.34))?;
                     continue;
                 }
             }
@@ -1073,7 +1077,7 @@ fn dock_to_receptacle_arm(
             exec_face_heading(c, rec.approach_yaw_deg, turn_rate.min(0.36))?;
             continue;
         }
-        if (target_standoff - 0.018..=target_standoff + 0.024).contains(&gap)
+        if (target_standoff - 0.018..=target_standoff + 0.015).contains(&gap)
             && expected >= min_safe_gap
         {
             return Ok(detected_height);
@@ -1417,9 +1421,10 @@ fn scan_for_elevated_color_arm(
     reference_world: Option<XY>,
     is_right: bool,
 ) -> Result<(XY, XY, f64), String> {
-    // `vision::detect_objects_in_camera` projects onto `plane_z_base = obj_h * 0.5 - 0.036`.
-    // Adding +14 mm compensates for top-lit visible face centroid on a 36 mm tall pull bar.
-    let proj_h = ((center_z_world_m + 0.014) * 2.0).clamp(0.16, 1.10);
+    // `vision::detect_objects_in_camera` projects onto `plane_z_world = proj_h * 0.5`.
+    // Use the exact handle-bar center height (`center_z_world_m`) so monocular ray projection
+    // matches true CAD handle X to ±5 mm without under-estimating distance.
+    let proj_h = ((center_z_world_m - 0.002) * 2.0).clamp(0.16, 1.10);
     if let Some(hit) = perceive_floor_color(c, color, proj_h, reference_world)? {
         return Ok(hit);
     }
@@ -1486,7 +1491,7 @@ pub fn exec_visual_open_drawer_arm(
 ) -> Result<(XY, XY, f64), String> {
     const GRIP_HANDLE_OPEN_RAD: f64 = 0.06; // ~54 mm opening: clears 24 mm bar AND stays 34 mm clear of tray front wall
     const GRIP_HANDLE_PINCH_RAD: f64 = 0.64; // firm compliant pinch on 24 mm handle bar
-    const TARGET_BX: f64 = 0.355;
+    const TARGET_BX: f64 = 0.372;
 
     let is_right = arm.eq_ignore_ascii_case("right");
     let arm_str = if is_right { "right" } else { "left" };
@@ -1516,10 +1521,10 @@ pub fn exec_visual_open_drawer_arm(
     let mut last_w = w_init;
 
     for attempt in 0..2 {
-        // Closed-loop onboard RGB alignment so handle bar lands at base [0.355, ±0.175]
-        // (base front bumper remains ~21 cm clear of cabinet and ~14 cm clear of handle).
+        // Closed-loop onboard RGB alignment so handle bar lands inside the arm's IK sweet spot
+        // ([0.331..0.385, ±0.147..±0.203]) without unnecessary 90°-turn micro-strafes.
         let mut handle_b = [TARGET_BX, target_by];
-        for _ in 0..7 {
+        for _ in 0..4 {
             let (b, w, yaw) =
                 scan_for_elevated_color_arm(c, handle_color, handle_z_m, Some(ref_w), is_right)
                     .or_else(|_| {
@@ -1527,27 +1532,27 @@ pub fn exec_visual_open_drawer_arm(
                     })?;
             ref_w = w;
             handle_b = b;
-            if wrap_deg(approach_yaw_deg - yaw).abs() > 2.5 {
-                exec_face_heading(c, approach_yaw_deg, 0.45)?;
+            if wrap_deg(approach_yaw_deg - yaw).abs() > 3.0 {
+                exec_face_heading(c, approach_yaw_deg, 0.55)?;
                 continue;
             }
             let dx = b[0] - TARGET_BX;
             let dy = b[1] - target_by;
-            if (TARGET_BX - 0.014..=TARGET_BX + 0.016).contains(&b[0])
-                && (target_by - 0.016..=target_by + 0.016).contains(&b[1])
+            if (TARGET_BX - 0.018..=TARGET_BX + 0.028).contains(&b[0])
+                && (target_by - 0.028..=target_by + 0.028).contains(&b[1])
             {
                 break;
             }
-            if dy.abs() > 0.010 {
+            if dy.abs() > 0.024 {
                 let _ = c.call_nav(
                     "strafe_distance",
-                    json!({ "distance_m": clamp(dy * 0.92, -0.18, 0.18), "speed_m_s": 0.075 }),
+                    json!({ "distance_m": clamp(dy * 0.92, -0.18, 0.18), "speed_m_s": 0.14 }),
                 )?;
             }
-            if dx.abs() > 0.010 {
+            if dx.abs() > 0.020 {
                 let _ = c.call_nav(
                     "drive_distance",
-                    json!({ "distance_m": clamp(dx * 0.92, -0.18, 0.24), "speed_m_s": 0.085 }),
+                    json!({ "distance_m": clamp(dx * 0.92, -0.18, 0.24), "speed_m_s": 0.11 }),
                 )?;
             }
         }
@@ -1591,7 +1596,10 @@ pub fn exec_visual_open_drawer_arm(
             }),
         )?;
 
-        let bx = handle_b[0].clamp(0.320, 0.405);
+        // Shift hook target 14 mm toward `-X` so `left_wrist_cam` stays >2.5 cm clear of the
+        // `Plastic Drawer Cabinet` top lip even under ±1.5 cm RGB depth noise, while fixed
+        // `finger_a` (+27 mm along `+X` when open) still drops squarely inside the 68 mm pocket.
+        let bx = (handle_b[0] - 0.014).clamp(0.330, 0.405);
         let by = if is_right {
             handle_b[1].clamp(-0.215, -0.135)
         } else {
@@ -1662,12 +1670,13 @@ pub fn exec_visual_open_drawer_arm(
         let _ = c.call_manip("step", json!({ "steps": 10 }))?;
 
         let pulled_so_far = ((w_init[0] - ref_w[0]) * fwd[0] + (w_init[1] - ref_w[1]) * fwd[1]).max(0.0);
-        let remaining = (target_pull - pulled_so_far).clamp(0.08, 0.28);
-        // Add +35 mm slack take-up between fixed `finger_a` inside the pocket and the bar back face.
+        let remaining = (target_pull - pulled_so_far).clamp(0.06, 0.23);
+        // Keep pull stroke <= 0.225 m so the 0.10 kg low-friction tray coasts to ~0.22-0.24 m
+        // without cantilevered tipping out of the cabinet.
         let pull_cmd = if attempt == 0 {
-            (target_pull + 0.035).clamp(0.18, 0.31)
+            (target_pull + 0.005).clamp(0.18, 0.225)
         } else {
-            (remaining + 0.035).clamp(0.09, 0.26)
+            (remaining + 0.008).clamp(0.06, 0.18)
         };
         let _ = c.call_nav(
             "drive_distance",
@@ -1742,7 +1751,7 @@ pub fn exec_visual_close_drawer_arm(
 ) -> Result<(XY, f64), String> {
     const GRIP_HANDLE_OPEN_RAD: f64 = 0.06;
     const GRIP_HANDLE_PINCH_RAD: f64 = 0.64;
-    const TARGET_BX: f64 = 0.355;
+    const TARGET_BX: f64 = 0.368;
 
     let is_right = arm.eq_ignore_ascii_case("right");
     let arm_str = if is_right { "right" } else { "left" };
@@ -1780,9 +1789,10 @@ pub fn exec_visual_close_drawer_arm(
             return Ok((ref_w, pushed));
         }
 
-        // Closed-loop onboard RGB alignment so the OPEN handle bar lands at base [0.355, ±0.175].
+        // Closed-loop onboard RGB alignment so the OPEN handle bar lands inside the arm's IK
+        // sweet spot ([0.331..0.385, ±0.147..±0.203]) without excessive micro-strafe turns.
         let mut handle_b = [TARGET_BX, target_by];
-        for _ in 0..7 {
+        for _ in 0..4 {
             let (b, w, yaw) =
                 scan_for_elevated_color_arm(c, handle_color, handle_z_m, Some(ref_w), is_right)
                     .or_else(|_| {
@@ -1790,27 +1800,27 @@ pub fn exec_visual_close_drawer_arm(
                     })?;
             ref_w = w;
             handle_b = b;
-            if wrap_deg(approach_yaw_deg - yaw).abs() > 2.5 {
-                exec_face_heading(c, approach_yaw_deg, 0.45)?;
+            if wrap_deg(approach_yaw_deg - yaw).abs() > 3.0 {
+                exec_face_heading(c, approach_yaw_deg, 0.55)?;
                 continue;
             }
             let dx = b[0] - TARGET_BX;
             let dy = b[1] - target_by;
-            if (TARGET_BX - 0.014..=TARGET_BX + 0.016).contains(&b[0])
-                && (target_by - 0.016..=target_by + 0.016).contains(&b[1])
+            if (TARGET_BX - 0.018..=TARGET_BX + 0.028).contains(&b[0])
+                && (target_by - 0.028..=target_by + 0.028).contains(&b[1])
             {
                 break;
             }
-            if dy.abs() > 0.010 {
+            if dy.abs() > 0.024 {
                 let _ = c.call_nav(
                     "strafe_distance",
-                    json!({ "distance_m": clamp(dy * 0.92, -0.18, 0.18), "speed_m_s": 0.075 }),
+                    json!({ "distance_m": clamp(dy * 0.92, -0.18, 0.18), "speed_m_s": 0.14 }),
                 )?;
             }
-            if dx.abs() > 0.010 {
+            if dx.abs() > 0.020 {
                 let _ = c.call_nav(
                     "drive_distance",
-                    json!({ "distance_m": clamp(dx * 0.92, -0.18, 0.24), "speed_m_s": 0.085 }),
+                    json!({ "distance_m": clamp(dx * 0.92, -0.18, 0.24), "speed_m_s": 0.11 }),
                 )?;
             }
         }
@@ -1853,7 +1863,10 @@ pub fn exec_visual_close_drawer_arm(
             }),
         )?;
 
-        let bx = handle_b[0].clamp(0.320, 0.405);
+        // Shift hook target 14 mm toward `-X` so `left_wrist_cam` stays >2.5 cm clear of the
+        // `Plastic Drawer Cabinet` top lip even under ±1.5 cm RGB depth noise, while fixed
+        // `finger_a` (+27 mm along `+X` when open) still drops squarely inside the 68 mm pocket.
+        let bx = (handle_b[0] - 0.014).clamp(0.330, 0.405);
         let by = if is_right {
             handle_b[1].clamp(-0.215, -0.135)
         } else {
@@ -1921,11 +1934,14 @@ pub fn exec_visual_close_drawer_arm(
         let rem_now =
             ((closed_handle_hint_xy[0] - ref_w[0]) * fwd[0] + (closed_handle_hint_xy[1] - ref_w[1]) * fwd[1])
                 .max(0.0);
+        // Stop ~24 mm short of the cabinet hard stop so the drawer seats well inside `<= 0.075 m`
+        // flush tolerance while fixed `finger_a` (inside the handle pocket) stays strictly clear
+        // of the static `Plastic Drawer Cabinet` front face & top lip.
         let push_cmd = if attempt == 0 {
             let est = if rem_now > 0.04 { rem_now } else { push_distance_m };
-            (est + 0.015).clamp(0.06, 0.28)
+            (est - 0.024).clamp(0.05, 0.28)
         } else {
-            (rem_now + 0.018).clamp(0.05, 0.24)
+            (rem_now - 0.020).clamp(0.04, 0.22)
         };
         let _ = c.call_nav(
             "drive_distance",

@@ -180,13 +180,13 @@ impl TargetColor {
             Self::Green => gf > 75.0 && gf > rf * 1.4 + 15.0 && gf > bf * 1.4 + 15.0,
             Self::Blue => bf > 75.0 && bf > rf * 1.4 + 15.0 && bf > gf * 1.4 + 15.0,
             // Separates vivid yellow (#F5D818) from warm oak (#C89B6E where g/b ~ 1.41) and
-            // Nano orange covers (r - g > 90).
+            // Nano orange covers (r - g > 90), with headroom for Sim2Real visual DR lighting.
             Self::Yellow => {
-                rf > 115.0
-                    && gf > 105.0
-                    && (rf - gf).abs() < 55.0
-                    && rf > bf * 1.80 + 30.0
-                    && gf > bf * 1.65 + 25.0
+                rf > 102.0
+                    && gf > 92.0
+                    && (rf - gf).abs() < 58.0
+                    && rf > bf * 1.65 + 24.0
+                    && gf > bf * 1.50 + 20.0
             }
             Self::Orange => {
                 rf > 140.0
@@ -1533,16 +1533,20 @@ fn carry_features(
 
 fn matches_wrist_hsv(r: u8, g: u8, b: u8, color: TargetColor) -> bool {
     let [hue, sat, value] = rgb_to_hsv_u8(r, g, b);
-    sat > 125
-        && value > 55
+    let min_sat = match color {
+        TargetColor::Yellow => 98,
+        _ => 112,
+    };
+    sat > min_sat
+        && value > 50
         && match color {
-            TargetColor::Red => hue <= 7 || hue >= 173,
-            TargetColor::Green => (45..=82).contains(&hue),
+            TargetColor::Red => hue <= 8 || hue >= 172,
+            TargetColor::Green => (44..=82).contains(&hue),
             TargetColor::Blue => (106..=132).contains(&hue),
-            TargetColor::Yellow => (20..=38).contains(&hue),
-            TargetColor::Orange => (8..=19).contains(&hue),
+            TargetColor::Yellow => (19..=40).contains(&hue),
+            TargetColor::Orange => (8..=18).contains(&hue),
             TargetColor::Cyan => (83..=105).contains(&hue),
-            TargetColor::Purple => (133..=172).contains(&hue),
+            TargetColor::Purple => (133..=171).contains(&hue),
         }
 }
 

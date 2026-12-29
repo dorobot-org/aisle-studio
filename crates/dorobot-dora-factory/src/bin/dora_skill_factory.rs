@@ -983,16 +983,16 @@ fn run_dora_with_timeout(
                 }
                 if last_heartbeat.elapsed() >= Duration::from_secs(3) {
                     last_heartbeat = Instant::now();
-                    if let Ok(sense) = http_json_timeout(arena_url, "GET", "/sense", None, 3) {
-                        let tick = sense["tick"].as_u64().unwrap_or(0);
-                        let sim_s = sense["sim_time_s"]
+                    if let Ok(ev) = http_json_timeout(arena_url, "GET", "/debug/eval", None, 3) {
+                        let tick = ev["tick"].as_u64().unwrap_or(0);
+                        let sim_s = ev["sim_time_s"]
                             .as_f64()
                             .unwrap_or(tick as f64 * 0.01);
-                        let tilt = sense["wheel_guard"]["tilt_deg"].as_f64().unwrap_or(0.0);
-                        let peak = sense["wheel_guard"]["peak_tilt_deg"]
+                        let tilt = ev["wheel_guard"]["tilt_deg"].as_f64().unwrap_or(0.0);
+                        let peak = ev["wheel_guard"]["peak_tilt_deg"]
                             .as_f64()
                             .unwrap_or(tilt);
-                        let contacts = sense["contacts_count"].as_u64().unwrap_or(0);
+                        let contacts = ev["contacts"].as_object().map_or(0, |m| m.len());
                         if last_tick != Some(tick) || start.elapsed().as_secs() % 9 < 3 {
                             last_tick = Some(tick);
                             println!(
@@ -4038,9 +4038,16 @@ fn main() {
                             .filter(|c| !c["passed"].as_bool().unwrap_or(false))
                             .filter_map(|c| c["name"].as_str())
                             .collect();
-                        eprintln!(
-                            "[collect] REJECT attempt={trial_num} (seed={seed}, rc={rc}, timeout={timed_out}, contacts={contacts_count}, failed={failed_names:?}, wall={wall_s:.1}s)"
-                        );
+                        let forensics = &verdict["eval"]["contact_forensics"];
+                        if contacts_count > 0 && forensics.as_object().is_some_and(|m| !m.is_empty()) {
+                            eprintln!(
+                                "[collect] REJECT attempt={trial_num} (seed={seed}, rc={rc}, timeout={timed_out}, contacts={contacts_count}, failed={failed_names:?}, wall={wall_s:.1}s) forensics={forensics}"
+                            );
+                        } else {
+                            eprintln!(
+                                "[collect] REJECT attempt={trial_num} (seed={seed}, rc={rc}, timeout={timed_out}, contacts={contacts_count}, failed={failed_names:?}, wall={wall_s:.1}s)"
+                            );
+                        }
                     }
                 }
                 Err(e) => {

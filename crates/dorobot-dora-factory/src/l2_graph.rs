@@ -840,7 +840,10 @@ pub fn compile_scenario_to_l2_plan(
                             let yaw_deg = o["yaw_deg"].as_f64().unwrap_or(180.0);
                             let (sy, cy) = yaw_deg.to_radians().sin_cos();
                             let min_dist = p["min_distance_m"].as_f64().unwrap_or(0.18);
-                            let pull_dist = (min_dist + 0.06).clamp(0.18, 0.27);
+                            // Pull ~35 mm past `min_distance_m` (0.215 m for 0.18 m) so the
+                            // 0.42 m lightweight plastic tray opens cleanly while keeping its
+                            // center of mass safely supported inside the cabinet shell.
+                            let pull_dist = (min_dist + 0.035).clamp(0.18, 0.23);
                             let approach_yaw = ((yaw_deg + 180.0) + 180.0).rem_euclid(360.0) - 180.0;
                             let open_arm = arm_map
                                 .and_then(|m| m.get("open_drawer"))
@@ -1076,9 +1079,9 @@ pub fn compile_scenario_to_l2_plan(
                         approach_yaw_deg,
                         front_half_depth_m,
                         dock_standoff_m: if is_plastic_drawer {
-                            0.388
+                            0.355
                         } else if surface_z >= 0.415 {
-                            0.382
+                            0.376
                         } else {
                             0.365
                         },

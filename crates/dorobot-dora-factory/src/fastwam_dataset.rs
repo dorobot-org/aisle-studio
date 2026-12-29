@@ -634,6 +634,68 @@ fn vec_stats_json<const D: usize>(rows: &[[f32; D]], with_quantiles: bool) -> Va
     }
 }
 
+/// Converts a flat vector stats JSON (`min/max/mean/std[/q01/q99]`) into upstream ImageWAM's
+/// `LinearNormalizer` schema (`global_*` + `stepwise_*` repeated over `stepwise_horizon`).
+fn imagewam_field_stats_json(flat: &Value, stepwise_horizon: usize) -> Value {
+    let min_v = flat["min"].clone();
+    let max_v = flat["max"].clone();
+    let mean_v = flat["mean"].clone();
+    let std_v = flat["std"].clone();
+    let q01_v = flat.get("q01").cloned().unwrap_or_else(|| min_v.clone());
+    let q99_v = flat.get("q99").cloned().unwrap_or_else(|| max_v.clone());
+    let h = stepwise_horizon.max(1);
+    json!({
+        "global_min": min_v,
+        "global_max": max_v,
+        "global_mean": mean_v,
+        "global_std": std_v,
+        "global_q01": q01_v,
+        "global_q99": q99_v,
+        "stepwise_min": vec![min_v.clone(); h],
+        "stepwise_max": vec![max_v.clone(); h],
+        "stepwise_mean": vec![mean_v.clone(); h],
+        "stepwise_std": vec![std_v.clone(); h],
+        "stepwise_q01": vec![q01_v.clone(); h],
+        "stepwise_q99": vec![q99_v.clone(); h],
+    })
+}
+
+fn scalar_stats_json(vals: &[f64]) -> Value {
+    if vals.is_empty() {
+        return json!({
+            "min": [0.0],
+            "max": [0.0],
+            "mean": [0.0],
+            "std": [1.0],
+            "count": [0],
+        });
+    }
+    let mut mn = f64::INFINITY;
+    let mut mx = f64::NEG_INFINITY;
+    let mut sum = 0.0;
+    let mut sum_sq = 0.0;
+    for &v in vals {
+        if v < mn {
+            mn = v;
+        }
+        if v > mx {
+            mx = v;
+        }
+        sum += v;
+        sum_sq += v * v;
+    }
+    let n = vals.len() as f64;
+    let mean = sum / n;
+    let std = ((sum_sq / n - mean * mean).max(0.0)).sqrt().max(1e-4);
+    json!({
+        "min": [mn],
+        "max": [mx],
+        "mean": [mean],
+        "std": [std],
+        "count": [vals.len()],
+    })
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct RunningVectorStats {
     count: u64,
@@ -1293,15 +1355,11 @@ impl FastWamDatasetWriter {
                 "action": vec_stats_json(&actions, false),
                 "observation.base_odom": vec_stats_json(&odoms, false),
                 "action.base_vel": vec_stats_json(&base_vels, false),
-                "timestamp": {
-                    "min": [timestamps.first().copied().unwrap_or(0.0)],
-                    "max": [timestamps.last().copied().unwrap_or(0.0)],
-                    "count": [n],
-                },
+                "timestamp": scalar_stats_json(&timestamps),
             }
         });
         self.episode_stats_lines.push(ep_stat_entry);
-        self.nonidle_ranges.insert(stem.clone(), ranges.clone());
+        self.nonidle_ranges.insert(ep_idx.to_string(), ranges.clone());
         self.episodes.push(EpisodeMetaEntry {
             episode_index: ep_idx,
             tasks: vec![task_instruction.to_owned()],
@@ -1442,15 +1500,24 @@ impl FastWamDatasetWriter {
             &serde_json::to_vec_pretty(&self.nonidle_ranges).map_err(|e| e.to_string())?,
         )?;
 
+        let state_flat = self.state_stats.to_json();
+        let action_flat = self.action_stats.to_json();
         let global_stats = json!({
             "schema": "fastwam.dataset_stats/1",
             "robot_type": "adora_nano_bimanual",
             "fps": self.fps,
+            "num_episodes": total_episodes,
             "total_episodes": total_episodes,
             "total_frames": total_frames,
             "total_active_frames": total_active_frames,
-            "observation.state": self.state_stats.to_json(),
-            "action": self.action_stats.to_json(),
+            "state": {
+                "default": imagewam_field_stats_json(&state_flat, 1),
+            },
+            "action": {
+                "default": imagewam_field_stats_json(&action_flat, 32),
+            },
+            "observation.state": state_flat,
+            "action.flat": action_flat,
             "observation.base_odom": self.odom_stats.to_json(),
             "action.base_vel": self.vel_stats.to_json(),
         });
@@ -1665,7 +1732,8 @@ fn merge_into(
             }
 
             let ranges = src_nonidle
-                .get(&src_stem)
+                .get(&src_ep.episode_index.to_string())
+                .or_else(|| src_nonidle.get(&src_stem))
                 .cloned()
                 .unwrap_or_else(|| compute_nonidle_ranges(&arr.states, &arr.odoms));
             if ranges
@@ -1691,9 +1759,10 @@ fn merge_into(
                     "action": vec_stats_json(&arr.actions, false),
                     "observation.base_odom": vec_stats_json(&arr.odoms, false),
                     "action.base_vel": vec_stats_json(&arr.base_vels, false),
+                    "timestamp": scalar_stats_json(&arr.timestamps),
                 }
             }));
-            writer.nonidle_ranges.insert(dst_stem, ranges);
+            writer.nonidle_ranges.insert(dst_idx.to_string(), ranges);
             writer.episodes.push(EpisodeMetaEntry {
                 episode_index: dst_idx,
                 tasks: vec![task_desc],
@@ -1713,16 +1782,26 @@ fn merge_into(
     }
 
     writer.write_meta()?;
-    // Upgrade merged `dataset_stats.json` with exact global `q01`/`q99` quantiles!
+    // Upgrade merged `dataset_stats.json` with exact global `q01`/`q99` quantiles in BOTH
+    // ImageWAM `LinearNormalizer` (`state.default` / `action.default`) and FastWAM flat format!
+    let exact_state = vec_stats_json(&all_states, true);
+    let exact_action = vec_stats_json(&all_actions, true);
     let exact_stats = json!({
         "schema": "fastwam.dataset_stats/1",
         "robot_type": "adora_nano_bimanual",
         "fps": writer.fps,
+        "num_episodes": writer.episodes.len(),
         "total_episodes": writer.episodes.len(),
         "total_frames": writer.total_frames(),
         "total_active_frames": writer.total_active_frames(),
-        "observation.state": vec_stats_json(&all_states, true),
-        "action": vec_stats_json(&all_actions, true),
+        "state": {
+            "default": imagewam_field_stats_json(&exact_state, 1),
+        },
+        "action": {
+            "default": imagewam_field_stats_json(&exact_action, 32),
+        },
+        "observation.state": exact_state,
+        "action.flat": exact_action,
         "observation.base_odom": vec_stats_json(&all_odoms, true),
         "action.base_vel": vec_stats_json(&all_vels, true),
     });
@@ -1857,6 +1936,26 @@ mod tests {
             stats["observation.state"]["q99"].as_array().unwrap().len(),
             14
         );
+        assert_eq!(
+            stats["state"]["default"]["global_q01"].as_array().unwrap().len(),
+            14
+        );
+        assert_eq!(
+            stats["action"]["default"]["stepwise_mean"].as_array().unwrap().len(),
+            32
+        );
+        assert_eq!(stats["num_episodes"].as_u64(), Some(2));
+        let nonidle: Value = serde_json::from_str(
+            &fs::read_to_string(merged.join("meta/nonidle_ranges.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(nonidle.get("0").is_some() && nonidle.get("1").is_some());
+        let ep_stats_text =
+            fs::read_to_string(merged.join("meta/episodes_stats.jsonl")).unwrap();
+        let first_ep_stat: Value =
+            serde_json::from_str(ep_stats_text.lines().next().unwrap()).unwrap();
+        assert!(first_ep_stat["stats"]["timestamp"]["mean"].is_array());
+        assert!(first_ep_stat["stats"]["timestamp"]["std"].is_array());
 
         let marker = merged.join("keep.txt");
         fs::write(&marker, "existing").unwrap();

@@ -970,8 +970,8 @@ impl MotionExecutor {
         }
         let tx = x0 - yaw0.sin() * distance_m;
         let ty = y0 + yaw0.cos() * distance_m;
-        self.drive_to_xy(tx, ty, speed_m_s.abs().max(0.10), 0.015);
-        self.turn_to_yaw(yaw0, 0.35, 3.0)
+        self.drive_to_xy(tx, ty, speed_m_s.abs().max(0.16), 0.015);
+        self.turn_to_yaw(yaw0, 0.55, 1.5)
     }
 
     fn move_arm_ik(
@@ -1591,14 +1591,14 @@ impl MotionExecutor {
 
         if j2_cur < -1.0 {
             let (j2_p, j3_ext, j4_ext, j3_rel, j4_rel): (f64, f64, f64, f64, f64) =
-                if surface_z_m >= 0.415 {
-                    (-2.60, 1.28, 0.85, 1.28, 1.00)
-                } else if surface_z_m >= 0.375 {
-                    (-2.55, 1.30, 0.90, 1.30, 1.12)
+                if surface_z_m >= 0.395 {
+                    (-2.60, 1.44, 0.35, 1.46, 0.42)
+                } else if surface_z_m >= 0.370 {
+                    (-2.58, 1.38, 0.60, 1.40, 0.70)
                 } else if surface_z_m >= 0.345 {
-                    (-2.55, 1.35, 0.95, 1.38, 1.25)
+                    (-2.55, 1.30, 0.85, 1.32, 0.98)
                 } else {
-                    (-2.55, 1.34, 0.95, 1.34, 1.20)
+                    (-2.55, 1.34, 0.90, 1.34, 1.08)
                 };
             let (mut j1_ext, mut j2_p, mut j3_ext, mut j4_ext, mut j5_ext) =
                 (-0.20, j2_p, j3_ext, j4_ext, 1.55);
@@ -1684,7 +1684,7 @@ impl MotionExecutor {
             let _ = self.act_joint(
                 arm_joint_map(&[
                     (act, "j3_pitch", (j3_r - 0.08).max(0.85)),
-                    (act, "j4_pitch", (j4_r - 0.15).max(0.55)),
+                    (act, "j4_pitch", (j4_r - 0.15).max(0.15)),
                     (act, "j5_roll", j5_r),
                     (act, "j6_gripper", GRIP_OPEN_RAD),
                 ]),
@@ -3368,8 +3368,8 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                 .as_f64()
                 .unwrap_or(dr.handle_hint_xy[1] - fwd[1] * pulled_m),
         ];
-        // Tray front outer wall sits +0.080 m behind the handle bar along `+fwd`.
-        let tray_front = [handle_xy[0] + fwd[0] * 0.080, handle_xy[1] + fwd[1] * 0.080];
+        // Tray front outer wall sits +0.082 m behind the cyan handle bar center along `+fwd`.
+        let tray_front = [handle_xy[0] + fwd[0] * 0.082, handle_xy[1] + fwd[1] * 0.082];
         let half_depth = (dr.tray_depth_m * 0.5).clamp(0.14, 0.30);
         let tray_center = [
             tray_front[0] + fwd[0] * half_depth,
@@ -3438,7 +3438,7 @@ fn run_l2_orchestrator_role() -> Result<(), String> {
                     rec.center_xy = tray_center;
                     rec.front_half_depth_m = half_depth;
                     rec.approach_yaw_deg = app_yaw;
-                    rec.dock_standoff_m = rec.dock_standoff_m.max(0.385);
+                    rec.dock_standoff_m = rec.dock_standoff_m.clamp(0.352, 0.360);
                 }
                 let rec = &rec;
                 let rec_val = serde_json::to_value(rec).map_err(|e| e.to_string())?;
