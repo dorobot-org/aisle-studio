@@ -1533,12 +1533,15 @@ fn carry_features(
 
 fn matches_wrist_hsv(r: u8, g: u8, b: u8, color: TargetColor) -> bool {
     let [hue, sat, value] = rgb_to_hsv_u8(r, g, b);
-    let min_sat = match color {
-        TargetColor::Yellow => 98,
-        _ => 112,
+    let (min_sat, min_val) = match color {
+        TargetColor::Yellow => (98, 50),
+        // Vivid blue props (#1C56EE/#2266EE) have S≈225, V≈140-240; dark slate studio walls/floors
+        // stay below S<=97, V<=87 even under visual DR, preventing empty-jaw false positives.
+        TargetColor::Blue => (135, 72),
+        _ => (112, 50),
     };
     sat > min_sat
-        && value > 50
+        && value > min_val
         && match color {
             TargetColor::Red => hue <= 8 || hue >= 172,
             TargetColor::Green => (44..=82).contains(&hue),

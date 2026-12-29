@@ -66,6 +66,15 @@ impl DomainRandVisual {
         };
         let mut range = |lo: f32, hi: f32| lo + (hi - lo) * next_u01();
         let warmth = range(-0.055, 0.055);
+        // Keep floor/furniture/backdrop tints as realistic brightness + warm/cool white-balance
+        // shifts rather than independent RGB channel swings so dark slate walls/floors never turn
+        // into neon-saturated `TargetColor::Blue` inside wrist-camera carry checks.
+        let floor_luma = range(0.80, 1.24);
+        let floor_wb = range(-0.04, 0.04);
+        let furn_luma = range(0.86, 1.15);
+        let furn_wb = range(-0.04, 0.04);
+        let bg_luma = range(0.76, 1.32);
+        let bg_wb = range(-0.04, 0.04);
         Self {
             enabled: true,
             seed,
@@ -74,9 +83,9 @@ impl DomainRandVisual {
             ambient_scale: range(0.78, 1.24),
             key_yaw_offset_deg: range(-28.0, 28.0),
             color_temp_rgb: [1.0 + warmth, 1.0 + warmth * 0.2, 1.0 - warmth],
-            floor_tint_rgb: [range(0.78, 1.25), range(0.78, 1.25), range(0.76, 1.24)],
-            furniture_tint_rgb: [range(0.86, 1.15), range(0.86, 1.15), range(0.84, 1.15)],
-            backdrop_tint_rgb: [range(0.72, 1.35), range(0.72, 1.35), range(0.72, 1.35)],
+            floor_tint_rgb: [floor_luma + floor_wb, floor_luma, floor_luma - floor_wb],
+            furniture_tint_rgb: [furn_luma + furn_wb, furn_luma, furn_luma - furn_wb],
+            backdrop_tint_rgb: [bg_luma + bg_wb, bg_luma, bg_luma - bg_wb],
             object_value_scale: range(0.90, 1.10),
             gamma: range(0.92, 1.08),
             noise_std: range(1.0, 4.5),
