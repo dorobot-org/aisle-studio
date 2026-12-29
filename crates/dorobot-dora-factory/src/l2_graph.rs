@@ -1036,7 +1036,13 @@ pub fn compile_scenario_to_l2_plan(
                 let slot_offset_m = if total_on_rec <= 1 {
                     0.0
                 } else {
-                    let span = if s_dims[0].max(s_dims[1]) >= 0.60 { 0.12 } else { 0.10 };
+                    let span = if surf_aid == "bookshelf" && s_dims[0].max(s_dims[1]) <= 0.58 {
+                        0.075
+                    } else if s_dims[0].max(s_dims[1]) >= 0.60 {
+                        0.12
+                    } else {
+                        0.10
+                    };
                     let frac = (idx_on_rec as f64) / ((total_on_rec - 1) as f64);
                     span * (1.0 - 2.0 * frac)
                 };

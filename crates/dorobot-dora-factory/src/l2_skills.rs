@@ -1011,6 +1011,15 @@ fn dock_to_receptacle_arm(
     };
     let min_safe_gap = if rec.height_m >= 0.415 { 0.372 } else { 0.345 };
     let retreat_thresh = if rec.height_m >= 0.415 { 0.362 } else { 0.335 };
+    let rec_lc = rec.name.to_ascii_lowercase();
+    // On narrow bookshelves (width <= 0.58 m, side walls at ±0.24 m), clamp lateral `slot_offset_m`
+    // to ±0.075 m so two items stay 15 cm apart while maintaining >= 12 cm margin from both side
+    // panels even under DR yaw/odometry jitter.
+    let slot_offset_m = if rec_lc.contains("shelf") && rec.size_xy[0].max(rec.size_xy[1]) <= 0.58 {
+        slot_offset_m.clamp(-0.075, 0.075)
+    } else {
+        slot_offset_m
+    };
     let stage_xy = rec.base_dock_xy_for_arm(0.58, slot_offset_m, is_right);
     let nav_clr = nav_clearance_override.unwrap_or(0.31).clamp(0.26, 0.42);
     // Gentle smooth carry speed & angular rate for thin compressible soft cloth (`<= 26 mm`)

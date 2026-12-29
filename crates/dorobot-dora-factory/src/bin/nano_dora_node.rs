@@ -1178,11 +1178,13 @@ impl MotionExecutor {
         let comp_delta = grasp_policy
             .and_then(|p| p.get("compliant_delta_rad"))
             .and_then(|v| v.as_f64());
-        // For thin flat tools (`obj_h <= 0.026`, e.g. Blue Wrench 32x16mm, Green Hammer 48x24mm),
-        // the closed jaws at `q6 >= 0.50` form a ~10° V-wedge. A large over-squeeze (`+0.18..0.22`)
-        // drives lateral wedge shear past 0.80x DR friction and pops the tool out during curl/ZF3,
-        // whereas a gentle compliant `+0.055 rad` offset holds rock-solid across all yaw angles
-        // without ratcheting past the V-wedge threshold.
+        // For narrow thin flat tools (`obj_h <= 0.026 && cube_width_m <= 0.038`, e.g. Blue Wrench
+        // 32x16mm), the closed jaws at `q6 >= 0.50` form a ~10° V-wedge. A large over-squeeze
+        // (`+0.18..0.22`) drives lateral wedge shear past 0.80x DR friction and pops the tool out
+        // during curl/ZF3, whereas a gentle compliant `+0.055 rad` offset holds rock-solid across
+        // all yaw angles without ratcheting past the V-wedge threshold. Wider flat tools (e.g.
+        // Green Hammer 48x24mm, `q6 ≈ 0.36` parallel jaws) keep full `+0.125 rad` anti-slip grip.
+        let narrow_thin = obj_h <= 0.026 && cube_width_m <= 0.038;
         let hold_rad = match comp_delta {
             Some(d) if d <= 0.0 => pinch_rad.clamp(-0.15, 0.855),
             Some(d) => pinch_rad
@@ -1190,7 +1192,7 @@ impl MotionExecutor {
                 .max((q6_settled + 0.035).min(pinch_rad))
                 .clamp(-0.15, 0.855),
             None => {
-                if obj_h <= 0.026 {
+                if narrow_thin {
                     pinch_rad
                         .min(q6_settled + 0.055)
                         .max((q6_settled + 0.045).min(pinch_rad))
@@ -1337,9 +1339,9 @@ impl MotionExecutor {
                     .max((q6_mid + 0.025).min(pinch_rad))
                     .clamp(-0.15, 0.855),
                 None => {
-                    if thin {
-                        // Keep constant gentle `hold_rad` through ZF3/CUP-G (never ratchet a thin
-                        // tool past `0.62 rad` where the V-wedge jaws pop it out).
+                    if narrow_thin {
+                        // Keep constant gentle `hold_rad` through ZF3/CUP-G (never ratchet a narrow
+                        // V-wedge tool past `0.62 rad` where the jaws pop it out).
                         hold_rad
                     } else {
                         pinch_rad
@@ -1685,6 +1687,20 @@ impl MotionExecutor {
                     }
                 }
             }
+            // Pre-align `j1_yaw` to `j1_ext` while still retracted outside the receptacle so the
+            // forearm enters straight in without sweeping sideways toward bookshelf side panels.
+            let _ = self.act_joint(
+                arm_joint_map(&[
+                    (act, "j1_yaw", j1_ext),
+                    (act, "j2_pitch", -2.60),
+                    (act, "j3_pitch", 0.85),
+                    (act, "j4_pitch", 0.70),
+                    (act, "j5_roll", j5_ext),
+                    (act, "j6_gripper", q6_cur),
+                ]),
+                26,
+                4,
+            );
             let _ = self.act_joint(
                 arm_joint_map(&[
                     (act, "j1_yaw", j1_ext),
@@ -1694,7 +1710,7 @@ impl MotionExecutor {
                     (act, "j5_roll", j5_ext),
                     (act, "j6_gripper", q6_cur),
                 ]),
-                60,
+                55,
                 6,
             );
             let _ = self.act_joint(
@@ -1741,6 +1757,21 @@ impl MotionExecutor {
                 32,
                 8,
             );
+            // Pull straight back out of the receptacle FIRST while keeping `j1_yaw = j1_ext` and
+            // `j5_roll = j5_r` so open fingers never swing sideways into narrow bookshelf side
+            // panels; only swing back to CUP-G (`j1=0.05, j5=1.55`) once fully outside the rim.
+            let _ = self.act_joint(
+                arm_joint_map(&[
+                    (act, "j1_yaw", j1_ext),
+                    (act, "j2_pitch", -2.60),
+                    (act, "j3_pitch", 0.85),
+                    (act, "j4_pitch", 0.70),
+                    (act, "j5_roll", j5_r),
+                    (act, "j6_gripper", GRIP_OPEN_RAD),
+                ]),
+                45,
+                6,
+            );
             let ack = self.act_joint(
                 arm_joint_map(&[
                     (act, "j1_yaw", 0.05),
@@ -1750,8 +1781,8 @@ impl MotionExecutor {
                     (act, "j5_roll", 1.55),
                     (act, "j6_gripper", GRIP_OPEN_RAD),
                 ]),
-                55,
-                10,
+                28,
+                8,
             );
             return json!({
                 "ok": ack["ok"].as_bool().unwrap_or(false),
@@ -1956,6 +1987,21 @@ impl MotionExecutor {
                     }
                 }
             }
+            // Pull straight back out of the receptacle FIRST while keeping `j1_yaw = j1_ext` and
+            // `j5_roll = j5_r` so open fingers never swing sideways into narrow bookshelf side
+            // panels; only swing back to CUP-G (`j1=0.05, j5=1.55`) once fully outside the rim.
+            let _ = self.act_joint(
+                arm_joint_map(&[
+                    (act, "j1_yaw", j1_ext),
+                    (act, "j2_pitch", -2.60),
+                    (act, "j3_pitch", 0.85),
+                    (act, "j4_pitch", 0.70),
+                    (act, "j5_roll", j5_r),
+                    (act, "j6_gripper", GRIP_OPEN_RAD),
+                ]),
+                45,
+                6,
+            );
             let ack = self.act_joint(
                 arm_joint_map(&[
                     (act, "j1_yaw", 0.05),
@@ -1965,8 +2011,8 @@ impl MotionExecutor {
                     (act, "j5_roll", 1.55),
                     (act, "j6_gripper", GRIP_OPEN_RAD),
                 ]),
-                55,
-                10,
+                28,
+                8,
             );
             return json!({
                 "ok": ack["ok"].as_bool().unwrap_or(false),
