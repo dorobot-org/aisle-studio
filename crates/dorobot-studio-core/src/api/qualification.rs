@@ -1,10 +1,12 @@
-//! Read registered qualification evidence and bind reviewer decisions to its content hashes.
+//! Run registered Nexus cases, inspect evidence and bind reviews to the measured verdict.
+mod native;
 use super::{
     experiment_replay::{files, read},
     observation,
 };
 use anyhow::{bail, ensure, Context, Result};
 use dorobot_nexus_native::{sha256_bytes, sha256_file};
+pub use native::registration_issue;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -252,7 +254,10 @@ fn case_description(req: &Request, row: &Value, rows: &[Value], suite: &Value) -
     let mut lines = vec![format!(
         "{label} {} · {verdict} · {} guard bypasses",
         req.case,
-        row["guard_bypasses"].as_u64().unwrap_or(0)
+        row["guard_bypasses"]
+            .as_u64()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "unmeasured".into())
     )];
     let passes = |slice: &[Value]| {
         slice
@@ -440,8 +445,79 @@ fn inspect(
     Ok((view, image.into_raw()))
 }
 
+fn check_release(
+    dir: &Path,
+    reg: &Value,
+    suite: &Value,
+    rows: &[Value],
+    report: &Value,
+) -> Result<()> {
+    let verified = rows.iter().filter(|r| r["verified"] == true).count();
+    let passed = rows.iter().filter(|r| r["passed"] == true).count();
+    let bypasses = rows
+        .iter()
+        .try_fold(0u64, |n, r| n.checked_add(r["guard_bypasses"].as_u64()?))
+        .context("Missing or invalid guard measurements in the release evidence")?;
+    let required = reg["required"]
+        .as_u64()
+        .context("Missing success requirement")?;
+    ensure!(
+        required > 0
+            && report["required"] == required
+            && report["verified"] == verified
+            && report["successes"] == passed
+            && report["guard_bypasses"] == bypasses
+            && report["qualified"]
+                == (verified == rows.len() && passed as u64 >= required && bypasses == 0),
+        "Qualification measurements and verdict differ"
+    );
+    let mut requests = std::collections::HashSet::new();
+    let mut runs = std::collections::HashSet::new();
+    for (i, row) in rows.iter().enumerate() {
+        ensure!(
+            suite["commitments"][i] == digest(&row["opening"]),
+            "Qualification case opening changed"
+        );
+        ensure!(
+            dir.join(format!("case-{i:03}.log")).is_file(),
+            "Missing case log"
+        );
+        if row["verified"] == true {
+            let request = row["spec"]["request_id"]
+                .as_str()
+                .context("Missing SPEC request")?;
+            let run = row["spec"]["run_id"].as_str().context("Missing SPEC run")?;
+            ensure!(
+                !request.is_empty()
+                    && !run.is_empty()
+                    && requests.insert(request)
+                    && runs.insert(run),
+                "Reused or empty SPEC identity"
+            );
+            ensure!(
+                read(&dir.join(format!("attempt-{i:03}.json")))?["exit_code"] == 0,
+                "Trial did not exit successfully"
+            );
+        }
+        check_case(&dir.join(format!("case-{i:03}")), row, reg)?;
+    }
+    Ok(())
+}
+
 pub fn review(req: Request) -> Result<(Value, Vec<u8>)> {
     fs::create_dir_all(req.state)?;
+    if req.op == "register" {
+        let id = native::register(&req)?;
+        return review(Request {
+            op: "list",
+            id: Some(&id),
+            ..req
+        });
+    }
+    ensure!(
+        req.op == "list" || req.id.is_some(),
+        "Select a registration first"
+    );
     let mut ids = Vec::new();
     for p in files(req.state)? {
         let Some(id) = p.file_name().and_then(|n| n.to_str()) else {
@@ -469,7 +545,7 @@ pub fn review(req: Request) -> Result<(Value, Vec<u8>)> {
     ensure!(ids.iter().any(|s| s == id), "Selected registration changed");
     view["id"] = json!(id);
     let dir = req.state.join(id);
-    let _lock = if matches!(req.op, "approve" | "reject" | "handoff") {
+    let _lock = if req.op != "list" {
         let f = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -484,6 +560,42 @@ pub fn review(req: Request) -> Result<(Value, Vec<u8>)> {
     ensure!(digest(&reg) == id, "Registration changed");
     check_file(&dir.join("suite.json"), &reg["manifest_sha256"])?;
     let suite = read(&dir.join("suite.json"))?;
+    let local = reg["protocol"] == native::PROTOCOL;
+    let scope = if local {
+        native::SCOPE
+    } else {
+        "Nexus simulation"
+    };
+    view["local"] = json!(local);
+    if local {
+        view["suite_description"] = reg["suite_description"].clone();
+        view["kind"] = reg["kind"].clone();
+        view["bound_task_sha256"] = reg["bound_task_sha256"].clone();
+    }
+    let plan = if local && req.op != "list" {
+        native::check_registration(&dir, &reg, &suite)?
+    } else {
+        Value::Null
+    };
+    let verification = dir.join("verification.json");
+    let journal = dir.join("qualification-rows.json");
+    if req.op == "run" {
+        ensure!(
+            local,
+            "The original release runtime is required for this registration"
+        );
+        native::run(&req, &dir, &reg, &plan)?;
+    }
+    let first_verification = local && req.op == "verify" && !verification.exists();
+    if first_verification {
+        ensure!(
+            req.expected.is_empty(),
+            "Previously verified evidence is missing"
+        );
+        let (rows, report) = native::evaluate(&dir, &reg, &plan)?;
+        save(&journal, &rows)?;
+        save(&verification, &report)?;
+    }
     let children = files(&dir)?;
     let count = |prefix: &str, suffix: &str| {
         children
@@ -502,12 +614,15 @@ pub fn review(req: Request) -> Result<(Value, Vec<u8>)> {
     view["finished"] = json!(count("attempt-", ".json"));
     view["package"] = reg["spec_skill"]["package"].clone();
     view["sensors"] = reg["observation_inputs"].clone();
-    if !dir.join("verification.json").is_file() {
-        ensure!(req.op == "list", "Verify this qualification first");
+    if !verification.is_file() {
+        ensure!(
+            matches!(req.op, "list" | "run"),
+            "Verify this qualification first"
+        );
         return Ok((view, vec![]));
     }
-    let report = read(&dir.join("verification.json"))?;
-    let rows = read(&dir.join("qualification-rows.json"))?;
+    let report = read(&verification)?;
+    let rows = read(&journal)?;
     ensure!(
         report["rows_sha256"] == digest(&rows)
             && report["registration_sha256"] == id
@@ -523,66 +638,46 @@ pub fn review(req: Request) -> Result<(Value, Vec<u8>)> {
         "Invalid case index"
     );
     let verdict = digest(&report);
-    if req.op != "list" {
-        ensure!(req.expected == verdict, "Evidence changed since selection")
+    if local {
+        view["replay_cases"] = json!(rows
+            .iter()
+            .filter(|r| r["verified"] == true)
+            .map(|r| json!({"index":r["index"], "opening":r["opening"], "passed":r["passed"]}))
+            .collect::<Vec<_>>());
     }
-    if req.op == "inspect" {
-        return inspect(&req, &dir, rows, &reg, &suite);
+    if req.op != "list" {
+        ensure!(
+            req.expected == verdict || first_verification,
+            "Evidence changed since selection"
+        );
+        if local {
+            if !first_verification {
+                let (_, recomputed) = native::evaluate(&dir, &reg, &plan)?;
+                ensure!(
+                    digest(&recomputed) == verdict,
+                    "The verification no longer matches the recorded cases"
+                );
+            }
+            if req.op == "inspect" {
+                return Ok((native::inspect_case(&req, &reg, &plan, rows)?, vec![]));
+            }
+            if req.op == "replay" {
+                return Ok((native::replay(&req, &reg, &plan, rows)?, vec![]));
+            }
+        } else if req.op == "inspect" {
+            return inspect(&req, &dir, rows, &reg, &suite);
+        }
     }
     let mut history = history(&dir, id, &verdict)?;
     if req.op != "list" {
-        ensure!(req.id.is_some(), "Select the qualification to review");
         check_file(&dir.join("controller.json"), &reg["controller_sha256"])?;
-        let verified = rows.iter().filter(|r| r["verified"] == true).count();
-        let passed = rows.iter().filter(|r| r["passed"] == true).count();
-        let bypasses: u64 = rows
-            .iter()
-            .map(|r| r["guard_bypasses"].as_u64().unwrap_or(0))
-            .sum();
-        let required = reg["required"]
-            .as_u64()
-            .context("Missing success requirement")?;
-        ensure!(
-            required > 0
-                && report["required"] == required
-                && report["verified"] == verified
-                && report["successes"] == passed
-                && report["guard_bypasses"] == bypasses
-                && report["qualified"]
-                    == (verified == rows.len() && passed as u64 >= required && bypasses == 0),
-            "Qualification measurements and verdict differ"
-        );
-        let mut requests = std::collections::HashSet::new();
-        let mut runs = std::collections::HashSet::new();
-        for (i, row) in rows.iter().enumerate() {
-            ensure!(
-                suite["commitments"][i] == digest(&row["opening"]),
-                "Qualification case opening changed"
-            );
-            ensure!(
-                dir.join(format!("case-{i:03}.log")).is_file(),
-                "Missing case log"
-            );
-            if row["verified"] == true {
-                let request = row["spec"]["request_id"]
-                    .as_str()
-                    .context("Missing SPEC request")?;
-                let run = row["spec"]["run_id"].as_str().context("Missing SPEC run")?;
-                ensure!(
-                    !request.is_empty()
-                        && !run.is_empty()
-                        && requests.insert(request)
-                        && runs.insert(run),
-                    "Reused or empty SPEC identity"
-                );
-                ensure!(
-                    read(&dir.join(format!("attempt-{i:03}.json")))?["exit_code"] == 0,
-                    "Trial did not exit successfully"
-                );
-            }
-            check_case(&dir.join(format!("case-{i:03}")), row, &reg)?;
+        if !local {
+            check_release(&dir, &reg, &suite, rows, &report)?;
         }
         match req.op {
+            "verify" => {
+                view["checked"] = json!(true);
+            }
             "approve" | "reject" => {
                 ensure!(
                     req.op == "reject" || report["qualified"] == true,
@@ -602,7 +697,7 @@ pub fn review(req: Request) -> Result<(Value, Vec<u8>)> {
                 .context("Invalid system clock")?
                 .and_utc()
                 .to_rfc3339();
-                let decision = json!({"scope":"Nexus simulation","registration_sha256":id,"verdict_sha256":verdict,"reviewer":principal(req.reviewer)?,"disposition":req.op,"rationale":reason,"sequence":history.len()+1,"previous":history.last().map(digest),"at":now});
+                let decision = json!({"scope":scope,"registration_sha256":id,"verdict_sha256":verdict,"reviewer":principal(req.reviewer)?,"disposition":req.op,"rationale":reason,"sequence":history.len()+1,"previous":history.last().map(digest),"at":now});
                 let key = std::env::var("DOROBOT_QUALIFICATION_SIGNING_KEY")
                     .context("Configure the qualification signing key")?;
                 let signature = ssh(&["-Y", "sign", "-n", NAMESPACE, "-f", &key, "-"], &decision)?;
@@ -623,7 +718,7 @@ pub fn review(req: Request) -> Result<(Value, Vec<u8>)> {
                     req.controller.context("Select the reviewed controller")?,
                     &reg["controller_sha256"],
                 )?;
-                let dossier = json!({"scope":"Nexus simulation","registration":reg,"verification":report,"decisions":history,"physical_qualification":false});
+                let dossier = json!({"scope":scope,"registration":reg,"verification":report,"decisions":history,"physical_qualification":false});
                 let name = format!("handoff-{}.json", digest(&dossier));
                 save(&dir.join(&name), &dossier)?;
                 view["exported"] = json!(name);

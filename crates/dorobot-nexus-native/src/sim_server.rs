@@ -4552,6 +4552,16 @@ pub fn run_visual_approach_simulation(
     let dist_err = (final_dist - standoff_m).abs();
     let wheel_ok = eval["wheel_guard"]["ok"].as_bool().unwrap_or(false);
     let passed = dist_err <= 0.08 && sim.env_contacts.is_empty() && wheel_ok;
+    if req.robot_trace {
+        // Persist the judge's world observations only after the RGB controller stops.
+        crate::atomic_write_json(
+            &req.out_dir.join("approach-measurement.json"),
+            &json!({
+                "base_xyz":base_xyz, "cube_xyz":cube_xyz, "color":target_color.name(),
+                "wheel_guard":eval["wheel_guard"], "contacts":sim.env_contacts, "steps":sim.tick,
+            }),
+        )?;
+    }
 
     let result_json = json!({
         "kind": "visual-approach",

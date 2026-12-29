@@ -1,6 +1,9 @@
-//! Register held-out suites and review their replayed Nexus measurements.
+//! Register Nexus simulation suites and review their measurements.
 use super::*;
-use dorobot_studio_core::runtime;
+use dorobot_studio_core::{
+    api::qualification::{registration_issue, review, Request},
+    runtime,
+};
 use serde_json::Value;
 use std::{
     sync::mpsc,
@@ -22,7 +25,7 @@ pub(super) struct Qualification {
     message: String,
     next_progress: Option<Instant>,
     progress: Option<(usize, usize)>,
-    failed_index: usize,
+    replay_index: usize,
     loaded_comparison: Option<(String, u64)>,
     comparison: Value,
     inspecting: bool,
@@ -61,15 +64,25 @@ impl Panel {
         id: Option<String>,
     ) {
         let robot = w.robot;
-        let root = runtime::root();
         let state = runtime::user_data().join("aisle/qualifications");
         let controller = w.prepared.clone();
         let name = self.root.text_input(cx, ids!(qa_reviewer)).text();
         let reason = self.root.text_input(cx, ids!(qa_reason)).text();
         let expected = s(&self.qualification.catalog, "verdict_sha256").to_owned();
-        let _ = &self.qualification.failed_index;
+        let digest = w.prepared_digest().map(str::to_owned);
         let retry = self.qualification.inspected_retry.clone();
-        let case_index = self.qualification.case_index;
+        let case_index = if op == "replay" {
+            let Some(index) = self.qualification.catalog["replay_cases"]
+                .get(self.qualification.replay_index)
+                .and_then(|r| r["index"].as_u64())
+            else {
+                self.qualification.message = "Choose a verified local case to replay.".into();
+                return;
+            };
+            index as usize
+        } else {
+            self.qualification.case_index
+        };
         let exposure_index = self.qualification.exposure_index;
         let (tx, rx) = mpsc::channel();
         self.qualification.pending = Some(rx);
@@ -77,28 +90,29 @@ impl Panel {
         self.qualification.message.clear();
         std::thread::spawn(move || {
             let result = (|| {
-                let _ = &root;
-                if matches!(op, "list" | "inspect" | "approve" | "reject" | "handoff") {
-                    use dorobot_studio_core::api::qualification::{review, Request};
-                    let (data, frame) = review(Request {
-                        op,
-                        state: &state,
-                        robot: robot.name(),
-                        id: id.as_deref(),
-                        expected: &expected,
-                        case: case_index,
-                        exposure: exposure_index,
-                        retry: retry.as_ref(),
-                        controller: controller.as_deref(),
-                        reviewer: &name,
-                        rationale: &reason,
-                    })
-                    .map_err(|e| e.to_string())?;
-                    return Ok(QualificationReply { data, frame });
+                if matches!(op, "register" | "replay") {
+                    let file = controller.as_ref().ok_or("Prepare a controller first")?;
+                    let current =
+                        dorobot_nexus_native::sha256_file(file).map_err(|e| e.to_string())?;
+                    if Some(current) != digest {
+                        return Err("The selected controller changed. Prepare it again.".to_owned());
+                    }
                 }
-                Err(format!(
-                    "Qualification operation '{op}' is not available in pure-Rust mode (legacy Python worker removed)"
-                ))
+                let (data, frame) = review(Request {
+                    op,
+                    state: &state,
+                    robot: robot.name(),
+                    id: id.as_deref(),
+                    expected: &expected,
+                    case: case_index,
+                    exposure: exposure_index,
+                    retry: retry.as_ref(),
+                    controller: controller.as_deref(),
+                    reviewer: &name,
+                    rationale: &reason,
+                })
+                .map_err(|e| format!("{e:#}"))?;
+                Ok(QualificationReply { data, frame })
             })();
             let _ = tx.send(result);
             SignalToUI::set_ui_signal();
@@ -175,28 +189,30 @@ impl Panel {
                                 .collect(),
                         );
                         selector.set_selected_item(cx, 0);
-                        self.qualification.failed_index = 0;
+                        self.qualification.replay_index = 0;
                     }
-                    let failures = v["failures"].as_array().cloned().unwrap_or_default();
-                    let failed = self.root.drop_down(cx, ids!(qa_cases));
-                    failed.set_labels(
-                        cx,
-                        if failures.is_empty() {
-                            vec!["No failed layouts".into()]
-                        } else {
-                            failures
-                                .iter()
-                                .map(|r| {
-                                    format!(
-                                        "Case {} · {}",
-                                        r["index"],
-                                        s(r, "reason").trim_start_matches("ValueError: ")
-                                    )
-                                })
-                                .collect()
-                        },
-                    );
-                    failed.set_selected_item(cx, self.qualification.failed_index);
+                    let mut labels: Vec<_> = v["replay_cases"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|row| {
+                            let status = if row["passed"] == true {
+                                "passed"
+                            } else {
+                                "failed"
+                            };
+                            let fixture = s(&row["opening"], "fixture");
+                            format!("Case {} · {fixture} · {status}", row["index"])
+                        })
+                        .collect();
+                    if labels.is_empty() {
+                        labels.push("No measured cases".into());
+                    }
+                    self.qualification.replay_index =
+                        self.qualification.replay_index.min(labels.len() - 1);
+                    let cases = self.root.drop_down(cx, ids!(qa_cases));
+                    cases.set_labels(cx, labels);
+                    cases.set_selected_item(cx, self.qualification.replay_index);
                     let ids = v["ids"].as_array().cloned().unwrap_or_default();
                     let labels = if ids.is_empty() {
                         vec!["No registrations".into()]
@@ -221,6 +237,10 @@ impl Panel {
                         cx,
                         ids.iter().position(|id| id == &v["selected"]).unwrap_or(0),
                     );
+                    if v["checked"] == true {
+                        self.qualification.message =
+                            "Recorded measurements checked against the registration.".into();
+                    }
                     if let Some(file) = v["exported"].as_str() {
                         self.qualification.message = format!(
                             "Saved {}",
@@ -242,14 +262,27 @@ impl Panel {
         let pending = self.qualification.pending.is_some();
         let selected = s(v, "selected");
         let reg = !selected.is_empty();
-        let zh = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
+        let local = v["local"] == true;
+        let issue = if w.prepared.is_some() && w.prepared_digest().is_some() {
+            registration_issue(w.robot.name(), &w.plan)
+        } else {
+            Some("In Task, select a skill and prepare a controller for this robot.")
+        };
+        let zh =
+            dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
         let scope = if let Some(desc) = v["suite_description"].as_str().filter(|s| !s.is_empty()) {
             format!("{} · {desc}", w.robot.name())
+        } else if reg {
+            format!(
+                "{} · archived release simulation · {}",
+                w.robot.name(),
+                s(v, "protocol")
+            )
         } else if zh {
-            format!("{} · 已注册独立仿真测试集 · 零安全绕过", w.robot.name())
+            format!("{} · 本地 Nexus 仿真 · 每个案例均需验证", w.robot.name())
         } else {
             format!(
-                "{} · registered held-out simulation suite · zero guard bypasses",
+                "{} · local Nexus simulation · verify all cases before review",
                 w.robot.name()
             )
         };
@@ -279,11 +312,15 @@ impl Panel {
                 s(v, "controller_sha256"),
                 selected
             )
-        } else if zh {
-            "请先在「3 任务」选择任务并准备控制器，再回来注册测试集。".into()
+        } else if issue.is_none() {
+            format!(
+                "Prepared {} · {}\nController {}",
+                s(&w.plan["spec_skill"]["package"], "name"),
+                s(&w.plan["spec_skill"]["package"], "source"),
+                w.prepared_digest().unwrap_or("")
+            )
         } else {
-            "Select a task skill in Task and prepare a controller to register it."
-                .into()
+            String::new()
         };
         self.label(cx, ids!(qa_identity), &ident);
         if reg
@@ -319,11 +356,19 @@ impl Panel {
         ));
         let result = if r.is_object() {
             format!(
-                "{} / {} passed · {} verified · {} guard bypasses · {}",
+                "{} / {} passed · {} verified · {} {} · {}",
                 r["successes"],
                 r["cases"],
                 r["verified"],
-                r["guard_bypasses"],
+                r["guard_bypasses"]
+                    .as_u64()
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "unmeasured".into()),
+                if local {
+                    "command-limit violations"
+                } else {
+                    "guard bypasses"
+                },
                 if r["qualified"] == true {
                     "Simulation gate met"
                 } else {
@@ -350,10 +395,13 @@ impl Panel {
         self.root
             .widget(cx, ids!(qa_failure_scroll))
             .set_visible(cx, !failures.is_empty());
-        let selected_case = v["failures"]
-            .get(self.qualification.failed_index)
+        let selected_case = v["replay_cases"]
+            .get(self.qualification.replay_index)
             .and_then(|row| row["index"].as_u64());
         let development = selected_case.is_some();
+        let compatible = issue.is_none()
+            && v["kind"] == w.plan["kind"]
+            && v["bound_task_sha256"] == w.plan["bound_task_sha256"];
         self.root
             .widget(cx, ids!(qa_development))
             .set_visible(cx, development);
@@ -383,10 +431,12 @@ impl Panel {
             .set_enabled(cx, self.qualification.pending.is_none());
         if show {
             let scored = |passed: &Value| if passed == true { "passed" } else { "failed" };
-            self.label(cx,ids!(qa_comparison),&format!("Case {} · baseline {} → candidate {} · {} scored ticks · {} guard bypasses\nCandidate {}",
+            self.label(cx,ids!(qa_comparison),&format!("Case {} · baseline {} → candidate {} · {} scored ticks · {} command-limit violations\nCandidate {}",
                 c["case"],scored(&c["baseline_passed"]),scored(&c["candidate_passed"]),c["physics_ticks"],c["bypasses"],s(c,"candidate_controller_sha256")));
         }
         let review = &v["latest_review"];
+        let signer_ready = std::env::var_os("DOROBOT_QUALIFICATION_SIGNING_KEY").is_some()
+            && std::env::var_os("DOROBOT_QUALIFICATION_ALLOWED_SIGNERS").is_some();
         let decision = if review.is_object() {
             format!(
                 "Signed {} · {} · {}\n{}",
@@ -395,6 +445,8 @@ impl Panel {
                 s(review, "at"),
                 s(review, "rationale")
             )
+        } else if r.is_object() && !signer_ready {
+            "To sign a decision, configure the reviewer key and allowed signers.".into()
         } else if r.is_object() {
             "Awaiting a trusted reviewer’s signature".into()
         } else {
@@ -409,39 +461,49 @@ impl Panel {
             .set_visible(cx, s(review, "disposition") == "approve");
         self.root
             .widget(cx, ids!(qa_run))
-            .set_visible(cx, reg && started < cases);
+            .set_visible(cx, reg && !r.is_object() && started < cases);
         self.label(
             cx,
             ids!(qa_status),
             if pending {
                 match self.qualification.operation.as_str() {
                     "run" => "Executing registered cases in Nexus…",
-                    "replay" => "Testing the selected controller on the disclosed layout in Nexus…",
+                    "register" => "Registering the frozen controller and cases…",
+                    "replay" => "Testing the selected controller on this case in Nexus…",
                     "verify" | "approve" | "reject" | "handoff" => {
-                        "Replaying measurements and checking package receipts…"
+                        "Checking the registered evidence and measurements…"
                     }
                     _ => "Loading qualification…",
                 }
-            } else {
+            } else if !self.qualification.message.is_empty() {
                 &self.qualification.message
+            } else if reg && !local {
+                "Archived release. Use its original runtime to execute cases or test revisions."
+            } else if let Some(message) = issue {
+                message
+            } else if development && !compatible {
+                "Select the same task and scene to replay this case."
+            } else if !reg {
+                "Register the prepared controller to freeze its simulation cases."
+            } else if started < cases {
+                "Run the remaining cases to enable verification."
+            } else if !r.is_object() {
+                "Verify the measurements before reviewing the cases."
+            } else {
+                "Replays are stored separately from the registered results."
             },
         );
         for (id, enabled) in [
-            (
-                ids!(qa_register) as &[LiveId],
-                w.prepared.is_some() && w.plan["spec_skill"].is_object(),
-            ),
-            (ids!(qa_run), reg && started < cases),
-            (
-                ids!(qa_replay_case),
-                development
-                    && w.prepared.is_some()
-                    && w.plan["spec_skill"].is_object(),
-            ),
+            (ids!(qa_register) as &[LiveId], issue.is_none()),
+            (ids!(qa_run), local && !r.is_object() && started < cases),
+            (ids!(qa_replay_case), development && local && compatible),
             (ids!(qa_refresh), true),
-            (ids!(qa_verify), reg && started == cases),
-            (ids!(qa_approve), r["qualified"] == true),
-            (ids!(qa_reject), r.is_object()),
+            (
+                ids!(qa_verify),
+                reg && (r.is_object() || (local && started == cases)),
+            ),
+            (ids!(qa_approve), signer_ready && r["qualified"] == true),
+            (ids!(qa_reject), signer_ready && r.is_object()),
             (
                 ids!(qa_export),
                 w.prepared_digest() == Some(s(v, "controller_sha256"))
@@ -500,9 +562,10 @@ impl Panel {
         self.root
             .widget(cx, ids!(qa_exposure_rgb))
             .set_visible(cx, n > 0);
-        self.root
-            .widget(cx, ids!(qa_exposure_caption))
-            .set_visible(cx, robot == Robot::Nano && v.is_object());
+        self.root.widget(cx, ids!(qa_exposure_caption)).set_visible(
+            cx,
+            robot == Robot::Nano && v.is_object() && qa.catalog["local"] != true,
+        );
         if n == 0 {
             self.label(
                 cx,
@@ -604,7 +667,7 @@ impl Panel {
             return true;
         }
         if let Some(i) = self.root.drop_down(cx, ids!(qa_cases)).selected(actions) {
-            self.qualification.failed_index = i;
+            self.qualification.replay_index = i;
             return true;
         }
         for (id, op) in [

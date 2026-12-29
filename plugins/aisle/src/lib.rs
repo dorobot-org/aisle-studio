@@ -1002,6 +1002,7 @@ script_mod! {
                 qa_scope := Body{}
                 Bar{Section{width:100 text:"Registration"} qa_selector := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["No registrations"]}}
                 qa_identity := Body{}
+                qa_status := Body{width:Fill height:Fit min_height:20}
                 Bar{qa_register := mod.widgets.ux.ToolButton{text:"Register current controller"} qa_run := mod.widgets.ux.PrimaryButton{text:"Run remaining cases"} qa_verify := mod.widgets.ux.ToolButton{text:"Verify measurements"}}
             }
             qa_review_card := Card{width:Fill height:Fit spacing:7
@@ -1020,14 +1021,13 @@ script_mod! {
                 }
                 qa_failure_scroll := ScrollYView{width:Fill height:72 flow:Down qa_failures := Body{max_lines:180}}
                 qa_development := View{width:Fill height:Fit flow:Down spacing:3 visible:false
-                    Bar{qa_cases := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["Choose failed layout"]} qa_replay_case := mod.widgets.ux.ToolButton{text:"Test current controller on layout"}}
+                    Bar{qa_cases := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["Choose case"]} qa_replay_case := mod.widgets.ux.ToolButton{text:"Test current controller on case"}}
                     qa_comparison := Body{visible:false}
                     qa_inspect_retry := mod.widgets.ux.ToolButton{text:"Inspect retry observations" visible:false}
                 }
                 Section{text:"Reviewer decision"} qa_decision := Body{}
                 Bar{Section{width:100 text:"Reviewer"} qa_reviewer := TextInput{width:Fill height:36 empty_text:"Trusted signer identity"} Section{width:62 text:"Reason"} qa_reason := TextInput{width:Fill height:36 empty_text:"Reason for this decision"}}
                 Bar{qa_approve := mod.widgets.ux.ToolButton{text:"Approve simulation"} qa_reject := mod.widgets.ux.ToolButton{text:"Reject simulation"} qa_export := mod.widgets.ux.ToolButton{text:"Export signed handoff"}}
-                qa_status := Body{}
             }
         }
         ev_catalog := TrialEvidence{visible:false}
