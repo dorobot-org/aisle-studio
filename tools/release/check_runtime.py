@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -51,6 +52,18 @@ def check_mujoco(resources):
                     time.sleep(0.2)
             request("/reset", {})
             tick = request("/debug/eval")["tick"]
+            for camera, width, height in [
+                ("observer", 800, 450), ("head", 640, 480), ("head", 1280, 800),
+                ("left_wrist", 640, 400), ("right_wrist", 64, 64), ("head", 320, 200),
+                ("observer", 640, 400), ("topdown", 1280, 800),
+            ]:
+                url = f"http://{address}/camera/{camera}.png?w={width}&h={height}"
+                with client.open(url, timeout=30) as response:
+                    image = response.read()
+                if (not image.startswith(b"\x89PNG\r\n\x1a\n") or len(image) < 24
+                        or struct.unpack(">II", image[16:24]) != (width, height)):
+                    raise RuntimeError(f"Unexpected {camera} image at {width}x{height}")
+                print(f"MuJoCo camera {camera} returned {width}x{height}")
             for step in range(2):
                 if step:
                     request("/act/step", {"steps": 1})

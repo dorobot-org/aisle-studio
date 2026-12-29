@@ -14,7 +14,7 @@ Run the release input check before a build. It uses the same Git archive and mes
 python3 tools/release/build_macos.py --build /tmp/aisle-studio-rc1 --check-inputs
 ```
 
-Mount the DMG and copy the app outside the checkout. Check the packaged helper executables, Python runtime, and MuJoCo judge. The check runs a local folding simulation and verifies two judge replies one physics tick apart.
+The builder checks the signed app before creating the DMG. To repeat the check after installation, mount the DMG, copy the app outside the checkout and run the command below. It checks the helper executables and bundled Python runtime, requests eight camera images in a local folding simulation and verifies two judge replies one physics tick apart.
 
 ```sh
 python3 tools/release/check_runtime.py "/Applications/AISLE Studio.app"

@@ -11,6 +11,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
@@ -405,6 +406,7 @@ def build_app(args, media, archive, repo, image, inputs):
     for f in binaries:
         run("codesign", "--force", "--sign", "-", f, stderr=subprocess.DEVNULL)
     run("codesign", "--force", "--sign", "-", app)
+    run(sys.executable, "-B", HERE / "check_runtime.py", app)
     run("codesign", "--verify", "--deep", "--strict", app)
     (image / "Applications").symlink_to("/Applications", target_is_directory=True)
 
