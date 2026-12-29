@@ -2,7 +2,7 @@
 //! including SPEC receipts and a separate observation and acceptance contract.
 use super::*;
 use crate::api::{aisle::Robot, native_batch, skill_registry};
-use dorobot_nexus_native::{run_native_simulation, NativeController, NativeSimRequest};
+use dorobot_nexus_native::{run_native_simulation_for_layout, NativeController, NativeSimRequest};
 use std::path::PathBuf;
 
 mod measure;
@@ -193,7 +193,7 @@ fn execute(dir: &Path, case: &Path, robot: &str, opening: &Value) -> Result<()> 
     let bound_scene_path = read(&controller_path)?["bound_task_sha256"]
         .as_str()
         .map(|_| dir.join("bound-task.json"));
-    run_native_simulation(&NativeSimRequest {
+    let request = NativeSimRequest {
         robot: robot.into(),
         urdf_path: model(robot)?,
         controller_path,
@@ -209,7 +209,8 @@ fn execute(dir: &Path, case: &Path, robot: &str, opening: &Value) -> Result<()> 
         live_view: None,
         cancel: None,
         robot_trace: true,
-    })?;
+    };
+    run_native_simulation_for_layout(&request, opening["seed"].as_u64())?;
     Ok(())
 }
 
@@ -616,6 +617,12 @@ mod tests {
         assert!(call("inspect", "stale").is_err());
         assert!(call("inspect", sha)?["summary"].is_string());
         let dir = state.join(id);
+        if kind == "table-transfer" {
+            for (index, opening) in openings(&read(&plan)?).iter().enumerate() {
+                let result = read(&dir.join(format!("case-{index:03}/result.json")))?;
+                assert_eq!(result["seed"], opening["seed"]);
+            }
+        }
         if replay {
             let original = artifacts(&dir)?;
             let cmp = call("replay", sha)?;

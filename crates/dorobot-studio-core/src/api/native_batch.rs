@@ -2,7 +2,7 @@
 //! The batch file is the durable job record. Only a registered worker may claim a row.
 use super::aisle::{bound_task_file, Robot};
 use dorobot_nexus_native::{
-    run_native_simulation, sample_trial_layout, sha256_file, NativeSimRequest, SimCancel,
+    run_native_simulation_for_layout, sample_trial_layout, sha256_file, NativeSimRequest, SimCancel,
 };
 use makepad_widgets::SignalToUI;
 use serde_json::{json, Value};
@@ -855,7 +855,7 @@ fn execute(
                 }
             }
         });
-        let result = run_native_simulation(&req);
+        let result = run_native_simulation_for_layout(&req, Some(seed));
         let _ = done.send(());
         let result = result?;
         let measured = read(&dir.join("result.json")).map_err(io::Error::other)?;

@@ -49,7 +49,9 @@ pub(super) fn check(case: &Path, plan: &Value, hash: &Value, opening: &Value) ->
         let expected =
             serde_json::to_value(dorobot_nexus_native::sim_server::default_demo_env(seed))?;
         ensure!(
-            env == expected && read(&case.join("input-environment.json"))? == expected,
+            env == expected
+                && read(&case.join("input-environment.json"))? == expected
+                && (ctrl.kind != "table-transfer" || result["seed"].as_u64() == Some(seed)),
             "Layout differs from registered seed"
         );
     } else if !plan["bound_task_sha256"].is_null() {

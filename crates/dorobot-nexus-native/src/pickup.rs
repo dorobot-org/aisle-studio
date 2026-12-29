@@ -595,6 +595,26 @@ pub fn run_pickup_simulation(
     nexus_env: &NexusEnvironment,
     environment_source: &'static str,
 ) -> io::Result<NativeSimOutcome> {
+    run_pickup_for_layout(
+        req,
+        scene,
+        ctrl,
+        controller_hash,
+        nexus_env,
+        environment_source,
+        None,
+    )
+}
+
+pub(super) fn run_pickup_for_layout(
+    req: &NativeSimRequest,
+    scene: &SceneInspection,
+    ctrl: &NativeController,
+    controller_hash: &str,
+    nexus_env: &NexusEnvironment,
+    environment_source: &'static str,
+    layout_seed: Option<u64>,
+) -> io::Result<NativeSimOutcome> {
     let stopped =
         || io::Error::new(io::ErrorKind::Interrupted, "Stopped by operator before the run finished");
 
@@ -3163,7 +3183,7 @@ pub fn run_pickup_simulation(
         "requested": requested_names,
         "seed": req.bound_scene_path.as_ref()
             .and_then(|p| fs::read(p).ok()).and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-            .and_then(|v| v["seed"].as_u64()).unwrap_or(0),
+            .and_then(|v| v["seed"].as_u64()).or(layout_seed).unwrap_or(0),
         "physics_ticks": executed_steps,
         "wheel_supported_ticks": wheel_supported_ticks.min(executed_steps),
         "peak_tilt_deg": peak_tilt_deg,
