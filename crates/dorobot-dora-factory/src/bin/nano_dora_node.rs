@@ -1628,15 +1628,16 @@ impl MotionExecutor {
         let q6_cur = enc[format!("{act}_j6_gripper")]
             .as_f64()
             .map(|q| {
-                // Thin flat tools (`cube_width_m <= 0.038 || obj_height_m <= 0.026`, e.g. Blue
-                // Wrench 32x16mm & Green Hammer 48x24mm) MUST hold gently at `(q + 0.045)` capped
-                // at `0.615` and NEVER loosen down to `grip_carry_rad(0.048)=0.415` (which opens
-                // the jaws +10 mm outside the shelf!) or jump +0.115 into V-wedge pop!
-                // Taller objects keep `+0.115 rad` anti-slip margin up to `q6_max` and never loosen.
+                // At shelf dock the arm is ALREADY holding the object stably at `q` in CUP-G!
+                // Never double-squeeze `+0.045` on thin flat tools (which pops Blue Wrench /
+                // Green Hammer +8 cm straight out of the jaws on `NEW_prealign`) or `+0.115` on
+                // spheres like Red Apple (watermelon-seed expulsion). Keep a minimal gentle
+                // hold margin (`+0.012` thin tools / `+0.025` blocks & spheres) and NEVER loosen
+                // below `q`.
                 if cube_width_m <= 0.038 || obj_height_m <= 0.026 {
-                    (q + 0.045).min(0.615).max(q).clamp(-0.15, 0.855)
+                    (q + 0.012).min(0.615).max(q).clamp(-0.15, 0.855)
                 } else {
-                    (q + 0.115).min(q6_max).max(q + 0.045).clamp(-0.15, 0.855)
+                    (q + 0.025).min(q6_max).max(q).clamp(-0.15, 0.855)
                 }
             })
             .unwrap_or(q6_max);

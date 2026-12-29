@@ -165,18 +165,13 @@ fn perceive_rgb(
     let mut held_right_colors = Vec::new();
     if let Some(entries) = j["cubes"].as_object() {
         for (cname, val) in entries {
-            // In CUP-G carry (`|j5_roll| > 0.80`, wrist tilted +60° upward at the blank ceiling)
-            // with closed jaws (`q6 > -0.18`), empty jaws measure `total_frac <= 0.00005` (~5 px),
-            // whereas two-tone tools like `Green Hammer` held steel-head-first in the mirrored
-            // right wrist still show `0.003..0.007` (500–1,200 vivid green px) outside the legacy
-            // left-arm ROI. Accepting `total_frac >= 0.0012` (~207 px, 40× above empty jaw)
-            // prevents false-negative drop aborts at `Right Shelf` without any empty-jaw risk.
-            let l_feat = val["wrist_carry_features"].as_array();
-            let l_total = l_feat.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0);
-            let l_q6 = l_feat.and_then(|a| a.get(8)).and_then(Value::as_f64).unwrap_or(-0.295);
-            let l_j5 = l_feat.and_then(|a| a.get(9)).and_then(Value::as_f64).unwrap_or(0.0);
-            let held = val["held_in_left_wrist"].as_bool().unwrap_or(false)
-                || (l_q6 > -0.18 && l_j5.abs() > 0.80 && l_total >= 0.0012);
+            // `Red Apple`, `Yellow Block`, and `Blue Wrench` are solid single-color objects that
+            // pass `held_in_*_wrist` cleanly (`roi > 0.15`); applying a loose `total_frac >= 0.0012`
+            // fallback to red/yellow near warm oak bookshelves can false-positive empty jaws after
+            // a transit drop and skip `try=2` recovery! Restrict the CUP-G `total_frac` fallback
+            // strictly to two-tone `green` tools (`Green Hammer` held steel-head-first in right
+            // wrist, where `r_total = 0.003..0.007` vs empty jaw `<= 0.00005`).
+            let held = val["held_in_left_wrist"].as_bool().unwrap_or(false);
             if held {
                 held_colors.push(cname.clone());
             }
@@ -185,7 +180,10 @@ fn perceive_rgb(
             let r_q6 = r_feat.and_then(|a| a.get(8)).and_then(Value::as_f64).unwrap_or(-0.295);
             let r_j5 = r_feat.and_then(|a| a.get(9)).and_then(Value::as_f64).unwrap_or(0.0);
             let held_right = val["held_in_right_wrist"].as_bool().unwrap_or(false)
-                || (r_q6 > -0.18 && r_j5.abs() > 0.80 && r_total >= 0.0012);
+                || (cname.eq_ignore_ascii_case("green")
+                    && r_q6 > -0.18
+                    && r_j5.abs() > 0.80
+                    && r_total >= 0.0025);
             if held_right {
                 held_right_colors.push(cname.clone());
             }
