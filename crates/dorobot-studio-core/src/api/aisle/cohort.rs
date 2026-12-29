@@ -50,10 +50,11 @@ fn format_native_failure_reason(r: &Value) -> String {
     if kind == "table-transfer" {
         return "Placement counts unavailable".into();
     }
-    if kind == "visual-approach" || r["final_distance_m"].is_f64() {
-        let dist = r["final_distance_m"].as_f64().unwrap_or(0.0);
-        let standoff = r["standoff_m"].as_f64().unwrap_or(0.0);
-        return format!("Final distance {dist:.3} m vs target {standoff:.2} m");
+    if let Some(dist) = r["final_distance_m"].as_f64() {
+        return match r["standoff_m"].as_f64() {
+            Some(target) => format!("Final distance {dist:.3} m vs target {target:.2} m"),
+            None => format!("Final distance {dist:.3} m"),
+        };
     }
     if let Some(reason) = r["reason"]
         .as_str()
@@ -160,6 +161,16 @@ pub(super) fn load_native_cohort(path: &Path) -> io::Result<(String, String, Vec
         let rows = doc["repetitions"]
             .as_array()
             .ok_or_else(|| io::Error::other("Missing repetitions"))?;
+        // A retry has its own measured outcome, but cannot replace an omitted
+        // original repetition when checking the declared batch size.
+        let originals = rows.iter().filter(|r| r["retry_of"].is_null()).count();
+        if let Some(expected) = doc["configuration"]["repeat_count"].as_u64() {
+            if expected != originals as u64 {
+                return Err(io::Error::other(format!(
+                    "Cannot verify batch. Expected {expected} original repetitions, found {originals}."
+                )));
+            }
+        }
         let mut used = BTreeSet::new();
         for row in rows {
             let trial = trial_dir(&dir, row)
@@ -202,6 +213,50 @@ pub(super) fn load_native_cohort(path: &Path) -> io::Result<(String, String, Vec
     Ok((robot, format!("{:x}", inventory.finalize()), cases))
 }
 
+// Older recordings have no task digest. In those cases use task inputs only,
+// so a change in the measured outcome cannot change the pairing.
+fn task_identity(doc: &Value, rep: &Value, result: &Value) -> String {
+    for field in ["task_sha256", "scenario_id"] {
+        for record in [rep, doc, result] {
+            if let Some(id) = record[field].as_str().filter(|s| !s.is_empty()) {
+                return id.to_owned();
+            }
+        }
+    }
+    let kind = result["kind"].as_str().unwrap_or_else(|| {
+        if result["joint"].is_string() {
+            "joint-inspection"
+        } else if result["final_distance_m"].is_number() {
+            "visual-approach"
+        } else {
+            ""
+        }
+    });
+    let fields: &[&str] = match kind {
+        "joint-inspection" => &["joint", "requested_delta", "fixture"],
+        "standing-inspection" => &["joint", "requested_delta", "impact"],
+        "visual-approach" => &["color", "standoff_m"],
+        "table-transfer" => &["requested", "target_surface"],
+        _ => &[],
+    };
+    let mut key = kind.to_owned();
+    for &field in fields {
+        if !result[field].is_null() {
+            key.push_str(&format!(" {field}={}", result[field]));
+        }
+    }
+    key
+}
+
+fn disagree(values: &[&Value]) -> bool {
+    let mut present = values
+        .iter()
+        .filter(|v| !v.is_null() && v.as_str() != Some(""));
+    present
+        .next()
+        .is_some_and(|first| present.any(|v| v != first))
+}
+
 fn measured_case(
     index: usize,
     doc: &Value,
@@ -220,21 +275,7 @@ fn measured_case(
         .unwrap_or("Unknown")
         .to_owned();
     let seed = rep["seed"].as_u64().or_else(|| result["seed"].as_u64());
-    let task = [
-        &rep["task_sha256"],
-        &doc["task_sha256"],
-        &result["task_sha256"],
-        &result["scenario_id"],
-        &rep["scenario_id"],
-        &doc["scenario_id"],
-        &result["kind"],
-        &result["joint"],
-    ]
-    .into_iter()
-    .filter_map(Value::as_str)
-    .find(|s| !s.is_empty())
-    .unwrap_or("")
-    .to_owned();
+    let task = task_identity(doc, rep, result);
 
     if row.is_some() {
         if !matches!(rep["status"].as_str(), Some("completed" | "failed")) {
@@ -256,15 +297,26 @@ fn measured_case(
             {
                 issues.push("Measured outcome disagrees with the batch".into());
             }
-            if [&rep["robot"], &doc["robot"]]
-                .into_iter()
-                .any(|v| v.is_string() && v != &robot)
-                || (result["seed"].is_number() && result["seed"].as_u64() != seed)
-                || (result["controller_hash"].is_string()
-                    && rep["controller_sha256"].is_string()
-                    && result["controller_hash"] != rep["controller_sha256"])
+            if disagree(&[&result["robot"], &rep["robot"], &doc["robot"]])
+                || disagree(&[&result["seed"], &rep["seed"]])
+                || disagree(&[&result["repetition"], &rep["repetition"]])
+                || disagree(&[
+                    &result["task_sha256"],
+                    &rep["task_sha256"],
+                    &doc["task_sha256"],
+                ])
+                || disagree(&[
+                    &result["scenario_id"],
+                    &rep["scenario_id"],
+                    &doc["scenario_id"],
+                ])
+                || disagree(&[
+                    &result["controller_hash"],
+                    &rep["controller_sha256"],
+                    &doc["controller_sha256"],
+                ])
             {
-                issues.push("Robot, seed or controller does not match the trial".into());
+                issues.push("The recorded robot, task, seed, repetition or controller disagrees with the batch".into());
             }
             let ticks = result["steps"]
                 .as_u64()
@@ -512,6 +564,58 @@ mod tests {
             assert_eq!(doc["verified_guard_bypasses"], json!(guard));
             assert_eq!(doc["qualified"], false);
             assert_eq!(doc["successes"], 1);
+        }
+    }
+
+    #[test]
+    fn detect_missing_originals_and_contradictions_in_declared_inputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        batch(tmp.path(), &[(21, true)], Some(0));
+        let file = tmp.path().join("batch.json");
+        let mut doc: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        doc["configuration"] = json!({"repeat_count":2});
+        fs::write(&file, doc.to_string()).unwrap();
+        assert!(load_native_cohort(tmp.path()).is_err());
+        doc["configuration"]["repeat_count"] = json!(1);
+        for field in ["controller_sha256", "task_sha256", "scenario_id"] {
+            let mut inconsistent = doc.clone();
+            inconsistent[field] = json!("first");
+            inconsistent["repetitions"][0][field] = json!("second");
+            fs::write(&file, inconsistent.to_string()).unwrap();
+            let report = eval(tmp.path(), None);
+            assert_eq!(report["verified"], 0);
+            assert_eq!(report["qualified"], false);
+        }
+    }
+
+    #[test]
+    fn same_seed_different_unbound_targets_are_unpaired() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        for (a, b) in [
+            (
+                json!({"joint":"elbow","requested_delta":0.2}),
+                json!({"joint":"elbow","requested_delta":0.3}),
+            ),
+            (
+                json!({"kind":"visual-approach","color":"red"}),
+                json!({"kind":"visual-approach","color":"blue"}),
+            ),
+            (
+                json!({"kind":"table-transfer","target_surface":"A"}),
+                json!({"kind":"table-transfer","target_surface":"B"}),
+            ),
+        ] {
+            for (dir, mut result, ok) in [(first.path(), a, true), (second.path(), b, false)] {
+                result["task_success"] = json!(ok);
+                result["seed"] = json!(1);
+                result["robot"] = json!("Nano");
+                fs::write(dir.join("result.json"), result.to_string()).unwrap();
+            }
+            let report = eval(second.path(), Some(first.path()));
+            assert_eq!(report["matched"], 0);
+            assert_eq!(report["unmatched"], 2);
+            assert_eq!(report["counts"]["regressed"], 0);
         }
     }
 
