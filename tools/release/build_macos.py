@@ -46,6 +46,79 @@ def snapshot(repo, revision, target, *paths):
             files.extractall(target, filter="data")
 
 
+STUDIO_INPUTS = (
+    "data", "robots", "skills/aisle-nexus-task", "tools/dora_skill_factory", "tools/mujoco_sim_server",
+    "tools/nexus_workflow", "tools/g1",
+)
+STUDIO_HELPERS = ("nano_sim_server", "dora_skill_factory", "nano_dora_node", "imagewam_rollout")
+G1_MESH_BASE = "https://raw.githubusercontent.com/unitreerobotics/unitree_ros/master/robots/g1_description/meshes/"
+
+
+def prepare_meshes(studio, cache):
+    """Fill only missing G1 meshes, checking cached and downloaded bytes alike."""
+    pins = json.loads((HERE / "g1-meshes.json").read_text())
+    for urdf in (studio / "data").glob("*/*.urdf"):
+        for ref in {item.attrib["filename"] for item in ET.parse(urdf).iter("mesh")}:
+            path = urdf.parent / ref
+            if not path.resolve().is_relative_to(studio.resolve()):
+                raise ValueError(f"Mesh outside Studio tree: {ref}")
+            if urdf.parent.name != "g1":
+                if not path.is_file() or not path.stat().st_size:
+                    raise ValueError(f"Missing mesh for {urdf.name}: {ref}")
+                continue
+            if ref not in pins:
+                raise ValueError(f"Pin the new G1 mesh in g1-meshes.json: {ref}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                source = cache / ref
+                if not source.is_file():
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    with tempfile.TemporaryDirectory(dir=source.parent) as scratch:
+                        tmp = Path(scratch) / source.name
+                        urllib.request.urlretrieve(G1_MESH_BASE + source.name, tmp)
+                        if sha(tmp) != pins[ref]:
+                            raise ValueError(f"Unexpected downloaded G1 mesh: {ref}")
+                        tmp.replace(source)
+                if sha(source) != pins[ref]:
+                    raise ValueError(f"Incorrect cached G1 mesh: {source}")
+                shutil.copy2(source, path)
+            if sha(path) != pins[ref]:
+                raise ValueError(f"Incorrect packaged G1 mesh: {ref}")
+
+
+def stage_studio(studio, cache, revision="HEAD"):
+    snapshot(ROOT, revision, studio, *STUDIO_INPUTS)
+    prepare_meshes(studio, cache)
+    for name in (
+        "tools/mujoco_sim_server/mujoco_sim_server.py",
+        "tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py",
+        "tools/dora_skill_factory/scenarios/tidybot_10_bimanual_tshirt_fold.json",
+        "tools/g1/observe.py",
+        "skills/aisle-nexus-task/main",
+        "skills/aisle-nexus-task/manifest.json",
+        "tools/nexus_workflow/worker.py",
+        "data/adora_nano/adora_nano.urdf",
+        "data/g1/g1.urdf",
+        "data/so101/so101_new_calib.urdf",
+        "data/so101/cube-to-plate.json",
+    ):
+        if not (studio / name).is_file():
+            raise ValueError(f"Missing Studio release input: {name}")
+    return studio
+
+
+def stage_helpers(dest, release, dora):
+    dest.mkdir(parents=True, exist_ok=True)
+    binaries = []
+    for source in [*(release / name for name in STUDIO_HELPERS), dora]:
+        if not source.is_file() or not os.access(source, os.X_OK):
+            raise ValueError(f"Missing executable helper: {source}")
+        path = dest / ("dora" if source == dora else source.name)
+        shutil.copy2(source, path)
+        binaries.append(path)
+    return binaries
+
+
 def ffmpeg(build):
     archive = build / "ffmpeg-8.0.3.tar.xz"
     if not archive.is_file() or sha(archive) != FFMPEG_SHA:
@@ -194,7 +267,7 @@ def native_files(app):
                     yield f
 
 
-def build_app(args, media, archive, repo, image):
+def build_app(args, media, archive, repo, image, inputs):
     app = image / "AISLE Studio.app"
     contents = app / "Contents"
     res = contents / "Resources"
@@ -247,39 +320,16 @@ def build_app(args, media, archive, repo, image):
     shutil.copy2(target / "release/aisle-studio", exe)
     run("strip", "-x", exe)
     runtime_bin = res / "runtime/bin"
-    runtime_bin.mkdir(parents=True, exist_ok=True)
-    extra_bins = []
-    for helper in ("nano_sim_server", "dora_skill_factory", "nano_dora_node"):
-        dest_bin = runtime_bin / helper
-        shutil.copy2(target / "release" / helper, dest_bin)
-        run("strip", "-x", dest_bin)
-        extra_bins.append(dest_bin)
+    extra_bins = stage_helpers(runtime_bin, target / "release", args.dora_bin)
+    for helper in extra_bins:
+        run("strip", "-x", helper)
     copy_media(exe, res, libs, media, extra_bins=extra_bins)
-    studio = res / "studio"
-    snapshot(
-        ROOT,
-        "HEAD",
-        studio,
-        "data",
-        "robots",
-        "tools/aisle_workbench",
-        "tools/aisle-validation",
-        "tools/skill_qualification",
-        "tools/nexus_workflow",
-        "tools/nano-three-cubes",
-        "tools/dora_skill_factory",
-    )
-    for urdf in (studio / "data").glob("*/*.urdf"):
-        for mesh in ET.parse(urdf).iter("mesh"):
-            path = urdf.parent / mesh.attrib["filename"]
-            if not path.exists():
-                cached = ROOT / path.relative_to(studio)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(cached, path)
+    inputs.rename(res / "studio")
     aisle = res / "AISLE"
     snapshot(repo, AISLE_REV, aisle)
     (aisle / "REVISION").write_text(AISLE_REV + "\n")
     python_runtime(res, aisle)
+    run(res / "runtime/python/bin/python3", "-B", "-I", "-c", "import mujoco, numpy")
     meta = json.loads(
         output(
             "cargo",
@@ -367,19 +417,38 @@ def main():
         help="Existing checkout containing the pinned AISLE revision",
     )
     p.add_argument("--build", type=Path, required=True, help="Reusable build cache")
+    p.add_argument("--mesh-cache", type=Path, default=ROOT / "data/g1",
+                   help="G1 directory containing meshes/ (missing files are fetched)")
+    p.add_argument("--dora-bin", type=Path, default=os.environ.get("DOROBOT_DORA_BIN") or shutil.which("dora"),
+                   help="Dora CLI to bundle, defaults to DOROBOT_DORA_BIN or dora on PATH")
+    p.add_argument("--check-inputs", action="store_true",
+                   help="Validate the actual git archive and robot meshes without building")
     p.add_argument(
         "--cargo-target-dir",
         type=Path,
         help="Optional warm Cargo target directory to reuse (defaults to <build>/target)",
     )
     p.add_argument(
-        "--out", type=Path, required=True, help="Directory for the finished DMG"
+        "--out", type=Path, help="Directory for the finished DMG"
     )
     args = p.parse_args()
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         p.error("An Apple Silicon build Mac is required")
     args.build = args.build.resolve()
     args.build.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.build) as staging:
+        inputs = stage_studio(Path(staging) / "studio", args.mesh_cache)
+        if args.check_inputs:
+            print("Studio runtime sources and robot meshes verified")
+            return
+        if not args.out:
+            p.error("--out is required for a DMG build")
+        if not args.dora_bin or not os.access(args.dora_bin, os.X_OK) or not args.dora_bin.is_file():
+            p.error("Supply the Dora CLI with --dora-bin or DOROBOT_DORA_BIN")
+        build_release(args, inputs)
+
+
+def build_release(args, inputs):
     args.out.mkdir(parents=True, exist_ok=True)
     repo = args.aisle or args.build / "aisle-repo"
     if args.aisle is None and not repo.exists():
@@ -392,12 +461,11 @@ def main():
         )
     run("git", "-C", repo, "cat-file", "-e", AISLE_REV + "^{commit}")
     run("uv", "python", "install", "3.13.5")
-    run("python3", ROOT / "tools/fetch_robot_meshes.py", "g1")
     media, archive = ffmpeg(args.build)
     target = args.out.resolve() / f"AISLE-Studio-{VERSION}-macOS-arm64.dmg"
     with tempfile.TemporaryDirectory(dir=args.build) as tmp:
         image = Path(tmp) / "image"
-        build_app(args, media, archive, repo, image)
+        build_app(args, media, archive, repo, image, inputs)
         dmg = Path(tmp) / target.name
         run(
             "hdiutil",

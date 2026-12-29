@@ -765,44 +765,16 @@ impl RsiWorkerPool {
                 return;
             }
             let mut cmd = if is_mujoco_runner {
-                let home = std::env::var("HOME").unwrap_or_default();
-                let mut py_cands = Vec::new();
-                if let Ok(p) = std::env::var("DOROBOT_MUJOCO_PYTHON") {
-                    py_cands.push(PathBuf::from(p));
-                }
-                py_cands.push(
-                    PathBuf::from(&home)
-                        .join("home/dorobot/dorobot-nexus/mujoco-stack/venv/bin/python"),
-                );
-                py_cands.push(
-                    PathBuf::from(&home).join("home/dorobot-nexus/mujoco-stack/venv/bin/python"),
-                );
-                py_cands.push(PathBuf::from("python3"));
-                let py = py_cands
-                    .into_iter()
-                    .find(|p| p.to_string_lossy() == "python3" || p.is_file())
-                    .unwrap_or_else(|| PathBuf::from("python3"));
+                let py = dora_factory::mujoco_python();
                 let rel_script = extra
                     .get(1)
                     .map(String::as_str)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("tools/mujoco_sim_server/bimanual_tshirt_fold_runner.py");
-                let mut runner_cands = vec![
-                    PathBuf::from(rel_script),
-                    studio_root_owned.join(rel_script),
-                    PathBuf::from(&home).join("home/dorobot/aisle-studio").join(rel_script),
-                ];
-                if let Ok(exe) = std::env::current_exe() {
-                    if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
-                        runner_cands.push(contents.join("Resources/studio").join(rel_script));
-                    }
-                }
-                let runner = runner_cands
-                    .into_iter()
-                    .find(|p| p.is_file())
-                    .unwrap_or_else(|| studio_root_owned.join(rel_script));
+                let runner = studio_root_owned.join(rel_script);
                 let mut c = std::process::Command::new(py);
-                c.arg(runner)
+                c.arg("-B")
+                    .arg(runner)
                     .arg("--arena")
                     .arg(&arena_url)
                     .arg("--realtime")

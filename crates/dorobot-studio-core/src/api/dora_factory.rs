@@ -3218,6 +3218,29 @@ pub fn import_studio_scene_as_scenario(
     Ok((id, dest))
 }
 
+/// Share the same interpreter across the server and fold runner. An installed
+/// app must use its own runtime even when launched from a developer checkout.
+pub fn mujoco_python() -> PathBuf {
+    if let Some(path) = std::env::var_os("DOROBOT_MUJOCO_PYTHON").filter(|p| !p.is_empty()) {
+        return PathBuf::from(path);
+    }
+    if let Some(res) = crate::runtime::resources() {
+        return res.join("runtime/python/bin/python3");
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        for rel in [
+            "home/dorobot/dorobot-nexus/mujoco-stack/venv/bin/python",
+            "home/dorobot-nexus/mujoco-stack/venv/bin/python",
+        ] {
+            let candidate = PathBuf::from(&home).join(rel);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from("python3")
+}
+
 pub fn build_start_mujoco_arena_command(
     studio_root: &Path,
     arena_url: &str,
@@ -3228,51 +3251,20 @@ pub fn build_start_mujoco_arena_command(
         .trim_start_matches("http://")
         .trim_start_matches("https://")
         .trim_end_matches('/');
-    let home = std::env::var("HOME").unwrap_or_default();
-    let mut script_cands = vec![
-        studio_root.join("tools/mujoco_sim_server/mujoco_sim_server.py"),
-        PathBuf::from("tools/mujoco_sim_server/mujoco_sim_server.py"),
-    ];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
-            script_cands.push(
-                contents.join("Resources/studio/tools/mujoco_sim_server/mujoco_sim_server.py"),
-            );
+    let script = studio_root.join("tools/mujoco_sim_server/mujoco_sim_server.py");
+    let urdf = studio_root.join("data/adora_nano/adora_nano.urdf");
+    for file in [&script, &urdf] {
+        if !file.is_file() {
+            return Err(io::Error::other(format!(
+                "Missing simulator input {}",
+                file.display()
+            )));
         }
     }
-    let script = script_cands
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or_else(|| io::Error::other("Missing tools/mujoco_sim_server/mujoco_sim_server.py"))?;
-
-    let mut py_cands = Vec::new();
-    if let Ok(p) = std::env::var("DOROBOT_MUJOCO_PYTHON") {
-        py_cands.push(PathBuf::from(p));
-    }
-    py_cands.push(PathBuf::from(&home).join("home/dorobot/dorobot-nexus/mujoco-stack/venv/bin/python"));
-    py_cands.push(PathBuf::from(&home).join("home/dorobot-nexus/mujoco-stack/venv/bin/python"));
-    py_cands.push(PathBuf::from("python3"));
-    let py = py_cands
-        .into_iter()
-        .find(|p| p.to_string_lossy() == "python3" || p.is_file())
-        .unwrap_or_else(|| PathBuf::from("python3"));
-
-    let mut urdf_cands = vec![
-        studio_root.join("data/adora_nano/adora_nano.urdf"),
-        PathBuf::from("data/adora_nano/adora_nano.urdf"),
-    ];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
-            urdf_cands.push(contents.join("Resources/studio/data/adora_nano/adora_nano.urdf"));
-        }
-    }
-    let urdf = urdf_cands
-        .into_iter()
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| studio_root.join("data/adora_nano/adora_nano.urdf"));
-
+    let py = mujoco_python();
     let mut cmd = Command::new(py);
     cmd.current_dir(studio_root)
+        .arg("-B")
         .arg(script)
         .arg("--bind")
         .arg(bind)
