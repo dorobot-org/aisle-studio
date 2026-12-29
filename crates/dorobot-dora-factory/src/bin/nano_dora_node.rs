@@ -1178,16 +1178,40 @@ impl MotionExecutor {
         let comp_delta = grasp_policy
             .and_then(|p| p.get("compliant_delta_rad"))
             .and_then(|v| v.as_f64());
+        // For thin flat tools (e.g. Blue Wrench 32x16mm, Green Hammer 48x24mm), a floor pinch
+        // computed for the wide `obj_w` face leaves a 20.5–27.5 mm gap ceiling — wider than the
+        // 16–24 mm thickness axis. If the tool rolls 90° onto its thin edge during the 90° wrist
+        // cradle lift under 0.80x DR friction, capping `hold_rad`/`carry_rad` at `pinch_rad`
+        // drops clamping force to zero and lets the tool fall out at z=0.57 m. Allow follow-through
+        // down to `(obj_h - 0.009) m` (force-limited at 0.28 N·m) so thin tools stay locked even
+        // if they rotate onto their thin edge.
+        let thin_catch_rad = if obj_h <= 0.026 {
+            Self::grip_angle_for_gap((obj_h - 0.009).max(0.005)).clamp(0.38, 0.855)
+        } else {
+            pinch_rad
+        };
+        let carry_ceil = pinch_rad.max(thin_catch_rad);
         let hold_rad = match comp_delta {
-            Some(d) if d <= 0.0 => pinch_rad.clamp(-0.15, 0.855),
-            Some(d) => pinch_rad
+            Some(d) if d <= 0.0 => carry_ceil.clamp(-0.15, 0.855),
+            Some(d) => carry_ceil
                 .min(q6_settled + d.clamp(0.02, 0.40))
-                .max((q6_settled + 0.035).min(pinch_rad))
+                .max((q6_settled + 0.035).min(carry_ceil))
                 .clamp(-0.15, 0.855),
-            None => pinch_rad
-                .min(q6_settled + if obj_h <= 0.026 { 0.18 } else { 0.125 })
-                .max((q6_settled + 0.045).min(pinch_rad))
-                .clamp(-0.15, 0.855),
+            None => {
+                if obj_h <= 0.026 {
+                    let min_thin_hold = Self::grip_angle_for_gap((obj_h - 0.004).max(0.006))
+                        .clamp(0.38, carry_ceil);
+                    carry_ceil
+                        .min(q6_settled + 0.22)
+                        .max(min_thin_hold)
+                        .clamp(-0.15, 0.855)
+                } else {
+                    pinch_rad
+                        .min(q6_settled + 0.125)
+                        .max((q6_settled + 0.045).min(pinch_rad))
+                        .clamp(-0.15, 0.855)
+                }
+            }
         };
         let fk = self.arena_call("fk", json!({}));
         let gp = if is_right {
@@ -1299,15 +1323,26 @@ impl MotionExecutor {
                 .as_f64()
                 .unwrap_or(hold_rad);
             let carry_rad = match comp_delta {
-                Some(d) if d <= 0.0 => pinch_rad.clamp(-0.15, 0.855),
-                Some(d) => pinch_rad
+                Some(d) if d <= 0.0 => carry_ceil.clamp(-0.15, 0.855),
+                Some(d) => carry_ceil
                     .min(q6_mid + (d * 0.75).clamp(0.02, 0.35))
-                    .max((q6_mid + 0.025).min(pinch_rad))
+                    .max((q6_mid + 0.025).min(carry_ceil))
                     .clamp(-0.15, 0.855),
-                None => pinch_rad
-                    .min(q6_mid + if thin { 0.16 } else { 0.115 })
-                    .max((q6_mid + 0.040).min(pinch_rad))
-                    .clamp(-0.15, 0.855),
+                None => {
+                    if thin {
+                        let min_thin_carry = Self::grip_angle_for_gap((obj_h - 0.005).max(0.006))
+                            .clamp(0.38, carry_ceil);
+                        carry_ceil
+                            .min(q6_mid + 0.20)
+                            .max(min_thin_carry)
+                            .clamp(-0.15, 0.855)
+                    } else {
+                        pinch_rad
+                            .min(q6_mid + 0.115)
+                            .max((q6_mid + 0.040).min(pinch_rad))
+                            .clamp(-0.15, 0.855)
+                    }
+                }
             };
             let _ = self.act_joint(
                 arm_joint_map(&[
@@ -1586,7 +1621,17 @@ impl MotionExecutor {
         let q6_max = Self::grip_carry_rad(cube_width_m);
         let q6_cur = enc[format!("{act}_j6_gripper")]
             .as_f64()
-            .map(|q| (q + 0.035).min(q6_max).clamp(-0.15, 0.855))
+            .map(|q| {
+                // Keep full anti-slip margin through the `j5_roll: 1.55 -> 0.0` wrist flip over
+                // the shelf/table (prevents 0.80x DR apple slips) and never loosen an already
+                // tighter compliant hold on thin tools carried across their 16-24 mm edge.
+                let ceil = if cube_width_m <= 0.038 || q > q6_max - 0.02 {
+                    0.855
+                } else {
+                    q6_max
+                };
+                (q + 0.115).min(ceil).clamp(-0.15, 0.855)
+            })
             .unwrap_or(q6_max);
 
         if j2_cur < -1.0 {
@@ -1811,7 +1856,17 @@ impl MotionExecutor {
         let q6_max = Self::grip_carry_rad(cube_width_m);
         let q6_cur = enc[format!("{act}_j6_gripper")]
             .as_f64()
-            .map(|q| (q + 0.035).min(q6_max).clamp(-0.15, 0.855))
+            .map(|q| {
+                // Keep full anti-slip margin through the `j5_roll: 1.55 -> 0.0` wrist flip over
+                // the shelf/table (prevents 0.80x DR apple slips) and never loosen an already
+                // tighter compliant hold on thin tools carried across their 16-24 mm edge.
+                let ceil = if cube_width_m <= 0.038 || q > q6_max - 0.02 {
+                    0.855
+                } else {
+                    q6_max
+                };
+                (q + 0.115).min(ceil).clamp(-0.15, 0.855)
+            })
             .unwrap_or(q6_max);
 
         if j2_cur < -1.0 {
