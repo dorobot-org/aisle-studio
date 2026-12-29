@@ -1068,11 +1068,11 @@ impl MotionExecutor {
         let w = obj_w.clamp(0.014, 0.062);
         let squeeze = if obj_h <= 0.026 {
             if (0.026..=0.038).contains(&w) {
-                0.0105
+                0.0115
             } else if w > 0.038 {
-                0.0155
+                0.0205
             } else {
-                0.0140
+                0.0145
             }
         } else if w < 0.041 {
             0.0025
@@ -1185,8 +1185,8 @@ impl MotionExecutor {
                 .max((q6_settled + 0.035).min(pinch_rad))
                 .clamp(-0.15, 0.855),
             None => pinch_rad
-                .min(q6_settled + if obj_h <= 0.026 { 0.16 } else { 0.085 })
-                .max((q6_settled + 0.035).min(pinch_rad))
+                .min(q6_settled + if obj_h <= 0.026 { 0.18 } else { 0.125 })
+                .max((q6_settled + 0.045).min(pinch_rad))
                 .clamp(-0.15, 0.855),
         };
         let fk = self.arena_call("fk", json!({}));
@@ -1305,8 +1305,8 @@ impl MotionExecutor {
                     .max((q6_mid + 0.025).min(pinch_rad))
                     .clamp(-0.15, 0.855),
                 None => pinch_rad
-                    .min(q6_mid + if thin { 0.14 } else { 0.055 })
-                    .max((q6_mid + 0.025).min(pinch_rad))
+                    .min(q6_mid + if thin { 0.16 } else { 0.115 })
+                    .max((q6_mid + 0.040).min(pinch_rad))
                     .clamp(-0.15, 0.855),
             };
             let _ = self.act_joint(
