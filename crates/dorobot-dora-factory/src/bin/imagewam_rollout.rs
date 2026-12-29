@@ -35,6 +35,17 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
+fn positive_count(option: &str, value: String) -> usize {
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|n| *n > 0)
+        .unwrap_or_else(|| {
+            eprintln!("{option} must be a positive integer");
+            std::process::exit(2);
+        })
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut arena = String::from("http://127.0.0.1:8767");
@@ -69,10 +80,10 @@ fn main() {
             "--scenario" => scenario = Some(PathBuf::from(next(&mut i))),
             "--prompt" => prompt = next(&mut i),
             "--publish-dir" => publish_dir = Some(PathBuf::from(next(&mut i))),
-            "--cycles" => cycles = next(&mut i).parse().unwrap_or(10),
-            "--exec-horizon" => exec_horizon = next(&mut i).parse().unwrap_or(8),
-            "--sim-steps" => sim_steps = next(&mut i).parse().unwrap_or(8),
-            "--flow-steps" => flow_steps = next(&mut i).parse().unwrap_or(10),
+            "--cycles" => cycles = positive_count("--cycles", next(&mut i)),
+            "--exec-horizon" => exec_horizon = positive_count("--exec-horizon", next(&mut i)),
+            "--sim-steps" => sim_steps = positive_count("--sim-steps", next(&mut i)),
+            "--flow-steps" => flow_steps = positive_count("--flow-steps", next(&mut i)),
             "--seed" => seed = next(&mut i).parse().unwrap_or(42),
             "--workspace" => ws_mode = next(&mut i),
             "--center-y" => center_y = next(&mut i).parse().unwrap_or(0.38),
@@ -148,16 +159,30 @@ fn main() {
                 summary.avg_roundtrip_ms,
                 summary.actions_executed,
                 summary.sim_ticks,
-                summary.judge_passed
+                summary.judge_passed.map(|passed|passed.to_string()).unwrap_or_else(||"unavailable".into())
             );
             if let Some(ref pub_dir) = summary.published_run_dir {
                 println!("[imagewam_rollout] Published 3D Evidence Replay -> {pub_dir}");
             }
             if let Some(out_path) = summary_out {
-                let _ = fs::write(
-                    &out_path,
-                    serde_json::to_vec_pretty(&summary).unwrap_or_default(),
+                if let Err(err) = serde_json::to_vec_pretty(&summary)
+                    .map_err(std::io::Error::other)
+                    .and_then(|bytes| fs::write(&out_path, bytes))
+                {
+                    eprintln!(
+                        "[imagewam_rollout] Cannot write {}: {err}",
+                        out_path.display()
+                    );
+                    std::process::exit(1);
+                }
+            }
+            if summary.judge_passed.is_none() {
+                eprintln!(
+                    "[imagewam_rollout] Judge unavailable at tick {}: {}",
+                    summary.sim_ticks,
+                    summary.judge["error"].as_str().unwrap_or("No verdict")
                 );
+                std::process::exit(1);
             }
         }
         Err(e) => {

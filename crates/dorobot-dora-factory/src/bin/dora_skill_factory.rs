@@ -1219,7 +1219,6 @@ fn invoke_pat_ominix_outer_agent(
 ) -> Result<String, String> {
     use dorobot_dora_factory::http::parse_host_port;
     use dorobot_dora_factory::imagewam_client::base64_encode;
-    use std::io::Read;
     use std::net::{TcpStream, ToSocketAddrs};
 
     let base_url = std::env::var("OMINIX_API_URL")
@@ -1296,24 +1295,13 @@ fn invoke_pat_ominix_outer_agent(
         .write_all(&body)
         .map_err(|e| format!("PAT HTTP body write failed: {e}"))?;
 
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
+    let response = dorobot_dora_factory::http::read_http_response(stream)
         .map_err(|e| format!("PAT HTTP read failed: {e}"))?;
-    let sep = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "Malformed HTTP response from OminiX-API".to_owned())?;
-    let head = String::from_utf8_lossy(&raw[..sep]);
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(500);
+    let status = response.status;
+    let head = response.headers;
     let mut node_id = String::from("?");
     let mut replica_id = String::from("?");
-    for line in head.lines().skip(1) {
+    for line in head.lines() {
         if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("x-ominix-node-id") {
                 node_id = v.trim().to_owned();
@@ -1322,8 +1310,8 @@ fn invoke_pat_ominix_outer_agent(
             }
         }
     }
-    let resp_bytes = &raw[sep + 4..];
-    if status >= 400 {
+    let resp_bytes = &response.body;
+    if !(200..300).contains(&status) {
         return Err(format!(
             "PAT-orchestrator ({outer_agent}) HTTP {status}: {}",
             String::from_utf8_lossy(resp_bytes)

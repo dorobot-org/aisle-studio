@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -492,21 +492,11 @@ fn http_predict_action(
     );
     stream.write_all(hdr.as_bytes()).map_err(|e| e.to_string())?;
     stream.write_all(&body).map_err(|e| e.to_string())?;
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).map_err(|e| e.to_string())?;
-    let sep = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "Malformed HTTP response from ImageWAM".to_owned())?;
-    let head = std::str::from_utf8(&raw[..sep]).unwrap_or("");
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(500);
-    let resp_bytes = &raw[sep + 4..];
-    if status >= 400 {
+    let response = crate::http::read_http_response(stream)
+        .map_err(|err| format!("ImageWAM HTTP read failed: {err}"))?;
+    let status = response.status;
+    let resp_bytes = &response.body;
+    if !(200..300).contains(&status) {
         return Err(format!(
             "ImageWAM HTTP {status}: {}",
             String::from_utf8_lossy(resp_bytes)
@@ -757,10 +747,177 @@ pub struct ImageWamRolloutSummary {
     pub max_infer_ms: f64,
     pub wall_time_s: f64,
     pub sim_ticks: u64,
-    pub judge_passed: bool,
+    pub judge_passed: Option<bool>,
     pub judge: Value,
     pub published_run_dir: Option<String>,
     pub chunks: Vec<ImageWamChunkLog>,
+}
+
+fn arena_post(url: &str, path: &str, body: &Value, timeout: u64) -> Result<Value, String> {
+    let reply =
+        http_json_timeout(url, "POST", path, Some(body), timeout).map_err(|e| e.to_string())?;
+    if !reply.is_object() || reply["ok"] == false || !reply["error"].is_null() {
+        return Err(format!("{path} rejected: {reply}"));
+    }
+    Ok(reply)
+}
+
+fn command_tick(url: &str, path: &str, body: &Value, previous: u64) -> Result<u64, String> {
+    let reply = arena_post(url, path, body, 30)?;
+    confirmed_tick(path, &reply, previous)
+}
+
+fn confirmed_tick(path: &str, reply: &Value, previous: u64) -> Result<u64, String> {
+    if reply["ok"] != true {
+        return Err(format!("No acknowledgement for {path}: {reply}"));
+    }
+    reply["tick"]
+        .as_u64()
+        .filter(|tick| *tick > previous)
+        .ok_or_else(|| format!("{path} did not advance the simulator past tick {previous}"))
+}
+
+fn solve_joints(url: &str, request: &Value, dual: bool) -> Result<Value, String> {
+    let reply = arena_post(url, "/kinematics/ik", request, 20)?;
+    validate_solution(&reply, dual)?;
+    Ok(reply)
+}
+
+fn validate_solution(reply: &Value, dual: bool) -> Result<(), String> {
+    let sides: &[&str] = if dual { &["left", "right"] } else { &["left"] };
+    for side in sides {
+        for joint in ["j1_yaw", "j2_pitch", "j3_pitch", "j4_pitch", "j5_roll"] {
+            let name = format!("{side}_{joint}");
+            if !reply["values"][&name].as_f64().is_some_and(f64::is_finite) {
+                return Err(format!("Incomplete IK solution for {name}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+// Keep this check aligned with the mandatory RecordedGpuFrame fields. The
+// recorder can return HTTP 200 even when the archive is truncated or empty.
+fn usable_frames(replay: &Value, recording: &Value) -> bool {
+    let Some(frames) = replay["frames"].as_array() else {
+        return false;
+    };
+    let Some(samples) = recording["samples"].as_array() else {
+        return false;
+    };
+    let vector = |v: &Value, n: usize| {
+        v.as_array().is_some_and(|xs| {
+            xs.len() == n
+                && xs
+                    .iter()
+                    .all(|x| x.as_f64().is_some_and(|v| (v as f32).is_finite()))
+        })
+    };
+    let mut last = None;
+    replay["robot"]
+        .as_str()
+        .is_some_and(|name| !name.is_empty())
+        && !frames.is_empty()
+        && samples.len() == frames.len()
+        && frames.iter().zip(samples).all(|(frame, sample)| {
+            let Some(tick) = frame["tick"].as_u64() else {
+                return false;
+            };
+            let increasing = last.replace(tick).is_none_or(|prev| prev < tick);
+            increasing
+                && frame["step"].is_u64()
+                && sample["step"] == frame["step"]
+                && vector(&frame["base_pos"], 3)
+                && vector(&frame["base_quat"], 4)
+                && frame["link_poses"].as_array().is_some_and(|links| {
+                    !links.is_empty()
+                        && links.iter().all(|link| {
+                            link.as_array().is_some_and(|v| v.len() == 3)
+                                && link[0].is_string()
+                                && vector(&link[1], 3)
+                                && vector(&link[2], 4)
+                        })
+                })
+        })
+}
+
+struct RolloutRecorder<'a> {
+    url: &'a str,
+    stop: &'static str,
+    dir: &'a Path,
+    active: bool,
+}
+
+impl<'a> RolloutRecorder<'a> {
+    fn start(url: &'a str, dir: &'a Path, mujoco: bool) -> Result<Self, String> {
+        let (start, stop, payload) = if mujoco {
+            (
+                "/record/start",
+                "/record/stop",
+                json!({"fps":10,"stride":10}),
+            )
+        } else {
+            (
+                "/video/start",
+                "/video/stop",
+                json!({"out_dir":dir,"fps":10,"robot":"Adora Nano"}),
+            )
+        };
+        let reply = arena_post(url, start, &payload, 15)?;
+        if reply["ok"] != true || reply["recording"] == false {
+            return Err(format!("Recorder did not start: {reply}"));
+        }
+        Ok(Self {
+            url,
+            stop,
+            dir,
+            active: true,
+        })
+    }
+
+    fn finish(mut self) -> Result<(usize, u64), String> {
+        let reply = arena_post(self.url, self.stop, &json!({"out_dir":self.dir}), 60)?;
+        if reply["ok"] != true || reply["recording"] == true {
+            return Err(format!("Recorder did not stop: {reply}"));
+        }
+        self.active = false;
+        let read = |name: &str| -> Result<Value, String> {
+            let data = fs::read(self.dir.join(name)).map_err(|e| format!("Missing {name}: {e}"))?;
+            serde_json::from_slice(&data).map_err(|e| format!("Invalid {name}: {e}"))
+        };
+        let rec = read("recording.json")?;
+        let replay = read("gpu_frames.json")?;
+        let count = reply["gpu_frames"]
+            .as_u64()
+            .or_else(|| reply["frames"].as_u64())
+            .filter(|n| *n > 0)
+            .ok_or("Recorder produced no GPU frames")?;
+        let fps = reply["fps"]
+            .as_u64()
+            .filter(|fps| *fps > 0)
+            .ok_or("Missing recording FPS")?;
+        let frames = replay["frames"].as_array().ok_or("Missing replay frames")?;
+        if replay["schema"] != "dorobot.gpu_replay/1"
+            || frames.len() as u64 != count
+            || !usable_frames(&replay, &rec)
+            || rec["gpu_frames"] != count
+            || rec["fps"] != fps
+            || replay["fps"] != fps
+        {
+            return Err("Incomplete or inconsistent GPU recording".into());
+        }
+        Ok((frames.len(), fps))
+    }
+}
+
+impl Drop for RolloutRecorder<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            if let Err(err) = arena_post(self.url, self.stop, &json!({}), 15) {
+                eprintln!("[imagewam] Failed to stop recorder: {err}");
+            }
+        }
+    }
 }
 
 /// Executes a genuine closed-loop ImageWAM rollout against a live AISLE Studio simulator
@@ -770,6 +927,15 @@ pub struct ImageWamRolloutSummary {
 pub fn run_imagewam_inner_loop_episode(
     cfg: &ImageWamRolloutConfig,
 ) -> Result<ImageWamRolloutSummary, String> {
+    if cfg.exec_horizon == 0
+        || cfg.replan_cycles == 0
+        || cfg.sim_steps_per_action == 0
+        || cfg.flow_steps == 0
+    {
+        return Err(
+            "Execution horizon, cycles, simulator steps and flow steps must be positive".into(),
+        );
+    }
     let t_ep = Instant::now();
     let sc_text = fs::read_to_string(&cfg.scenario_path)
         .map_err(|e| format!("Read scenario {}: {e}", cfg.scenario_path.display()))?;
@@ -821,11 +987,11 @@ pub fn run_imagewam_inner_loop_episode(
         json!(format!("ImageWAM-OASP ({})", cfg.model)),
     );
     let reset_payload = Value::Object(reset_obj);
-    http_json_timeout(&cfg.arena_url, "POST", "/reset", Some(&reset_payload), 60)
-        .map_err(|e| format!("Sim /reset failed: {e}"))?;
+    let reset = arena_post(&cfg.arena_url, "/reset", &reset_payload, 60)?;
+    let mut tick = reset["tick"].as_u64().unwrap_or(0);
 
     // 3. Prepare published Evidence Replay directory and start recording
-    let run_dir = if let Some(pub_root) = &cfg.publish_dir {
+    let destination = if let Some(pub_root) = &cfg.publish_dir {
         let ts_ns = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -834,31 +1000,32 @@ pub fn run_imagewam_inner_loop_episode(
             .model
             .to_ascii_lowercase()
             .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
-        let sc_slug = scenario_id.replace('_', "-");
+        let sc_slug = scenario_id.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
         let dir = pub_root.join(format!("{ts_ns}-Nano-imagewam-{slug}-{sc_slug}-run"));
-        fs::create_dir_all(dir.join("keyframes")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(pub_root).map_err(|e| e.to_string())?;
         Some(dir)
     } else {
         None
     };
 
-    if is_mujoco {
-        let _ = http_json_timeout(
-            &cfg.arena_url,
-            "POST",
-            "/record/start",
-            Some(&json!({ "fps": 10, "stride": 8 })),
-            15,
-        );
-    } else if let Some(ref rd) = run_dir {
-        let _ = http_json_timeout(
-            &cfg.arena_url,
-            "POST",
-            "/video/start",
-            Some(&json!({ "out_dir": rd.to_string_lossy(), "fps": 10, "robot": "Adora Nano" })),
-            15,
-        );
-    }
+    // Cancellation, bad predictions and simulator errors all unwind through Drop.
+    let stage = cfg
+        .publish_dir
+        .as_ref()
+        .map(|root| {
+            tempfile::Builder::new()
+                .prefix(".imagewam-")
+                .tempdir_in(root)
+        })
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let run_dir = stage.as_ref().map(|stage| stage.path());
+    let recorder = if let Some(dir) = run_dir {
+        fs::create_dir(dir.join("keyframes")).map_err(|e| e.to_string())?;
+        Some(RolloutRecorder::start(&cfg.arena_url, dir, is_mujoco)?)
+    } else {
+        None
+    };
 
     // 4. Optional initial approach to workbench / tabletop + neutral ready posture
     if is_mujoco {
@@ -870,13 +1037,12 @@ pub fn run_imagewam_inner_loop_episode(
             10,
         );
         if let Some([bx, by, byaw]) = cfg.approach_base_pose {
-            let _ = http_json_timeout(
+            tick = command_tick(
                 &cfg.arena_url,
-                "POST",
                 "/act/base",
-                Some(&json!({ "x_m": bx, "y_m": by, "yaw_deg": byaw, "steps": 30, "settle_steps": 6 })),
-                30,
-            );
+                &json!({ "x_m": bx, "y_m": by, "yaw_deg": byaw, "steps": 30, "settle_steps": 6 }),
+                tick,
+            )?;
         }
     }
     let init_joints = json!({
@@ -899,7 +1065,8 @@ pub fn run_imagewam_inner_loop_episode(
         "steps": 24,
         "settle_steps": 6
     });
-    let _ = http_json_timeout(&cfg.arena_url, "POST", "/act/joint", Some(&init_joints), 30);
+    tick = command_tick(&cfg.arena_url, "/act/joint", &init_joints, tick)
+        .map_err(|err| format!("Ready pose failed: {err}"))?;
 
     // 5. Closed-loop ImageWAM replan loop
     let mut aloha_proprio = cfg.workspace.aloha_ref_state;
@@ -939,7 +1106,7 @@ pub fn run_imagewam_inner_loop_episode(
         backbone = pred.backbone.clone();
         transport = pred.transport.clone();
 
-        let n_exec = cfg.exec_horizon.min(pred.actions.len()).max(1);
+        let n_exec = cfg.exec_horizon.min(pred.actions.len());
         let mut last_cmd = cfg.workspace.retarget_step(&pred.actions[0]);
         let mut last_aloha = pred.actions[0];
         let mut last_ik_err = BTreeMap::new();
@@ -951,45 +1118,30 @@ pub fn run_imagewam_inner_loop_episode(
             joint_map.insert("head_pan_joint".to_owned(), json!(0.0));
             joint_map.insert("head_tilt_joint".to_owned(), json!(cfg.head_tilt_rad));
 
-            if cfg.workspace.dual_arm_ik {
-                let ik_req = json!({
+            let ik_req = if cfg.workspace.dual_arm_ik {
+                json!({
                     "left":  { "target_xyz": cmd.left_xyz,  "mode": "free", "roll_rad": cmd.left_roll },
                     "right": { "target_xyz": cmd.right_xyz, "mode": "free", "roll_rad": cmd.right_roll }
-                });
-                if let Ok(ik_res) =
-                    http_json_timeout(&cfg.arena_url, "POST", "/kinematics/ik", Some(&ik_req), 20)
-                {
-                    if let Some(vals) = ik_res["values"].as_object() {
-                        for (k, v) in vals {
-                            joint_map.insert(k.clone(), v.clone());
-                        }
-                    }
-                    if let Some(errs) = ik_res["errors_m"].as_object() {
-                        last_ik_err.clear();
-                        for (k, v) in errs {
-                            if let Some(f) = v.as_f64() {
-                                last_ik_err.insert(k.clone(), f);
-                            }
-                        }
+                })
+            } else {
+                json!({"target_xyz":cmd.left_xyz,"mode":"down"})
+            };
+            let ik =
+                solve_joints(&cfg.arena_url, &ik_req, cfg.workspace.dual_arm_ik).map_err(|e| {
+                    format!("Cycle {cycle}, action {step_idx}, {total_actions_exec} executed: {e}")
+                })?;
+            joint_map.extend(ik["values"].as_object().unwrap().clone());
+            last_ik_err.clear();
+            if let Some(errs) = ik["errors_m"].as_object() {
+                for (name, error) in errs {
+                    if let Some(metres) = error.as_f64() {
+                        last_ik_err.insert(name.clone(), metres);
                     }
                 }
-            } else {
-                // Single-arm IK route on `nano_sim_server` (`left` solved via IK, `right` symmetric delta)
-                let ik_req = json!({
-                    "target_xyz": cmd.left_xyz,
-                    "mode": "down"
-                });
-                if let Ok(ik_res) =
-                    http_json_timeout(&cfg.arena_url, "POST", "/kinematics/ik", Some(&ik_req), 20)
-                {
-                    if let Some(vals) = ik_res["values"].as_object() {
-                        for (k, v) in vals {
-                            joint_map.insert(k.clone(), v.clone());
-                        }
-                    }
-                    if let Some(e) = ik_res["error_m"].as_f64() {
-                        last_ik_err.insert("left".to_owned(), e);
-                    }
+            }
+            if !cfg.workspace.dual_arm_ik {
+                if let Some(e) = ik["error_m"].as_f64() {
+                    last_ik_err.insert("left".to_owned(), e);
                 }
                 // Map right arm smoothly from Aloha right-arm deltas around neutral pose
                 let r_j1 = (-(a[7] - cfg.workspace.aloha_ref_state[7]) * 0.8).clamp(-1.2, 1.2);
@@ -1011,7 +1163,9 @@ pub fn run_imagewam_inner_loop_episode(
                 "steps": cfg.sim_steps_per_action,
                 "settle_steps": 2
             });
-            let _ = http_json_timeout(&cfg.arena_url, "POST", "/act/joint", Some(&act_req), 30);
+            tick = command_tick(&cfg.arena_url, "/act/joint", &act_req, tick).map_err(|e| {
+                format!("Cycle {cycle}, action {step_idx}, {total_actions_exec} executed: {e}")
+            })?;
             total_actions_exec += 1;
             last_cmd = cmd;
             last_aloha = *a;
@@ -1060,13 +1214,7 @@ pub fn run_imagewam_inner_loop_episode(
     }
 
     // 6. Settle physics & query independent simulator Judge
-    let _ = http_json_timeout(
-        &cfg.arena_url,
-        "POST",
-        "/act/step",
-        Some(&json!({ "steps": 25 })),
-        30,
-    );
+    tick = command_tick(&cfg.arena_url, "/act/step", &json!({"steps":25}), tick)?;
     let judge_req = if is_mujoco {
         json!({})
     } else {
@@ -1074,10 +1222,17 @@ pub fn run_imagewam_inner_loop_episode(
             "predicates": sc_doc.get("judge_predicates").cloned().unwrap_or_else(|| json!([]))
         })
     };
-    let judge = http_json_timeout(&cfg.arena_url, "POST", "/debug/judge", Some(&judge_req), 30)
-        .unwrap_or_else(|e| json!({ "passed": false, "error": e.to_string() }));
-    let judge_passed = judge["passed"].as_bool().unwrap_or(false);
-    let sim_ticks = judge["tick"].as_u64().unwrap_or(0);
+    let judge = arena_post(&cfg.arena_url, "/debug/judge", &judge_req, 30)
+        .and_then(|result| {
+            if result["passed"].is_boolean() && !result["tick"].as_u64().is_some_and(|t| t < tick) {
+                Ok(result)
+            } else {
+                Err("Missing or stale judge verdict".to_owned())
+            }
+        })
+        .unwrap_or_else(|err| json!({"available":false,"error":err}));
+    let judge_passed = judge["passed"].as_bool();
+    let sim_ticks = judge["tick"].as_u64().unwrap_or(tick);
     let wall_time_s = t_ep.elapsed().as_secs_f64();
 
     let n_c = chunks_log.len().max(1) as f64;
@@ -1094,29 +1249,8 @@ pub fn run_imagewam_inner_loop_episode(
 
     // 7. Stop recording & write Evidence 2x2 replay metadata
     let mut published_str = None;
-    if let Some(ref rd) = run_dir {
-        let mut n_gpu_frames = 0usize;
-        let mut video_fps = 10u64;
-        if is_mujoco {
-            if let Ok(rec_meta) = http_json_timeout(
-                &cfg.arena_url,
-                "POST",
-                "/record/stop",
-                Some(&json!({ "out_dir": rd.to_string_lossy() })),
-                60,
-            ) {
-                n_gpu_frames = rec_meta["gpu_frames"].as_u64().unwrap_or(0) as usize;
-                video_fps = rec_meta["fps"].as_u64().unwrap_or(10);
-            }
-        } else if let Ok(rec_meta) =
-            http_json_timeout(&cfg.arena_url, "POST", "/video/stop", Some(&json!({})), 60)
-        {
-            n_gpu_frames = rec_meta["gpu_frames"]
-                .as_u64()
-                .or_else(|| rec_meta["frames"].as_u64())
-                .unwrap_or(0) as usize;
-            video_fps = rec_meta["fps"].as_u64().unwrap_or(10);
-        }
+    if let (Some(recorder), Some(rd), Some(dest)) = (recorder, run_dir, destination) {
+        let (n_gpu_frames, video_fps) = recorder.finish()?;
 
         if let Ok(obs) = http_bytes(&cfg.arena_url, "/camera/observer.png?w=256&h=192") {
             let _ = fs::write(rd.join("frame.png"), &obs);
@@ -1131,18 +1265,19 @@ pub fn run_imagewam_inner_loop_episode(
 
         let gate_doc = json!({
             "trials_requested": 1,
-            "trials_executed": 1,
-            "passed_count": usize::from(judge_passed),
-            "pass_rate": if judge_passed { 1.0 } else { 0.0 },
+            "trials_executed": usize::from(judge_passed.is_some()),
+            "passed_count": usize::from(judge_passed==Some(true)),
+            "pass_rate": judge_passed.map(|passed| if passed {1.0} else {0.0}),
             "gate_ratio": 0.8,
             "min_required_passes": 1,
             "gate_passed": judge_passed,
             "early_stopped": false
         });
-        let _ = fs::write(
-            rd.join("gate_report.json"),
-            serde_json::to_vec_pretty(&gate_doc).unwrap_or_default(),
-        );
+        let save = |name: &str, doc: &Value| -> Result<(), String> {
+            let bytes = serde_json::to_vec_pretty(doc).map_err(|err| err.to_string())?;
+            fs::write(rd.join(name), bytes).map_err(|err| format!("Save {name}: {err}"))
+        };
+        save("gate_report.json", &gate_doc)?;
         let result_doc = json!({
             "kind": "dora-gate",
             "robot": "Nano",
@@ -1153,10 +1288,16 @@ pub fn run_imagewam_inner_loop_episode(
             "runtime": format!("{} + {} ({})", if is_mujoco { "mujoco-3.11" } else { "nexus-3d" }, cfg.model, transport),
             "task_success": judge_passed,
             "passed": judge_passed,
-            "outcome": if judge_passed { "Gate Passed" } else { "Gate Failed" },
+            "outcome": match judge_passed {Some(true)=>"Gate Passed",Some(false)=>"Gate Failed",None=>"Judge unavailable"},
+            "judge_available":judge_passed.is_some(),
+            "judge_error":judge["error"],
+            "checks":judge["checks"],
+            "peak_tilt_deg":judge["eval"]["wheel_guard"]["peak_tilt_deg"],
+            "contacts_count":judge["eval"]["contacts"].as_object().map(|c|c.len()),
+            "seed":cfg.seed,
             "steps": sim_ticks,
             "physics_ticks": sim_ticks,
-            "sim_time_s": (sim_ticks as f64) * 0.01,
+            "sim_time_s": judge["sim_time_s"].as_f64().unwrap_or((sim_ticks as f64) * 0.01),
             "wall_time_s": (wall_time_s * 100.0).round() / 100.0,
             "video_trace": n_gpu_frames > 0,
             "gpu_trace": n_gpu_frames > 0,
@@ -1178,15 +1319,13 @@ pub fn run_imagewam_inner_loop_episode(
                 "zero_shot_cross_embodiment": true
             }
         });
-        let _ = fs::write(
-            rd.join("result.json"),
-            serde_json::to_vec_pretty(&result_doc).unwrap_or_default(),
-        );
-        let _ = fs::write(
-            rd.join("imagewam_trace.json"),
-            serde_json::to_vec_pretty(&chunks_log).unwrap_or_default(),
-        );
-        published_str = Some(rd.to_string_lossy().into_owned());
+        save(
+            "imagewam_trace.json",
+            &serde_json::to_value(&chunks_log).map_err(|e| e.to_string())?,
+        )?;
+        save("result.json", &result_doc)?;
+        fs::rename(rd, &dest).map_err(|e| format!("Publish replay: {e}"))?;
+        published_str = Some(dest.to_string_lossy().into_owned());
     }
 
     Ok(ImageWamRolloutSummary {
@@ -1213,6 +1352,46 @@ pub fn run_imagewam_inner_loop_episode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_need_complete_ik_and_a_new_acknowledged_tick() {
+        let mut ik = json!({"values":{}});
+        for side in ["left", "right"] {
+            for joint in ["j1_yaw", "j2_pitch", "j3_pitch", "j4_pitch", "j5_roll"] {
+                ik["values"][format!("{side}_{joint}")] = json!(0.1);
+            }
+            assert!(validate_solution(&ik, false).is_ok());
+            assert_eq!(validate_solution(&ik, true).is_ok(), side == "right");
+        }
+        ik["values"]["left_j4_pitch"] = Value::Null;
+        assert!(validate_solution(&ik, false).is_err());
+        for reply in [
+            json!({"tick":12}),
+            json!({"ok":false,"tick":12}),
+            json!({"ok":true,"tick":10}),
+            json!({"ok":true}),
+        ] {
+            assert!(confirmed_tick("joint", &reply, 10).is_err());
+        }
+        assert_eq!(
+            confirmed_tick("joint", &json!({"ok":true,"tick":12}), 10).unwrap(),
+            12
+        );
+        assert!(parse_action_matrix(&json!([])).is_err());
+        assert!(parse_action_matrix(&json!([vec![0.0; 15]])).is_err());
+    }
+
+    #[test]
+    fn publishing_requires_decodable_poses_and_matching_measurement_clock() {
+        let frame = json!({"tick":42,"step":42,"base_pos":[0,0,0],"base_quat":[0,0,0,1],
+            "link_poses":[["base_link",[0,0,0],[0,0,0,1]]]});
+        let mut replay = json!({"robot":"Nano","frames":[frame]});
+        let rec = json!({"samples":[{"step":42}]});
+        assert!(usable_frames(&replay, &rec));
+        assert!(!usable_frames(&replay, &json!({"samples":[{"step":43}]})));
+        replay["frames"][0]["link_poses"] = json!([]);
+        assert!(!usable_frames(&replay, &rec));
+    }
 
     #[test]
     fn base64_matches_rfc4648_vectors() {
