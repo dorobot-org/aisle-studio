@@ -107,18 +107,26 @@ impl ReplayState {
         {
             return Err(invalid("Provide one of tick, time_s or event"));
         }
-        let i = if let Some(seconds) = args["time_s"].as_f64().filter(|v|v.is_finite() && *v >= 0.) {
-            let dt = self.dt.ok_or_else(|| invalid("Recording has no physics clock"))?;
+        let i = if let Some(seconds) = args["time_s"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v >= 0.)
+        {
+            let dt = self
+                .dt
+                .ok_or_else(|| invalid("Recording has no physics clock"))?;
             // Compare against the original request, including the last frame.
             // Rounding to a whole tick first can return a frame before the request.
-            self.steps.partition_point(|&tick| (tick as f64) * dt < seconds)
+            self.steps
+                .partition_point(|&tick| (tick as f64) * dt < seconds)
         } else {
             let target = if let Some(t) = args["tick"].as_u64() {
                 t
             } else if args["event"] == "failure" {
                 failure.ok_or_else(|| invalid("This trial has no recorded failure event"))?
             } else {
-                return Err(invalid("Expected a nonnegative tick or time, or event 'failure'"));
+                return Err(invalid(
+                    "Expected a nonnegative tick or time, or event 'failure'",
+                ));
             };
             // Diagnosis packets can contain a failure tick without a clock or video.
             if self.dir.is_none() && args["event"] == "failure" {
@@ -155,8 +163,11 @@ impl ReplayState {
 }
 
 fn matches_recorded_controller(result: &Value, digest: &str) -> bool {
-    let legacy_visual = result["engine"].is_null() && result["kind"] == "visual-approach"
-        && result["final_distance_m"].as_f64().is_some_and(f64::is_finite);
+    let legacy_visual = result["engine"].is_null()
+        && result["kind"] == "visual-approach"
+        && result["final_distance_m"]
+            .as_f64()
+            .is_some_and(f64::is_finite);
     (result["engine"] == "nexus3d-native" || legacy_visual) && result["controller_hash"] == digest
 }
 
@@ -754,28 +765,39 @@ mod replay_tests {
 
     #[test]
     fn original_controller_is_required_for_legacy_visual_trials() {
-        let mut result=json!({"kind":"visual-approach","final_distance_m":0.496,"controller_hash":"original"});
-        assert!(matches_recorded_controller(&result,"original"));
-        assert!(!matches_recorded_controller(&result,"edited"));
-        result["engine"]=json!("nexus3d-native");
-        assert!(matches_recorded_controller(&result,"original"));
-        assert!(!matches_recorded_controller(&result,"edited"));
-        result["engine"]=json!("other");
-        assert!(!matches_recorded_controller(&result,"original"));
+        let mut result =
+            json!({"kind":"visual-approach","final_distance_m":0.496,"controller_hash":"original"});
+        assert!(matches_recorded_controller(&result, "original"));
+        assert!(!matches_recorded_controller(&result, "edited"));
+        result["engine"] = json!("nexus3d-native");
+        assert!(matches_recorded_controller(&result, "original"));
+        assert!(!matches_recorded_controller(&result, "edited"));
+        result["engine"] = json!("other");
+        assert!(!matches_recorded_controller(&result, "original"));
     }
 
     #[test]
     fn fractional_seek_never_anticipates_or_clamps_to_the_end() {
-        let mut replay=ReplayState {
-            dt:Some(0.01), steps:(0..25).map(|n|1+n*5).collect(), ..Default::default()
+        let mut replay = ReplayState {
+            dt: Some(0.01),
+            steps: (0..25).map(|n| 1 + n * 5).collect(),
+            ..Default::default()
         };
-        for (seconds,tick) in [(0.01,1),(0.012,6),(0.0149,6),(0.0151,6),(0.06,6),(0.1,11),(1.21,121)] {
-            replay.seek(&json!({"time_s":seconds}),None).unwrap();
-            assert_eq!(replay.tick,Some(tick));
+        for (seconds, tick) in [
+            (0.01, 1),
+            (0.012, 6),
+            (0.0149, 6),
+            (0.0151, 6),
+            (0.06, 6),
+            (0.1, 11),
+            (1.21, 121),
+        ] {
+            replay.seek(&json!({"time_s":seconds}), None).unwrap();
+            assert_eq!(replay.tick, Some(tick));
         }
-        for seconds in [1.211,1.216] {
-            assert!(replay.seek(&json!({"time_s":seconds}),None).is_err());
-            assert_eq!(replay.tick,Some(121));
+        for seconds in [1.211, 1.216] {
+            assert!(replay.seek(&json!({"time_s":seconds}), None).is_err());
+            assert_eq!(replay.tick, Some(121));
         }
     }
 

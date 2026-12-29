@@ -376,8 +376,12 @@ fn cancel(row: &mut Value) {
 }
 
 // Retry and execution use the same controller, robot, task and digest checks.
-fn trial_inputs(root: &Path, folder: &Path, doc: &Value, row: &Value)
-    -> io::Result<(Robot,PathBuf,String,Option<PathBuf>)> {
+fn trial_inputs(
+    root: &Path,
+    folder: &Path,
+    doc: &Value,
+    row: &Value,
+) -> io::Result<(Robot, PathBuf, String, Option<PathBuf>)> {
     let controller_path = controller_file(folder);
     let controller = read(&controller_path).map_err(io::Error::other)?;
     let bot = robot(&controller).map_err(io::Error::other)?;
@@ -407,11 +411,14 @@ fn trial_inputs(root: &Path, folder: &Path, doc: &Value, row: &Value)
 }
 
 pub fn validate_retry(root: &Path, folder: &Path, doc: &Value, row: &Value) -> Result<()> {
-    if !matches!(row["status"].as_str(),Some("cancelled" | "failed" | "stopped")) {
+    if !matches!(
+        row["status"].as_str(),
+        Some("cancelled" | "failed" | "stopped")
+    ) {
         return Err("Only a failed or cancelled trial can be retried".into());
     }
-    trial_dir(folder,row)?;
-    trial_inputs(root,folder,doc,row).map_err(err)?;
+    trial_dir(folder, row)?;
+    trial_inputs(root, folder, doc, row).map_err(err)?;
     if !row["seed"].is_u64() {
         return Err("Missing repetition seed".into());
     }
@@ -448,7 +455,7 @@ pub(crate) fn request_with_origin(
         if stopping {
             return Err("Wait for the batch to stop".into());
         }
-        validate_retry(root,folder,&pre,&pre["repetitions"][pre_idx])?;
+        validate_retry(root, folder, &pre, &pre["repetitions"][pre_idx])?;
     } else if !matches!(
         pre["repetitions"][pre_idx]["status"].as_str(),
         Some("planned" | "running")
@@ -472,7 +479,7 @@ pub(crate) fn request_with_origin(
         if job.as_ref().is_some_and(|j| j.stopping) {
             return Err("Wait for the batch to stop".into());
         }
-        validate_retry(root,folder,&doc,&doc["repetitions"][idx])?;
+        validate_retry(root, folder, &doc, &doc["repetitions"][idx])?;
     }
     let row = &mut doc["repetitions"][idx];
     trial_dir(folder, row)?;
@@ -792,7 +799,7 @@ fn execute(
 ) -> io::Result<dorobot_nexus_native::NativeSimOutcome> {
     let row = &doc["repetitions"][idx];
     let cfg = &doc["configuration"];
-    let (bot, controller_path, ctrl_sha, source) = trial_inputs(root,folder,doc,row)?;
+    let (bot, controller_path, ctrl_sha, source) = trial_inputs(root, folder, doc, row)?;
     if row["recording"]["agent_history"] == true {
         record_launch(dir, row["agent_tx_id"].as_str(), &controller_path)?;
     }
@@ -1009,18 +1016,18 @@ mod tests {
         assert!(preview(&root, &dora_ctrl, &cfg, &[1]).is_err());
         assert!(create(&root, &dora_ctrl, &cfg, false).is_err());
 
-        fs::copy(&dora_ctrl,batch.join("controller.json")).unwrap();
+        fs::copy(&dora_ctrl, batch.join("controller.json")).unwrap();
         let mut failed = after;
-        failed["repetitions"][0]["status"]=json!("failed");
-        failed["repetitions"][0]["seed"]=json!(55);
-        write(&file,&failed).unwrap();
-        let before=fs::read(&file).unwrap();
-        let reason=validate_retry(&root,&batch,&failed,&failed["repetitions"][0]).unwrap_err();
-        assert!(reason.contains("Dora skill"),"{reason}");
-        assert_eq!(request(&root,&batch,"r1",true).unwrap_err(),reason);
-        assert_eq!(fs::read(&file).unwrap(),before);
+        failed["repetitions"][0]["status"] = json!("failed");
+        failed["repetitions"][0]["seed"] = json!(55);
+        write(&file, &failed).unwrap();
+        let before = fs::read(&file).unwrap();
+        let reason = validate_retry(&root, &batch, &failed, &failed["repetitions"][0]).unwrap_err();
+        assert!(reason.contains("Dora skill"), "{reason}");
+        assert_eq!(request(&root, &batch, "r1", true).unwrap_err(), reason);
+        assert_eq!(fs::read(&file).unwrap(), before);
         assert!(!batch.join(OWNER).exists());
-        assert_eq!(active_count(&root),0);
+        assert_eq!(active_count(&root), 0);
 
         let _ = fs::remove_dir_all(root);
     }

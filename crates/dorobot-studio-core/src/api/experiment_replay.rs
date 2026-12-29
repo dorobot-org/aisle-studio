@@ -56,7 +56,9 @@ impl Entry {
             let batch = p.row["batch_id"]
                 .as_str()
                 .or_else(|| p.batch.file_name().and_then(|n| n.to_str()));
-            let matches = if !self.row["parent_run_id"].is_string() && !self.row["retry_of"].is_string() {
+            let matches = if !self.row["parent_run_id"].is_string()
+                && !self.row["retry_of"].is_string()
+            {
                 p.row["evidence_id"].as_str() == Some(id)
                     || batch.is_some_and(|b| format!("{b}:{}", p.id()) == id)
             } else {

@@ -2436,8 +2436,9 @@ impl AgentControllable for EvidenceStore {
                         t.tags = tags.iter().filter_map(Value::as_str).map(str::to_owned).collect();
                     }
                     if let Some(meta) = cmd.args.get("metadata") {
-                        let fields = meta.as_object().ok_or_else(||
-                            AgentError::InvalidArgs("metadata must be an object".into()))?;
+                        let fields = meta.as_object().ok_or_else(|| {
+                            AgentError::InvalidArgs("metadata must be an object".into())
+                        })?;
                         if !t.metadata.is_object() {
                             t.metadata = json!({});
                         }
@@ -2445,9 +2446,22 @@ impl AgentControllable for EvidenceStore {
                         for (key, value) in fields {
                             // The disk refresh owns these fields. Annotation edits cannot
                             // hide or replace measurements between refreshes.
-                            if recorded && matches!(key.as_str(),"result_sha256" | "seed" | "robot" |
-                                "kind" | "scenario_id" | "steps" | "placed_count" | "target_count" |
-                                "measured_delta" | "reason" | "perception_mode") {
+                            if recorded
+                                && matches!(
+                                    key.as_str(),
+                                    "result_sha256"
+                                        | "seed"
+                                        | "robot"
+                                        | "kind"
+                                        | "scenario_id"
+                                        | "steps"
+                                        | "placed_count"
+                                        | "target_count"
+                                        | "measured_delta"
+                                        | "reason"
+                                        | "perception_mode"
+                                )
+                            {
                                 continue;
                             }
                             t.metadata[key] = value.clone();

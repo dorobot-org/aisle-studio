@@ -4156,20 +4156,34 @@ pub(crate) fn export_native_lerobot_dataset(trial: &Path, out_dir: &Path) -> io:
         .map_err(|e| io::Error::other(format!("read recording.json: {e}")))?;
     let result_bytes = match fs::read(trial.join("result.json")) {
         Ok(bytes) => Some(bytes),
-        Err(err) if err.kind()==io::ErrorKind::NotFound => None,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => return Err(err),
     };
-    let result: Value = result_bytes.as_deref().map(serde_json::from_slice).transpose()
-        .map_err(io::Error::other)?.unwrap_or_default();
-    let result_sha256 = result_bytes.as_deref().map(|bytes| format!("{:x}", Sha256::digest(bytes)));
-    let row = batch_doc.as_ref().and_then(|doc| doc["repetitions"].as_array())
-        .and_then(|rows|rows.iter().find(|row| batch_dir.as_deref().is_some_and(|dir| {
-            super::native_batch::trial_dir(dir,row).is_ok_and(|p|p==trial)
-        })));
-    let seed = row.and_then(|row|row["seed"].as_u64())
-        .or_else(||manifest_doc["seed"].as_u64()).or_else(||result["seed"].as_u64());
-    if let Some(expected)=row.and_then(|row|row["outcome"]["result_sha256"].as_str()) {
-        if Some(expected)!=result_sha256.as_deref() {
+    let result: Value = result_bytes
+        .as_deref()
+        .map(serde_json::from_slice)
+        .transpose()
+        .map_err(io::Error::other)?
+        .unwrap_or_default();
+    let result_sha256 = result_bytes
+        .as_deref()
+        .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+    let row = batch_doc
+        .as_ref()
+        .and_then(|doc| doc["repetitions"].as_array())
+        .and_then(|rows| {
+            rows.iter().find(|row| {
+                batch_dir.as_deref().is_some_and(|dir| {
+                    super::native_batch::trial_dir(dir, row).is_ok_and(|p| p == trial)
+                })
+            })
+        });
+    let seed = row
+        .and_then(|row| row["seed"].as_u64())
+        .or_else(|| manifest_doc["seed"].as_u64())
+        .or_else(|| result["seed"].as_u64());
+    if let Some(expected) = row.and_then(|row| row["outcome"]["result_sha256"].as_str()) {
+        if Some(expected) != result_sha256.as_deref() {
             return Err(io::Error::other("Archived result digest mismatch"));
         }
     }
@@ -5351,11 +5365,13 @@ mod tests {
         let exp_b = read(&out_b, "export.json").unwrap();
         assert_eq!(exp_a["trial"], "batch-a:rep-0001");
         assert_eq!(exp_b["trial"], "batch-b:rep-0001");
-        for (dir, seed, metadata, receipt) in [(&rep_dir,7,&meta_a,&exp_a),(&rep_b,9,&meta_b,&exp_b)] {
+        for (dir, seed, metadata, receipt) in
+            [(&rep_dir, 7, &meta_a, &exp_a), (&rep_b, 9, &meta_b, &exp_b)]
+        {
             let digest = dorobot_nexus_native::sha256_file(&dir.join("result.json")).unwrap();
-            for doc in [metadata,receipt] {
-                assert_eq!(doc["seed"],seed);
-                assert_eq!(doc["result_sha256"],digest);
+            for doc in [metadata, receipt] {
+                assert_eq!(doc["seed"], seed);
+                assert_eq!(doc["result_sha256"], digest);
             }
         }
 

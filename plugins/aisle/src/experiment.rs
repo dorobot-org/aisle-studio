@@ -808,10 +808,12 @@ impl ExperimentPane {
         }
     }
     fn can_retry(&self) -> bool {
-        self.use_native() && self.retry_error.is_none() && matches!(
-            self.job["repetitions"][self.selected]["status"].as_str(),
-            Some("failed" | "cancelled" | "stopped")
-        )
+        self.use_native()
+            && self.retry_error.is_none()
+            && matches!(
+                self.job["repetitions"][self.selected]["status"].as_str(),
+                Some("failed" | "cancelled" | "stopped")
+            )
     }
 
     fn rows(&mut self, cx: &mut Cx) {
@@ -832,7 +834,10 @@ impl ExperimentPane {
         let Some(selected) = rows.get(self.selected) else {
             return;
         };
-        self.retry_error = if matches!(selected["status"].as_str(),Some("failed" | "cancelled" | "stopped")) {
+        self.retry_error = if matches!(
+            selected["status"].as_str(),
+            Some("failed" | "cancelled" | "stopped")
+        ) {
             if !self.use_native() {
                 Some("Select the local Nexus worker to retry".into())
             } else {
@@ -840,7 +845,9 @@ impl ExperimentPane {
                     native_batch::validate_retry(&root(), batch, &self.job, selected).err()
                 })
             }
-        } else {None};
+        } else {
+            None
+        };
         let s = |r: &Value, key: &str| {
             if r["recording"][key] == true {
                 "on"
@@ -912,7 +919,9 @@ impl ExperimentPane {
                 self.job["configuration"]["worker"]
                     .as_str()
                     .unwrap_or("local"),
-                self.retry_error.as_deref().unwrap_or_else(||selected["reason"].as_str().unwrap_or(""))
+                self.retry_error
+                    .as_deref()
+                    .unwrap_or_else(|| selected["reason"].as_str().unwrap_or(""))
             ),
         );
         let active = matches!(selected["status"].as_str(), Some("planned" | "running"));
