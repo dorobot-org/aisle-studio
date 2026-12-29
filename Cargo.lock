@@ -1442,6 +1442,7 @@ dependencies = [
  "dora-pose-tree-wire",
  "dorobot-agent-bridge",
  "libc",
+ "makepad-mp4-index",
  "parquet",
  "png",
  "serde",

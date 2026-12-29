@@ -255,7 +255,7 @@ fn encode_with(
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let size_arg = format!("{width}x{height}");
-    let fps_arg = format!("{fps:.3}");
+    let fps_arg = fps.to_string();
     let codec_args: &[&str] = match encoder {
         VideoEncoder::X264 => &["libx264", "-preset", "veryfast", "-crf", "20"],
         VideoEncoder::Mpeg4 => &["mpeg4", "-q:v", "2"],
@@ -297,6 +297,85 @@ fn encode_with(
     let meta = fs::metadata(out_mp4).map_err(|e| e.to_string())?;
     if meta.len() == 0 {
         return Err(format!("ffmpeg produced 0-byte MP4: {}", out_mp4.display()));
+    }
+    Ok(())
+}
+
+/// Read only the sample table, including the offsets into the media payload.
+/// Our encoder writes one constant-rate video track in an unfragmented MP4.
+fn verify_camera_video(
+    path: &Path,
+    dimensions: [u32; 2],
+    fps: f64,
+    codec: &str,
+    frames: u64,
+) -> Result<(), String> {
+    use makepad_mp4_index::{locate_moov, parse_moov, VideoCodec, MAX_MOOV_BYTES};
+    use std::io::{Read, Seek, SeekFrom};
+
+    let invalid = |why: &str| format!("Invalid camera video {}: {why}", path.display());
+    let mut file = File::open(path).map_err(|e| invalid(&e.to_string()))?;
+    let size = file.metadata().map_err(|e| invalid(&e.to_string()))?.len();
+    let mut read = |offset: u64, count: usize| {
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|e| e.to_string())?;
+        (&mut file)
+            .take(count as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        Ok(bytes)
+    };
+    let header = locate_moov(size, &mut read).map_err(|e| invalid(&e.to_string()))?;
+    let remaining = size - header.offset;
+    let length = header.size.unwrap_or(remaining);
+    if length > remaining
+        || length < header.header_len
+        || length - header.header_len > MAX_MOOV_BYTES
+    {
+        return Err(invalid("invalid sample table extent"));
+    }
+    let table = read(
+        header.offset + header.header_len,
+        (length - header.header_len) as usize,
+    )
+    .map_err(|e| invalid(&e))?;
+    let mut track = parse_moov(&table).map_err(|e| invalid(&e.to_string()))?;
+    let actual = match &track.codec {
+        VideoCodec::H264 { .. } => "h264",
+        VideoCodec::Hevc { .. } => "hevc",
+        VideoCodec::Other(tag) if tag == "mp4v" => "mpeg4",
+        VideoCodec::Other(tag) => tag.as_str(),
+    };
+    if actual != codec
+        || [track.width, track.height] != dimensions
+        || track.samples.len() as u64 != frames
+    {
+        return Err(invalid(&format!(
+            "expected {frames} {codec} frames at {}x{}, found {} {actual} frames at {}x{}",
+            dimensions[0],
+            dimensions[1],
+            track.samples.len(),
+            track.width,
+            track.height
+        )));
+    }
+    // H.264 can store frames in decode order. Compare presentation times and
+    // duration with the requested cadence, allowing one tick of the MP4 clock.
+    track.samples.sort_unstable_by_key(|s| s.pts_100ns);
+    let tolerance = 1.0 / f64::from(track.timescale.max(1)) + 1e-7;
+    let on_clock = |n: u64, pts: i64| (pts as f64 / 1e7 - n as f64 / fps).abs() <= tolerance;
+    if !on_clock(frames, track.duration_100ns)
+        || track.samples.iter().enumerate().any(|(i, s)| {
+            s.size == 0
+                || s.offset > size
+                || u64::from(s.size) > size - s.offset
+                || !on_clock(i as u64, s.pts_100ns)
+        })
+    {
+        return Err(invalid(&format!(
+            "incomplete samples or timing inconsistent with {fps} fps"
+        )));
     }
     Ok(())
 }
@@ -1163,7 +1242,8 @@ impl FastWamDatasetWriter {
                     key.clone(),
                     dst_mp4.clone(),
                     scope.spawn(move || {
-                        encode_with(encoder, ffmpeg_bin, raw_path, *w, *h, rec_fps, dst_mp4)
+                        encode_with(encoder, ffmpeg_bin, raw_path, *w, *h, rec_fps, dst_mp4)?;
+                        verify_camera_video(dst_mp4, [*w, *h], rec_fps, encoder.codec(), n as u64)
                     }),
                 ));
             }
@@ -1521,7 +1601,7 @@ fn merge_into(
                 return Err(format!("Unexpected frame count in {}", src_pq.display()));
             }
 
-            // Verify all 3 MP4s exist before allocating destination index.
+            // Check the media itself as well as the shard's declared video schema.
             let mut src_mp4s = Vec::new();
             for &cam_key in &ONBOARD_CAMERA_KEYS {
                 let p = src
@@ -1529,9 +1609,13 @@ fn merge_into(
                     .join(&src_chunk)
                     .join(cam_key)
                     .join(format!("{src_stem}.mp4"));
-                if !p.is_file() || p.metadata().map_err(|e| e.to_string())?.len() == 0 {
-                    return Err(format!("Missing video during merge: {}", p.display()));
-                }
+                verify_camera_video(
+                    &p,
+                    writer.cam_dims[cam_key],
+                    writer.fps,
+                    &writer.codec,
+                    src_ep.length,
+                )?;
                 src_mp4s.push((cam_key, p));
             }
 
@@ -1676,6 +1760,29 @@ mod tests {
         assert!(ranges[0][1] >= 45 && ranges[0][1] <= 50);
     }
 
+    // 25 black RGB24 frames, encoded by the packaged MPEG-4 encoder at 20 fps.
+    const BLACK_VIDEO: &[u8] = include_bytes!("../tests/fixtures/black-20fps.mp4");
+
+    #[test]
+    fn verify_actual_camera_samples_before_publishing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("camera.mp4");
+        fs::write(&file, BLACK_VIDEO).unwrap();
+        verify_camera_video(&file, [32, 32], 20., "mpeg4", 25).unwrap();
+        for (size, fps, codec, count) in [
+            ([32, 32], 30., "mpeg4", 25),
+            ([64, 32], 20., "mpeg4", 25),
+            ([32, 32], 20., "h264", 25),
+            ([32, 32], 20., "mpeg4", 24),
+        ] {
+            assert!(verify_camera_video(&file, size, fps, codec, count).is_err());
+        }
+        for end in [0, 16, BLACK_VIDEO.len() - 1] {
+            fs::write(&file, &BLACK_VIDEO[..end]).unwrap();
+            assert!(verify_camera_video(&file, [32, 32], 20., "mpeg4", 25).is_err());
+        }
+    }
+
     #[test]
     fn parquet_write_read_and_shard_merge_roundtrip() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1703,7 +1810,9 @@ mod tests {
                     .join(cam)
                     .join("episode_000000.mp4");
                 fs::create_dir_all(mp4.parent().unwrap()).unwrap();
-                fs::write(&mp4, b"FAKE_MP4_BYTES").unwrap();
+                w.cam_dims.insert(cam.to_owned(), [32, 32]);
+                w.codec = "mpeg4".into();
+                fs::write(&mp4, BLACK_VIDEO).unwrap();
             }
             let tid = w.task_index(task);
             w.episodes.push(EpisodeMetaEntry {
@@ -1786,12 +1895,15 @@ mod tests {
         assert!(merge_fastwam_datasets(&bad_dst, &shards).is_err());
         modified
             .cam_dims
-            .insert(ONBOARD_CAMERA_KEYS[0].to_owned(), [320, 240]);
+            .insert(ONBOARD_CAMERA_KEYS[0].to_owned(), [32, 32]);
         modified.write_meta().unwrap();
         let video = shard_b
             .join("videos/chunk-000")
             .join(ONBOARD_CAMERA_KEYS[2])
             .join("episode_000000.mp4");
+        fs::write(&video, &BLACK_VIDEO[..BLACK_VIDEO.len() - 8]).unwrap();
+        assert!(merge_fastwam_datasets(&bad_dst, &shards).is_err());
+        assert!(!bad_dst.exists());
         fs::remove_file(video).unwrap();
         assert!(merge_fastwam_datasets(&bad_dst, &shards).is_err());
         assert!(!bad_dst.exists());
