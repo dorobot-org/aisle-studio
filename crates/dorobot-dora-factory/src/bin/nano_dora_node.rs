@@ -1178,32 +1178,22 @@ impl MotionExecutor {
         let comp_delta = grasp_policy
             .and_then(|p| p.get("compliant_delta_rad"))
             .and_then(|v| v.as_f64());
-        // For thin flat tools (e.g. Blue Wrench 32x16mm, Green Hammer 48x24mm), a floor pinch
-        // computed for the wide `obj_w` face leaves a 20.5–27.5 mm gap ceiling — wider than the
-        // 16–24 mm thickness axis. If the tool rolls 90° onto its thin edge during the 90° wrist
-        // cradle lift under 0.80x DR friction, capping `hold_rad`/`carry_rad` at `pinch_rad`
-        // drops clamping force to zero and lets the tool fall out at z=0.57 m. Allow follow-through
-        // down to `(obj_h - 0.009) m` (force-limited at 0.28 N·m) so thin tools stay locked even
-        // if they rotate onto their thin edge.
-        let thin_catch_rad = if obj_h <= 0.026 {
-            Self::grip_angle_for_gap((obj_h - 0.009).max(0.005)).clamp(0.38, 0.855)
-        } else {
-            pinch_rad
-        };
-        let carry_ceil = pinch_rad.max(thin_catch_rad);
+        // For thin flat tools (`obj_h <= 0.026`, e.g. Blue Wrench 32x16mm, Green Hammer 48x24mm),
+        // the closed jaws at `q6 >= 0.50` form a ~10° V-wedge. A large over-squeeze (`+0.18..0.22`)
+        // drives lateral wedge shear past 0.80x DR friction and pops the tool out during curl/ZF3,
+        // whereas a gentle compliant `+0.055 rad` offset holds rock-solid across all yaw angles
+        // without ratcheting past the V-wedge threshold.
         let hold_rad = match comp_delta {
-            Some(d) if d <= 0.0 => carry_ceil.clamp(-0.15, 0.855),
-            Some(d) => carry_ceil
+            Some(d) if d <= 0.0 => pinch_rad.clamp(-0.15, 0.855),
+            Some(d) => pinch_rad
                 .min(q6_settled + d.clamp(0.02, 0.40))
-                .max((q6_settled + 0.035).min(carry_ceil))
+                .max((q6_settled + 0.035).min(pinch_rad))
                 .clamp(-0.15, 0.855),
             None => {
                 if obj_h <= 0.026 {
-                    let min_thin_hold = Self::grip_angle_for_gap((obj_h - 0.004).max(0.006))
-                        .clamp(0.38, carry_ceil);
-                    carry_ceil
-                        .min(q6_settled + 0.22)
-                        .max(min_thin_hold)
+                    pinch_rad
+                        .min(q6_settled + 0.055)
+                        .max((q6_settled + 0.045).min(pinch_rad))
                         .clamp(-0.15, 0.855)
                 } else {
                     pinch_rad
@@ -1266,13 +1256,31 @@ impl MotionExecutor {
         // exact XZ-mirror symmetry makes every joint angle numerically identical for left & right!
         if j2 < -0.5 {
             let thin = obj_h <= 0.026;
-            let _ = self.act_joint(
-                arm_joint_map(&[(act, "j1_yaw", -0.11), (act, "j6_gripper", hold_rad)]),
-                if thin { 55 } else { 40 },
-                6,
-            );
+            // For thin flat tools grasped at arbitrary floor yaw (e.g. `j5_0 = +1.37..+2.16`),
+            // canonicalize `j5_roll` to `0.0` while the wrist still points straight down (zero
+            // gravity pitch torque on the jaws) and defer the `j5 -> 1.35` roll to the upper half
+            // of the curl so the V-wedge jaws never align with the downward pitch plane.
+            let j5_start = if thin && j5_0.abs() > 0.20 {
+                let _ = self.act_joint(
+                    arm_joint_map(&[
+                        (act, "j1_yaw", -0.11),
+                        (act, "j5_roll", 0.0),
+                        (act, "j6_gripper", hold_rad),
+                    ]),
+                    65,
+                    6,
+                );
+                0.0
+            } else {
+                let _ = self.act_joint(
+                    arm_joint_map(&[(act, "j1_yaw", -0.11), (act, "j6_gripper", hold_rad)]),
+                    if thin { 55 } else { 40 },
+                    6,
+                );
+                j5_0
+            };
             let curl_stages: [(f64, f64); 4] = if thin {
-                [(1.10, 0.25), (0.60, 0.50), (0.05, 0.75), (-0.57, 1.0)]
+                [(1.10, 0.0), (0.60, 0.0), (0.05, 0.45), (-0.57, 1.0)]
             } else {
                 [(0.80, 0.25), (0.30, 0.52), (-0.10, 0.78), (-0.57, 1.0)]
             };
@@ -1280,9 +1288,9 @@ impl MotionExecutor {
                 .and_then(|p| p.get("curl_steps"))
                 .and_then(|v| v.as_u64())
                 .map(|s| (s as usize).clamp(35, 160))
-                .unwrap_or(if thin { 105 } else { 75 });
+                .unwrap_or(if thin { 90 } else { 75 });
             for (j4v, frac) in curl_stages {
-                let j5v = j5_0 + (1.35 - j5_0) * frac;
+                let j5v = j5_start + (1.35 - j5_start) * frac;
                 let _ = self.act_joint(
                     arm_joint_map(&[
                         (act, "j1_yaw", -0.11),
@@ -1323,19 +1331,16 @@ impl MotionExecutor {
                 .as_f64()
                 .unwrap_or(hold_rad);
             let carry_rad = match comp_delta {
-                Some(d) if d <= 0.0 => carry_ceil.clamp(-0.15, 0.855),
-                Some(d) => carry_ceil
+                Some(d) if d <= 0.0 => pinch_rad.clamp(-0.15, 0.855),
+                Some(d) => pinch_rad
                     .min(q6_mid + (d * 0.75).clamp(0.02, 0.35))
-                    .max((q6_mid + 0.025).min(carry_ceil))
+                    .max((q6_mid + 0.025).min(pinch_rad))
                     .clamp(-0.15, 0.855),
                 None => {
                     if thin {
-                        let min_thin_carry = Self::grip_angle_for_gap((obj_h - 0.005).max(0.006))
-                            .clamp(0.38, carry_ceil);
-                        carry_ceil
-                            .min(q6_mid + 0.20)
-                            .max(min_thin_carry)
-                            .clamp(-0.15, 0.855)
+                        // Keep constant gentle `hold_rad` through ZF3/CUP-G (never ratchet a thin
+                        // tool past `0.62 rad` where the V-wedge jaws pop it out).
+                        hold_rad
                     } else {
                         pinch_rad
                             .min(q6_mid + 0.115)
@@ -1622,15 +1627,15 @@ impl MotionExecutor {
         let q6_cur = enc[format!("{act}_j6_gripper")]
             .as_f64()
             .map(|q| {
-                // Keep full anti-slip margin through the `j5_roll: 1.55 -> 0.0` wrist flip over
-                // the shelf/table (prevents 0.80x DR apple slips) and never loosen an already
-                // tighter compliant hold on thin tools carried across their 16-24 mm edge.
-                let ceil = if cube_width_m <= 0.038 || q > q6_max - 0.02 {
-                    0.855
+                // Thin tools (`<= 0.038 m`, e.g. Blue Wrench) need a gentle `+0.045 rad` hold
+                // capped at `0.615 rad` (never loosened back to `grip_carry_rad(0.032)=0.525`
+                // and never squeezed past the V-wedge pop threshold). Wider objects (Apple,
+                // Blocks, Cubes, Hammer) keep full `+0.115 rad` anti-slip margin up to `q6_max`.
+                if cube_width_m <= 0.038 {
+                    (q + 0.045).min(0.615).max(q).clamp(-0.15, 0.855)
                 } else {
-                    q6_max
-                };
-                (q + 0.115).min(ceil).clamp(-0.15, 0.855)
+                    (q + 0.115).min(q6_max).clamp(-0.15, 0.855)
+                }
             })
             .unwrap_or(q6_max);
 
@@ -1857,15 +1862,15 @@ impl MotionExecutor {
         let q6_cur = enc[format!("{act}_j6_gripper")]
             .as_f64()
             .map(|q| {
-                // Keep full anti-slip margin through the `j5_roll: 1.55 -> 0.0` wrist flip over
-                // the shelf/table (prevents 0.80x DR apple slips) and never loosen an already
-                // tighter compliant hold on thin tools carried across their 16-24 mm edge.
-                let ceil = if cube_width_m <= 0.038 || q > q6_max - 0.02 {
-                    0.855
+                // Thin tools (`<= 0.038 m`, e.g. Blue Wrench) need a gentle `+0.045 rad` hold
+                // capped at `0.615 rad` (never loosened back to `grip_carry_rad(0.032)=0.525`
+                // and never squeezed past the V-wedge pop threshold). Wider objects (Apple,
+                // Blocks, Cubes, Hammer) keep full `+0.115 rad` anti-slip margin up to `q6_max`.
+                if cube_width_m <= 0.038 {
+                    (q + 0.045).min(0.615).max(q).clamp(-0.15, 0.855)
                 } else {
-                    q6_max
-                };
-                (q + 0.115).min(ceil).clamp(-0.15, 0.855)
+                    (q + 0.115).min(q6_max).clamp(-0.15, 0.855)
+                }
             })
             .unwrap_or(q6_max);
 
