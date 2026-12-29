@@ -164,7 +164,10 @@ pub(super) fn load_native_cohort(path: &Path) -> io::Result<(String, String, Vec
         // A retry has its own measured outcome, but cannot replace an omitted
         // original repetition when checking the declared batch size.
         let originals = rows.iter().filter(|r| r["retry_of"].is_null()).count();
-        if let Some(expected) = doc["configuration"]["repeat_count"].as_u64() {
+        if let Some(count) = doc["configuration"].get("repeat_count") {
+            let expected = count.as_u64().ok_or_else(|| {
+                io::Error::other("Cannot verify batch. Invalid original repetition count.")
+            })?;
             if expected != originals as u64 {
                 return Err(io::Error::other(format!(
                     "Cannot verify batch. Expected {expected} original repetitions, found {originals}."
@@ -277,6 +280,9 @@ fn measured_case(
     let seed = rep["seed"].as_u64().or_else(|| result["seed"].as_u64());
     let task = task_identity(doc, rep, result);
 
+    if !result["passed"].is_null() && result["passed"].as_bool() != Some(passed) {
+        issues.push("Inconsistent task verdict in result.json".into());
+    }
     if row.is_some() {
         if !matches!(rep["status"].as_str(), Some("completed" | "failed")) {
             issues.push("Trial did not finish".into());
@@ -312,6 +318,7 @@ fn measured_case(
                 ])
                 || disagree(&[
                     &result["controller_hash"],
+                    &result["controller_sha256"],
                     &rep["controller_sha256"],
                     &doc["controller_sha256"],
                 ])
@@ -322,7 +329,9 @@ fn measured_case(
                 .as_u64()
                 .or_else(|| result["physics_ticks"].as_u64())
                 .or_else(|| result["scored_steps"].as_u64());
-            if outcome["physics_ticks"].is_u64() && outcome["physics_ticks"].as_u64() != ticks {
+            if !outcome["physics_ticks"].is_null()
+                && (ticks.is_none() || outcome["physics_ticks"].as_u64() != ticks)
+            {
                 issues.push("Physics step count disagrees with the batch".into());
             }
         }
@@ -334,7 +343,9 @@ fn measured_case(
     if [
         &result["verified_guard_bypasses"],
         &result["guard_bypasses"],
+        &outcome["verified_guard_bypasses"],
         &outcome["guard_bypasses"],
+        &rep["verified_guard_bypasses"],
         &rep["guard_bypasses"],
     ]
     .into_iter()
@@ -347,7 +358,8 @@ fn measured_case(
         issues.insert(0, format_native_failure_reason(result));
     }
     if let Some(count) = guard.filter(|&n| n > 0) {
-        issues.push(format!("{count} measured guard bypasses"));
+        let suffix = if count == 1 { "" } else { "es" };
+        issues.push(format!("{count} measured guard bypass{suffix}"));
     }
     NativeCase {
         index,
@@ -565,6 +577,43 @@ mod tests {
             assert_eq!(doc["qualified"], false);
             assert_eq!(doc["successes"], 1);
         }
+    }
+
+    #[test]
+    fn contradictory_measurements_cannot_qualify_even_with_a_matching_digest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        batch(dir, &[(21, true)], Some(0));
+        let file = dir.join("batch.json");
+        let doc: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for ptr in ["/repetitions/0", "/repetitions/0/outcome"] {
+            for field in ["guard_bypasses", "verified_guard_bypasses"] {
+                let mut conflict = doc.clone();
+                conflict.pointer_mut(ptr).unwrap()[field] = json!(2);
+                fs::write(&file, conflict.to_string()).unwrap();
+                let report = eval(dir, None);
+                assert_eq!(report["verified"], 0);
+                assert_eq!(report["qualified"], false);
+                assert!(report["verified_guard_bypasses"].is_null());
+            }
+        }
+        let mut invalid = doc.clone();
+        invalid["configuration"] = json!({"repeat_count":-1});
+        fs::write(&file, invalid.to_string()).unwrap();
+        assert!(load_native_cohort(dir).is_err());
+
+        let result = dir.join("trials/r0/result.json");
+        let mut data: Value = serde_json::from_slice(&fs::read(&result).unwrap()).unwrap();
+        data["passed"] = json!(false);
+        let bytes = serde_json::to_vec(&data).unwrap();
+        let mut manifest = doc;
+        manifest["repetitions"][0]["outcome"]["result_sha256"] =
+            json!(format!("{:x}", Sha256::digest(&bytes)));
+        fs::write(result, bytes).unwrap();
+        fs::write(file, manifest.to_string()).unwrap();
+        let report = eval(dir, None);
+        assert_eq!(report["verified"], 0);
+        assert_eq!(report["qualified"], false);
     }
 
     #[test]

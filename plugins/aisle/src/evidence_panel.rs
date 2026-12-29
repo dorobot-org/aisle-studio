@@ -1742,8 +1742,12 @@ impl Panel {
         let (title, mut detail) = if result["cases"].is_number() {
             let guard_label = result["verified_guard_bypasses"]
                 .as_u64()
-                .map(|n| format!("{n} measured guard bypasses"))
+                .map(|n| match n {
+                    1 => "1 measured guard bypass".into(),
+                    _ => format!("{n} measured guard bypasses"),
+                })
                 .unwrap_or_else(|| "Guard bypass count unavailable".into());
+            let plural = if result["verified"] == 1 { "" } else { "s" };
             let title = if result["split"] == "development" {
                 "Development results"
             } else if result["split"] == "matched" {
@@ -1757,7 +1761,7 @@ impl Panel {
                 title,
                 if g1 {
                     format!(
-                        "{} of {} passed · {} verified traces\n{}{}",
+                        "{} of {} passed · {} verified trace{plural}\n{}{}",
                         result["successes"],
                         result["cases"],
                         result["verified"],
@@ -1769,7 +1773,7 @@ impl Panel {
                     )
                 } else {
                     format!(
-                        "{} of {} passed · 95% Wilson interval {:.1}–{:.1}%\n{} verified trials · {}{}",
+                        "{} of {} passed · 95% Wilson interval {:.1}–{:.1}%\n{} verified trial{plural} · {}{}",
                         result["successes"],
                         result["cases"],
                         result["interval_95"][0].as_f64().unwrap_or(0.) * 100.,
