@@ -128,6 +128,8 @@ pub struct ExperimentPane {
     #[rust]
     binding_error: Option<String>,
     #[rust]
+    binding_changed: bool,
+    #[rust]
     config: Value,
     #[rust]
     publish_saved: bool,
@@ -158,6 +160,9 @@ pub struct ExperimentPane {
     #[rust]
     compliant: bool,
 }
+const BINDING_CHANGED: &str =
+    "The controller belongs to a different task binding. Prepare it again in Task → Controller.";
+
 fn root() -> PathBuf {
     runtime::user_data().join("aisle")
 }
@@ -390,6 +395,18 @@ impl ExperimentPane {
         self.compliant = w.compliant;
         self.initialize(cx);
         self.refresh_language(cx);
+        // A new task binding can invalidate the current controller without
+        // changing the selected revision. Match RunStore's readiness check.
+        let binding_changed = w.prepared.is_some() && bus.is_some_and(|bus| {
+            let task = bus.task.lock().unwrap_or_else(|e| e.into_inner());
+            task.active_robot != w.robot.name()
+                || task.bound_task_sha.as_deref() != w.plan["bound_task_sha256"].as_str()
+        });
+        if self.binding_changed != binding_changed {
+            self.binding_changed = binding_changed;
+            self.close_preview(cx);
+            self.note(cx, "");
+        }
         if self.controller != w.prepared
             || self.controller_sha != w.prepared_digest().unwrap_or_default()
         {
@@ -485,7 +502,9 @@ impl ExperimentPane {
         } else {
             format!("Controller {digest} · {worker}")
         };
-        let text = if let Some(err) = issue {
+        let text = if self.binding_changed {
+            i18n::tr(BINDING_CHANGED)
+        } else if let Some(err) = issue {
             i18n::tr(err)
         } else if let Some(t) = &self.task {
             let count = t.scene.instances.len();
@@ -515,7 +534,7 @@ impl ExperimentPane {
         } else {
             i18n::tr("Prepare a controller in Task first")
         };
-        let has_runnable = self.controller.is_some() && issue.is_none();
+        let has_runnable = self.controller.is_some() && issue.is_none() && !self.binding_changed;
         self.view.label(cx, ids!(exp_context)).set_text(cx, &text);
         dorobot_studio_core::ui::frame::set_button_enabled(
             cx,
@@ -1183,6 +1202,12 @@ impl ExperimentPane {
             ($id:expr) => {
                 self.view.button(cx, $id).clicked(a)
             };
+        }
+        if self.binding_changed && (clicked!(ids!(exp_preview))
+            || clicked!(ids!(exp_preview_prev)) || clicked!(ids!(exp_preview_next))
+            || clicked!(ids!(exp_start)))
+        {
+            return Err(BINDING_CHANGED.into());
         }
         if let Some(i) = self.view.drop_down(cx, ids!(exp_worker)).selected(a) {
             if let Some(alias) = self.workers.aliases.get(i) {

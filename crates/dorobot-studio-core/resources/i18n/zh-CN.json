@@ -1952,5 +1952,6 @@
   "placed {0}/{1}": "已放置 {0}/{1}",
   "wheel support {0}/{1}": "轮部支撑 {0}/{1}",
   "No recorded release exposures for this case": "此用例没有录制发布版本的曝光帧",
-  "Camera order · head, left wrist, right wrist · RGB {0}": "相机顺序为头部、左腕、右腕 · RGB {0}"
+  "Camera order · head, left wrist, right wrist · RGB {0}": "相机顺序为头部、左腕、右腕 · RGB {0}",
+  "The controller belongs to a different task binding. Prepare it again in Task → Controller.": "控制器与当前任务绑定不一致。请前往「任务 → 任务策略」重新准备控制器。"
 }
