@@ -6761,6 +6761,8 @@ impl App {
                         "aisle_robot.cameras_mode",
                         "aisle_robot.hardware_mode",
                         "aisle_robot.device_title",
+                        "aisle_robot.device_info",
+                        "aisle_evidence.device_info",
                         "aisle_robot.device_replay",
                         "aisle_robot.device_result",
                         "aisle_robot.device_listen",
@@ -8668,7 +8670,7 @@ impl App {
                                 (ids!(aisle_task.codex), "让已连接的智能体根据任务指令生成控制器代码", "Synthesize controller with connected Agent", TooltipPosition::Right),
                                 (ids!(aisle_task.reference), "离线快速生成确定性基线控制器（无需 LLM）", "Generate deterministic baseline controller offline", TooltipPosition::Right),
                                 (ids!(aisle_task.open_skill_library), "浏览内置已验证示例项目（如 TidyBot 客厅整理、多障碍绕行等）", "Browse verified example projects (TidyBot, Slalom, etc.)", TooltipPosition::Top),
-                                (ids!(aisle_task.open_skill_factory), "前往「运行 → 自动学习与验收」，让 AI 学会当前任务并通过多轮扰动测试", "Open Run -> Learn & Verify to train & perturbation-test this task", TooltipPosition::Top),
+                                (ids!(aisle_task.open_skill_factory), "前往「运行 → 自进化实验」，让 AI 学会当前任务并通过多轮扰动测试", "Open Run → RSI Experiments to train & perturbation-test this task", TooltipPosition::Top),
                             ]);
                         } else if self.task_view == TaskView::Skills {
                             candidates.extend([
@@ -8695,7 +8697,7 @@ impl App {
                             (ids!(aisle_run.scene_browser.stb_arena_cfg_btn), "展开或隐藏物理引擎连接地址配置", "Show/hide arena URL setting", TooltipPosition::Top),
                             // Live Simulation transport & Per-Scene Run Strip
                             (ids!(aisle_run.run_live_skill_btn), "在实时 3D 物理引擎中直接运行当前选中任务的已冻结 Dora 技能", "Run selected scenario's frozen Dora skill live in the 3D arena", TooltipPosition::Bottom),
-                            (ids!(aisle_run.goto_learn_btn), "保持当前场景与任务上下文，切到「自动学习与验收」训练或复测技能", "Switch to Learn & Verify for this exact Scene+Task", TooltipPosition::Bottom),
+                            (ids!(aisle_run.goto_learn_btn), "保持当前场景与任务上下文，切到「自进化实验」训练或复测技能", "Open Run → RSI Experiments for this scene and task", TooltipPosition::Bottom),
                             (ids!(aisle_run.stop_live_skill_btn), "停止当前正在运行的实时技能进程", "Stop active live skill run", TooltipPosition::Bottom),
                             (ids!(aisle_run.scene_runs_live_pill), "切回当前场景的实时 3D 视口", "Switch back to Live 3D viewport for this scenario", TooltipPosition::Bottom),
                             (ids!(aisle_run.switch_to_live_btn), "当前有实时仿真正在运行，点击立刻观看实时 3D 画面", "Simulation is live ON AIR — click to watch 3D stream", TooltipPosition::Bottom),
@@ -8708,7 +8710,7 @@ impl App {
                             (ids!(aisle_run.restart_run), "重置场景并从头重新仿真", "Restart simulation from tick 0", TooltipPosition::Bottom),
                             (ids!(aisle_run.stop_run), "立即停止当前仿真进程", "Stop active simulation", TooltipPosition::Bottom),
                             (ids!(aisle_run.workers), "切换到远程计算节点（SSH Worker）执行仿真", "Switch between local and remote SSH worker", TooltipPosition::Bottom),
-                            (ids!(aisle_run.dora_open_evidence), "打开当前运行的回放，有录像时可导出数据集", "Open this run in Replay to review it or export a recorded dataset", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_open_evidence), "打开当前运行的回放，有采样记录时可导出数据集", "Open this run in Replay to review it or export a recorded dataset", TooltipPosition::Bottom),
                             (ids!(aisle_run.dora_open_signoff), "打开「证据 → 发布签核」检查当前控制器", "Open Evidence → Release sign-off for the current controller", TooltipPosition::Bottom),
                             (ids!(aisle_run.live_cadence_basis), "切换实时画面刷新策略：按帧率 (FPS) 或按物理步长", "Switch live render cadence: by FPS or by physics steps", TooltipPosition::Top),
                             (ids!(aisle_run.live_cadence_rate), "切换实时画面刷新频率", "Cycle live refresh rate", TooltipPosition::Top),
@@ -8737,7 +8739,7 @@ impl App {
                         candidates.extend([
                             (ids!(aisle_evidence.trial_mode) as &[LiveId], "查看本次运行曲线指标、导出数据集或浏览批量实验档案", "Inspect curves, export datasets, or browse batch archives", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.qa_mode), "高级功能：真机发布签核、多布局批量评估与真机硬件预检", "Advanced: formal release sign-off, batch evaluation, and hardware preflight", TooltipPosition::Bottom),
-                            (ids!(aisle_evidence.ev_mode), "浏览「4 运行 → 批量实验」产生的多轮实验档案与参数变体", "Browse multi-trial archives and parameter variants from Run → Experiments", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_mode), "浏览「4 运行 → 批量实验」产生的多轮实验档案与参数变体", "Browse multi-trial archives and parameter variants from Run → Batch", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.qa_signoff_mode), "注册正式验收测试集并由审批人签署真机发布许可", "Register formal held-out test suites and sign off release handoff", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.evaluation_mode), "导入并校验批量仿真包（batch.json），支持与基线对比", "Verify and compare candidate batch evaluation archives (batch.json)", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.device_mode), "通过 DDS 遥测接口对真机进行只读硬件预检（不发送运动指令）", "Run read-only DDS telemetry preflight against hardware (zero motor commands)", TooltipPosition::Bottom),

@@ -460,9 +460,9 @@ impl Panel {
                         }
                         (skill_registry::VerificationTier::TrialDistilled, _) => {
                             if zh {
-                                "待验收草稿 · 建议前往「自动学习与验收」补跑多轮测试".into()
+                                "待验收草稿 · 前往「运行 → 自进化实验」补跑多轮测试".into()
                             } else {
-                                "Draft · Run multi-trial verification in Learn & Verify".into()
+                                "Draft · Verify multiple trials in Run → RSI Experiments".into()
                             }
                         }
                         _ => e.verification_tier.label(zh).to_owned(),
@@ -557,9 +557,9 @@ impl Panel {
                 "Developer view: inspect Dora services, SPEC packages, diagnostic baselines, and SHA-256 digests.".into()
             }
         } else if zh {
-            "提示：每个示例都自带专属房间与验收标准，点右上角「打开并体验此示例 →」即可直接看 3D 回放或复测；为自己的房间学习新任务，请回到「任务策略」页。".into()
+            "每个示例都有自己的房间与验收标准。点击「打开并体验此示例 →」查看 3D 回放或复测。创建自己的场景请前往「场景 → 场景布局」。".into()
         } else {
-            "Tip: Each example includes its own room & grading rules. Click Open & Run Example to watch 3D replay or re-test; author custom rooms on Task Policy.".into()
+            "Each example has its own room and grading rules. Choose Open & Run Example to watch a replay or retest. Create your own room in Scene → Layout.".into()
         };
         if !errors.is_empty() {
             status.push('\n');

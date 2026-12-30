@@ -48,7 +48,7 @@ impl Panel {
                     "另存任务文件…".into(),
                     "AI 生成当前任务策略".into(),
                     "离线生成基线策略".into(),
-                    "前往「自动学习与验收」".into(),
+                    "打开自进化实验".into(),
                 ]
             } else {
                 vec![
@@ -57,7 +57,7 @@ impl Panel {
                     "Save task file as…".into(),
                     "Synthesize with Agent".into(),
                     "Generate baseline".into(),
-                    "Open Learn & Verify".into(),
+                    "Open RSI Experiments".into(),
                 ]
             };
             let dd = self.root.drop_down(cx, ids!(task_menu));

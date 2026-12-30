@@ -436,7 +436,7 @@ script_mod! {
     }
     mod.widgets.AisleTask=Page{
         sub_bar := RibbonBar{
-            task_menu := RibbonMenu{labels:["Task" "Open task file…" "Save task file as…" "Synthesize with Agent" "Generate baseline" "Open Learn & Verify"]}
+            task_menu := RibbonMenu{labels:["Task" "Open task file…" "Save task file as…" "Synthesize with Agent" "Generate baseline" "Open RSI Experiments"]}
             RibbonSep{}
             ModeBar{
                 select_scene := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/room.svg") text:"Scene binding"}
@@ -1002,7 +1002,7 @@ script_mod! {
         }
         ev_catalog_bar := Card{visible:false width:Fill height:Fit padding:Inset{left:14 right:14 top:8 bottom:8} spacing:10 flow:Right align:Align{y:0.5}
             ev_back_history := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"← Back to Run history"}
-            ev_catalog_hint := Section{width:Fill max_lines:2 text:"Browse multi-trial archives, 3D replays, and parameter variants from Run → Experiments."}
+            ev_catalog_hint := Section{width:Fill max_lines:2 text:"Browse multi-trial archives, 3D replays, and parameter variants from Run → Batch."}
         }
         qa_panel := ScrollYView{width:Fill height:Fill flow:Down spacing:10 visible:false
             qa_cohort_card := Card{width:Fill height:Fit spacing:7

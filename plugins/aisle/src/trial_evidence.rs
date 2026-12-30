@@ -37,7 +37,7 @@ script_mod! {
                 View{width:Fill height:Fill flow:Overlay
                     ev_empty := mod.widgets.ux.Card{visible:false width:Fill height:Fill padding:24 spacing:8 flow:Down align:Align{x:0.5 y:0.5} draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:6.0}
                         Label{width:Fit text:"No experiment trials yet" draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:15}}}
-                        Label{width:Fit max_lines:3 text:"Start a batch in Run → Experiments to replay recordings, compare trials, and derive variants."}
+                        Label{width:Fit max_lines:3 text:"Start a batch in Run → Batch to replay recordings, compare trials, and derive variants."}
                     }
                     trial_replay := MetalReplayView{visible:false width:Fill height:Fill show_scrubber:false compact_cam_labels:true}
                     ev_image := VideoPlayer{width:Fill height:Fill}
@@ -1335,7 +1335,7 @@ mod tests {
 
     #[test]
     fn runtime_features_are_edited_as_the_list_a_batch_stores() {
-        // What Run > Experiments stores for a batch: a list of feature definitions.
+        // What Run > Batch stores for a batch: a list of feature definitions.
         let mut features = json!([
             {"name": "light", "type": "number", "unit": "lux", "default": 0.5, "range": [0.2, 0.9], "binding": {"kind": "ambient"}}
         ]);

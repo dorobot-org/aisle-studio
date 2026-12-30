@@ -424,7 +424,7 @@ impl Panel {
 
         self.root
             .button(cx, ids!(local_run))
-            .set_text(cx, if zh_nav { "仿真管理" } else { "Sim Manager" });
+            .set_text(cx, &dorobot_studio_core::i18n::tr(device_panel::SIM_MANAGER));
         self.root
             .button(cx, ids!(dora_mode))
             .set_text(cx, if zh_nav { "自进化实验" } else { "RSI Experiments" });
@@ -1140,9 +1140,9 @@ impl Panel {
                         }
                     }
                     Some(_) => if zh {
-                        "存在草稿技能 · 点上方「自动学习与验收 →」完善与复测".into()
+                        "草稿技能 · 前往「运行 → 自进化实验」完善与复测".into()
                     } else {
-                        "Draft skill · Click Learn & Verify → above to refine".into()
+                        "Draft skill · Open Run → RSI Experiments to refine and retest".into()
                     },
                     None => if zh {
                         "尚未训练 · 点上方「✦ 自动学习此任务 →」自动编排验收".into()
