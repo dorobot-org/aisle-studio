@@ -51,10 +51,13 @@ class ZScoreCodec:
         raw = json.loads(Path(stats_path).read_text(encoding="utf-8"))
         self.state_mean, self.state_std = self._extract_mean_std(raw, "state", "observation.state")
         self.action_mean, self.action_std = self._extract_mean_std(raw, "action", "action")
-        if self.state_mean.shape != (14,) or self.action_mean.shape != (14,):
-            raise ValueError(
-                f"Expected 14-DoF stats, got state={self.state_mean.shape} action={self.action_mean.shape}"
-            )
+        for name in ("state", "action"):
+            mean = getattr(self, f"{name}_mean")
+            std = getattr(self, f"{name}_std")
+            if mean.shape != (14,) or std.shape != (14,):
+                raise ValueError(f"{name} requires 14 means and 14 standard deviations")
+            if not np.isfinite(mean).all() or not np.isfinite(std).all() or (std <= 0).any():
+                raise ValueError(f"{name} requires finite statistics and strictly positive scales")
 
     @staticmethod
     def _extract_mean_std(raw: dict[str, Any], primary: str, fallback: str) -> tuple[np.ndarray, np.ndarray]:
@@ -137,7 +140,7 @@ def lookup_qwen3_cache(cache_dir: Path | None, prompt: str, context_len: int = 1
     return None, None
 
 
-def run_parity_test(dataset_dir: Path) -> int:
+def run_parity_test(dataset_dir: Path, cache_dir: Path | None = None, context_len: int = 128) -> int:
     """ADR 0004 Phase 1 parity check: verifies `< 1e-5` normalization round-trip against a real
     LeRobot v2.1 Parquet episode and verifies exact `compact_288x256` shape/range & Qwen3 cache hits."""
     import pyarrow.parquet as pq
@@ -148,16 +151,21 @@ def run_parity_test(dataset_dir: Path) -> int:
     table = pq.read_table(pq_path, columns=["observation.state", "action"])
     states = np.asarray(table["observation.state"].to_pylist()[:16], dtype=np.float64)
     actions = np.asarray(table["action"].to_pylist()[:16], dtype=np.float64)
+    if (states.ndim != 2 or states.shape[1] != 14 or states.shape[0] == 0
+            or actions.shape != states.shape or not np.isfinite(states).all()
+            or not np.isfinite(actions).all()):
+        raise ValueError("Parity requires paired finite 14-element observations and actions")
 
     rt_state = codec.unnormalize_proprio(codec.normalize_proprio(states))
     rt_action = codec.unnormalize_action(codec.normalize_action(actions))
     max_state_err = float(np.max(np.abs(rt_state - states)))
     max_action_err = float(np.max(np.abs(rt_action - actions)))
 
-    assert max_state_err < 1e-5, f"State round-trip error too high: {max_state_err}"
-    assert max_action_err < 1e-5, f"Action round-trip error too high: {max_action_err}"
+    if not (max_state_err < 1e-5 and max_action_err < 1e-5):
+        raise ValueError(f"Round-trip errors exceed tolerance: {max_state_err}, {max_action_err}")
 
     # Verify against ImageWAM's own LinearNormalizer if importable
+    missing = []
     norm_diff = None
     try:
         import torch
@@ -190,10 +198,13 @@ def run_parity_test(dataset_dir: Path) -> int:
         ln_state_norm = ln_out["state"]["default"].numpy()
         our_norm = codec.normalize_action(actions).astype(np.float32)
         our_state_norm = codec.normalize_proprio(states).astype(np.float32)
-        norm_diff = float(max(np.max(np.abs(ln_norm - our_norm)), np.max(np.abs(ln_state_norm - our_state_norm))))
-        assert norm_diff < 1e-5, f"LinearNormalizer mismatch: {norm_diff}"
-    except ImportError:
-        pass
+        if ln_norm.shape != our_norm.shape or ln_state_norm.shape != our_state_norm.shape:
+            raise ValueError("LinearNormalizer returned unexpected dimensions")
+        norm_diff = float(np.max([np.max(np.abs(ln_norm - our_norm)), np.max(np.abs(ln_state_norm - our_state_norm))]))
+        if not norm_diff < 1e-5:
+            raise ValueError(f"LinearNormalizer mismatch: {norm_diff}")
+    except ImportError as exc:
+        missing.append(f"LinearNormalizer unavailable: {exc}")
 
     # Verify compact_288x256 tiling shape/range if torch is available
     tiled_info = "skipped (no torch)"
@@ -210,17 +221,18 @@ def run_parity_test(dataset_dir: Path) -> int:
             decode_png_rgb_tensor(_dummy_b64(240, 180, (0, 255, 0))),
             decode_png_rgb_tensor(_dummy_b64(240, 180, (0, 0, 255))),
         )
-        assert tuple(t.shape) == (1, 3, 288, 256), f"Unexpected tiled shape {tuple(t.shape)}"
-        assert float(t.min()) >= -1.001 and float(t.max()) <= 1.001
+        if tuple(t.shape) != (1, 3, 288, 256) or not (float(t.min()) >= -1.001 and float(t.max()) <= 1.001):
+            raise ValueError("Unexpected compact image shape or range")
         # Top half must be red (+1, -1, -1), bottom-left green, bottom-right blue
-        assert float(t[0, 0, 96, 128]) > 0.99 and float(t[0, 1, 96, 128]) < -0.99
-        assert float(t[0, 1, 240, 64]) > 0.99 and float(t[0, 2, 240, 192]) > 0.99
+        if not (float(t[0, 0, 96, 128]) > 0.99 and float(t[0, 1, 96, 128]) < -0.99
+                and float(t[0, 1, 240, 64]) > 0.99 and float(t[0, 2, 240, 192]) > 0.99):
+            raise ValueError("Camera order differs from the training layout")
         tiled_info = f"shape={tuple(t.shape)} range=[{float(t.min()):.3f},{float(t.max()):.3f}] RGB_quadrants=OK"
-    except ImportError:
-        pass
+    except ImportError as exc:
+        missing.append(f"Image tiling unavailable: {exc}")
 
     # Verify Qwen3 cache lookup matches all tasks via exact DEFAULT_PROMPT wrapper
-    cache_dir = dataset_dir / "flux2_qwen3_cache_4b"
+    cache_dir = cache_dir or dataset_dir / "flux2_qwen3_cache_4b"
     cache_hits = 0
     total_tasks = 0
     tasks_path = dataset_dir / "meta" / "tasks.jsonl"
@@ -231,16 +243,27 @@ def run_parity_test(dataset_dir: Path) -> int:
             total_tasks += 1
             p = format_training_prompt(json.loads(line)["task"])
             digest = hashlib.sha256(p.encode("utf-8")).hexdigest()
-            if (cache_dir / f"{digest}.qwen3_flux2_len128.pt").is_file():
-                cache_hits += 1
-        assert cache_hits == total_tasks and total_tasks > 0, (
-            f"Qwen3 cache mismatch: {cache_hits}/{total_tasks} hits in {cache_dir}"
-        )
+            if not (cache_dir / f"{digest}.qwen3_flux2_len{context_len}.pt").is_file():
+                continue
+            try:
+                ctx, mask = lookup_qwen3_cache(cache_dir, p, context_len)
+            except ImportError as exc:
+                missing.append(f"Cache verification unavailable: {exc}")
+                break
+            if (ctx is None or mask is None or ctx.ndim != 3 or tuple(ctx.shape[:2]) != (1, context_len)
+                    or tuple(mask.shape) != (1, context_len) or not ctx.isfinite().all().item()
+                    or not mask.isfinite().all().item() or not mask.any().item()):
+                raise ValueError("Invalid cached prompt tensors")
+            cache_hits += 1
+    if cache_hits != total_tasks or total_tasks == 0:
+        missing.append(f"Qwen3 cache verification incomplete: {cache_hits}/{total_tasks} hits in {cache_dir}")
 
     print(
         json.dumps(
             {
-                "parity_ok": True,
+                "parity_ok": not missing,
+                "status": "incomplete" if missing else "passed",
+                "missing": missing,
                 "dataset_dir": str(dataset_dir),
                 "max_state_roundtrip_err": max_state_err,
                 "max_action_roundtrip_err": max_action_err,
@@ -251,7 +274,16 @@ def run_parity_test(dataset_dir: Path) -> int:
             indent=2,
         )
     )
-    return 0
+    return 2 if missing else 0
+
+
+def checkpoint_identity(path: Path) -> str:
+    """Hash the weight file once at startup, including for renamed checkpoints."""
+    sha = hashlib.sha256()
+    with path.open("rb") as reader:
+        for block in iter(lambda: reader.read(4 * 1024 * 1024), b""):
+            sha.update(block)
+    return sha.hexdigest()
 
 
 class ImageWamPolicyRunner:
@@ -320,7 +352,13 @@ class ImageWamPolicyRunner:
             model_dtype=self.dtype,
             device=self.device,
         )
-        self.model.load_checkpoint(args.checkpoint)
+        weights = Path(args.checkpoint).resolve(strict=True)
+        before = weights.stat()
+        self.checkpoint_sha256 = checkpoint_identity(weights)
+        self.model.load_checkpoint(str(weights))
+        after = weights.stat()
+        if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+            raise ValueError("Checkpoint changed during load")
         self.model.eval()
         print(
             f"[imagewam_ckpt_serve] Loaded {args.checkpoint} on {self.device} ({self.dtype}) "
@@ -329,14 +367,20 @@ class ImageWamPolicyRunner:
         )
 
     def predict(self, body: dict[str, Any]) -> dict[str, Any]:
+        if not self.model_id or body.get("model") != self.model_id:
+            raise ValueError("Requested model differs from the loaded model")
+        if body.get("checkpoint_sha256", self.checkpoint_sha256) != self.checkpoint_sha256:
+            raise ValueError("Requested checkpoint differs from the loaded weights")
         import torch
 
         t0 = time.perf_counter()
         prompt = str(body.get("prompt", ""))
         proprio_raw = np.asarray(body["proprio"], dtype=np.float64)
-        if proprio_raw.shape != (14,):
+        if proprio_raw.shape != (14,) or not np.isfinite(proprio_raw).all():
             raise ValueError(f"Expected 14-element proprio, got {proprio_raw.shape}")
         steps = int(body.get("steps", 10))
+        if steps <= 0:
+            raise ValueError("steps must be positive")
         seed = int(body.get("seed", 42))
 
         t_prompt0 = time.perf_counter()
@@ -368,9 +412,12 @@ class ImageWamPolicyRunner:
             )
         norm_act = out["action"][0].float().cpu().numpy()  # [16, 14]
         raw_act = self.codec.unnormalize_action(norm_act)  # [16, 14]
+        if raw_act.shape != (16, 14) or not np.isfinite(raw_act).all():
+            raise ValueError("Invalid action chunk")
         infer_ms = (time.perf_counter() - t0) * 1000.0
         return {
             "model": self.model_id,
+            "checkpoint_sha256": self.checkpoint_sha256,
             "backbone": "flux2-klein-base-4b",
             "quant": str(self.dtype).replace("torch.", ""),
             "action": raw_act.tolist(),
@@ -391,7 +438,8 @@ def make_handler(runner: ImageWamPolicyRunner):
 
         def do_GET(self) -> None:
             if self.path.startswith("/health"):
-                self._send_json(200, {"ok": True, "model": runner.model_id, "device": runner.device})
+                self._send_json(200, {"ok": True, "model": runner.model_id, "device": runner.device,
+                                      "checkpoint_sha256": runner.checkpoint_sha256})
             else:
                 self._send_json(404, {"error": f"Unknown path {self.path}"})
 
@@ -404,6 +452,8 @@ def make_handler(runner: ImageWamPolicyRunner):
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
                 result = runner.predict(body)
                 self._send_json(200, result)
+            except (KeyError, TypeError, ValueError) as exc:
+                self._send_json(400, {"error": str(exc)})
             except Exception as exc:
                 self._send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
 
@@ -433,7 +483,13 @@ def main() -> int:
     args = p.parse_args()
 
     if args.parity_test is not None:
-        return run_parity_test(args.parity_test)
+        sys.path.insert(0, str(Path(args.imagewam_repo) / "src"))
+        try:
+            return run_parity_test(args.parity_test, Path(args.qwen_cache_dir) if args.qwen_cache_dir else None,
+                                   args.qwen_context_len)
+        except Exception as exc:
+            print(json.dumps({"parity_ok": False, "status": "failed", "error": str(exc)}))
+            return 1
     if not args.checkpoint or not args.dataset_stats:
         p.error("--checkpoint and --dataset-stats are required unless --parity-test is set")
 
