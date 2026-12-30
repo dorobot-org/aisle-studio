@@ -656,6 +656,7 @@ pub enum Action {
     ShowDevice,
     DevicePreflight(Option<String>),
     OpenPreflight,
+    EvaluationInputsChanged,
     Evaluate {
         archive: String,
         baseline: Option<String>,
@@ -712,6 +713,7 @@ impl Action {
                 | Self::SetRecordVideo(_)
                 | Self::SetRecordVideoFps(_)
                 | Self::CycleRecordVideoFps
+                | Self::EvaluationInputsChanged
         )
     }
 }
@@ -1322,8 +1324,10 @@ pub struct Workbench {
     device_endpoint: Option<(String, u8)>,
     preflights: std::collections::BTreeMap<String, PathBuf>,
     pub failure_index: usize,
-    evaluation_archive: String,
-    evaluation_baseline: Option<String>,
+    // A single worker owns this request. Edits revoke it, even when the user
+    // subsequently types the same path while the worker is still running.
+    evaluation_request: Option<(String, Option<String>)>,
+    pub last_evaluated_archive: Option<PathBuf>,
     pub room_info: Value,
     pub room_path: Option<PathBuf>,
     pub room_draft_path: Option<PathBuf>,
@@ -1410,8 +1414,8 @@ impl Workbench {
             device_endpoint: None,
             preflights: Default::default(),
             failure_index: 0,
-            evaluation_archive: String::new(),
-            evaluation_baseline: None,
+            evaluation_request: None,
+            last_evaluated_archive: None,
             room_info: Value::Null,
             room_path: None,
             room_draft_path: None,
@@ -1449,18 +1453,12 @@ impl Workbench {
             root,
         };
         if let Ok(entries) = fs::read_dir(&w.root) {
-            let mut last_evaluation = None;
             for entry in entries.flatten() {
                 let path = entry.path();
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 if name.ends_with("-run") && path.is_dir() {
                     w.history.push(path);
-                } else if name.ends_with("-evaluate")
-                    && path.join("evaluation.json").is_file()
-                    && last_evaluation.as_ref().is_none_or(|p| &path > p)
-                {
-                    last_evaluation = Some(path);
                 } else if name.ends_with("-device-preflight") {
                     w.remember_preflight(&path);
                 } else if name.ends_with("-export") {
@@ -1473,9 +1471,8 @@ impl Workbench {
                     }
                 }
             }
-            if let Some(path) = last_evaluation {
-                w.evaluation = read(&path, "evaluation.json").unwrap_or_default();
-            }
+            // Saved evaluation receipts have no live input selection on startup.
+            // Never attach a verdict from disk to an empty or newly edited form.
             w.history.sort();
             let remembered = read(&w.root, "selected-trial.json");
             let selected = remembered
@@ -1586,6 +1583,26 @@ impl Workbench {
     }
     pub fn busy(&self) -> bool {
         self.job.is_some()
+    }
+    fn evaluating(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.op == "evaluate")
+    }
+    fn evaluation_matches(&self, archive: &str, baseline: &str) -> bool {
+        self.evaluation_request.as_ref().is_some_and(|(candidate, compared)| {
+            candidate == archive.trim()
+                && compared.as_deref().is_none_or(|path| path == baseline.trim())
+        })
+    }
+    pub fn evaluation_pending_for(&self, archive: &str, baseline: &str) -> bool {
+        self.evaluating() && self.evaluation_matches(archive, baseline)
+    }
+
+    pub fn evaluation_for(&self, archive: &str, baseline: &str) -> Option<&Value> {
+        let (_, compared) = self.evaluation_request.as_ref()?;
+        (self.evaluation_matches(archive, baseline)
+            && self.evaluation.is_object()
+            && (self.evaluation["comparison"] == true) == compared.is_some())
+            .then_some(&self.evaluation)
     }
     pub fn running_local_trial(&self) -> bool {
         self.job.as_ref().is_some_and(|job| job.op == "run")
@@ -3047,20 +3064,16 @@ impl Workbench {
                 Some(Ok(()))
             }
             "evaluate" => {
-                if self.evaluation_archive.trim().is_empty()
-                    || self.evaluation_baseline.as_deref() == Some("")
-                {
+                let Some((archive, baseline)) = &self.evaluation_request else {
+                    return Some(Err(io::Error::other("Choose a batch to verify")));
+                };
+                if archive.is_empty() || baseline.as_deref() == Some("") {
                     return Some(Err(io::Error::other(
                         "Enter the archive path for each selected cohort",
                     )));
                 }
-                let archive = PathBuf::from(self.evaluation_archive.trim());
-                let baseline = self
-                    .evaluation_baseline
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from);
+                let archive = PathBuf::from(archive);
+                let baseline = baseline.as_deref().map(PathBuf::from);
                 if let Err(e) = fs::create_dir_all(&out_dir) {
                     return Some(Err(e));
                 }
@@ -3442,9 +3455,20 @@ impl Workbench {
                 };
                 Ok(())
             }
+            Action::EvaluationInputsChanged => {
+                self.evaluation_request = None;
+                self.evaluation = Value::Null;
+                self.failure_index = 0;
+                if !busy || self.evaluating() {
+                    self.status = "Evaluation inputs changed · Verify again".into();
+                }
+                Ok(())
+            }
             Action::Evaluate { archive, baseline } => {
-                self.evaluation_archive = archive;
-                self.evaluation_baseline = baseline;
+                self.evaluation_request = Some((
+                    archive.trim().to_owned(),
+                    baseline.map(|s| s.trim().to_owned()),
+                ));
                 // The card presents the verdict of the paths just asked for: none until this
                 // evaluation ends, and none when it fails.
                 self.evaluation = Value::Null;
@@ -3799,6 +3823,11 @@ impl Workbench {
         self.finish(job, success);
     }
     fn finish(&mut self, job: Job, success: bool) {
+        if job.op == "evaluate" && self.evaluation_request.is_none() {
+            // The worker may finish after the operator changed either input.
+            // Its receipt stays on disk, but no success or error belongs to this form.
+            return;
+        }
         if let Some(m) = read(&job.dir, "scene.json") {
             self.scene = m;
         }
@@ -3866,6 +3895,10 @@ impl Workbench {
             }
             if job.op == "evaluate" {
                 self.evaluation = read(&job.dir, artifact).unwrap_or_default();
+                if self.evaluation.is_object() {
+                    self.last_evaluated_archive = self.evaluation_request.as_ref()
+                        .map(|(archive, _)| PathBuf::from(archive));
+                }
                 self.failure_index = 0;
             }
             if job.op == "calibrate" {
@@ -5144,6 +5177,51 @@ mod tests {
         assert_eq!(bound_task_file(&dir, &sha[..63]), None);
         fs::write(tasks.join(format!("{sha}.json")), br#"{"scene":{"instances":[1]}}"#).unwrap();
         assert_eq!(bound_task_file(&dir, &sha), None, "edited after it was bound");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_edited_archive_or_baseline_cannot_inherit_a_verdict() {
+        let dir = fixture("evaluation-edits");
+        let mut w = Workbench::with_root(dir.clone());
+        w.evaluation_request = Some(("current".into(), Some("before".into())));
+        w.evaluation = serde_json::json!({"comparison":true, "changes":[{},{}]});
+        w.failure_index = 1;
+        assert!(w.evaluation_for("current", "before").is_some());
+        assert!(w.evaluation_for("other", "before").is_none());
+        assert!(w.evaluation_for("current", "other").is_none());
+        assert!(w.evaluation_for("", "before").is_none());
+        w.dispatch(Action::EvaluationInputsChanged);
+        assert_eq!(w.failure_index, 0);
+        assert!(w.evaluation_for("current", "before").is_none());
+        assert!(w.evaluation.is_null());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_late_evaluation_receipt_stays_detached_after_an_edit_and_restart() {
+        let dir = fixture("evaluation-inflight");
+        let mut w = Workbench::with_root(dir.clone());
+        let batch = dir.join("batch/rep-0001");
+        fs::create_dir_all(&batch).unwrap();
+        fs::write(batch.join("result.json"), r#"{"task_success":true,"robot":"Nano","guard_bypasses":0}"#).unwrap();
+        let archive = dir.join("batch").to_string_lossy().into_owned();
+        w.dispatch(Action::Evaluate { archive: archive.clone(), baseline: None });
+        assert!(w.evaluation_pending_for(&archive, ""));
+        let output = w.job.as_ref().unwrap().dir.clone();
+        w.dispatch(Action::EvaluationInputsChanged);
+        assert!(!w.evaluation_pending_for(&archive, ""));
+        let started = Instant::now();
+        while w.busy() && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+            w.poll();
+        }
+        assert!(!w.busy());
+        assert!(output.join("evaluation.json").is_file(), "{}", w.status);
+        assert!(w.evaluation.is_null());
+        assert!(!w.status.contains("verified"));
+        drop(w);
+        assert!(Workbench::with_root(dir.clone()).evaluation.is_null());
         fs::remove_dir_all(dir).unwrap();
     }
 

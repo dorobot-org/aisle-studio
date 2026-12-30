@@ -1591,31 +1591,16 @@ impl Panel {
     }
 
     fn sync_evidence_evaluation(&mut self, cx: &mut Cx, w: &Workbench) {
-        let result = &w.evaluation;
+        use dorobot_studio_core::i18n::{language, tr, Language};
+        let zh = language() == Language::Chinese;
+        let archive = self.root.text_input(cx, ids!(archive_path)).text();
+        let baseline = self.root.text_input(cx, ids!(baseline_path)).text();
+        let has_archive = !archive.trim().is_empty();
+        let has_baseline = !baseline.trim().is_empty();
+        let result = w.evaluation_for(&archive, &baseline).unwrap_or(&serde_json::Value::Null);
         let comparing = result["comparison"] == true;
         let g1 = result["profile"] == "g1-standing-reach-v1" || result["robot"] == "G1";
-        let robot_lbl = result["robot"].as_str().unwrap_or("");
-        self.label(
-            cx,
-            ids!(context_label),
-            if !robot_lbl.is_empty() {
-                "Nexus simulation   /   Batch evaluation"
-            } else {
-                "Nexus simulation   /   Batch evaluation"
-            },
-        );
-        let has_archive = !self
-            .root
-            .text_input(cx, ids!(archive_path))
-            .text()
-            .trim()
-            .is_empty();
-        let has_baseline = !self
-            .root
-            .text_input(cx, ids!(baseline_path))
-            .text()
-            .trim()
-            .is_empty();
+        self.label(cx, ids!(context_label), &tr("Nexus simulation   /   Batch evaluation"));
         self.root
             .button(cx, ids!(verify_archive))
             .set_enabled(cx, !w.busy() && has_archive);
@@ -1649,6 +1634,34 @@ impl Panel {
         self.root
             .button(cx, ids!(later_failure))
             .set_enabled(cx, w.failure_index + 1 < count);
+        if result.is_null() {
+            let title = if !has_archive {
+                "No evaluation selected"
+            } else if w.evaluation_pending_for(&archive, &baseline) {
+                "Verifying evaluation…"
+            } else {
+                "Verification required"
+            };
+            let mut hint = tr(if has_archive {
+                "Verify this batch or choose a baseline to compare."
+            } else {
+                "Choose a batch folder or its batch.json."
+            });
+            if let Some(previous) = w.last_evaluated_archive.as_deref() {
+                let folder = if previous.file_name().is_some_and(|s| s == "batch.json") {
+                    previous.parent().unwrap_or(previous)
+                } else {
+                    previous
+                };
+                if let Some(name) = folder.file_name() {
+                    hint.push_str(&format!("\n{} · {}", tr("Last evaluated batch"), name.to_string_lossy()));
+                }
+            }
+            self.label(cx, ids!(cohort_verdict), &tr(title));
+            self.label(cx, ids!(cohort_detail), &hint);
+            self.label(cx, ids!(failure_detail), "");
+            return;
+        }
         if comparing {
             let counts = &result["counts"];
             let archive_id = |side: &str| {
@@ -1657,35 +1670,40 @@ impl Panel {
                     .and_then(|s| s.get(..8))
                     .unwrap_or("?")
             };
-            let mut detail = format!(
-                "Baseline {} · {} of {} passed\nCandidate {} · {} of {} passed\nBoth passed {} · gained {} · lost {} · both failed {} · unverified {}",
-                archive_id("baseline"),
-                result["baseline"]["successes"],
-                result["baseline"].get("cases").unwrap_or(&result["cases"]),
-                archive_id("candidate"),
-                result["candidate"]["successes"],
-                result["candidate"].get("cases").unwrap_or(&result["cases"]),
-                counts["both_passed"],
-                counts["improved"],
-                counts["regressed"],
-                counts["both_failed"],
-                counts["unverified"]
-            );
+            let side_summary = |key: &str, name: &str| {
+                let passed = &result[key]["successes"];
+                let total = result[key].get("cases").unwrap_or(&result["cases"]);
+                let id = archive_id(key);
+                if zh {
+                    format!("{} {id} · 通过 {passed}/{total}", tr(name))
+                } else {
+                    format!("{name} {id} · {passed} of {total} passed")
+                }
+            };
+            let mut lines = vec![
+                side_summary("baseline", "Baseline"),
+                side_summary("candidate", "Candidate"),
+                tr(&format!(
+                    "Both passed {} · gained {} · lost {} · both failed {} · unverified {}",
+                    counts["both_passed"], counts["improved"], counts["regressed"],
+                    counts["both_failed"], counts["unverified"]
+                )),
+            ];
             let unmatched = result["unmatched"].as_u64().unwrap_or(0);
             if unmatched != 0 {
-                detail.push_str(&format!(
-                    "\n{} baseline only · {} candidate only · {} ambiguous",
+                lines.push(tr(&format!(
+                    "{} baseline only · {} candidate only · {} ambiguous",
                     counts["baseline_only"], counts["candidate_only"], counts["ambiguous"]
-                ));
+                )));
             }
             let receipts = [
                 result["baseline"]["archive_integrity"].as_str(),
                 result["candidate"]["archive_integrity"].as_str(),
             ];
             if receipts.contains(&Some("Local output receipt")) {
-                detail.push_str("\nIncludes a locally supplied camera archive receipt.");
+                lines.push(tr("Includes a locally supplied camera archive receipt."));
             } else if receipts == [Some("Published Studio output digest"); 2] {
-                detail.push_str("\nBoth camera archives match published digests.");
+                lines.push(tr("Both camera archives match published digests."));
             }
             let title = if unmatched > 0 {
                 "Cohort comparison with unmatched trials"
@@ -1694,19 +1712,19 @@ impl Panel {
             } else {
                 "Matched cohort comparison"
             };
-            self.label(cx, ids!(cohort_verdict), title);
-            self.label(cx, ids!(cohort_detail), &detail);
+            self.label(cx, ids!(cohort_verdict), &tr(title));
+            self.label(cx, ids!(cohort_detail), &lines.join("\n"));
             let selected = failures.and_then(|v| v.get(w.failure_index));
             let detail = selected
                 .map(|row| {
                     let identity = if g1 {
                         let recipe = &row["recipe"];
-                        format!(
+                        tr(&format!(
                             "impact {} kg at {} m/s · offset {} m",
                             recipe["mass_kg"], recipe["speed_m_s"], recipe["lateral_m"]
-                        )
+                        ))
                     } else {
-                        row["seed"].as_u64().map(|s| format!("seed {s}")).unwrap_or_else(|| "seed unavailable".into())
+                        row["seed"].as_u64().map(|s| tr(&format!("seed {s}"))).unwrap_or_else(|| tr("seed unavailable"))
                     };
                     let verdict = match row["outcome"].as_str() {
                         Some("improved") => "Candidate gained this case",
@@ -1718,10 +1736,11 @@ impl Panel {
                     };
                     let index = |key: &str| row[key].as_u64().map(|n|n.to_string()).unwrap_or_else(|| "—".into());
                     let mut lines = vec![format!(
-                        "{verdict} · {} of {count}\nBaseline case {} · candidate case {} · {identity}",
-                        w.failure_index + 1,
-                        index("baseline_index"),
-                        index("candidate_index")
+                        "{} · {}\n{} · {identity}",
+                        tr(verdict),
+                        tr(&format!("Case {} of {count}", w.failure_index + 1)),
+                        tr(&format!("Baseline case {} · candidate case {}",
+                            index("baseline_index"), index("candidate_index"))),
                     )];
                     for (key, label) in [
                         ("baseline_reasons", "Baseline"),
@@ -1729,94 +1748,71 @@ impl Panel {
                     ] {
                         if let Some(reasons) = row[key].as_array() {
                             for reason in reasons.iter().filter_map(|v| v.as_str()) {
-                                lines.push(format!("{label} · {reason}"));
+                                lines.push(format!("{} · {}", tr(label), tr(reason)));
                             }
                         }
                     }
                     lines.join("\n")
                 })
-                .unwrap_or_else(|| "All paired cases have matching verified outcomes.".into());
+                .unwrap_or_else(|| tr("All paired cases have matching verified outcomes."));
             self.label(cx, ids!(failure_detail), &detail);
             return;
         }
-        let (title, mut detail) = if result["cases"].is_number() {
-            let guard_label = result["verified_guard_bypasses"]
-                .as_u64()
-                .map(|n| match n {
-                    1 => "1 measured guard bypass".into(),
-                    _ => format!("{n} measured guard bypasses"),
-                })
-                .unwrap_or_else(|| "Guard bypass count unavailable".into());
-            let plural = if result["verified"] == 1 { "" } else { "s" };
-            let title = if result["split"] == "development" {
-                "Development results"
-            } else if result["split"] == "matched" {
-                "Matched evaluation"
-            } else if result["qualified"] == true {
-                "Qualified"
-            } else {
-                "Qualification failed"
-            };
-            (
-                title,
-                if g1 {
-                    format!(
-                        "{} of {} passed · {} verified trace{plural}\n{}{}",
-                        result["successes"],
-                        result["cases"],
-                        result["verified"],
-                        guard_label,
-                        result["requirement"]
-                            .as_u64()
-                            .map(|n| format!(" · {n} required"))
-                            .unwrap_or_default()
-                    )
-                } else {
-                    format!(
-                        "{} of {} passed · 95% Wilson interval {:.1}–{:.1}%\n{} verified trial{plural} · {}{}",
-                        result["successes"],
-                        result["cases"],
-                        result["interval_95"][0].as_f64().unwrap_or(0.) * 100.,
-                        result["interval_95"][1].as_f64().unwrap_or(0.) * 100.,
-                        result["verified"],
-                        guard_label,
-                        result["requirement"]
-                            .as_u64()
-                            .map(|n| format!(" · {n} required"))
-                            .unwrap_or_default()
-                    )
-                },
-            )
+        let title = if result["split"] == "development" {
+            "Development results"
+        } else if result["split"] == "matched" {
+            "Matched evaluation"
+        } else if result["qualified"] == true {
+            "Qualified"
         } else {
-            ("No evaluation selected", String::new())
+            "Qualification failed"
         };
+        let mut detail = tr(&format!("{} of {} passed", result["successes"], result["cases"]));
+        let unit = if g1 { "trace" } else { "trial" };
+        let plural = if result["verified"] == 1 { "" } else { "s" };
+        let verified = tr(&format!("{} verified {unit}{plural}", result["verified"]));
+        if g1 {
+            detail.push_str(&format!(" · {verified}\n"));
+        } else {
+            let interval = tr(&format!(
+                "95% Wilson interval {:.1}–{:.1}%",
+                result["interval_95"][0].as_f64().unwrap_or(0.) * 100.,
+                result["interval_95"][1].as_f64().unwrap_or(0.) * 100.,
+            ));
+            detail.push_str(&format!(" · {interval}\n{verified} · "));
+        }
+        let guard_label = match result["verified_guard_bypasses"].as_u64() {
+            Some(1) => tr("1 measured guard bypass"),
+            Some(n) => tr(&format!("{n} measured guard bypasses")),
+            None => tr("Guard bypass count unavailable"),
+        };
+        detail.push_str(&guard_label);
+        if let Some(n) = result["requirement"].as_u64() {
+            detail.push_str(&format!(" · {}", tr(&format!("{n} required"))));
+        }
         if let (Some(count), Some(receipt)) = (
             result["release_exposures"].as_u64(),
             result["archive_integrity"].as_str(),
         ) {
-            detail.push_str(&format!("\n{count} camera packets · {receipt}"));
+            detail.push_str(&format!("\n{} · {}", tr(&format!("{count} camera packets")), tr(receipt)));
         }
-        self.label(cx, ids!(cohort_verdict), title);
+        self.label(cx, ids!(cohort_verdict), &tr(title));
         self.label(cx, ids!(cohort_detail), &detail);
         let failure = failures
             .and_then(|v| v.get(w.failure_index))
             .map(|row| {
-                let reasons = row["reasons"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| v.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                format!(
-                    "Failure {} of {count} · case {}{}\n{reasons}",
-                    w.failure_index + 1,
-                    row["index"],
-                    row["seed"]
-                        .as_u64()
-                        .map(|s| format!(" · seed {s}"))
-                        .unwrap_or_default()
-                )
+                let mut heading = tr(&format!(
+                    "Failure {} of {count} · case {}",
+                    w.failure_index + 1, row["index"],
+                ));
+                if let Some(seed) = row["seed"].as_u64() {
+                    heading.push_str(&format!(" · {}", tr(&format!("seed {seed}"))));
+                }
+                for reason in row["reasons"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+                    heading.push('\n');
+                    heading.push_str(&tr(reason));
+                }
+                heading
             })
             .unwrap_or_default();
         self.label(cx, ids!(failure_detail), &failure);

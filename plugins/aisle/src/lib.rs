@@ -1827,11 +1827,16 @@ impl PluginPanel for Panel {
                         self.root.text_input(cx, ids!(calibration_path)).set_text(cx, &text);
                         b.dispatch(Intent::Aisle(Action::ImportCalibration(path.clone())));
                         return true;
-                    } else if *id == DIALOG_ARCHIVE && self.page == "aisle_evidence" {
-                        self.root.text_input(cx, ids!(archive_path)).set_text(cx, &text);
-                        return true;
-                    } else if *id == DIALOG_BASELINE && self.page == "aisle_evidence" {
-                        self.root.text_input(cx, ids!(baseline_path)).set_text(cx, &text);
+                    } else if self.page == "aisle_evidence"
+                        && (*id == DIALOG_ARCHIVE || *id == DIALOG_BASELINE)
+                    {
+                        let field = if *id == DIALOG_ARCHIVE {
+                            ids!(archive_path)
+                        } else {
+                            ids!(baseline_path)
+                        };
+                        self.root.text_input(cx, field).set_text(cx, &text);
+                        b.dispatch(Intent::Aisle(Action::EvaluationInputsChanged));
                         return true;
                     } else if *id == DIALOG_DORA_IMPORT && self.page == "aisle_run" {
                         let zh = dorobot_studio_core::i18n::language()
@@ -2073,6 +2078,13 @@ impl PluginPanel for Panel {
             return true;
         }
         if self.page == "aisle_evidence" {
+            if [ids!(archive_path) as &[LiveId], ids!(baseline_path)]
+                .iter()
+                .any(|id| self.root.text_input(cx, id).changed(actions).is_some())
+            {
+                b.dispatch(Intent::Aisle(Action::EvaluationInputsChanged));
+                return true;
+            }
             for (btn, dialog, title) in [
                 (ids!(browse_archive) as &[LiveId], DIALOG_ARCHIVE, "Choose candidate evaluation archive"),
                 (ids!(browse_baseline), DIALOG_BASELINE, "Choose baseline evaluation archive"),
