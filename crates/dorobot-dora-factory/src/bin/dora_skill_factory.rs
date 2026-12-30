@@ -22,7 +22,6 @@
 //!   3. `--scenario <id>` (Direct Outer-Loop Authoring + Multi-Trial Gate Verification).
 
 use std::fs;
-use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
