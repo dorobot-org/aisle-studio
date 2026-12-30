@@ -1,7 +1,11 @@
 //! Register Nexus simulation suites and review their measurements.
 use super::*;
 use dorobot_studio_core::{
-    api::qualification::{registration_issue, review, Request},
+    api::{
+        qualification::{registration_issue, registration_pin_issue, review, Request},
+        skill_registry,
+    },
+    i18n,
     runtime,
 };
 use serde_json::Value;
@@ -15,10 +19,58 @@ struct QualificationReply {
     frame: Vec<u8>,
 }
 
+struct PinCheck {
+    revision: u64,
+    robot: Robot,
+    controller: Option<String>,
+    pending: mpsc::Receiver<Value>,
+    skill: Option<Value>,
+}
+
+impl PinCheck {
+    fn start(w: &Workbench) -> Self {
+        let revision = skill_registry::pin_revision();
+        let robot = w.robot;
+        let (tx, pending) = mpsc::channel();
+        std::thread::spawn(move || {
+            let aisle = runtime::user_data().join("aisle");
+            let mut lock = skill_registry::lock(
+                &runtime::root(), &aisle, &aisle.join("spec-skills"), robot.name(),
+            );
+            let _ = tx.send(lock["spec_skill"].take());
+            SignalToUI::set_ui_signal();
+        });
+        Self {
+            revision,
+            robot,
+            controller: w.prepared_digest().map(str::to_owned),
+            pending,
+            skill: None,
+        }
+    }
+
+    fn matches(&self, w: &Workbench) -> bool {
+        self.revision == skill_registry::pin_revision()
+            && self.robot == w.robot
+            && self.controller.as_deref() == w.prepared_digest()
+    }
+
+    fn poll(&mut self) {
+        if self.skill.is_none() {
+            self.skill = match self.pending.try_recv() {
+                Ok(skill) => Some(skill),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => Some(Value::Null),
+            };
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Qualification {
     pub open: bool,
     robot: Option<Robot>,
+    pin: Option<PinCheck>,
     catalog: Value,
     pending: Option<mpsc::Receiver<Result<QualificationReply, String>>>,
     operation: String,
@@ -36,8 +88,25 @@ pub(super) struct Qualification {
 }
 
 impl Qualification {
+    fn registration_blocker(&self, w: &Workbench) -> Option<&'static str> {
+        if w.prepared.is_none() || w.prepared_digest().is_none() {
+            return Some("In Task, select a skill and prepare a controller for this robot.");
+        }
+        if let Some(issue) = registration_issue(w.robot.name(), &w.plan) {
+            return Some(issue);
+        }
+        let Some(skill) = self.pin.as_ref()
+            .filter(|check| check.matches(w))
+            .and_then(|check| check.skill.as_ref())
+        else {
+            return Some("Checking the pinned skill…");
+        };
+        registration_pin_issue(&w.plan, skill)
+    }
+
     pub(super) fn open_signoff(&mut self) {
         self.open = true;
+        self.pin = None;
         if self.pending.is_none() {
             self.robot = None;
         }
@@ -63,6 +132,9 @@ impl Panel {
         op: &'static str,
         id: Option<String>,
     ) {
+        if op == "list" {
+            self.qualification.pin = None;
+        }
         let robot = w.robot;
         let state = runtime::user_data().join("aisle/qualifications");
         let controller = w.prepared.clone();
@@ -258,16 +330,23 @@ impl Panel {
                 }
             }
         }
+        if self.qualification.pin.as_ref().is_none_or(|check| !check.matches(w)) {
+            self.qualification.pin = Some(PinCheck::start(w));
+        }
+        if let Some(check) = self.qualification.pin.as_mut() {
+            check.poll();
+        }
         let v = &self.qualification.catalog;
         let pending = self.qualification.pending.is_some();
         let selected = s(v, "selected");
         let reg = !selected.is_empty();
         let local = v["local"] == true;
-        let issue = if w.prepared.is_some() && w.prepared_digest().is_some() {
-            registration_issue(w.robot.name(), &w.plan)
-        } else {
-            Some("In Task, select a skill and prepare a controller for this robot.")
-        };
+        let issue = self.qualification.registration_blocker(w);
+        let checking = self.qualification.pin.as_ref().is_none_or(|p| p.skill.is_none());
+        let matches_registration = self.qualification.pin.as_ref()
+            .filter(|p| p.matches(w))
+            .and_then(|p| p.skill.as_ref())
+            .is_some_and(|skill| skill.is_object() && skill["package"] == v["package"]);
         let zh =
             dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
         let scope = if let Some(desc) = v["suite_description"].as_str().filter(|s| !s.is_empty()) {
@@ -462,10 +541,19 @@ impl Panel {
         self.root
             .widget(cx, ids!(qa_run))
             .set_visible(cx, reg && !r.is_object() && started < cases);
+        let needs_registered_pin = local && reg && !r.is_object() && started < cases
+            && !matches_registration && !checking;
+        let guidance = issue.or_else(|| needs_registered_pin.then_some(
+            "Select the registered skill again to run the remaining cases.",
+        ));
+        self.root.widget(cx, ids!(qa_prepare)).set_visible(cx, guidance.is_some() && !checking);
+        self.root.button(cx, ids!(qa_prepare)).set_text(
+            cx, if zh { "返回任务策略 →" } else { "Back to Controller →" },
+        );
         self.label(
             cx,
             ids!(qa_status),
-            if pending {
+            &i18n::tr(if pending {
                 match self.qualification.operation.as_str() {
                     "run" => "Executing registered cases in Nexus…",
                     "register" => "Registering the frozen controller and cases…",
@@ -475,12 +563,12 @@ impl Panel {
                     }
                     _ => "Loading qualification…",
                 }
+            } else if let Some(message) = guidance {
+                message
             } else if !self.qualification.message.is_empty() {
                 &self.qualification.message
             } else if reg && !local {
                 "Archived release. Use its original runtime to execute cases or test revisions."
-            } else if let Some(message) = issue {
-                message
             } else if development && !compatible {
                 "Select the same task and scene to replay this case."
             } else if !reg {
@@ -491,11 +579,11 @@ impl Panel {
                 "Verify the measurements before reviewing the cases."
             } else {
                 "Replays are stored separately from the registered results."
-            },
+            }),
         );
         for (id, enabled) in [
-            (ids!(qa_register) as &[LiveId], issue.is_none()),
-            (ids!(qa_run), local && !r.is_object() && started < cases),
+            (ids!(qa_register) as &[LiveId], issue.is_none() && !w.busy()),
+            (ids!(qa_run), local && !r.is_object() && started < cases && matches_registration),
             (ids!(qa_replay_case), development && local && compatible),
             (ids!(qa_refresh), true),
             (
@@ -681,6 +769,9 @@ impl Panel {
             (ids!(qa_export), "handoff"),
         ] {
             if self.root.button(cx, id).clicked(actions) {
+                if op == "register" && (w.busy() || self.qualification.registration_blocker(w).is_some()) {
+                    return true;
+                }
                 let id = v["selected"].as_str().map(str::to_owned);
                 self.qualification_op(cx, w, op, id);
                 return true;

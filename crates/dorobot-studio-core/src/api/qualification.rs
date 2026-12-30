@@ -6,7 +6,7 @@ use super::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use dorobot_nexus_native::{sha256_bytes, sha256_file};
-pub use native::registration_issue;
+pub use native::{registration_issue, registration_pin_issue};
 use serde_json::{json, Value};
 use std::{
     fs,

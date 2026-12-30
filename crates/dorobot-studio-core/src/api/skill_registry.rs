@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -605,6 +606,14 @@ fn selected_path(state_dir: &Path, robot: &str) -> PathBuf {
     state_dir.join(format!("selected-{robot}.json"))
 }
 
+// Both the Task panel and the control bus can change a pin. Consumers of a
+// cached verification can invalidate it without rescanning packages each frame.
+static PIN_REVISION: AtomicU64 = AtomicU64::new(0);
+
+pub fn pin_revision() -> u64 {
+    PIN_REVISION.load(Ordering::Acquire)
+}
+
 /// Compute a deterministic SHA-256 digest over the immutable core files of a Dora skill package,
 /// intentionally excluding volatile recordings/logs (`dora.log`, `camera/`, `gpu_frames.json`).
 pub fn dora_skill_digest(skill_dir: &Path) -> io::Result<String> {
@@ -1134,7 +1143,19 @@ pub fn select(
         }
     }
     save_atomic(&selected_path(state_dir, robot), &entry)?;
+    PIN_REVISION.fetch_add(1, Ordering::Release);
     discover(studio_root, aisle_root, state_dir, robot, false)
+}
+
+/// Remove the pin immediately. The UI can refresh the catalog in the background.
+pub fn clear_pin(state_dir: &Path, robot: &str) -> io::Result<()> {
+    match fs::remove_file(selected_path(state_dir, robot)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    PIN_REVISION.fetch_add(1, Ordering::Release);
+    Ok(())
 }
 
 /// Clear the pinned skill for `robot`, returning to direct AISLE synthesis.
@@ -1144,7 +1165,7 @@ pub fn clear(
     state_dir: &Path,
     robot: &str,
 ) -> io::Result<RegistryCatalog> {
-    let _ = fs::remove_file(selected_path(state_dir, robot));
+    clear_pin(state_dir, robot)?;
     discover(studio_root, aisle_root, state_dir, robot, false)
 }
 

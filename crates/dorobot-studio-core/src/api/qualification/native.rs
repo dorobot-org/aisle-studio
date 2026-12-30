@@ -42,6 +42,11 @@ pub fn registration_issue(robot: &str, plan: &Value) -> Option<&'static str> {
     }
 }
 
+pub fn registration_pin_issue(plan: &Value, locked_skill: &Value) -> Option<&'static str> {
+    (locked_skill != &plan["spec_skill"] || !locked_skill.is_object())
+        .then_some("The pinned skill changed. Select it in Task and prepare again.")
+}
+
 fn check_pin(req: &Request, plan: &Value) -> Result<()> {
     if let Some(issue) = registration_issue(req.robot, plan) {
         bail!("{issue}");
@@ -53,10 +58,9 @@ fn check_pin(req: &Request, plan: &Value) -> Result<()> {
         &aisle.join("spec-skills"),
         req.robot,
     );
-    ensure!(
-        lock["spec_skill"] == plan["spec_skill"],
-        "The pinned skill changed. Select it in Task and prepare again."
-    );
+    if let Some(issue) = registration_pin_issue(plan, &lock["spec_skill"]) {
+        bail!("{issue}");
+    }
     ensure!(
         plan["model_hash"] == sha256_file(&model(req.robot)?)?,
         "The robot model changed. Prepare again."
@@ -563,6 +567,25 @@ mod tests {
             .contains("Dora Factory"));
         save(&file, &plan)?;
         assert!(register().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn unpin_revokes_eligibility_and_registration_rechecks_the_live_skill() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let state = root.path().join("qualifications");
+        let file = prepare(root.path(), "Nano", "joint-inspection")?;
+        let plan = read(&file)?;
+        let pins = root.path().join("spec-skills");
+        let current = || skill_registry::lock(&crate::runtime::root(), root.path(), &pins, "Nano");
+        assert!(registration_pin_issue(&plan, &current()["spec_skill"]).is_none());
+        let rev = skill_registry::pin_revision();
+        skill_registry::clear_pin(&pins, "Nano")?;
+        assert_ne!(rev, skill_registry::pin_revision());
+        let issue = registration_pin_issue(&plan, &current()["spec_skill"]).unwrap();
+        let result = review(req("register", "Nano", &state, &file, None, ""));
+        assert!(result.unwrap_err().to_string().contains(issue));
+        assert!(state.read_dir()?.next().is_none());
         Ok(())
     }
 

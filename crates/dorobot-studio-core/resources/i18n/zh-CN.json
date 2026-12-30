@@ -1803,5 +1803,21 @@
   "Name the task before saving": "请先填写任务名称",
   "Enter a task instruction before saving": "保存前请先填写任务指令",
   "Enter a task instruction": "请填写任务指令",
-  "Choose a saved scene": "请选择已保存的场景"
+  "Choose a saved scene": "请选择已保存的场景",
+  "The pinned skill changed. Select it in Task and prepare again.": "固定技能已更改。请在「任务 → 示例项目」重新固定技能，再到「任务策略」准备控制器。",
+  "Checking the pinned skill…": "正在核对固定的技能…",
+  "Select the registered skill again to run the remaining cases.": "请重新固定登记时使用的技能，再运行剩余案例。",
+  "In Task, select a skill and prepare a controller for this robot.": "请在「任务」中为此机器人固定技能并准备控制器。",
+  "In Task, select a skill for this robot and prepare its controller.": "请在「任务」中为此机器人固定技能并准备控制器。",
+  "Local sign-off requires a Nexus controller. Use Dora Factory for Dora skills.": "本地签核需要 Nexus 控制器。请在「运行 → 自进化实验」中验证 Dora 技能。",
+  "Prepare a controller matching the selected baseline.": "请准备与所选基线匹配的控制器。",
+  "This controller has no local Nexus simulation protocol.": "此控制器没有可用的本地 Nexus 仿真协议。",
+  "Register the prepared controller to freeze its simulation cases.": "登记已准备的控制器以锁定仿真案例。",
+  "Registering the frozen controller and cases…": "正在登记已锁定的控制器及案例…",
+  "Run the remaining cases to enable verification.": "运行剩余案例后即可核验。",
+  "Executing registered cases in Nexus…": "正在 Nexus 中运行已登记的案例…",
+  "Verify the measurements before reviewing the cases.": "请先核验测量结果，再审查案例。",
+  "Checking the registered evidence and measurements…": "正在核对已登记的证据和测量结果…",
+  "Recorded measurements checked against the registration.": "已按登记信息核对测量结果。",
+  "Replays are stored separately from the registered results.": "回放与登记结果分开保存。"
 }

@@ -7229,6 +7229,7 @@ impl App {
                         "aisle_evidence.qa_scope",
                         "aisle_evidence.qa_identity",
                         "aisle_evidence.qa_register",
+                        "aisle_evidence.qa_prepare",
                         "aisle_evidence.qa_run",
                         "aisle_evidence.qa_verify",
                         "aisle_evidence.qa_result",
@@ -8260,7 +8261,9 @@ impl MatchEvent for App {
             self.ui
                 .task_binding(cx, ids!(aisle_task.project_task))
                 .browse(cx, None, self.bound_robot.unwrap_or(Robot::Nano));
-        } else if self.ui.button(cx, ids!(aisle_run.prepare_run)).clicked(actions) {
+        } else if self.ui.button(cx, ids!(aisle_run.prepare_run)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_evidence.qa_prepare)).clicked(actions)
+        {
             self.select_task_view(cx, TaskView::Controller);
             self.navigate("aisle_task");
         } else if self.ui.button(cx, ids!(aisle_scene.scene_task_cancel)).clicked(actions) {

@@ -1010,7 +1010,10 @@ script_mod! {
                 qa_scope := Body{}
                 Bar{Section{width:100 text:"Registration"} qa_selector := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["No registrations"]}}
                 qa_identity := Body{}
-                qa_status := Body{width:Fill height:Fit min_height:20}
+                Bar{
+                    qa_status := Body{width:Fill height:Fit min_height:20}
+                    qa_prepare := mod.widgets.ux.ToolButton{visible:false text:"Back to Controller →"}
+                }
                 Bar{qa_register := mod.widgets.ux.ToolButton{text:"Register current controller"} qa_run := mod.widgets.ux.PrimaryButton{text:"Run remaining cases"} qa_verify := mod.widgets.ux.ToolButton{text:"Verify measurements"}}
             }
             qa_review_card := Card{width:Fill height:Fit spacing:7
@@ -1593,6 +1596,7 @@ impl PluginPanel for Panel {
                     (ids!(qa_cohort_card), Themed::Bg),
                     (ids!(qa_review_card), Themed::Bg),
                     (ids!(qa_register), Themed::Both),
+                    (ids!(qa_prepare), Themed::Both),
                     (ids!(qa_run), Themed::Both),
                     (ids!(qa_verify), Themed::Both),
                     (ids!(qa_replay_case), Themed::Both),

@@ -1433,12 +1433,8 @@ impl AgentControllable for TaskStore {
                 let aisle_root = crate::runtime::user_data().join("aisle");
                 let state_dir = aisle_root.join("spec-skills");
                 if skill_id.is_none() && sha.is_none() {
-                    let _ = crate::api::skill_registry::clear(
-                        &studio,
-                        &aisle_root,
-                        &state_dir,
-                        &self.active_robot,
-                    );
+                    crate::api::skill_registry::clear_pin(&state_dir, &self.active_robot)
+                        .map_err(|e| AgentError::InvalidArgs(e.to_string()))?;
                     self.selected_skill_sha = None;
                 } else {
                     let lookup = skill_id.or(sha).unwrap_or("");
