@@ -1343,7 +1343,7 @@ class MuJoCoNanoSession:
         byaw = float(self.d.qpos[self.jnt_qadr["base_hinge_yaw"]])
         return bx, by, byaw
 
-    def _publish_snapshot_locked(self):
+    def _publish_snapshot_locked(self, *, final_sample: bool = False):
         assert self.m is not None and self.d is not None
         link_poses = []
         for lname, bid, rel_p, rel_q in self.link_resolvers:
@@ -1461,7 +1461,11 @@ class MuJoCoNanoSession:
             self.snap_with_env = with_env
             self.health_bytes = health
 
-        if self.rec_active and (self.tick - self.rec_last_tick >= self.rec_stride or not self.rec_frames):
+        if self.rec_active and (
+            not self.rec_frames
+            or self.tick - self.rec_last_tick >= self.rec_stride
+            or (final_sample and self.tick > self.rec_last_tick)
+        ):
             self.rec_last_tick = self.tick
             self.rec_frames.append(
                 {
@@ -1502,8 +1506,8 @@ class MuJoCoNanoSession:
     def record_stop(self, out_dir: str | None = None) -> dict:
         with self.sim_lock:
             if self.rec_active:
-                self.rec_last_tick = -999
-                self._publish_snapshot_locked()
+                # A stop between stride boundaries still needs the last pose.
+                self._publish_snapshot_locked(final_sample=True)
             self.rec_active = False
             n_frames = len(self.rec_frames)
             if out_dir:
