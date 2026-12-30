@@ -18,9 +18,10 @@ use serde_json::{json, Value};
 
 use crate::rsi::{build_perturbed_trial_reset_with_seed, GateConfig};
 
-pub const JUDGE_CONTRACT_VERSION: &str = "aisle.judge_contract/v1";
+pub mod judge;
+pub const JUDGE_CONTRACT_VERSION: &str = "aisle.judge_contract/v2";
 pub const PANEL_SCHEMA_VERSION: &str = "aisle.eval_panel/v1";
-pub const DECISION_SCHEMA_VERSION: &str = "aisle.eval_decision/v1";
+pub const DECISION_SCHEMA_VERSION: &str = "aisle.eval_decision/v2";
 
 pub const STANDARD_SCENARIOS: [&str; 3] = [
     "tidybot_bimanual_plastic_drawer_open_place_close",
@@ -91,9 +92,15 @@ pub struct PanelLockEntry {
     pub file_sha256: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SubgoalMetrics {
     pub binary_passed: bool,
+    #[serde(default)]
+    pub catastrophic_failure: bool,
+    #[serde(default)]
+    pub all_target_objects_in_bounds: bool,
+    #[serde(default)]
+    pub settle_window_ok: bool,
     pub hard_safety_ok: bool,
     pub contacts_count: usize,
     pub peak_tilt_deg: f64,
@@ -182,89 +189,9 @@ pub struct GateVerdict {
     pub paired_bootstrap: Option<BootstrapCi>,
 }
 
-/// Pure-Rust FIPS 180-4 SHA-256 hex digest (zero external crate dependency).
 pub fn sha256_hex(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity(((data.len() + 9 + 63) / 64) * 64);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in padded.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                chunk[4 * i],
-                chunk[4 * i + 1],
-                chunk[4 * i + 2],
-                chunk[4 * i + 3],
-            ]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
-    }
-
-    let mut out = String::with_capacity(64);
-    for word in h {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{word:08x}");
-    }
-    out
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(data))
 }
 
 pub fn load_training_seeds(episodes_jsonl: &Path) -> Result<BTreeSet<u64>, String> {
@@ -573,87 +500,32 @@ pub fn build_panel_reset_payload(
     (payload, summary)
 }
 
-/// Extracts standardized sub-goal (`S1..S5`) and hard-safety metrics from `/debug/judge` output,
-/// separating safety invariants from task sub-goals and flagging borderline PASS episodes for
-/// mandatory ADR 0004 False-Positive Audit.
+/// Diagnostics for standalone (including MuJoCo) rollouts. Panel decisions
+/// additionally require the independent ten-sample verifier in judge.rs.
 pub fn extract_subgoal_metrics(judge: &Value) -> SubgoalMetrics {
-    let binary_passed = judge["passed"].as_bool().unwrap_or(false);
-    let contacts_count = judge["eval"]["contacts"]
-        .as_object()
-        .map_or(0, |m| m.len());
-    let peak_tilt_deg = judge["eval"]["wheel_guard"]["peak_tilt_deg"]
-        .as_f64()
-        .unwrap_or(0.0);
-
-    let mut subgoal_flags = BTreeMap::new();
-    let mut failed_checks = Vec::new();
-    let mut safety_check_failed = false;
-    let mut borderline_reasons = Vec::new();
-
-    if let Some(checks) = judge["checks"].as_array() {
-        for chk in checks {
-            let name = chk["name"].as_str().unwrap_or("unnamed").to_owned();
-            let ok = chk["passed"].as_bool().unwrap_or(false);
-            if !ok {
-                failed_checks.push(name.clone());
-            }
-            let is_safety = name == "zero_furniture_contacts" || name == "upright_supported";
-            if is_safety {
-                if !ok {
-                    safety_check_failed = true;
-                }
-            } else {
-                subgoal_flags.insert(name.clone(), ok);
-            }
-            // Flag tight PASS margins (within 10% of threshold) for FP audit queue.
-            if binary_passed && ok {
-                if let (Some(actual), Some(max_v)) =
-                    (chk["distance_m"].as_f64(), chk["max_distance_m"].as_f64())
-                {
-                    if max_v > 0.0 && actual >= max_v * 0.90 {
-                        borderline_reasons.push(format!("{name}: {actual:.4}m >= 90% of {max_v:.4}m"));
-                    }
-                }
-                if let (Some(peak), Some(min_v)) = (
-                    chk["peak_distance_m"].as_f64(),
-                    chk["min_distance_m"].as_f64(),
-                ) {
-                    if min_v > 0.0 && peak <= min_v * 1.10 {
-                        borderline_reasons.push(format!("{name}: {peak:.4}m <= 110% of {min_v:.4}m"));
-                    }
-                }
-            }
+    let Some(checks)=judge["checks"].as_array().filter(|a| !a.is_empty()) else {return SubgoalMetrics::default()};
+    let mut m=SubgoalMetrics::default();
+    let Some(contacts)=judge["eval"]["contacts"].as_object() else {return m};
+    let Some(tilt)=judge["eval"]["wheel_guard"]["peak_tilt_deg"].as_f64().filter(|v|*v>=0.0) else {return m};
+    m.peak_tilt_deg=tilt;
+    m.catastrophic_failure=tilt>=90.0 || judge["eval"]["catastrophic_collision"]==true;
+    m.contacts_count=contacts.len();
+    m.hard_safety_ok=contacts.is_empty() && tilt<5.0 && !m.catastrophic_failure;
+    for c in checks {
+        let (Some(name),Some(ok))=(c["name"].as_str(),c["passed"].as_bool()) else {return SubgoalMetrics::default()};
+        if !ok {m.failed_checks.push(name.into());}
+        if matches!(c["type"].as_str(), Some("zero_contacts"|"wheel_guard_ok")) {
+            m.hard_safety_ok &= ok;
+        } else if m.subgoal_flags.insert(name.into(),ok).is_some() {
+            return SubgoalMetrics::default();
         }
     }
-
-    if binary_passed && peak_tilt_deg >= 4.0 {
-        borderline_reasons.push(format!("peak_tilt_deg={peak_tilt_deg:.2} >= 4.0"));
-    }
-
-    let hard_safety_ok = !safety_check_failed && contacts_count == 0 && peak_tilt_deg < 5.0;
-    let subgoal_total = subgoal_flags.len();
-    let subgoal_passed = subgoal_flags.values().filter(|&&v| v).count();
-    let subgoal_ratio = if subgoal_total > 0 {
-        subgoal_passed as f64 / subgoal_total as f64
-    } else if binary_passed {
-        1.0
-    } else {
-        0.0
-    };
-
-    SubgoalMetrics {
-        binary_passed: binary_passed && hard_safety_ok,
-        hard_safety_ok,
-        contacts_count,
-        peak_tilt_deg,
-        subgoal_passed,
-        subgoal_total,
-        subgoal_ratio,
-        failed_checks,
-        subgoal_flags,
-        borderline_pass: binary_passed && hard_safety_ok && !borderline_reasons.is_empty(),
-        borderline_reasons,
-    }
+    m.subgoal_passed=m.subgoal_flags.values().filter(|v|**v).count();
+    m.subgoal_total=m.subgoal_flags.len();
+    m.subgoal_ratio=m.subgoal_passed as f64/m.subgoal_total.max(1) as f64;
+    m.binary_passed=judge["passed"]==true && judge["task_success"]==true && m.hard_safety_ok &&
+        m.failed_checks.is_empty() && m.subgoal_total>0;
+    m
 }
 
 pub fn summarize_panel_decision(
@@ -737,7 +609,7 @@ pub fn summarize_panel_decision(
         run_id: run_id.to_owned(),
         panel_id: panel.panel_id.clone(),
         panel_sha256: panel.entries_sha256.clone(),
-        judge_contract_version: panel.judge_contract_version.clone(),
+        judge_contract_version: JUDGE_CONTRACT_VERSION.to_string(),
         controller: controller.to_owned(),
         episodes_total,
         episodes_passed,
@@ -1076,6 +948,9 @@ mod tests {
                         avg_infer_ms: Some(120.0),
                         subgoals: SubgoalMetrics {
                             binary_passed: passed,
+                            catastrophic_failure:false,
+                            all_target_objects_in_bounds:true,
+                            settle_window_ok:passed,
                             hard_safety_ok: true,
                             contacts_count: 0,
                             peak_tilt_deg: 0.5,

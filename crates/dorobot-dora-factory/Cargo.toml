@@ -31,4 +31,5 @@ arrow-schema = "56"
 png = "0.18"
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = "0.10"
 tempfile = "3"
