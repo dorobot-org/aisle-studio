@@ -17,7 +17,7 @@ use dorobot_agent_bridge::{
     PreviewStatus, ProviderProbe, QuestionOption, RuntimeKind, SafetyTier, ToolRunStatus,
 };
 use dorobot_plugin_aisle::{
-    scene_editor::SceneEditorPaneWidgetRefExt, task_binding::TaskBindingWidgetRefExt,
+    scene_editor::{SceneEditorPaneWidgetRefExt, SceneTaskContext}, task_binding::TaskBindingWidgetRefExt,
     trial_evidence::TrialEvidenceWidgetRefExt, AislePlugin, DoraFactoryPaneWidgetRefExt,
 };
 use dorobot_studio_core::{
@@ -639,6 +639,12 @@ enum TaskView {
     Skills,
 }
 
+#[derive(Clone, Copy)]
+enum SceneTaskRoute {
+    New,
+    Open,
+}
+
 #[derive(Script, ScriptHook)]
 struct App {
     #[live]
@@ -681,6 +687,8 @@ struct App {
     bound_digest: Option<String>,
     #[rust]
     last_synced_editor_scene: Option<(String, u64)>,
+    #[rust]
+    pending_scene_task: Option<(SceneTaskRoute, SceneTaskContext)>,
     #[rust(1280.0)]
     window_width: f64,
     #[rust(800.0)]
@@ -951,6 +959,11 @@ impl App {
             "aisle_evidence.ev_menu",
             "aisle_scene.next_task",
             "aisle_scene.create_bound_task",
+            "aisle_scene.scene_task_prompt",
+            "aisle_scene.scene_task_summary",
+            "aisle_scene.scene_task_save",
+            "aisle_scene.scene_task_saved",
+            "aisle_scene.scene_task_cancel",
             "aisle_run.run_context_label",
             "aisle_run.run_report_title",
             "aisle_run.run_report_detail",
@@ -1221,6 +1234,87 @@ impl App {
             }
         }
         self.task_view = view;
+    }
+
+    fn request_scene_task(&mut self, cx: &mut Cx, route: SceneTaskRoute) {
+        let editor = self.ui.scene_editor_pane(cx, ids!(aisle_scene.composer));
+        let Some(context) = editor.task_context() else {
+            return;
+        };
+        self.pending_scene_task = Some((route, context.clone()));
+        if !context.needs_save {
+            self.finish_scene_task(cx, false);
+        }
+    }
+
+    fn finish_scene_task(&mut self, cx: &mut Cx, save: bool) {
+        let Some((route, context)) = self.pending_scene_task.take() else {
+            return;
+        };
+        let editor = self.ui.scene_editor_pane(cx, ids!(aisle_scene.composer));
+        let Some(pin) = editor.resolve_task_scene(cx, &context, save) else {
+            return;
+        };
+        self.last_synced_editor_scene = Some((pin.id.clone(), pin.revision));
+        // The save can change the active revision just before Scene stops syncing.
+        let active = editor.active_scene_info().map(|(revision, name)| {
+            dorobot_studio_core::studio_state::ActiveSceneRef {
+                id: revision.id,
+                revision: revision.revision,
+                name,
+            }
+        });
+        dorobot_studio_core::studio_state::set_active_editor_scene(active);
+        self.navigate("aisle_task");
+        self.select_task_view(cx, TaskView::Scene);
+        self.sync(cx);
+        let form = self.ui.task_binding(cx, ids!(aisle_task.project_task));
+        let robot = self.bound_robot.unwrap_or(Robot::Nano);
+        match route {
+            SceneTaskRoute::New => form.new_task_for_scene(cx, pin, robot),
+            SceneTaskRoute::Open => form.open_for_scene(cx, pin, robot),
+        }
+    }
+
+    fn sync_scene_task_prompt(&mut self, cx: &mut Cx, in_editor: bool) {
+        let prompt = self.ui.widget(cx, ids!(aisle_scene.scene_task_prompt));
+        if self.pending_scene_task.is_some() {
+            let current = self.ui.scene_editor_pane(cx, ids!(aisle_scene.composer)).task_context();
+            if !in_editor || self.pending_scene_task.as_ref().map(|(_, info)| info) != current.as_ref() {
+                self.pending_scene_task = None;
+            }
+        }
+        prompt.set_visible(cx, self.pending_scene_task.is_some());
+        let Some((route, context)) = &self.pending_scene_task else {
+            return;
+        };
+        let zh = self.language == Language::Chinese;
+        let count = context.edited_count;
+        let saved = context.saved_count;
+        let description = match (&context.saved, zh) {
+            (Some(pin), true) => format!("场景有未保存的修改。当前有 {count} 个物体，上次保存的 v{} 有 {saved} 个物体。", pin.revision),
+            (Some(pin), false) => format!("Unsaved changes · Objects now {count}   /   Saved v{} · {saved} objects", pin.revision),
+            (None, true) => format!("场景有 {count} 个物体。请先保存到项目，再创建任务。"),
+            (None, false) => format!("New scene · {count} objects. Save to the project before creating a task."),
+        };
+        prompt.label(cx, ids!(scene_task_summary)).set_text(cx, &description);
+        let action = match (route, zh) {
+            (SceneTaskRoute::New, true) => "保存后建任务",
+            (SceneTaskRoute::New, false) => "Save and create task",
+            (SceneTaskRoute::Open, true) => "保存后打开任务",
+            (SceneTaskRoute::Open, false) => "Save and open task",
+        };
+        prompt.button(cx, ids!(scene_task_save)).set_text(cx, action);
+        prompt.widget(cx, ids!(scene_task_saved)).set_visible(cx, context.saved.is_some());
+        if let Some(pin) = &context.saved {
+            let label = if zh {
+                format!("使用上次保存的 v{}", pin.revision)
+            } else {
+                format!("Use saved v{}", pin.revision)
+            };
+            prompt.button(cx, ids!(scene_task_saved)).set_text(cx, &label);
+        }
+        prompt.button(cx, ids!(scene_task_cancel)).set_text(cx, if zh { "取消" } else { "Cancel" });
     }
 
     fn navigate(&mut self, page: &str) {
@@ -6257,6 +6351,7 @@ impl App {
             && !self.onboarding_open
             && self.pages.selected() == Some("aisle_scene")
             && composer.visible();
+        self.sync_scene_task_prompt(cx, composer_chrome);
         let modeling = composer_chrome
             && self.ui.scene_editor_pane(cx, ids!(aisle_scene.composer)).expanded();
         self.ui
@@ -6682,6 +6777,11 @@ impl App {
                         "tabs.plugin_tab_aisle_run",
                         "tabs.plugin_tab_aisle_evidence",
                         "aisle_scene.create_bound_task",
+            "aisle_scene.scene_task_prompt",
+            "aisle_scene.scene_task_summary",
+            "aisle_scene.scene_task_save",
+            "aisle_scene.scene_task_saved",
+            "aisle_scene.scene_task_cancel",
                         "aisle_task.binding_status",
                         "aisle_task.binding_stale",
                         "aisle_task.author_hint",
@@ -6784,6 +6884,11 @@ impl App {
             "aisle_evidence.ev_menu",
             "aisle_scene.next_task",
             "aisle_scene.create_bound_task",
+            "aisle_scene.scene_task_prompt",
+            "aisle_scene.scene_task_summary",
+            "aisle_scene.scene_task_save",
+            "aisle_scene.scene_task_saved",
+            "aisle_scene.scene_task_cancel",
             "aisle_run.run_context_label",
             "aisle_run.run_report_title",
             "aisle_run.run_report_detail",
@@ -8151,57 +8256,30 @@ impl MatchEvent for App {
         } else if self.ui.button(cx, ids!(aisle_run.prepare_run)).clicked(actions) {
             self.select_task_view(cx, TaskView::Controller);
             self.navigate("aisle_task");
+        } else if self.ui.button(cx, ids!(aisle_scene.scene_task_cancel)).clicked(actions) {
+            self.pending_scene_task = None;
+        } else if self.ui.button(cx, ids!(aisle_scene.scene_task_save)).clicked(actions) {
+            self.finish_scene_task(cx, true);
+        } else if self.ui.button(cx, ids!(aisle_scene.scene_task_saved)).clicked(actions) {
+            self.finish_scene_task(cx, false);
+        } else if self.ui.button(cx, ids!(aisle_scene.create_bound_task)).clicked(actions) {
+            self.request_scene_task(cx, SceneTaskRoute::New);
         } else if self.ui.button(cx, ids!(aisle_scene.next_task)).clicked(actions) {
-            let robot = self.bound_robot.unwrap_or(Robot::Nano);
-            if let Some((pin, _)) = self
-                .ui
-                .scene_editor_pane(cx, ids!(aisle_scene.composer))
-                .active_scene_info()
-            {
-                self.last_synced_editor_scene = Some((pin.id.clone(), pin.revision));
-                self.navigate("aisle_task");
-                self.select_task_view(cx, TaskView::Scene);
-                self.sync(cx);
-                self.ui
-                    .task_binding(cx, ids!(aisle_task.project_task))
-                    .open_for_scene(cx, pin, robot);
+            if self.ui.widget(cx, ids!(aisle_scene.composer)).visible() {
+                self.request_scene_task(cx, SceneTaskRoute::Open);
             } else {
                 self.navigate("aisle_task");
                 self.select_task_view(cx, TaskView::Scene);
                 self.sync(cx);
                 self.ui
                     .task_binding(cx, ids!(aisle_task.project_task))
-                    .browse(cx, None, robot);
+                    .browse(cx, None, self.bound_robot.unwrap_or(Robot::Nano));
             }
         } else if self.ui.button(cx, ids!(aisle_task.project_task.continue_controller)).clicked(actions) {
             self.select_task_view(cx, TaskView::Controller);
         } else if self.ui.button(cx, ids!(aisle_evidence.prepare_evidence)).clicked(actions) {
             let ready = self.backend.aisle().is_some_and(|w| w.prepared.is_some());
             self.navigate(if ready { "aisle_run" } else { "aisle_task" });
-        } else if self
-            .ui
-            .button(cx, ids!(aisle_scene.create_bound_task))
-            .clicked(actions)
-        {
-            if let Some(pin) = self
-                .ui
-                .scene_editor_pane(cx, ids!(aisle_scene.composer))
-                .active_scene_info()
-                .map(|(r, _)| r)
-                .or_else(|| {
-                    self.ui
-                        .scene_editor_pane(cx, ids!(aisle_scene.composer))
-                        .task_scene()
-                })
-            {
-                self.last_synced_editor_scene = Some((pin.id.clone(), pin.revision));
-                self.navigate("aisle_task");
-                self.select_task_view(cx, TaskView::Scene);
-                self.sync(cx);
-                self.ui
-                    .task_binding(cx, ids!(aisle_task.project_task))
-                    .new_task_for_scene(cx, pin, self.bound_robot.unwrap_or(Robot::Nano));
-            }
         } else if self
             .ui
             .button(cx, ids!(aisle_task.select_scene))

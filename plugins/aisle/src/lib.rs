@@ -675,6 +675,14 @@ script_mod! {
             next_task := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/edit-mode.svg") text:"Open Task"}
             create_bound_task := RibbonPrimary{visible:false draw_icon.svg:crate_resource("self:resources/modeling/plus.svg") text:"Create task"}
         }
+        scene_task_prompt := Card{visible:false width:Fill height:Fit padding:Inset{left:14 right:14 top:8 bottom:8} spacing:6
+            scene_task_summary := Body{max_lines:3}
+            Bar{
+                scene_task_save := mod.widgets.ux.PrimaryButton{text:"Save and create task"}
+                scene_task_saved := mod.widgets.ux.ToolButton{text:"Use saved version"}
+                scene_task_cancel := mod.widgets.ux.ToolButton{text:"Cancel"}
+            }
+        }
         context_label := Section{visible:false}
         project_survey := SurveyPane{visible:false padding:Inset{left:16 right:16 top:10 bottom:10}}
         composer := SceneEditorPane{visible:false}
@@ -1265,7 +1273,7 @@ struct Panel {
     prepared_run: bool,
     seen_prepared: Option<PathBuf>,
     pending_dora_job_finished: bool,
-    scene_task_count_cache: Option<(String, u64, usize, std::time::Instant)>,
+    scene_task_count_cache: Option<(String, u64, Robot, usize, std::time::Instant)>,
     ribbon_menu_lang_rev: u64,
     sim_engine: run_gpu::SimPhysicsEngine,
     skills:skills::Skills,
@@ -1543,6 +1551,11 @@ impl PluginPanel for Panel {
                     (ids!(next_run), Themed::Both),
                     (ids!(next_task), Themed::Both),
                     (ids!(create_bound_task), Themed::Both),
+                    (ids!(scene_task_prompt), Themed::Bg),
+                    (ids!(scene_task_summary), Themed::Text),
+                    (ids!(scene_task_save), Themed::Both),
+                    (ids!(scene_task_saved), Themed::Both),
+                    (ids!(scene_task_cancel), Themed::Both),
                     (ids!(workers), Themed::Both),
                     (ids!(device_mode), Themed::Both),
                     (ids!(reference), Themed::Both),

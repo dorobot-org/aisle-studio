@@ -597,28 +597,24 @@ impl Panel {
         self.root
             .widget(cx, ids!(project_survey))
             .set_visible(cx, self.survey_open);
-        let active_scene = if self.composer_open {
-            self.root
-                .scene_editor_pane(cx, ids!(composer))
-                .active_scene_info()
-        } else {
-            None
-        };
-        if let Some((ref rev, ref name)) = active_scene {
-            dorobot_studio_core::studio_state::set_active_editor_scene(Some(
+        let editor = self.root.scene_editor_pane(cx, ids!(composer));
+        let context = self.composer_open.then(|| editor.task_context()).flatten();
+        if self.composer_open {
+            let active = editor.active_scene_info().map(|(rev, name)| {
                 dorobot_studio_core::studio_state::ActiveSceneRef {
-                    id: rev.id.clone(),
+                    id: rev.id,
                     revision: rev.revision,
-                    name: name.clone(),
-                },
-            ));
+                    name,
+                }
+            });
+            dorobot_studio_core::studio_state::set_active_editor_scene(active);
         }
         let zh = dorobot_studio_core::i18n::language()
             == dorobot_studio_core::i18n::Language::Chinese;
-        let scene_task_count = if let Some((ref rev, _)) = active_scene {
+        let scene_task_count = if let Some(rev) = context.as_ref().and_then(|c| c.saved.as_ref()) {
             let now = std::time::Instant::now();
-            let cached = self.scene_task_count_cache.as_ref().and_then(|(id, r, n, t)| {
-                if id == &rev.id && *r == rev.revision && now.duration_since(*t).as_secs() < 3 {
+            let cached = self.scene_task_count_cache.as_ref().and_then(|(id, r, robot, n, t)| {
+                if id == &rev.id && *r == rev.revision && *robot == w.robot && now.duration_since(*t).as_secs() < 3 {
                     Some(*n)
                 } else {
                     None
@@ -635,17 +631,17 @@ impl Panel {
                     .map(|tasks| {
                         tasks
                             .iter()
-                            .filter(|t| t.scene.as_ref().is_some_and(|s| s.id == rev.id))
+                            .filter(|t| task_binding::scene_task_matches(t, rev, w.robot))
                             .count()
                     })
                     .unwrap_or(0);
-                self.scene_task_count_cache = Some((rev.id.clone(), rev.revision, n, now));
+                self.scene_task_count_cache = Some((rev.id.clone(), rev.revision, w.robot, n, now));
                 n
             }
         } else {
             0
         };
-        let can_bind = self.composer_open && active_scene.is_some();
+        let can_bind = context.is_some();
         if can_bind {
             if scene_task_count > 0 {
                 self.root.widget(cx, ids!(next_task)).set_visible(cx, true);
@@ -684,7 +680,8 @@ impl Panel {
             self.root
                 .widget(cx, ids!(create_bound_task))
                 .set_visible(cx, false);
-            self.root.widget(cx, ids!(next_task)).set_visible(cx, true);
+            // A pending mesh or proposal must be resolved before binding.
+            self.root.widget(cx, ids!(next_task)).set_visible(cx, !self.composer_open);
             self.root
                 .button(cx, ids!(next_task))
                 .set_text(cx, if zh { "打开任务" } else { "Open Task" });

@@ -206,6 +206,11 @@ fn blank_task(robot: Robot, scene: Option<Revision>, name: String) -> SavedTask 
     }
 }
 
+pub(super) fn scene_task_matches(task: &SavedTask, pin: &Revision, robot: Robot) -> bool {
+    task.scene.as_ref().is_some_and(|s| s.id == pin.id)
+        && (task.robot.eq_ignore_ascii_case(robot.name()) || task.robot.eq_ignore_ascii_case("Any"))
+}
+
 fn task_library_options(saved: &[SavedTask], current: &SavedTask) -> (Vec<String>, usize) {
     let mut labels = disambiguated_task_labels(saved);
     // Append the current draft so saved item indices still address saved_tasks.
@@ -752,27 +757,34 @@ impl TaskBindingRef {
                 .as_ref()
                 .map(|s| s.name.clone())
                 .unwrap_or_else(|| pin.id.clone());
-            let matching: Vec<SavedTask> = w
-                .saved_tasks
-                .iter()
-                .filter(|t| t.scene.as_ref().is_some_and(|s| s.id == pin.id))
-                .cloned()
+            let active_id = p.active_task_source_for(robot.name()).ok().flatten();
+            let matching: Vec<_> = w.saved_tasks.iter()
+                .filter(|task| scene_task_matches(task, &pin, robot))
                 .collect();
-            let active_for_scene = p
-                .active_saved_task_for(robot.name())
-                .filter(|t| t.scene.as_ref().is_some_and(|s| s.id == pin.id));
-            if let Some(chosen) = active_for_scene.or_else(|| matching.first().cloned()) {
+            // Prefer this revision even when a task on an older version is still active.
+            let chosen = matching.iter().min_by_key(|task| {
+                (task.scene.as_ref() != Some(&pin), Some(&task.id) != active_id.as_ref())
+            }).map(|task| (**task).clone());
+            if let Some(chosen) = chosen {
                 let count = matching.len();
                 let name = chosen.name.clone();
+                let original = chosen.scene.as_ref().map_or(0, |s| s.revision);
+                let current = pin.revision;
                 w.task_file_path = None;
                 w.pending_video_sync = Some((chosen.record_video, chosen.video_fps));
                 w.load_task_into_form(cx, chosen);
                 w.sync_task_library_dropdown(cx);
                 w.sync(cx);
-                let msg = if zh {
-                    format!("已加载场景「{scene_name}」的任务「{name}」（该场景共 {count} 个任务）")
+                let msg = if original != current {
+                    if zh {
+                        format!("「{name}」原绑定 v{original}。点击「使用此任务」将保存新修订，绑定到「{scene_name}」v{current}。")
+                    } else {
+                        format!("'{name}' uses v{original}. Use this task will save a new revision bound to '{scene_name}' v{current}.")
+                    }
+                } else if zh {
+                    format!("已加载「{scene_name}」v{current} 的任务「{name}」（该场景共 {count} 个任务）")
                 } else {
-                    format!("Loaded task '{name}' for scene '{scene_name}' ({count} task(s) in this scene)")
+                    format!("Loaded '{name}' for '{scene_name}' v{current} ({count} tasks in this scene)")
                 };
                 w.note(cx, &msg);
             } else {
