@@ -1798,5 +1798,10 @@
   "Next case": "下一个案例",
   "Visual approach": "视觉接近",
   "No bound scene": "未绑定场景",
-  "The scene task bound to this controller is missing or changed. Prepare it again in Task.": "控制器绑定的场景任务缺失或已更改。请前往「任务」重新准备控制器。"
+  "The scene task bound to this controller is missing or changed. Prepare it again in Task.": "控制器绑定的场景任务缺失或已更改。请前往「任务」重新准备控制器。",
+  "New draft": "新草稿",
+  "Name the task before saving": "请先填写任务名称",
+  "Enter a task instruction before saving": "保存前请先填写任务指令",
+  "Enter a task instruction": "请填写任务指令",
+  "Choose a saved scene": "请选择已保存的场景"
 }
