@@ -273,7 +273,14 @@ pub fn build_run_entry(orig_idx: usize, dir: &Path) -> RunHistoryEntry {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
-        .unwrap_or_else(|| clean_run_slug(dir));
+        .unwrap_or_else(|| {
+            let slug = clean_run_slug(dir);
+            if slug == "run" {
+                i18n::tr("Simulation run")
+            } else {
+                slug
+            }
+        });
     let frames = receipt["gpu_frames"]
         .as_u64()
         .or_else(|| receipt["video_frames"].as_u64())
@@ -539,6 +546,8 @@ mod tests {
 
     #[test]
     fn clean_run_slug_strips_timestamp_and_boilerplate() {
+        let unnamed = build_run_entry(0, Path::new("1798424893911196000-Nano-run"));
+        assert_eq!(unnamed.title, i18n::tr("Simulation run"));
         assert_eq!(
             clean_run_slug(Path::new(
                 "/tmp/1798424893911196000-Nano-dora-tidybot-open-plastic-drawer-cubes-run"

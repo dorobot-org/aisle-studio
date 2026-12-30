@@ -502,6 +502,10 @@ mod tests {
                 "Configuration saved",
                 "已保存配置",
             ),
+            ("Stopped", "已停止"),
+            ("Stopped by operator", "用户已停止运行"),
+            ("Worker failed. See Run/worker.log", "执行进程失败，请查看 Run/worker.log"),
+            ("No final measurement was recorded", "未记录最终测量值"),
             (
                 "Repetition 2 of 2 · Seed 38 · Nexus3D Native (Nano)",
                 "第 2/2 次试验 · 种子 38 · Nexus3D 原生仿真（Nano）",

@@ -2047,5 +2047,22 @@
   "Variant saved": "变体已保存",
   "Save a variant first": "请先保存一个变体",
   "Select an experiment trial": "请选择一次批次试验",
-  "Change or clear the search text, then click Search.": "请修改或清空搜索内容，再点击「搜索」。"
+  "Change or clear the search text, then click Search.": "请修改或清空搜索内容，再点击「搜索」。",
+  "Simulation run": "仿真运行",
+  "Stopped": "已停止",
+  "Stopped by operator": "用户已停止运行",
+  "Stopped by operator before the run finished": "运行完成前已被用户停止",
+  "Worker error": "执行进程出错",
+  "Worker failed": "执行进程失败",
+  "Worker failed. See {0}": "执行进程失败，请查看 {0}",
+  "No final measurement was recorded": "未记录最终测量值",
+  "Controller comparison ready": "控制器对比已就绪",
+  "The comparison no longer matches the selected controller.": "当前对比结果与所选控制器不再匹配。",
+  "Worker trial available in Evidence": "执行节点的试验已可在「证据」中查看",
+  "Connected to simulation worker": "已连接仿真执行节点",
+  "Camera worker returned no usable profile": "相机标定未返回可用的配置",
+  "Could not select the prepared controller. {0}": "无法选择已准备的控制器。{0}",
+  "Preflight finished": "预检完成",
+  "No 3D frames recorded for this run": "本次运行未录制 3D 画面",
+  "Paused · {0}": "已暂停 · {0}"
 }
