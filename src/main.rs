@@ -610,6 +610,12 @@ fn localize_shell_status(lang: Language, raw: &str) -> String {
     if raw == "Ready" {
         return "就绪".to_owned();
     }
+    // Try whole messages first. Splitting a catalog entry such as
+    // "Evaluation inputs changed · Verify again" loses its translation.
+    let message = i18n::text(lang, raw);
+    if message != raw {
+        return message;
+    }
     let parts: Vec<&str> = raw.split(" · ").collect();
     if parts.len() >= 2 {
         let translated: Vec<String> = parts
@@ -628,7 +634,7 @@ fn localize_shell_status(lang: Language, raw: &str) -> String {
             .collect();
         return translated.join(" · ");
     }
-    i18n::text(lang, raw)
+    message
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -8808,6 +8814,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_status_uses_whole_evaluation_messages_and_composed_job_labels() {
+        for (source, rendered) in [
+            ("Evaluation inputs changed · Verify again", "评估输入已更改，请重新验证"),
+            ("Evaluation verified · Nano", "评估核验完成 · Nano"),
+            ("Completed · Nano · calibrate", "已完成 · Nano · 相机标定"),
+        ] {
+            assert_eq!(localize_shell_status(Language::Chinese, source), rendered);
+            assert_eq!(localize_shell_status(Language::English, source), source);
+        }
+    }
 
     #[test]
     fn format_recent_conversation_keeps_follow_up_context_and_filters_noise() {
