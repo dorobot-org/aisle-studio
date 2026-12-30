@@ -34,6 +34,24 @@ class RuntimeChecks(unittest.TestCase):
         paths = build_macos.stage_helpers(dest, self.bins, self.bins / "dora")
         self.assertEqual({p.name for p in paths}, {"dora", *check_runtime.STUDIO_HELPERS})
 
+    @patch.object(build_macos, "run")
+    @patch.object(build_macos, "output")
+    def test_relocation_preserves_the_id_required_by_mujoco_plugins(self, output, run):
+        library = self.root / "libmujoco.3.11.0.dylib"
+        # The framework path is also the name the plugins use to find the
+        # already loaded library. Reducing that name to its basename breaks it.
+        for prefix in ("@rpath/mujoco.framework/Versions/A/", "@loader_path/", "@rpath/"):
+            with self.subTest(prefix=prefix):
+                output.return_value = f"{library}:\n{prefix}{library.name}"
+                build_macos.normalize_library_id(library)
+                run.assert_not_called()
+        output.return_value = f"{library}:\n/build/wheel/{library.name}"
+        build_macos.normalize_library_id(library)
+        run.assert_called_once_with(
+            "install_name_tool", "-id", "@rpath/" + library.name,
+            library, stderr=build_macos.subprocess.DEVNULL,
+        )
+
     @patch.object(check_runtime.subprocess, "run")
     def test_runtime_rejects_unknown_or_old_helpers(self, run):
         rollout = self.bins / "imagewam_rollout"

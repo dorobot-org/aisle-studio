@@ -277,6 +277,24 @@ def native_files(app):
                     yield f
 
 
+def normalize_library_id(binary):
+    """Replace build paths without renaming already relocatable libraries."""
+    lines = output("otool", "-arch", "arm64", "-D", binary).splitlines()
+    if len(lines) != 2 or not lines[1].strip():
+        raise ValueError(f"Missing or ambiguous install name for {binary}")
+    # MuJoCo's plugins use the full @rpath/mujoco.framework/... identity
+    # to find the library that the Python module has already loaded.
+    if lines[1].strip().startswith(("@rpath/", "@loader_path/", "@executable_path/")):
+        return
+    run(
+        "install_name_tool",
+        "-id",
+        "@rpath/" + binary.name,
+        binary,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 def build_app(args, media, archive, repo, image, inputs):
     app = image / "AISLE Studio.app"
     contents = app / "Contents"
@@ -365,13 +383,7 @@ def build_app(args, media, archive, repo, image, inputs):
     # Their consumers already load these private libraries through relative paths.
     for binary in binaries:
         if binary.suffix == ".dylib":
-            run(
-                "install_name_tool",
-                "-id",
-                "@rpath/" + binary.name,
-                binary,
-                stderr=subprocess.DEVNULL,
-            )
+            normalize_library_id(binary)
     for start in range(0, len(binaries), 80):
         batch = binaries[start : start + 80]
         info = output("otool", "-arch", "arm64", "-l", *batch)
