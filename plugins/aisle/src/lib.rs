@@ -447,7 +447,7 @@ script_mod! {
             task_ribbon_actions := View{width:Fit height:Fit flow:Right spacing:3 align:Align{y:0.5}
                 task_ribbon_ai := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/edit-mode.svg") text:"AI Policy"}
                 task_ribbon_base := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/gear.svg") text:"Quick baseline"}
-                task_ribbon_rsi := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/loop.svg") text:"Auto-RSI"}
+                task_ribbon_rsi := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/loop.svg") text:"RSI Experiments"}
             }
             task_heading := InlineHeading{text:"Robot task"}
             next_run := RibbonPrimary{visible:true draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"Open Run"}
@@ -468,7 +468,7 @@ script_mod! {
                 skill_filter_spec := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"SPEC"}
                 skill_filter_baseline := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"Baselines"}
                 View{width:Fill height:1}
-                skill_evolve_rsi := mod.widgets.ux.PrimaryButton{height:28 min_height:28 text:"Evolve in Auto-RSI →"}
+                skill_evolve_rsi := mod.widgets.ux.PrimaryButton{height:28 min_height:28 text:"Open & Run Example →"}
             }
             Bar{skill_sources := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}} skill_use := mod.widgets.ux.PrimaryButton{height:32 min_height:32 text:"Pin & Prepare"} skill_clear := mod.widgets.ux.ToolButton{height:32 min_height:32 text:"Use direct AISLE"} skill_refresh := mod.widgets.ux.ToolButton{height:32 min_height:32 text:"Refresh"}}
             skill_contract := Body{max_lines:4} skill_status := Body{max_lines:3}}
@@ -540,7 +540,7 @@ script_mod! {
                     }
                     Bar{spacing:6
                         open_skill_library := mod.widgets.ux.ToolButton{width:Fill height:30 min_height:30 text:"Choose skill…"}
-                        open_skill_factory := mod.widgets.ux.ToolButton{width:Fill height:30 min_height:30 text:"Auto-RSI Evolve →"}
+                        open_skill_factory := mod.widgets.ux.ToolButton{width:Fill height:30 min_height:30 text:"Learn & Verify →"}
                     }
                     controller_section := View{width:Fill height:Fit flow:Down spacing:5
                         Bar{spacing:5

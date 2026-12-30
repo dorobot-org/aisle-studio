@@ -8663,11 +8663,11 @@ impl App {
                                 (ids!(aisle_task.project_task.expand_text_btn), "展开任务全文（全宽编辑） / 返回 3D 预览", "Toggle full-width task text editor / 3D preview", TooltipPosition::Left),
                                 (ids!(aisle_task.project_task.task_record_video), "开关本次任务的证据 3D 轨迹录制", "Toggle Evidence 3D trace recording for this task", TooltipPosition::Top),
                                 (ids!(aisle_task.project_task.task_video_fps), "切换证据轨迹录制帧率（10 / 20 / 30 fps）", "Cycle Evidence trace FPS (10 / 20 / 30 fps)", TooltipPosition::Top),
-                                (ids!(aisle_task.project_task.activate), "激活此任务并自动同步到「仿真管理」与「自进化实验」", "Activate task and sync to Sim Manager & RSI Experiments", TooltipPosition::Top),
+                                (ids!(aisle_task.project_task.activate), "保存并绑定此场景任务，再前往「任务策略」准备控制器", "Save and bind this task, then prepare a controller in Task → Controller", TooltipPosition::Top),
                             ]);
                         } else if self.task_view == TaskView::Controller {
                             candidates.extend([
-                                (ids!(aisle_task.edit_binding_btn) as &[LiveId], "返回「场景绑定」修改绑定场景、目标与判据", "Return to Scene binding to edit scene or criteria", TooltipPosition::Bottom),
+                                (ids!(aisle_task.edit_binding_btn) as &[LiveId], "返回「场景与任务」修改绑定场景、目标与判据", "Return to Scene binding to edit scene or criteria", TooltipPosition::Bottom),
                                 (ids!(aisle_task.task_open_file_btn), "打开本地任务文件…", "Open task file…", TooltipPosition::Bottom),
                                 (ids!(aisle_task.task_save_file_btn), "将当前任务另存为 JSON 文件…", "Save task as…", TooltipPosition::Bottom),
                                 (ids!(aisle_task.expand_instruction_btn), "展开任务全文（全宽阅读/编辑） / 返回 3D 预览", "Toggle full-width task text editor / 3D preview", TooltipPosition::Bottom),
@@ -8676,7 +8676,7 @@ impl App {
                                 (ids!(aisle_task.codex), "让已连接的智能体根据任务指令生成控制器代码", "Synthesize controller with connected Agent", TooltipPosition::Right),
                                 (ids!(aisle_task.reference), "离线快速生成确定性基线控制器（无需 LLM）", "Generate deterministic baseline controller offline", TooltipPosition::Right),
                                 (ids!(aisle_task.open_skill_library), "浏览内置已验证示例项目（如 TidyBot 客厅整理、多障碍绕行等）", "Browse verified example projects (TidyBot, Slalom, etc.)", TooltipPosition::Top),
-                                (ids!(aisle_task.open_skill_factory), "前往「运行 → 自进化实验」，让 AI 学会当前任务并通过多轮扰动测试", "Open Run → RSI Experiments to train & perturbation-test this task", TooltipPosition::Top),
+                                (ids!(aisle_task.open_skill_factory), "前往「运行 → 自进化实验」设置 Nano 任务的学习与验收", "Open Run → RSI Experiments to configure training and verification for a Nano task", TooltipPosition::Top),
                             ]);
                         } else if self.task_view == TaskView::Skills {
                             candidates.extend([

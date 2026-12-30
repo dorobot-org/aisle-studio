@@ -173,7 +173,12 @@ impl Panel {
         );
         self.root.button(cx, ids!(open_skill_factory)).set_text(
             cx,
-            if zh { "一键学习并验收 →" } else { "Learn & Verify →" },
+            match (w.robot, zh) {
+                (Robot::Nano, true) => "一键学习并验收 →",
+                (Robot::Nano, false) => "Learn & Verify →",
+                (Robot::G1, true) => "学习验收仅支持 Nano",
+                (Robot::G1, false) => "Learn & Verify · Nano only",
+            },
         );
         self.root
             .button(cx, ids!(open_skill_factory))

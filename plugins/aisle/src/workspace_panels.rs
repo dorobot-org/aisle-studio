@@ -182,7 +182,7 @@ impl Panel {
         let zh_now = lang_now == dorobot_studio_core::i18n::Language::Chinese;
         let mut detail = if w.plan.is_null() {
             if zh_now {
-                "请在上方描述任务或从「场景绑定」中选择任务，然后生成控制器。".into()
+                "请在上方描述任务或从「场景与任务」中选择任务，然后生成控制器。".into()
             } else {
                 "Describe a task or select one from Scene binding, then synthesize or generate a controller.".into()
             }
