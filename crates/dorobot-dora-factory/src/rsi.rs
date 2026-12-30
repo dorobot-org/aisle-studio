@@ -1367,6 +1367,21 @@ fn wrap_angle(a: f64) -> f64 {
     r - pi
 }
 
+pub(crate) fn wheel_turn_request(err: f64, turn_rate: f64) -> Value {
+    let mut rate = (err * 1.9).clamp(-turn_rate.abs(), turn_rate.abs());
+    if rate.abs() < 0.14 {
+        rate = 0.14 * err.signum();
+    }
+    let steps = (err.abs() / rate.abs().max(0.12) / 0.01).clamp(5.0, 22.0) as usize;
+    json!({
+        "speed_m_s": 0.0,
+        "strafe_m_s": 0.0,
+        "turn_rad_s": rate,
+        "steps": steps,
+        "brake": true,
+    })
+}
+
 fn proxy_turn_to_yaw(arena_url: &str, target_yaw_rad: f64, turn_rate: f64) -> Value {
     let tol = 3.0_f64.to_radians();
     let mut last = json!({ "ok": true });
@@ -1378,22 +1393,11 @@ fn proxy_turn_to_yaw(arena_url: &str, target_yaw_rad: f64, turn_rate: f64) -> Va
         if err.abs() <= tol {
             break;
         }
-        let mut rate = (err * 1.9).clamp(-turn_rate.abs(), turn_rate.abs());
-        if rate.abs() < 0.14 {
-            rate = 0.14 * err.signum();
-        }
-        let steps = (err.abs() / rate.abs().max(0.12) / 0.01).clamp(5.0, 22.0) as usize;
         last = match http_json(
             arena_url,
             "POST",
             "/act/wheel",
-            Some(&json!({
-                "speed_m_s": 0.0,
-                "strafe_m_s": 0.0,
-                "turn_rad_s": rate,
-                "steps": steps,
-                "brake": true,
-            })),
+            Some(&wheel_turn_request(err, turn_rate)),
         ) {
             Ok(v) => v,
             Err(e) => return json!({ "ok": false, "error": e.to_string() }),
@@ -1494,6 +1498,18 @@ fn proxy_strafe_distance(arena_url: &str, distance_m: f64, speed_m_s: f64) -> Va
     last
 }
 
+pub(crate) fn wheel_drive_request(dist: f64, err: f64, speed: f64) -> Value {
+    let spd = speed.abs().min((dist * 1.8).max(0.06));
+    let steps = (dist / spd.max(0.06) / 0.01).clamp(6.0, 28.0) as usize;
+    json!({
+        "speed_m_s": spd,
+        "strafe_m_s": 0.0,
+        "turn_rad_s": (err * 1.6).clamp(-0.45, 0.45),
+        "steps": steps,
+        "brake": dist < 0.08,
+    })
+}
+
 fn proxy_drive_to_xy(arena_url: &str, tx: f64, ty: f64, speed: f64, tol: f64) -> Value {
     let mut last = json!({ "ok": true });
     for _ in 0..80 {
@@ -1512,19 +1528,11 @@ fn proxy_drive_to_xy(arena_url: &str, tx: f64, ty: f64, speed: f64, tol: f64) ->
             last = proxy_turn_to_yaw(arena_url, heading, 0.55);
             continue;
         }
-        let spd = speed.abs().min((dist * 1.8).max(0.06));
-        let steps = (dist / spd.max(0.06) / 0.01).clamp(6.0, 28.0) as usize;
         last = match http_json(
             arena_url,
             "POST",
             "/act/wheel",
-            Some(&json!({
-                "speed_m_s": spd,
-                "strafe_m_s": 0.0,
-                "turn_rad_s": (err * 1.6).clamp(-0.45, 0.45),
-                "steps": steps,
-                "brake": dist < 0.08,
-            })),
+            Some(&wheel_drive_request(dist, err, speed)),
         ) {
             Ok(v) => v,
             Err(e) => return json!({ "ok": false, "error": e.to_string() }),

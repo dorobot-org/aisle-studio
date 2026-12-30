@@ -3,6 +3,8 @@
 //! `OminiX-MLX` + `OminiX-API`), plus calibrated Aloha-AgileX 14-DoF <-> Adora Nano 5-DoF
 //! kinematic retargeting and closed-loop inner-loop episode execution.
 
+mod navigation;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -52,23 +54,22 @@ impl ImageWamActionSpace {
     }
 }
 
-/// Safe mechanical limits (radians) for Adora Nano native 14-DoF joints calibrated with
-/// generous headroom around `adora_nano_bimanual_tidybot_150/meta/dataset_stats.json`.
+/// URDF joint limits in radians with an inward margin for boundary noise.
 pub const NATIVE14_JOINT_LIMITS: [(f64, f64); 14] = [
-    (-2.70, 1.50), // left_j1_yaw
-    (-2.75, 2.75), // left_j2_pitch
-    (-2.75, 2.75), // left_j3_pitch
-    (-1.60, 2.10), // left_j4_pitch
-    (-2.75, 2.75), // left_j5_roll
-    (-0.32, 0.72), // left_j6_gripper
-    (-2.70, 1.50), // right_j1_yaw
-    (-2.75, 2.75), // right_j2_pitch
-    (-2.75, 2.75), // right_j3_pitch
-    (-1.60, 2.10), // right_j4_pitch
-    (-2.75, 2.75), // right_j5_roll
-    (-0.32, 0.72), // right_j6_gripper
-    (-0.80, 0.80), // head_pan_joint
-    (-0.20, 0.95), // head_tilt_joint
+    (-2.61, 2.61),  // left_j1_yaw
+    (-2.61, 2.61),  // left_j2_pitch
+    (-2.61, 2.61),  // left_j3_pitch
+    (-2.61, 2.61),  // left_j4_pitch
+    (-2.61, 2.61),  // left_j5_roll
+    (-0.299, 0.87), // left_j6_gripper
+    (-2.61, 2.61),  // right_j1_yaw
+    (-2.61, 2.61),  // right_j2_pitch
+    (-2.61, 2.61),  // right_j3_pitch
+    (-2.61, 2.61),  // right_j4_pitch
+    (-2.61, 2.61),  // right_j5_roll
+    (-0.299, 0.87), // right_j6_gripper
+    (-2.61, 2.61),  // head_pan_joint
+    (-0.69, 2.09),  // head_tilt_joint
 ];
 
 pub fn clamp_native14_action(raw: &[f64; 14]) -> [f64; 14] {
@@ -550,23 +551,37 @@ fn chunk_latency_ms(elapsed: Duration, candidate_ms: &[f64]) -> f64 {
 }
 
 pub fn positive_count(option: &str, value: String) -> usize {
-    value.parse::<usize>().ok().filter(|n| *n > 0).unwrap_or_else(|| {
-        eprintln!("{option} must be a positive integer");
-        std::process::exit(2);
-    })
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|n| *n > 0 && (option != "--exec-horizon" || *n <= 16))
+        .unwrap_or_else(|| {
+            if option == "--exec-horizon" {
+                eprintln!("--exec-horizon must be between 1 and 16");
+            } else {
+                eprintln!("{option} must be a positive integer");
+            }
+            std::process::exit(2);
+        })
 }
 
 /// A label in a request is not evidence of which model served it.
-fn served_identity(response: &Value, expected: &str, pinned: Option<&str>)
-    -> Result<(String, Option<String>), String>
-{
-    let model = response["model"].as_str().filter(|s| !s.trim().is_empty())
+fn served_identity(
+    response: &Value,
+    expected: &str,
+    pinned: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    let model = response["model"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
         .ok_or("Missing model identity in prediction")?;
     if model != expected {
         return Err(format!("Requested model {expected}, got {model}"));
     }
-    let digest = response.get("checkpoint_sha256")
-        .map(|v| checkpoint_digest(v.as_str().unwrap_or(""))).transpose()?;
+    let digest = response
+        .get("checkpoint_sha256")
+        .map(|v| checkpoint_digest(v.as_str().unwrap_or("")))
+        .transpose()?;
     if pinned.is_some() && digest.as_deref() != pinned {
         return Err("Policy did not confirm the pinned checkpoint".into());
     }
@@ -579,8 +594,12 @@ pub fn discover_checkpoint(url: &str, model: &str) -> Result<String, String> {
     }
     let reply = http_json_timeout(url, "GET", "/health", None, 15)
         .map_err(|e| format!("Cannot verify policy checkpoint via /health: {e}"))?;
-    if reply["ok"] != true { return Err("Policy is unavailable".into()); }
-    served_identity(&reply, model, None)?.1.ok_or("No checkpoint digest in policy health".into())
+    if reply["ok"] != true {
+        return Err("Policy is unavailable".into());
+    }
+    served_identity(&reply, model, None)?
+        .1
+        .ok_or("No checkpoint digest in policy health".into())
 }
 
 fn try_parse_oasp_wam_event(
@@ -602,11 +621,13 @@ fn try_parse_oasp_wam_event(
     if kind != "task.completed" {
         return Ok(None);
     }
-    let (model, checkpoint_sha256) = served_identity(event, &req.model, req.checkpoint_sha256.as_deref())?;
+    let (model, checkpoint_sha256) =
+        served_identity(event, &req.model, req.checkpoint_sha256.as_deref())?;
     let actions = parse_action_matrix(&event["action"])?;
     Ok(Some(PredictActionResponse {
         transport: "oasp/1.0-draft".to_owned(),
-        model, checkpoint_sha256,
+        model,
+        checkpoint_sha256,
         backbone: event["backbone"].as_str().unwrap_or("").to_owned(),
         quant: event["quant"].as_str().unwrap_or("q8").to_owned(),
         actions,
@@ -673,13 +694,15 @@ fn http_predict_action(
             String::from_utf8_lossy(resp_bytes)
         ));
     }
-    let val: Value = serde_json::from_slice(resp_bytes)
-        .map_err(|e| format!("Invalid ImageWAM JSON: {e}"))?;
-    let (model, checkpoint_sha256) = served_identity(&val, &req.model, req.checkpoint_sha256.as_deref())?;
+    let val: Value =
+        serde_json::from_slice(resp_bytes).map_err(|e| format!("Invalid ImageWAM JSON: {e}"))?;
+    let (model, checkpoint_sha256) =
+        served_identity(&val, &req.model, req.checkpoint_sha256.as_deref())?;
     let actions = parse_action_matrix(&val["action"])?;
     Ok(PredictActionResponse {
         transport: "http".to_owned(),
-        model, checkpoint_sha256,
+        model,
+        checkpoint_sha256,
         backbone: val["backbone"].as_str().unwrap_or("").to_owned(),
         quant: val["quant"].as_str().unwrap_or("q8").to_owned(),
         actions,
@@ -886,6 +909,7 @@ pub struct ImageWamRolloutConfig {
     pub head_tilt_rad: f64,
     /// Optional initial base pose `[x_m, y_m, yaw_deg]` (for workbench alignment in MuJoCo or hybrid nav).
     pub approach_base_pose: Option<[f64; 3]>,
+    pub hybrid_nav: bool,
     pub workspace: AlohaNanoWorkspace,
     /// Action-space contract (`Native14` direct Adora Nano joints vs legacy `AlohaRetarget`).
     pub action_space: ImageWamActionSpace,
@@ -1118,21 +1142,44 @@ impl Drop for RolloutRecorder<'_> {
 pub fn run_imagewam_inner_loop_episode(
     cfg: &ImageWamRolloutConfig,
 ) -> Result<ImageWamRolloutSummary, String> {
-    if cfg.exec_horizon == 0
+    let sc_text = fs::read_to_string(&cfg.scenario_path)
+        .map_err(|e| format!("Read scenario {}: {e}", cfg.scenario_path.display()))?;
+    let sc_doc: Value = serde_json::from_str(&sc_text)
+        .map_err(|e| format!("Parse scenario {}: {e}", cfg.scenario_path.display()))?;
+    run_episode(cfg, &sc_doc, false)
+}
+
+/// Run exactly the in-memory scenario whose digest is in the run manifest.
+/// A long-running shard must not pick up edits to the scenario midway through.
+pub fn run_imagewam_panel_episode(
+    cfg: &ImageWamRolloutConfig,
+    scenario: &Value,
+) -> Result<ImageWamRolloutSummary, String> {
+    if cfg.custom_reset_payload.is_none()
+        || cfg.checkpoint_sha256.is_none()
+        || cfg.publish_dir.is_none()
+    {
+        return Err("Panel evaluation requires a pinned checkpoint, reset and replay".into());
+    }
+    run_episode(cfg, scenario, true)
+}
+
+fn run_episode(
+    cfg: &ImageWamRolloutConfig,
+    sc_doc: &Value,
+    panel: bool,
+) -> Result<ImageWamRolloutSummary, String> {
+    if !(1..=16).contains(&cfg.exec_horizon)
         || cfg.best_of_k == 0
         || cfg.replan_cycles == 0
         || cfg.sim_steps_per_action == 0
         || cfg.flow_steps == 0
     {
         return Err(
-            "Execution horizon, cycles, simulator steps and flow steps must be positive".into(),
+            "Expected a 1–16 action horizon and positive counts for cycles, simulation and flow steps".into(),
         );
     }
     let t_ep = Instant::now();
-    let sc_text = fs::read_to_string(&cfg.scenario_path)
-        .map_err(|e| format!("Read scenario {}: {e}", cfg.scenario_path.display()))?;
-    let sc_doc: Value = serde_json::from_str(&sc_text)
-        .map_err(|e| format!("Parse scenario {}: {e}", cfg.scenario_path.display()))?;
     let scenario_id = sc_doc["id"].as_str().unwrap_or("unknown").to_owned();
     let scenario_title = sc_doc["title"].as_str().unwrap_or(&scenario_id).to_owned();
     let is_mujoco = sc_doc["physics_engine"].as_str() == Some("mujoco")
@@ -1253,53 +1300,83 @@ pub fn run_imagewam_inner_loop_episode(
             &cfg.arena_url,
             "POST",
             "/hud",
-            Some(&json!({ "hud_note": format!("ImageWAM OASP 闭环推理 · {} · {}", cfg.model, cfg.prompt) })),
+            Some(
+                &json!({ "hud_note": format!("ImageWAM OASP 闭环推理 · {} · {}", cfg.model, cfg.prompt) }),
+            ),
             10,
         );
     }
-    if let Some([bx, by, byaw]) = cfg.approach_base_pose {
-        tick = command_tick(
-            &cfg.arena_url,
-            "/act/base",
-            &json!({ "x_m": bx, "y_m": by, "yaw_deg": byaw, "steps": 30, "settle_steps": 6 }),
-            tick,
-        )?;
-    }
-    let init_joints = json!({
-        "values": {
-            "head_pan_joint": 0.0,
-            "head_tilt_joint": cfg.head_tilt_rad,
-            "left_j1_yaw": 0.12,
-            "left_j2_pitch": 0.28,
-            "left_j3_pitch": -1.10,
-            "left_j4_pitch": 0.80,
-            "left_j5_roll": 0.0,
-            "left_j6_gripper": NANO_GRIP_OPEN,
-            "right_j1_yaw": -0.12,
-            "right_j2_pitch": 0.28,
-            "right_j3_pitch": -1.10,
-            "right_j4_pitch": 0.80,
-            "right_j5_roll": 0.0,
-            "right_j6_gripper": NANO_GRIP_OPEN
-        },
-        "steps": 24,
-        "settle_steps": 6
-    });
+    let mut route = if cfg.hybrid_nav {
+        if is_mujoco || cfg.approach_base_pose.is_some() {
+            return Err(
+                "Hybrid mode requires a Nexus scenario without an explicit base pose".into(),
+            );
+        }
+        Some(navigation::Route::compile(sc_doc)?)
+    } else if let Some([bx, by, byaw]) = cfg.approach_base_pose {
+        if is_mujoco {
+            tick = command_tick(
+                &cfg.arena_url,
+                "/act/base",
+                &json!({ "x_m": bx, "y_m": by, "yaw_deg": byaw, "steps": 30, "settle_steps": 6 }),
+                tick,
+            )?;
+            None
+        } else {
+            Some(navigation::Route::fixed([bx, by, byaw], &cfg.prompt))
+        }
+    } else {
+        None
+    };
+    // Transit with folded arms in the native policy's training posture.
+    // Keep the tabletop ready pose for retargeted bimanual tasks.
+    let ready = match cfg.action_space {
+        ImageWamActionSpace::Native14 => [
+            0.0,
+            0.15,
+            -1.40,
+            -0.65,
+            0.0,
+            -0.25,
+            0.0,
+            0.15,
+            -1.40,
+            -0.65,
+            0.0,
+            -0.25,
+            0.0,
+            cfg.head_tilt_rad,
+        ],
+        ImageWamActionSpace::AlohaRetarget => [
+            0.12,
+            0.28,
+            -1.10,
+            0.80,
+            0.0,
+            NANO_GRIP_OPEN,
+            -0.12,
+            0.28,
+            -1.10,
+            0.80,
+            0.0,
+            NANO_GRIP_OPEN,
+            0.0,
+            cfg.head_tilt_rad,
+        ],
+    };
+    let values: BTreeMap<_, _> = CANONICAL_BIMANUAL_JOINTS.into_iter().zip(ready).collect();
+    let init_joints = json!({"values":values,"steps":24,"settle_steps":6});
     tick = command_tick(&cfg.arena_url, "/act/joint", &init_joints, tick)
         .map_err(|err| format!("Ready pose failed: {err}"))?;
 
     // 5. Closed-loop ImageWAM replan loop
-    let default_native14 = [
-        0.12, 0.28, -1.10, 0.80, 0.0, NANO_GRIP_OPEN, -0.12, 0.28, -1.10, 0.80, 0.0,
-        NANO_GRIP_OPEN, 0.0, cfg.head_tilt_rad,
-    ];
     let mut proprio = match cfg.action_space {
         ImageWamActionSpace::AlohaRetarget => cfg.workspace.aloha_ref_state,
         ImageWamActionSpace::Native14 => {
             if let Ok(sense) = http_json_timeout(&cfg.arena_url, "GET", "/sense", None, 15) {
-                read_native14_proprio_from_sense(&sense, &default_native14)
+                read_native14_proprio_from_sense(&sense, &ready)
             } else {
-                default_native14
+                ready
             }
         }
     };
@@ -1311,10 +1388,23 @@ pub fn run_imagewam_inner_loop_episode(
     let mut transport = String::new();
 
     for cycle in 0..cfg.replan_cycles {
+        let prompt = if let Some(route) = route.as_mut() {
+            let (instruction, sense) =
+                route.prepare(&cfg.arena_url, &mut tick, cycle, cfg.replan_cycles)?;
+            if cfg.action_space == ImageWamActionSpace::Native14 {
+                proprio = read_native14_proprio_from_sense(&sense, &proprio);
+            }
+            instruction
+        } else {
+            cfg.prompt.clone()
+        };
         let (head_q, wrist_q) = match cfg.action_space {
             ImageWamActionSpace::Native14 => (
                 "/camera/head.png?w=320&h=240",
-                ("/camera/left_wrist.png?w=240&h=180", "/camera/right_wrist.png?w=240&h=180"),
+                (
+                    "/camera/left_wrist.png?w=240&h=180",
+                    "/camera/right_wrist.png?w=240&h=180",
+                ),
             ),
             ImageWamActionSpace::AlohaRetarget => (
                 "/camera/head.png?w=256&h=192",
@@ -1330,7 +1420,8 @@ pub fn run_imagewam_inner_loop_episode(
 
         if cycle == 0 {
             if let Some(ref rd) = run_dir {
-                let _ = fs::write(rd.join("keyframes/head_start.png"), &head_png);
+                fs::write(rd.join("keyframes/head_start.png"), &head_png)
+                    .map_err(|e| format!("Save initial head frame: {e}"))?;
             }
         }
 
@@ -1348,7 +1439,7 @@ pub fn run_imagewam_inner_loop_episode(
             let cand = wam.predict_action(&PredictActionRequest {
                 model: cfg.model.clone(),
                 checkpoint_sha256: served_checkpoint.clone(),
-                prompt: cfg.prompt.clone(),
+                prompt: prompt.clone(),
                 proprio,
                 head_png: head_png.clone(),
                 left_wrist_png: lw_png.clone(),
@@ -1356,6 +1447,9 @@ pub fn run_imagewam_inner_loop_episode(
                 steps: cfg.flow_steps,
                 seed: cand_seed,
             })?;
+            if panel && cand.actions.len() != 16 {
+                return Err("Evaluation requires a full 16-action prediction".into());
+            }
             if !cand.infer_ms.is_finite() || cand.infer_ms < 0.0 {
                 return Err("Invalid inference timing".into());
             }
@@ -1377,7 +1471,8 @@ pub fn run_imagewam_inner_loop_episode(
             }
         }
         let pred = best_pred.ok_or_else(|| format!("Cycle {cycle}: no prediction returned"))?;
-        let chunk_ms = chunk_latency_ms(chunk_start.elapsed(), &candidate_infer_ms);
+        let chunk_ms = chunk_latency_ms(chunk_start.elapsed(), &candidate_infer_ms)
+            .max(candidate_roundtrip_ms.iter().sum::<f64>());
         backbone = pred.backbone.clone();
         transport = pred.transport.clone();
 
@@ -1518,7 +1613,7 @@ pub fn run_imagewam_inner_loop_episode(
             cycle,
             model: pred.model,
             checkpoint_sha256: pred.checkpoint_sha256,
-            prompt: cfg.prompt.clone(),
+            prompt: prompt.clone(),
             roundtrip_ms: candidate_roundtrip_ms.iter().sum(),
             candidate_infer_ms,
             candidate_roundtrip_ms,
@@ -1539,32 +1634,37 @@ pub fn run_imagewam_inner_loop_episode(
 
     // Standard public and sealed panel tasks share the reference judge.
     // Standalone cloth and custom rollouts keep their own predicate sets.
-    let (judge, subgoals, judge_passed) = if !is_mujoco
-        && crate::eval_panel::STANDARD_SCENARIOS.contains(&scenario_id.as_str()) {
-        let (verdict, metrics) = crate::eval_panel::judge::settle_and_judge(
-            &cfg.arena_url, &sc_doc, Some(tick),
-        )?;
-        let passed = metrics.binary_passed;
-        (verdict, metrics, Some(passed))
-    } else {
-        tick = command_tick(&cfg.arena_url, "/act/step", &json!({"steps":50}), tick)?;
-        let predicates = sc_doc.get("judge_predicates").filter(|v| v.is_array())
-            .or_else(|| sc_doc.get("judge_checks")).cloned().unwrap_or(Value::Null);
-        let req = json!({"predicates": predicates, "checks":predicates});
-        let result = arena_post(&cfg.arena_url, "/debug/judge", &req, 30)
-            .and_then(|j| {
+    let (judge, subgoals, judge_passed) =
+        if !is_mujoco && crate::eval_panel::STANDARD_SCENARIOS.contains(&scenario_id.as_str()) {
+            let (verdict, metrics) =
+                crate::eval_panel::judge::settle_and_judge(&cfg.arena_url, sc_doc, Some(tick))?;
+            let passed = metrics.binary_passed;
+            (verdict, metrics, Some(passed))
+        } else {
+            tick = command_tick(&cfg.arena_url, "/act/step", &json!({"steps":50}), tick)?;
+            let predicates = sc_doc
+                .get("judge_predicates")
+                .filter(|v| v.is_array())
+                .or_else(|| sc_doc.get("judge_checks"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let req = json!({"predicates": predicates, "checks":predicates});
+            let result = arena_post(&cfg.arena_url, "/debug/judge", &req, 30).and_then(|j| {
                 crate::eval_panel::judge::validate_checks(&j, &predicates, tick)?;
                 if !j["eval"]["contacts"].is_object()
-                    || !j["eval"]["wheel_guard"]["peak_tilt_deg"].as_f64().is_some_and(|v|v>=0.) {
+                    || !j["eval"]["wheel_guard"]["peak_tilt_deg"]
+                        .as_f64()
+                        .is_some_and(|v| v >= 0.)
+                {
                     return Err("Missing measured safety fields".into());
                 }
                 Ok(j)
             });
-        let judge = result.unwrap_or_else(|err| json!({"available":false,"error":err}));
-        let metrics = extract_subgoal_metrics(&judge);
-        let passed = judge["passed"].as_bool().map(|_|metrics.binary_passed);
-        (judge, metrics, passed)
-    };
+            let judge = result.unwrap_or_else(|err| json!({"available":false,"error":err}));
+            let metrics = extract_subgoal_metrics(&judge);
+            let passed = judge["passed"].as_bool().map(|_| metrics.binary_passed);
+            (judge, metrics, passed)
+        };
     let sim_ticks = judge["tick"].as_u64().unwrap_or(tick);
     let wall_time_s = t_ep.elapsed().as_secs_f64();
 
@@ -1585,15 +1685,18 @@ pub fn run_imagewam_inner_loop_episode(
     if let (Some(recorder), Some(rd), Some(dest)) = (recorder, run_dir, destination) {
         let (n_gpu_frames, video_fps) = recorder.finish()?;
 
-        if let Ok(obs) = http_bytes(&cfg.arena_url, "/camera/observer.png?w=256&h=192") {
-            let _ = fs::write(rd.join("frame.png"), &obs);
-            let _ = fs::write(rd.join("keyframes/observer_final.png"), &obs);
-        }
-        if let Ok(hd) = http_bytes(&cfg.arena_url, "/camera/head.png?w=256&h=192") {
-            let _ = fs::write(rd.join("keyframes/head_final.png"), &hd);
-        }
-        if let Ok(top) = http_bytes(&cfg.arena_url, "/camera/topdown.png?w=256&h=192") {
-            let _ = fs::write(rd.join("keyframes/topdown_final.png"), &top);
+        // Some simulator backends omit optional views. Once captured, a
+        // frame must be persisted before the staged directory can be published.
+        for camera in ["observer", "head", "topdown"] {
+            let path = format!("/camera/{camera}.png?w=256&h=192");
+            if let Ok(frame) = http_bytes(&cfg.arena_url, &path) {
+                fs::write(rd.join(format!("keyframes/{camera}_final.png")), &frame)
+                    .map_err(|e| format!("Save final {camera} frame: {e}"))?;
+                if camera == "observer" {
+                    fs::write(rd.join("frame.png"), frame)
+                        .map_err(|e| format!("Save replay thumbnail: {e}"))?;
+                }
+            }
         }
 
         let gate_doc = json!({
@@ -1695,19 +1798,28 @@ mod tests {
 
     #[test]
     fn identity_must_come_from_the_server_and_match_every_prediction() {
-        let pin="a".repeat(64);
-        let valid=json!({"model":"loaded","checkpoint_sha256":pin});
-        assert_eq!(served_identity(&valid,"loaded",Some(&pin)).unwrap().1,Some(pin.clone()));
-        assert!(served_identity(&valid,"requested",None).is_err());
-        assert!(served_identity(&json!({}),"requested",None).is_err());
-        assert!(served_identity(&json!({"model":"loaded"}),"loaded",Some(&pin)).is_err());
-        assert!(served_identity(&valid,"loaded",Some(&"b".repeat(64))).is_err());
+        let pin = "a".repeat(64);
+        let valid = json!({"model":"loaded","checkpoint_sha256":pin});
+        assert_eq!(
+            served_identity(&valid, "loaded", Some(&pin)).unwrap().1,
+            Some(pin.clone())
+        );
+        assert!(served_identity(&valid, "requested", None).is_err());
+        assert!(served_identity(&json!({}), "requested", None).is_err());
+        assert!(served_identity(&json!({"model":"loaded"}), "loaded", Some(&pin)).is_err());
+        assert!(served_identity(&valid, "loaded", Some(&"b".repeat(64))).is_err());
     }
 
     #[test]
     fn latency_accounts_for_transport_and_every_candidate() {
-        assert_eq!(chunk_latency_ms(Duration::from_millis(42), &[520.,540.,560.]),1620.);
-        assert_eq!(chunk_latency_ms(Duration::from_millis(1770), &[520.,540.,560.]),1770.);
+        assert_eq!(
+            chunk_latency_ms(Duration::from_millis(42), &[520., 540., 560.]),
+            1620.
+        );
+        assert_eq!(
+            chunk_latency_ms(Duration::from_millis(1770), &[520., 540., 560.]),
+            1770.
+        );
     }
 
     #[test]
@@ -1791,13 +1903,26 @@ mod tests {
             ImageWamActionSpace::Native14
         );
         let raw = [
-            -5.0, 0.5, -1.0, 0.8, 0.0, 1.5, 0.1, 0.2, -0.5, 0.4, 0.0, -1.0, 2.0, f64::NAN,
+            -5.0,
+            0.5,
+            -1.0,
+            0.8,
+            0.0,
+            1.5,
+            0.1,
+            0.2,
+            -0.5,
+            0.4,
+            0.0,
+            -1.0,
+            4.0,
+            f64::NAN,
         ];
         let clamped = clamp_native14_action(&raw);
-        assert!((clamped[0] - (-2.70)).abs() < 1e-9);
-        assert!((clamped[5] - 0.72).abs() < 1e-9);
-        assert!((clamped[11] - (-0.32)).abs() < 1e-9);
-        assert!((clamped[12] - 0.80).abs() < 1e-9);
+        assert!((clamped[0] - (-2.61)).abs() < 1e-9);
+        assert!((clamped[5] - 0.87).abs() < 1e-9);
+        assert!((clamped[11] - (-0.299)).abs() < 1e-9);
+        assert!((clamped[12] - 2.61).abs() < 1e-9);
         assert_eq!(clamped[13], 0.0);
 
         let cur = [0.0; 14];

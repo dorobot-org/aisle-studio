@@ -15,12 +15,12 @@ use dorobot_dora_factory::eval_panel::{
     EpisodeEvalRecord, GateLevel,
 };
 use dorobot_dora_factory::imagewam_client::{
-    checkpoint_digest, discover_checkpoint, positive_count, run_imagewam_inner_loop_episode,
+    checkpoint_digest, discover_checkpoint, positive_count, run_imagewam_panel_episode,
     AlohaNanoWorkspace, ImageWamActionSpace, ImageWamRolloutConfig,
 };
 use serde_json::{json, Value};
 
-fn usage() -> ! {
+fn print_usage() {
     eprintln!(
         "Usage: imagewam_eval_suite --panel <PANEL.json> --arena <URL> --endpoint <OASP_OR_HTTP> \
          --model <ID> --out-dir <DIR> [options]\n\
@@ -30,7 +30,7 @@ fn usage() -> ! {
          --finalize                   Validate a completed run offline without starting trials\n\
          --token <BEARER>              OASP/HTTP Bearer token\n\
          --action-space <native14|aloha> Action contract (default: native14)\n\
-         --hybrid-nav                  Stage-1 Hierarchical Hybrid mode: position base at task station before WAM cycles\n\
+         --hybrid-nav                  Stage-1 Hierarchical Hybrid mode: navigate and verify odometry before each station prompt\n\
          --best-of-k <N>               Stage-2A kinematic safety filter candidate count (default: 1)\n\
          --cycles <N>                  Closed-loop replan cycles per episode (default: 40)\n\
          --exec-horizon <N>            Actions executed per 16-step chunk (default: 8)\n\
@@ -47,21 +47,11 @@ fn usage() -> ! {
          --eligibility-verdict <PATH>  Approved public gate_verdict.json for G3\n\
          Promotion verifies fp_audit.json next to each candidate decision."
     );
-    std::process::exit(2);
 }
 
-/// Deterministic Stage-1 outer-loop initial station pose `[x_m, y_m, yaw_deg]` aligned with
-/// each scenario's first manipulation station (`--hybrid-nav`).
-fn hybrid_initial_station_pose(scenario_id: &str) -> Option<[f64; 3]> {
-    match scenario_id {
-        // Face Plastic Drawer Cabinet (x=1.42, y=0.05, facing -X) from ~0.62 m clear standoff
-        "tidybot_bimanual_plastic_drawer_open_place_close" => Some([0.78, 0.05, 0.0]),
-        // Center floor object pickup zone facing Coffee Table / Storage Box (+Y)
-        "tidybot_02_toys_table_box" => Some([0.05, 0.05, 90.0]),
-        // Center floor pickup zone facing 3-section shelves (+Y)
-        "tidybot_03_three_shelves" => Some([0.0, 0.0, 90.0]),
-        _ => None,
-    }
+fn usage() -> ! {
+    print_usage();
+    std::process::exit(2);
 }
 
 fn run_suite() -> Result<(), String> {
@@ -150,7 +140,10 @@ fn run_suite() -> Result<(), String> {
             "--checkpoint-sha256" => checkpoint = Some(checkpoint_digest(&next(&mut i))?),
             "--latency-tradeoff" => inputs.latency_tradeoff = Some(next(&mut i).into()),
             "--eligibility-verdict" => inputs.eligibility_verdict = Some(next(&mut i).into()),
-            "-h" | "--help" => usage(),
+            "-h" | "--help" => {
+                print_usage();
+                std::process::exit(0);
+            }
             other => {
                 eprintln!("Unknown arg: {other}");
                 usage();
@@ -264,17 +257,14 @@ fn run_suite() -> Result<(), String> {
                 flow_steps,
                 seed: entry.seed,
                 head_tilt_rad: 0.55,
-                approach_base_pose: if hybrid_nav {
-                    hybrid_initial_station_pose(&entry.scenario_id)
-                } else {
-                    None
-                },
+                approach_base_pose: None,
+                hybrid_nav,
                 workspace: AlohaNanoWorkspace::nano_base_tabletop(0.035, 0.44),
                 action_space,
                 best_of_k,
                 custom_reset_payload: Some(payload),
             };
-            let summary = run_imagewam_inner_loop_episode(&cfg).map_err(|e| {
+            let summary = run_imagewam_panel_episode(&cfg, scenario).map_err(|e| {
                 format!(
                     "Trial #{} {} seed={} is retryable: {e}",
                     entry.index, entry.scenario_id, entry.seed

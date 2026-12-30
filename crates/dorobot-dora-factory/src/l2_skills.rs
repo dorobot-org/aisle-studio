@@ -467,7 +467,7 @@ fn point_clear_of_obstacles(p: XY, obstacles: &[L2Obstacle], margin_m: f64) -> b
     true
 }
 
-fn pick_approach_staging_for_arm(
+pub(crate) fn pick_approach_staging_for_arm(
     robot_xy: XY,
     target_xy: XY,
     obstacles: &[L2Obstacle],

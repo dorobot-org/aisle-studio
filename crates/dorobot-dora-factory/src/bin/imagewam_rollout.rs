@@ -12,11 +12,11 @@ use std::path::PathBuf;
 
 use dorobot_dora_factory::eval_panel::{build_panel_reset_payload, EvalPanelEntry};
 use dorobot_dora_factory::imagewam_client::{
-    run_imagewam_inner_loop_episode, checkpoint_digest, positive_count, AlohaNanoWorkspace, ImageWamActionSpace,
-    ImageWamRolloutConfig,
+    checkpoint_digest, positive_count, run_imagewam_inner_loop_episode, AlohaNanoWorkspace,
+    ImageWamActionSpace, ImageWamRolloutConfig,
 };
 
-fn usage() -> ! {
+fn print_usage() {
     eprintln!(
         "Usage: imagewam_rollout --arena <URL> --endpoint <ws://.../v1/oasp/ws|http://...> \
          --model <ID> --scenario <PATH> --prompt <TEXT> [options]\n\
@@ -41,6 +41,10 @@ fn usage() -> ! {
          --head-tilt <RAD>            Head tilt angle in rad (default: 0.80)\n\
          --summary-out <PATH>         Write full JSON rollout summary to file"
     );
+}
+
+fn usage() -> ! {
+    print_usage();
     std::process::exit(2);
 }
 
@@ -82,7 +86,10 @@ fn main() {
             "--endpoint" => endpoint = next(&mut i),
             "--token" => token = Some(next(&mut i)),
             "--model" => model = next(&mut i),
-            "--checkpoint-sha256" => checkpoint_sha256 = Some(checkpoint_digest(&next(&mut i)).unwrap_or_else(|_| usage())),
+            "--checkpoint-sha256" => {
+                checkpoint_sha256 =
+                    Some(checkpoint_digest(&next(&mut i)).unwrap_or_else(|_| usage()))
+            }
             "--scenario" => scenario = Some(PathBuf::from(next(&mut i))),
             "--prompt" => prompt = next(&mut i),
             "--publish-dir" => publish_dir = Some(PathBuf::from(next(&mut i))),
@@ -111,12 +118,17 @@ fn main() {
                     .split(',')
                     .map(|s| s.trim().parse::<f64>().unwrap_or_else(|_| usage()))
                     .collect();
-                if parts.len() != 3 || !parts.iter().all(|p| p.is_finite()) { usage(); }
+                if parts.len() != 3 || !parts.iter().all(|p| p.is_finite()) {
+                    usage();
+                }
                 approach_base = Some([parts[0], parts[1], parts[2]]);
             }
             "--head-tilt" => head_tilt = next(&mut i).parse().unwrap_or_else(|_| usage()),
             "--summary-out" => summary_out = Some(PathBuf::from(next(&mut i))),
-            "-h" | "--help" => usage(),
+            "-h" | "--help" => {
+                print_usage();
+                std::process::exit(0);
+            }
             other => {
                 eprintln!("Unknown arg: {other}");
                 usage();
@@ -172,6 +184,7 @@ fn main() {
         seed: panel_seed.unwrap_or(seed),
         head_tilt_rad: head_tilt,
         approach_base_pose: approach_base,
+        hybrid_nav: false,
         workspace,
         action_space,
         best_of_k,
