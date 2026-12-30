@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use dorobot_dora_factory::audit::audit_rust_skill_source;
 use dorobot_dora_factory::eval_panel::{
-    build_panel_reset_payload, judge, load_panel, run::{atomic_write, file_digest, Run},
+    build_panel_reset_payload, judge, load_panel, run::{atomic_write, file_digest, reference_execution, Run},
     write_locked_panels, EpisodeEvalRecord,
 };
 use dorobot_dora_factory::fastwam_dataset::{
@@ -2151,7 +2151,7 @@ fn execute_episode_with_reset(
     let _ = io::stdout().flush();
     let (rc, timed_out, log_text) =
         run_dora_with_timeout(&cli.dora_bin, &df_path, run_dir, &cli.arena_url, timeout_s);
-    let _ = fs::write(run_dir.join("dora.log"), &log_text);
+    let log_write = fs::write(run_dir.join("dora.log"), &log_text);
 
     // Record the entire settle interval. Always stop the recorder, even
     // when the judge is unavailable or returns inconsistent telemetry.
@@ -2188,7 +2188,7 @@ fn execute_episode_with_reset(
         if frames == 0 {
             return Err("Reference recorder did not publish any frames".into());
         }
-        atomic_write(&run_dir.join("result.json"), &verdict)?;
+        log_write.map_err(|e| format!("Write Dora log: {e}"))?;
         return Ok((metrics.binary_passed && !timed_out, verdict, rc, t0.elapsed().as_secs_f64(),
             frames, actual_sim_fps, log_text, timed_out));
     }
@@ -3739,7 +3739,7 @@ fn run_reference_panel(
                 .tempdir_in(&evidence)
                 .map_err(|e| e.to_string())?;
             let dir = attempt.path().join("replay");
-            let (passed, verdict, rc, wall, _, _, log, timed_out) = execute_episode_with_reset(
+            let (passed, mut verdict, rc, wall, _, _, log, timed_out) = execute_episode_with_reset(
                 &options,
                 dora_node,
                 runner,
@@ -3752,15 +3752,15 @@ fn run_reference_panel(
                 false,
                 None,
             )?;
-            if rc != 0 && !timed_out {
-                let log_path = attempt.keep().join("replay/dora.log");
-                return Err(format!(
-                    "Dora exited {rc} on trial {}, see {} ({})",
-                    entry.index,
-                    log_path.display(),
-                    log.lines().last().unwrap_or("no diagnostic")
-                ));
-            }
+            // Preserve all completed attempts, even if the controller failed
+            // for an unknown reason and we need to retry this index.
+            let _published = attempt.keep();
+            let outcome = reference_execution(rc, timed_out, &log).map_err(|e| {
+                format!("{e} on trial {}, see {}", entry.index, dir.join("dora.log").display())
+            })?;
+            let passed = passed && rc == 0;
+            verdict["reference_execution"] = outcome;
+            atomic_write(&dir.join("result.json"), &verdict)?;
             let subgoals = judge::rescore(&verdict, scenario)?;
             let row = EpisodeEvalRecord {
                 index: entry.index,
@@ -3782,9 +3782,6 @@ fn run_reference_panel(
                 run_sha256: String::new(),
                 evidence_sha256: String::new(),
             };
-            // Keep the replay before committing the receipt, including the
-            // timeout and measured task-failure cases needed for diagnosis.
-            let _published = attempt.keep();
             trial.record(row, &verdict, &dir)?;
             println!(
                 "[eval-panel] #{} {} seed={} {} {:.1}s",

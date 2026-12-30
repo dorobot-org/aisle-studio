@@ -247,6 +247,11 @@ impl Run {
         let scenario = &self.scenarios[&entry.scenario_id];
         let (_, perturbation) =
             super::build_panel_reset_payload(scenario, entry, &self.panel.panel_id);
+        let controller_ok = if self.settings["kind"] == "reference" {
+            validate_reference(dir, verdict, row.timed_out)?
+        } else {
+            !row.timed_out
+        };
         if row.index != entry.index
             || row.seed != entry.seed
             || row.scenario_id != entry.scenario_id
@@ -256,7 +261,7 @@ impl Run {
             || row.wall_time_s < 0.
             || !row.sim_time_s.is_finite()
             || row.sim_time_s <= 0.
-            || row.passed != (row.subgoals.binary_passed && !row.timed_out)
+            || row.passed != (row.subgoals.binary_passed && controller_ok)
             || row.perturbation != perturbation
             || verdict["tick"].as_u64() != Some(row.sim_ticks)
             || verdict["sim_time_s"].as_f64() != Some(row.sim_time_s)
@@ -322,6 +327,8 @@ fn evidence_digest(dir: &Path, wam: bool) -> Result<String, String> {
     ];
     if wam {
         files.push("imagewam_trace.json");
+    } else {
+        files.push("dora.log");
     }
     let mut hashes = Vec::new();
     for file in files {
@@ -546,6 +553,8 @@ mod tests {
             &json!({"samples":[{"step":50}]}),
         )
         .unwrap();
+        verdict["reference_execution"] = reference_execution(0, false, "").unwrap();
+        fs::write(dir.join("dora.log"), "").unwrap();
         atomic_write(&dir.join("result.json"), &verdict).unwrap();
         let row = EpisodeEvalRecord {
             run_sha256: String::new(),
@@ -652,5 +661,107 @@ mod tests {
         let d = crate::eval_panel::tests::make_rec(&panel, 5);
         assert!(audit::publish(root, &d).is_err());
         assert!(!root.join("decision.json").exists());
+    }
+}
+
+/// A safety stop, missed grasp or other terminal action failure exits the
+/// orchestrator with code 1. The Dora CLI uses the same code for a broken
+/// dataflow. Accept only known task failures, with independent judge data
+/// and a replay. Unknown exits and transport failures remain retryable.
+pub fn reference_execution(code: i32, timed_out: bool, log: &str) -> Result<Value, String> {
+    let mut outcome = json!({"exit_code":code,"timed_out":timed_out});
+    if timed_out || code == 0 {
+        return Ok(outcome);
+    }
+    if code == 1 {
+        for line in log.lines() {
+            let Some((_, reason)) =
+                line.split_once("[nano_dora_node:skill-orchestrator] ERROR: L2 ")
+            else {
+                continue;
+            };
+            let lower = reason.to_ascii_lowercase();
+            if [
+                "connection",
+                "http ",
+                "timed out",
+                "timeout",
+                "broken pipe",
+                "channel closed",
+                "unavailable",
+                "failed to send",
+                "failed to receive",
+                "socket",
+                "decode",
+                "parse",
+                "unexpected eof",
+                "invalid json",
+                "no response",
+                "rpc error",
+            ]
+            .iter()
+            .any(|token| lower.contains(token))
+            {
+                break;
+            }
+            if [
+                "Wheel guard unsafe:",
+                "failed to deliver '",
+                "did not hold object after retry",
+                "no collision-free path",
+                "ended outside centered grasp zone",
+                "Unable to visually detect",
+                "failed to converge",
+                "could not see drawer handle",
+                "only opened drawer by",
+                "left drawer ",
+                "pre-hook IK failed",
+                "descend IK failed",
+                "face_heading(",
+            ]
+            .iter()
+            .any(|token| reason.contains(token))
+            {
+                outcome["controller_failure"] = json!(reason.trim());
+                return Ok(outcome);
+            }
+        }
+    }
+    Err(format!("Unverified controller exit {code}"))
+}
+
+fn validate_reference(dir: &Path, verdict: &Value, timed_out: bool) -> Result<bool, String> {
+    let status = &verdict["reference_execution"];
+    let code = status["exit_code"]
+        .as_i64()
+        .and_then(|n| i32::try_from(n).ok())
+        .ok_or("Missing controller exit status")?;
+    let log = fs::read_to_string(dir.join("dora.log")).map_err(|e| e.to_string())?;
+    if reference_execution(code, timed_out, &log)? != *status {
+        return Err("Dora outcome does not match its log".into());
+    }
+    Ok(code == 0 && !timed_out)
+}
+
+#[cfg(test)]
+mod controller_tests {
+    use super::*;
+    #[test]
+    fn safety_aborts_and_failed_manipulation_count_but_unverified_exits_retry() {
+        let start = "[nano_dora_node:skill-orchestrator] ERROR: L2 ";
+        let guard=format!("{start}visual_close_drawer(Plastic Drawer Tray) failed: Wheel guard unsafe: ok=false, tilt=6.98deg, peak=12.89deg");
+        let result = reference_execution(1, false, &guard).unwrap();
+        assert!(result["controller_failure"].is_string());
+        assert!(reference_execution(
+            1,
+            false,
+            &format!("{start}orchestrator failed to deliver 'red'")
+        )
+        .is_ok());
+        assert!(reference_execution(1,false,&format!("{start}skill_visual_grasp(red) failed: did not hold object after retry: connection refused")).is_err());
+        assert!(reference_execution(1, false, "failed to launch node").is_err());
+        assert!(reference_execution(1, false, "").is_err());
+        assert!(reference_execution(101, false, &guard).is_err());
+        assert!(reference_execution(124, true, "").is_ok());
     }
 }
