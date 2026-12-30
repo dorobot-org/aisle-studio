@@ -169,6 +169,7 @@ pub fn base64_encode(input: &[u8]) -> String {
 #[derive(Clone, Debug)]
 pub struct PredictActionRequest {
     pub model: String,
+    pub checkpoint_sha256: Option<String>,
     pub prompt: String,
     pub proprio: [f64; 14],
     pub head_png: Vec<u8>,
@@ -183,6 +184,7 @@ pub struct PredictActionRequest {
 pub struct PredictActionResponse {
     pub transport: String,
     pub model: String,
+    pub checkpoint_sha256: Option<String>,
     pub backbone: String,
     pub quant: String,
     pub actions: Vec<[f64; 14]>,
@@ -474,7 +476,7 @@ impl OaspWebSocketClient {
         let t0 = Instant::now();
         let rpc_id = self.next_rpc_id;
         self.next_rpc_id += 1;
-        let submit = json!({
+        let mut submit = json!({
             "jsonrpc": "2.0",
             "id": rpc_id,
             "method": "task.submit",
@@ -493,6 +495,9 @@ impl OaspWebSocketClient {
                 }
             }
         });
+        if let Some(hash) = &req.checkpoint_sha256 {
+            submit["params"]["input"]["checkpoint_sha256"] = json!(hash);
+        }
         self.send_ws_frame(0x1, submit.to_string().as_bytes())?;
 
         let mut task_id: Option<String> = None;
@@ -510,7 +515,7 @@ impl OaspWebSocketClient {
                 // Check if any already-buffered event matches this task_id
                 if let Some(ref tid) = task_id {
                     for ev in buffered_events.drain(..) {
-                        if let Some(done) = try_parse_oasp_wam_event(&ev, tid, &req.model, t0)? {
+                        if let Some(done) = try_parse_oasp_wam_event(&ev, tid, req, t0)? {
                             return Ok(done);
                         }
                     }
@@ -520,7 +525,7 @@ impl OaspWebSocketClient {
 
             if val.get("method").and_then(Value::as_str) == Some("task/event") {
                 if let Some(ref tid) = task_id {
-                    if let Some(done) = try_parse_oasp_wam_event(&val, tid, &req.model, t0)? {
+                    if let Some(done) = try_parse_oasp_wam_event(&val, tid, req, t0)? {
                         return Ok(done);
                     }
                 } else {
@@ -531,10 +536,57 @@ impl OaspWebSocketClient {
     }
 }
 
+pub fn checkpoint_digest(value: &str) -> Result<String, String> {
+    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Expected a 64-digit checkpoint SHA-256".into());
+    }
+    Ok(value.to_ascii_lowercase())
+}
+
+fn chunk_latency_ms(elapsed: Duration, candidate_ms: &[f64]) -> f64 {
+    // Calls run sequentially. Charge transport and selection time even if
+    // the server omits timing, and include all discarded predictions.
+    (elapsed.as_secs_f64() * 1000.0).max(candidate_ms.iter().sum())
+}
+
+pub fn positive_count(option: &str, value: String) -> usize {
+    value.parse::<usize>().ok().filter(|n| *n > 0).unwrap_or_else(|| {
+        eprintln!("{option} must be a positive integer");
+        std::process::exit(2);
+    })
+}
+
+/// A label in a request is not evidence of which model served it.
+fn served_identity(response: &Value, expected: &str, pinned: Option<&str>)
+    -> Result<(String, Option<String>), String>
+{
+    let model = response["model"].as_str().filter(|s| !s.trim().is_empty())
+        .ok_or("Missing model identity in prediction")?;
+    if model != expected {
+        return Err(format!("Requested model {expected}, got {model}"));
+    }
+    let digest = response.get("checkpoint_sha256")
+        .map(|v| checkpoint_digest(v.as_str().unwrap_or(""))).transpose()?;
+    if pinned.is_some() && digest.as_deref() != pinned {
+        return Err("Policy did not confirm the pinned checkpoint".into());
+    }
+    Ok((model.to_owned(), digest))
+}
+
+pub fn discover_checkpoint(url: &str, model: &str) -> Result<String, String> {
+    if !url.starts_with("http://") {
+        return Err("Supply --checkpoint-sha256 for a WebSocket policy".into());
+    }
+    let reply = http_json_timeout(url, "GET", "/health", None, 15)
+        .map_err(|e| format!("Cannot verify policy checkpoint via /health: {e}"))?;
+    if reply["ok"] != true { return Err("Policy is unavailable".into()); }
+    served_identity(&reply, model, None)?.1.ok_or("No checkpoint digest in policy health".into())
+}
+
 fn try_parse_oasp_wam_event(
     frame: &Value,
     expected_task_id: &str,
-    fallback_model: &str,
+    req: &PredictActionRequest,
     t0: Instant,
 ) -> Result<Option<PredictActionResponse>, String> {
     let params = &frame["params"];
@@ -550,10 +602,11 @@ fn try_parse_oasp_wam_event(
     if kind != "task.completed" {
         return Ok(None);
     }
+    let (model, checkpoint_sha256) = served_identity(event, &req.model, req.checkpoint_sha256.as_deref())?;
     let actions = parse_action_matrix(&event["action"])?;
     Ok(Some(PredictActionResponse {
         transport: "oasp/1.0-draft".to_owned(),
-        model: event["model"].as_str().unwrap_or(fallback_model).to_owned(),
+        model, checkpoint_sha256,
         backbone: event["backbone"].as_str().unwrap_or("").to_owned(),
         quant: event["quant"].as_str().unwrap_or("q8").to_owned(),
         actions,
@@ -581,7 +634,7 @@ fn http_predict_action(
     let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
 
-    let payload = json!({
+    let mut payload = json!({
         "model": req.model,
         "prompt": req.prompt,
         "proprio": req.proprio,
@@ -591,6 +644,9 @@ fn http_predict_action(
         "steps": req.steps,
         "seed": req.seed
     });
+    if let Some(hash) = &req.checkpoint_sha256 {
+        payload["checkpoint_sha256"] = json!(hash);
+    }
     let body = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
     let auth = match bearer_token.map(str::trim).filter(|s| !s.is_empty()) {
         Some(t) => format!("Authorization: Bearer {t}\r\n"),
@@ -619,10 +675,11 @@ fn http_predict_action(
     }
     let val: Value = serde_json::from_slice(resp_bytes)
         .map_err(|e| format!("Invalid ImageWAM JSON: {e}"))?;
+    let (model, checkpoint_sha256) = served_identity(&val, &req.model, req.checkpoint_sha256.as_deref())?;
     let actions = parse_action_matrix(&val["action"])?;
     Ok(PredictActionResponse {
         transport: "http".to_owned(),
-        model: val["model"].as_str().unwrap_or(&req.model).to_owned(),
+        model, checkpoint_sha256,
         backbone: val["backbone"].as_str().unwrap_or("").to_owned(),
         quant: val["quant"].as_str().unwrap_or("q8").to_owned(),
         actions,
@@ -817,6 +874,7 @@ pub struct ImageWamRolloutConfig {
     pub imagewam_endpoint: String,
     pub bearer_token: Option<String>,
     pub model: String,
+    pub checkpoint_sha256: Option<String>,
     pub prompt: String,
     pub scenario_path: PathBuf,
     pub publish_dir: Option<PathBuf>,
@@ -840,6 +898,11 @@ pub struct ImageWamRolloutConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ImageWamChunkLog {
     pub cycle: usize,
+    pub model: String,
+    pub checkpoint_sha256: Option<String>,
+    pub prompt: String,
+    pub candidate_infer_ms: Vec<f64>,
+    pub candidate_roundtrip_ms: Vec<f64>,
     pub transport: String,
     pub oasp_task_id: Option<String>,
     pub infer_ms: f64,
@@ -860,6 +923,7 @@ pub struct ImageWamChunkLog {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ImageWamRolloutSummary {
     pub model: String,
+    pub checkpoint_sha256: Option<String>,
     pub backbone: String,
     pub transport: String,
     pub action_space: String,
@@ -925,7 +989,7 @@ fn validate_solution(reply: &Value, dual: bool) -> Result<(), String> {
 
 // Keep this check aligned with the mandatory RecordedGpuFrame fields. The
 // recorder can return HTTP 200 even when the archive is truncated or empty.
-fn usable_frames(replay: &Value, recording: &Value) -> bool {
+pub(crate) fn usable_frames(replay: &Value, recording: &Value) -> bool {
     let Some(frames) = replay["frames"].as_array() else {
         return false;
     };
@@ -1055,6 +1119,7 @@ pub fn run_imagewam_inner_loop_episode(
     cfg: &ImageWamRolloutConfig,
 ) -> Result<ImageWamRolloutSummary, String> {
     if cfg.exec_horizon == 0
+        || cfg.best_of_k == 0
         || cfg.replan_cycles == 0
         || cfg.sim_steps_per_action == 0
         || cfg.flow_steps == 0
@@ -1238,7 +1303,8 @@ pub fn run_imagewam_inner_loop_episode(
             }
         }
     };
-    let best_of_k = cfg.best_of_k.max(1);
+    let best_of_k = cfg.best_of_k;
+    let mut served_checkpoint = cfg.checkpoint_sha256.clone();
     let mut chunks_log = Vec::with_capacity(cfg.replan_cycles);
     let mut total_actions_exec = 0usize;
     let mut backbone = String::new();
@@ -1271,6 +1337,9 @@ pub fn run_imagewam_inner_loop_episode(
         // Call ImageWAM policy (with optional ADR 0004 Stage-2A Best-of-K safety selection)
         let mut best_pred: Option<PredictActionResponse> = None;
         let mut best_cost = f64::INFINITY;
+        let chunk_start = Instant::now();
+        let mut candidate_infer_ms = Vec::new();
+        let mut candidate_roundtrip_ms = Vec::new();
         for cand_idx in 0..best_of_k {
             let cand_seed = cfg
                 .seed
@@ -1278,6 +1347,7 @@ pub fn run_imagewam_inner_loop_episode(
                 .wrapping_add(cand_idx as u64);
             let cand = wam.predict_action(&PredictActionRequest {
                 model: cfg.model.clone(),
+                checkpoint_sha256: served_checkpoint.clone(),
                 prompt: cfg.prompt.clone(),
                 proprio,
                 head_png: head_png.clone(),
@@ -1286,6 +1356,16 @@ pub fn run_imagewam_inner_loop_episode(
                 steps: cfg.flow_steps,
                 seed: cand_seed,
             })?;
+            if !cand.infer_ms.is_finite() || cand.infer_ms < 0.0 {
+                return Err("Invalid inference timing".into());
+            }
+            if cycle == 0 && cand_idx == 0 {
+                served_checkpoint = cand.checkpoint_sha256.clone();
+            } else if cand.checkpoint_sha256 != served_checkpoint {
+                return Err("Policy checkpoint changed during rollout".into());
+            }
+            candidate_infer_ms.push(cand.infer_ms);
+            candidate_roundtrip_ms.push(cand.roundtrip_ms);
             let cost = if best_of_k > 1 && cfg.action_space == ImageWamActionSpace::Native14 {
                 score_native14_chunk_safety(&proprio, &cand.actions)
             } else {
@@ -1297,6 +1377,7 @@ pub fn run_imagewam_inner_loop_episode(
             }
         }
         let pred = best_pred.ok_or_else(|| format!("Cycle {cycle}: no prediction returned"))?;
+        let chunk_ms = chunk_latency_ms(chunk_start.elapsed(), &candidate_infer_ms);
         backbone = pred.backbone.clone();
         transport = pred.transport.clone();
 
@@ -1435,10 +1516,15 @@ pub fn run_imagewam_inner_loop_episode(
 
         chunks_log.push(ImageWamChunkLog {
             cycle,
+            model: pred.model,
+            checkpoint_sha256: pred.checkpoint_sha256,
+            prompt: cfg.prompt.clone(),
+            roundtrip_ms: candidate_roundtrip_ms.iter().sum(),
+            candidate_infer_ms,
+            candidate_roundtrip_ms,
             transport: pred.transport,
             oasp_task_id: pred.oasp_task_id,
-            infer_ms: pred.infer_ms,
-            roundtrip_ms: pred.roundtrip_ms,
+            infer_ms: chunk_ms,
             first_action_aloha: pred.actions[0],
             last_exec_aloha: last_aloha,
             target_left_xyz: last_cmd.left_xyz,
@@ -1451,26 +1537,34 @@ pub fn run_imagewam_inner_loop_episode(
         });
     }
 
-    // 6. Settle physics (0.5 s = 50 ticks @ 100 Hz per ADR 0004 Pillar 1) & query independent Judge
-    tick = command_tick(&cfg.arena_url, "/act/step", &json!({"steps":50}), tick)?;
-    let judge_req = if is_mujoco {
-        json!({})
+    // Standard public and sealed panel tasks share the reference judge.
+    // Standalone cloth and custom rollouts keep their own predicate sets.
+    let (judge, subgoals, judge_passed) = if !is_mujoco
+        && crate::eval_panel::STANDARD_SCENARIOS.contains(&scenario_id.as_str()) {
+        let (verdict, metrics) = crate::eval_panel::judge::settle_and_judge(
+            &cfg.arena_url, &sc_doc, Some(tick),
+        )?;
+        let passed = metrics.binary_passed;
+        (verdict, metrics, Some(passed))
     } else {
-        json!({
-            "predicates": sc_doc.get("judge_predicates").cloned().unwrap_or_else(|| json!([]))
-        })
+        tick = command_tick(&cfg.arena_url, "/act/step", &json!({"steps":50}), tick)?;
+        let predicates = sc_doc.get("judge_predicates").filter(|v| v.is_array())
+            .or_else(|| sc_doc.get("judge_checks")).cloned().unwrap_or(Value::Null);
+        let req = json!({"predicates": predicates, "checks":predicates});
+        let result = arena_post(&cfg.arena_url, "/debug/judge", &req, 30)
+            .and_then(|j| {
+                crate::eval_panel::judge::validate_checks(&j, &predicates, tick)?;
+                if !j["eval"]["contacts"].is_object()
+                    || !j["eval"]["wheel_guard"]["peak_tilt_deg"].as_f64().is_some_and(|v|v>=0.) {
+                    return Err("Missing measured safety fields".into());
+                }
+                Ok(j)
+            });
+        let judge = result.unwrap_or_else(|err| json!({"available":false,"error":err}));
+        let metrics = extract_subgoal_metrics(&judge);
+        let passed = judge["passed"].as_bool().map(|_|metrics.binary_passed);
+        (judge, metrics, passed)
     };
-    let judge = arena_post(&cfg.arena_url, "/debug/judge", &judge_req, 30)
-        .and_then(|result| {
-            if result["passed"].is_boolean() && !result["tick"].as_u64().is_some_and(|t| t < tick) {
-                Ok(result)
-            } else {
-                Err("Missing or stale judge verdict".to_owned())
-            }
-        })
-        .unwrap_or_else(|err| json!({"available":false,"error":err}));
-    let subgoals = extract_subgoal_metrics(&judge);
-    let judge_passed = judge["passed"].as_bool().map(|_| subgoals.binary_passed);
     let sim_ticks = judge["tick"].as_u64().unwrap_or(tick);
     let wall_time_s = t_ep.elapsed().as_secs_f64();
 
@@ -1547,7 +1641,8 @@ pub fn run_imagewam_inner_loop_episode(
             "gate": gate_doc,
             "judge": judge,
             "imagewam": {
-                "model": cfg.model,
+                "model": chunks_log[0].model,
+                "checkpoint_sha256": served_checkpoint,
                 "backbone": backbone,
                 "transport": transport,
                 "action_space": cfg.action_space.as_str(),
@@ -1571,7 +1666,8 @@ pub fn run_imagewam_inner_loop_episode(
     }
 
     Ok(ImageWamRolloutSummary {
-        model: cfg.model.clone(),
+        model: chunks_log[0].model.clone(),
+        checkpoint_sha256: served_checkpoint,
         backbone,
         transport,
         action_space: cfg.action_space.as_str().to_owned(),
@@ -1596,6 +1692,23 @@ pub fn run_imagewam_inner_loop_episode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identity_must_come_from_the_server_and_match_every_prediction() {
+        let pin="a".repeat(64);
+        let valid=json!({"model":"loaded","checkpoint_sha256":pin});
+        assert_eq!(served_identity(&valid,"loaded",Some(&pin)).unwrap().1,Some(pin.clone()));
+        assert!(served_identity(&valid,"requested",None).is_err());
+        assert!(served_identity(&json!({}),"requested",None).is_err());
+        assert!(served_identity(&json!({"model":"loaded"}),"loaded",Some(&pin)).is_err());
+        assert!(served_identity(&valid,"loaded",Some(&"b".repeat(64))).is_err());
+    }
+
+    #[test]
+    fn latency_accounts_for_transport_and_every_candidate() {
+        assert_eq!(chunk_latency_ms(Duration::from_millis(42), &[520.,540.,560.]),1620.);
+        assert_eq!(chunk_latency_ms(Duration::from_millis(1770), &[520.,540.,560.]),1770.);
+    }
 
     #[test]
     fn commands_need_complete_ik_and_a_new_acknowledged_tick() {

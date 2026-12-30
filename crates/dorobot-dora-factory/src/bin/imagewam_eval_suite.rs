@@ -6,16 +6,17 @@
 //! per-episode receipts, native 3D Evidence Replays, `decision.json`, `fp_audit_queue.json`,
 //! and optional ADR 0004 Gate G1/G2/G3 promotion verdicts (`gate_verdict.json`).
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use dorobot_dora_factory::eval_panel::{
-    build_panel_reset_payload, evaluate_promotion_gate, load_and_verify_panel,
-    summarize_panel_decision, EpisodeEvalRecord, GateLevel, PanelEvalDecision,
+    audit, build_panel_reset_payload, load_panel,
+    promotion::{self, GateInputs},
+    run::{read, Run},
+    EpisodeEvalRecord, GateLevel,
 };
 use dorobot_dora_factory::imagewam_client::{
-    run_imagewam_inner_loop_episode, AlohaNanoWorkspace, ImageWamActionSpace,
-    ImageWamRolloutConfig,
+    checkpoint_digest, discover_checkpoint, positive_count, run_imagewam_inner_loop_episode,
+    AlohaNanoWorkspace, ImageWamActionSpace, ImageWamRolloutConfig,
 };
 use serde_json::{json, Value};
 
@@ -25,6 +26,8 @@ fn usage() -> ! {
          --model <ID> --out-dir <DIR> [options]\n\
          Options:\n\
          --scenarios-dir <DIR>         Directory containing <scenario_id>.json (default: tools/dora_skill_factory/scenarios)\n\
+         --checkpoint-sha256 <HEX>   Pin exact weights (otherwise HTTP /health is required)\n\
+         --finalize                   Validate a completed run offline without starting trials\n\
          --token <BEARER>              OASP/HTTP Bearer token\n\
          --action-space <native14|aloha> Action contract (default: native14)\n\
          --hybrid-nav                  Stage-1 Hierarchical Hybrid mode: position base at task station before WAM cycles\n\
@@ -38,9 +41,11 @@ fn usage() -> ! {
          --unseal-holdout-approved     Required to execute a sealed holdout panel\n\
          --gate <g1|g2|g3>             Evaluate ADR 0004 promotion gate after scoring\n\
          --ood-decision <PATH>         Panel C OOD decision.json for Gate G1/G2\n\
-         --incumbent-dev <PATH>        Incumbent Panel A decision.json for Gate G2/G3\n\
+         --incumbent-dev <PATH>        Matched development (G2) or holdout (G3) decision.json\n\
          --incumbent-ood <PATH>        Incumbent Panel C decision.json for Gate G2\n\
-         --fp-rate <F64>               Audited false-positive rate (e.g. 0.0) for Gate G1"
+         --latency-tradeoff <PATH>     Document a reviewed, decision-specific G2 exception\n\
+         --eligibility-verdict <PATH>  Approved public gate_verdict.json for G3\n\
+         Promotion verifies fp_audit.json next to each candidate decision."
     );
     std::process::exit(2);
 }
@@ -59,12 +64,7 @@ fn hybrid_initial_station_pose(scenario_id: &str) -> Option<[f64; 3]> {
     }
 }
 
-fn load_decision(path: &Path) -> Result<PanelEvalDecision, String> {
-    let bytes = fs::read(path).map_err(|e| format!("Read {}: {e}", path.display()))?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("Parse {}: {e}", path.display()))
-}
-
-fn main() {
+fn run_suite() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut panel_path: Option<PathBuf> = None;
     let mut arena = String::from("http://127.0.0.1:8767");
@@ -84,10 +84,9 @@ fn main() {
     let mut shard: Option<(usize, usize)> = None;
     let mut unseal_holdout_approved = false;
     let mut gate: Option<GateLevel> = None;
-    let mut ood_decision_path: Option<PathBuf> = None;
-    let mut incumbent_dev_path: Option<PathBuf> = None;
-    let mut incumbent_ood_path: Option<PathBuf> = None;
-    let mut fp_rate: Option<f64> = None;
+    let mut inputs = GateInputs::default();
+    let mut checkpoint = None;
+    let mut finalize = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -110,11 +109,11 @@ fn main() {
                 });
             }
             "--hybrid-nav" => hybrid_nav = true,
-            "--best-of-k" => best_of_k = next(&mut i).parse().unwrap_or(1).max(1),
-            "--cycles" => cycles = next(&mut i).parse().unwrap_or(40).max(1),
-            "--exec-horizon" => exec_horizon = next(&mut i).parse().unwrap_or(8).max(1),
-            "--sim-steps" => sim_steps = next(&mut i).parse().ok(),
-            "--flow-steps" => flow_steps = next(&mut i).parse().unwrap_or(10).max(1),
+            "--best-of-k" => best_of_k = positive_count("--best-of-k", next(&mut i)),
+            "--cycles" => cycles = positive_count("--cycles", next(&mut i)),
+            "--exec-horizon" => exec_horizon = positive_count("--exec-horizon", next(&mut i)),
+            "--sim-steps" => sim_steps = Some(positive_count("--sim-steps", next(&mut i))),
+            "--flow-steps" => flow_steps = positive_count("--flow-steps", next(&mut i)),
             "--publish-evidence-dir" => publish_evidence_dir = Some(PathBuf::from(next(&mut i))),
             "--shard" => {
                 let raw = next(&mut i);
@@ -138,10 +137,19 @@ fn main() {
                     }
                 };
             }
-            "--ood-decision" => ood_decision_path = Some(PathBuf::from(next(&mut i))),
-            "--incumbent-dev" => incumbent_dev_path = Some(PathBuf::from(next(&mut i))),
-            "--incumbent-ood" => incumbent_ood_path = Some(PathBuf::from(next(&mut i))),
-            "--fp-rate" => fp_rate = next(&mut i).parse().ok(),
+            "--ood-decision" => inputs.ood = Some(PathBuf::from(next(&mut i))),
+            "--incumbent-dev" => inputs.incumbent = Some(PathBuf::from(next(&mut i))),
+            "--incumbent-ood" => inputs.incumbent_ood = Some(PathBuf::from(next(&mut i))),
+            "--fp-rate" => {
+                return Err(
+                    "Use completed fp_audit.json reviews. A claimed --fp-rate is insufficient"
+                        .into(),
+                )
+            }
+            "--finalize" => finalize = true,
+            "--checkpoint-sha256" => checkpoint = Some(checkpoint_digest(&next(&mut i))?),
+            "--latency-tradeoff" => inputs.latency_tradeoff = Some(next(&mut i).into()),
+            "--eligibility-verdict" => inputs.eligibility_verdict = Some(next(&mut i).into()),
             "-h" | "--help" => usage(),
             other => {
                 eprintln!("Unknown arg: {other}");
@@ -153,264 +161,188 @@ fn main() {
 
     let panel_path = panel_path.unwrap_or_else(|| usage());
     let out_dir = out_dir.unwrap_or_else(|| usage());
-    let panel = load_and_verify_panel(&panel_path).unwrap_or_else(|e| {
-        eprintln!("[imagewam_eval_suite] {e}");
-        std::process::exit(1);
-    });
-    if panel.sealed && !unseal_holdout_approved {
-        eprintln!(
-            "[imagewam_eval_suite] REFUSED: '{}' is SEALED per ADR 0004 Pillar 2. Pass --unseal-holdout-approved ONLY after Dev+OOD promotion gates pass.",
-            panel.panel_id
-        );
-        std::process::exit(2);
+    if model.trim().is_empty() || shard.is_some() && (finalize || gate.is_some()) {
+        return Err("Supply a model and finalize or evaluate gates outside shard workers".into());
     }
-
-    let ep_dir = out_dir.join("episodes");
-    fs::create_dir_all(&ep_dir).expect("create episodes out dir");
+    if let Some(level) = gate {
+        inputs.check(level)?;
+    }
+    if gate.is_none()
+        && (inputs.ood.is_some()
+            || inputs.incumbent.is_some()
+            || inputs.incumbent_ood.is_some()
+            || inputs.latency_tradeoff.is_some())
+    {
+        return Err("Promotion inputs require --gate".into());
+    }
+    let sealed = panel_path
+        .file_name()
+        .is_some_and(|name| name == "holdout_60_sealed.json");
+    if sealed != unseal_holdout_approved
+        || sealed != inputs.eligibility_verdict.is_some()
+        || gate.is_some_and(|g| (g == GateLevel::G3SealedHoldout) != sealed)
+    {
+        return Err("Sealed evaluations require prior public eligibility and --unseal-holdout-approved. G3 requires the sealed panel".into());
+    }
+    let public = if sealed {
+        None
+    } else {
+        Some(load_panel(&panel_path, false)?)
+    };
+    if gate.is_some() && public.as_ref().is_some_and(|p| p.panel_id != "dev_30") {
+        return Err("G1 and G2 require the development panel as primary".into());
+    }
+    let checkpoint = match checkpoint {
+        Some(id) => id,
+        None if finalize => {
+            let existing: Value = read(&out_dir.join("manifest_lock.json"))?;
+            checkpoint_digest(
+                existing["identity"]["settings"]["checkpoint_sha256"]
+                    .as_str()
+                    .unwrap_or(""),
+            )?
+        }
+        None => discover_checkpoint(&endpoint, &model)?,
+    };
     let sim_steps_per_action = sim_steps.unwrap_or(match action_space {
         ImageWamActionSpace::Native14 => 5,
         ImageWamActionSpace::AlohaRetarget => 8,
     });
-
-    let manifest_lock = json!({
-        "schema": "aisle.eval_manifest_lock/v1",
-        "panel_id": panel.panel_id,
-        "panel_sha256": panel.entries_sha256,
-        "judge_contract_version": panel.judge_contract_version,
-        "model": model,
-        "endpoint": endpoint,
-        "action_space": action_space.as_str(),
-        "hybrid_nav": hybrid_nav,
-        "best_of_k": best_of_k,
-        "replan_cycles": cycles,
-        "exec_horizon": exec_horizon,
-        "sim_steps_per_action": sim_steps_per_action,
-        "flow_steps": flow_steps,
-    });
-    let _ = fs::write(
-        out_dir.join("manifest_lock.json"),
-        serde_json::to_vec_pretty(&manifest_lock).unwrap_or_default(),
-    );
-
-    for entry in &panel.entries {
-        if let Some((k, n)) = shard {
-            if entry.index % n != k {
+    let settings = json!({"kind":"imagewam","model":model,"checkpoint_sha256":checkpoint,
+        "action_space":action_space.as_str(),"hybrid_nav":hybrid_nav,"best_of_k":best_of_k,"cycles":cycles,
+        "exec_horizon":exec_horizon,"sim_steps_per_action":sim_steps_per_action,"flow_steps":flow_steps});
+    let resolve = |id: &str| scenarios_dir.join(format!("{id}.json"));
+    let panel = if let Some(public) = public {
+        public
+    } else {
+        inputs.canonicalize()?;
+        promotion::authorize_holdout(
+            inputs
+                .eligibility_verdict
+                .as_deref()
+                .ok_or("Missing eligibility")?,
+            &settings,
+            resolve,
+            &out_dir,
+        )?;
+        load_panel(&panel_path, true)?
+    };
+    let controller = format!("imagewam:{model}:{}:k={best_of_k}", action_space.as_str());
+    let run = Run::open(&out_dir, panel, &controller, settings, resolve)?;
+    inputs.canonicalize()?;
+    if !finalize {
+        let publish = publish_evidence_dir.unwrap_or_else(|| run.root.join("evidence"));
+        for entry in &run.panel.entries {
+            if shard.is_some_and(|(k, n)| entry.index % n != k) {
                 continue;
             }
-        }
-        let rec_file = ep_dir.join(format!(
-            "{:03}_{}_seed{}.json",
-            entry.index, entry.scenario_id, entry.seed
-        ));
-        if rec_file.is_file() {
-            println!(
-                "[eval-wam] SKIP #{} {} seed={}",
-                entry.index, entry.scenario_id, entry.seed
-            );
-            continue;
-        }
-        let sc_path = scenarios_dir.join(format!("{}.json", entry.scenario_id));
-        let sc_doc: Value = fs::read_to_string(&sc_path)
-            .and_then(|s| serde_json::from_str(&s).map_err(|e| std::io::Error::other(e.to_string())))
-            .unwrap_or_else(|e| {
-                eprintln!("[eval-wam] Read scenario {}: {e}", sc_path.display());
-                std::process::exit(1);
-            });
-        let prompt = sc_doc["instruction"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| sc_doc["title"].as_str())
-            .unwrap_or(&entry.scenario_id)
-            .to_owned();
-        let (reset_payload, perturb_summary) =
-            build_panel_reset_payload(&sc_doc, entry, &panel.panel_id);
-        let cfg = ImageWamRolloutConfig {
-            arena_url: arena.clone(),
-            imagewam_endpoint: endpoint.clone(),
-            bearer_token: token.clone(),
-            model: model.clone(),
-            prompt,
-            scenario_path: sc_path,
-            publish_dir: publish_evidence_dir.clone(),
-            replan_cycles: cycles,
-            exec_horizon,
-            sim_steps_per_action,
-            flow_steps,
-            seed: entry.seed,
-            head_tilt_rad: 0.55,
-            approach_base_pose: if hybrid_nav {
-                hybrid_initial_station_pose(&entry.scenario_id)
-            } else {
-                None
-            },
-            workspace: AlohaNanoWorkspace::nano_base_tabletop(0.035, 0.440),
-            action_space,
-            best_of_k,
-            custom_reset_payload: Some(reset_payload),
-        };
-        let record = match run_imagewam_inner_loop_episode(&cfg) {
-            Ok(sum) => {
-                let passed = sum.judge_passed == Some(true);
-                println!(
-                    "[eval-wam] #{:02}/{} {} seed={} -> {} subgoals={}/{} infer={:.1}ms wall={:.1}s",
-                    entry.index + 1,
-                    panel.entries.len(),
-                    entry.scenario_id,
-                    entry.seed,
-                    if passed { "PASS" } else { "FAIL" },
-                    sum.subgoals.subgoal_passed,
-                    sum.subgoals.subgoal_total,
-                    sum.avg_infer_ms,
-                    sum.wall_time_s
-                );
-                EpisodeEvalRecord {
-                    index: entry.index,
-                    scenario_id: entry.scenario_id.clone(),
-                    seed: entry.seed,
-                    passed,
-                    timed_out: false,
-                    sim_ticks: sum.sim_ticks,
-                    sim_time_s: sum.judge["sim_time_s"]
-                        .as_f64()
-                        .unwrap_or((sum.sim_ticks as f64) * 0.01),
-                    wall_time_s: (sum.wall_time_s * 100.0).round() / 100.0,
-                    avg_infer_ms: Some((sum.avg_infer_ms * 10.0).round() / 10.0),
-                    subgoals: sum.subgoals,
-                    perturbation: perturb_summary,
-                    error: None,
-                    evidence_dir: sum.published_run_dir,
-                }
-            }
-            Err(err) => {
-                eprintln!(
-                    "[eval-wam] ERROR #{} {} seed={}: {err}",
+            let Some(trial) = run.start(entry)? else {
+                println!("[eval-wam] SKIP verified trial #{}", entry.index);
+                continue;
+            };
+            let scenario = &run.scenarios[&entry.scenario_id];
+            let prompt = scenario["instruction"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| scenario["title"].as_str())
+                .unwrap_or(&entry.scenario_id)
+                .to_owned();
+            let (payload, perturbation) =
+                build_panel_reset_payload(scenario, entry, &run.panel.panel_id);
+            let cfg = ImageWamRolloutConfig {
+                arena_url: arena.clone(),
+                imagewam_endpoint: endpoint.clone(),
+                bearer_token: token.clone(),
+                model: model.clone(),
+                checkpoint_sha256: Some(checkpoint.clone()),
+                prompt,
+                scenario_path: resolve(&entry.scenario_id),
+                publish_dir: Some(publish.clone()),
+                replan_cycles: cycles,
+                exec_horizon,
+                sim_steps_per_action,
+                flow_steps,
+                seed: entry.seed,
+                head_tilt_rad: 0.55,
+                approach_base_pose: if hybrid_nav {
+                    hybrid_initial_station_pose(&entry.scenario_id)
+                } else {
+                    None
+                },
+                workspace: AlohaNanoWorkspace::nano_base_tabletop(0.035, 0.44),
+                action_space,
+                best_of_k,
+                custom_reset_payload: Some(payload),
+            };
+            let summary = run_imagewam_inner_loop_episode(&cfg).map_err(|e| {
+                format!(
+                    "Trial #{} {} seed={} is retryable: {e}",
                     entry.index, entry.scenario_id, entry.seed
-                );
-                EpisodeEvalRecord {
-                    index: entry.index,
-                    scenario_id: entry.scenario_id.clone(),
-                    seed: entry.seed,
-                    passed: false,
-                    timed_out: false,
-                    sim_ticks: 0,
-                    sim_time_s: 0.0,
-                    wall_time_s: 0.0,
-                    avg_infer_ms: None,
-                    subgoals: dorobot_dora_factory::eval_panel::extract_subgoal_metrics(
-                        &json!({"passed": false}),
-                    ),
-                    perturbation: perturb_summary,
-                    error: Some(err),
-                    evidence_dir: None,
-                }
-            }
-        };
-        let _ = fs::write(
-            &rec_file,
-            serde_json::to_vec_pretty(&record).unwrap_or_default(),
+                )
+            })?;
+            let passed = summary.judge_passed.ok_or("Judge unavailable")?;
+            let evidence = Path::new(
+                summary
+                    .published_run_dir
+                    .as_deref()
+                    .ok_or("Missing evidence")?,
+            );
+            let row = EpisodeEvalRecord {
+                index: entry.index,
+                scenario_id: entry.scenario_id.clone(),
+                seed: entry.seed,
+                passed,
+                timed_out: false,
+                sim_ticks: summary.sim_ticks,
+                sim_time_s: summary.judge["sim_time_s"]
+                    .as_f64()
+                    .ok_or("Missing simulator time")?,
+                wall_time_s: summary.wall_time_s,
+                avg_infer_ms: Some(summary.avg_infer_ms),
+                max_chunk_ms: Some(summary.max_infer_ms),
+                subgoals: summary.subgoals,
+                perturbation,
+                error: None,
+                evidence_dir: None,
+                run_sha256: String::new(),
+                evidence_sha256: String::new(),
+            };
+            trial.record(row, &summary.judge, evidence)?;
+            println!(
+                "[eval-wam] #{} {} seed={} {} mean chunk={:.1}ms wall={:.1}s",
+                entry.index,
+                entry.scenario_id,
+                entry.seed,
+                if passed { "PASS" } else { "FAIL" },
+                summary.avg_infer_ms,
+                summary.wall_time_s
+            );
+        }
+    }
+    if shard.is_none() {
+        let d = run.decision()?;
+        audit::publish(&run.root, &d)?;
+        if let Some(level) = gate {
+            let proof = promotion::publish(&run, level, &inputs)?;
+            println!(
+                "[eval-wam] GATE {level:?} {} reasons={}",
+                proof["status_label"], proof["reasons"]
+            );
+        }
+        println!(
+            "[eval-wam] DONE {} PASS={}/{} subgoals={:.1}%",
+            d.panel_id,
+            d.episodes_passed,
+            d.episodes_total,
+            100. * d.mean_subgoal_ratio
         );
     }
+    Ok(())
+}
 
-    if shard.is_none() {
-        let mut records = Vec::new();
-        for entry in &panel.entries {
-            let rec_file = ep_dir.join(format!(
-                "{:03}_{}_seed{}.json",
-                entry.index, entry.scenario_id, entry.seed
-            ));
-            if let Ok(bytes) = fs::read(&rec_file) {
-                if let Ok(rec) = serde_json::from_slice::<EpisodeEvalRecord>(&bytes) {
-                    records.push(rec);
-                }
-            }
-        }
-        let run_id = out_dir
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("wam_eval")
-            .to_owned();
-        let controller = format!(
-            "imagewam:{}:{}:k={}",
-            model,
-            action_space.as_str(),
-            best_of_k
-        );
-        let decision = summarize_panel_decision(&run_id, &panel, &controller, records);
-        let _ = fs::write(
-            out_dir.join("decision.json"),
-            serde_json::to_vec_pretty(&decision).unwrap_or_default(),
-        );
-
-        // Emit ADR 0004 Pillar 1 FP Audit queue: 100% of borderline PASS + >=10% sampled PASS.
-        let mut fp_queue: Vec<Value> = Vec::new();
-        let mut normal_passes: Vec<&EpisodeEvalRecord> = Vec::new();
-        for r in &decision.records {
-            if r.passed {
-                if r.subgoals.borderline_pass {
-                    fp_queue.push(json!({
-                        "index": r.index, "scenario_id": r.scenario_id, "seed": r.seed,
-                        "reason": "borderline_pass", "details": r.subgoals.borderline_reasons,
-                        "evidence_dir": r.evidence_dir
-                    }));
-                } else {
-                    normal_passes.push(r);
-                }
-            }
-        }
-        let sample_n = ((normal_passes.len() + 9) / 10).min(normal_passes.len());
-        let stride = if sample_n > 0 {
-            (normal_passes.len() / sample_n).max(1)
-        } else {
-            1
-        };
-        for r in normal_passes.into_iter().step_by(stride).take(sample_n) {
-            fp_queue.push(json!({
-                "index": r.index, "scenario_id": r.scenario_id, "seed": r.seed,
-                "reason": "random_10pct_audit", "details": [],
-                "evidence_dir": r.evidence_dir
-            }));
-        }
-        let _ = fs::write(
-            out_dir.join("fp_audit_queue.json"),
-            serde_json::to_vec_pretty(&json!({
-                "schema": "aisle.fp_audit_queue/v1",
-                "panel_id": decision.panel_id,
-                "total_passes": decision.episodes_passed,
-                "audit_items": fp_queue
-            }))
-            .unwrap_or_default(),
-        );
-
-        println!(
-            "[eval-wam] DONE {}: PASS={}/{} ({:.1}%) subgoals={:.1}% fp_queue={}",
-            decision.panel_id,
-            decision.episodes_passed,
-            decision.episodes_total,
-            decision.pass_rate * 100.0,
-            decision.mean_subgoal_ratio * 100.0,
-            fp_queue.len()
-        );
-
-        if let Some(gate_level) = gate {
-            let ood_dec = ood_decision_path.as_deref().and_then(|p| load_decision(p).ok());
-            let inc_dev = incumbent_dev_path.as_deref().and_then(|p| load_decision(p).ok());
-            let inc_ood = incumbent_ood_path.as_deref().and_then(|p| load_decision(p).ok());
-            let verdict = evaluate_promotion_gate(
-                gate_level,
-                &decision,
-                ood_dec.as_ref(),
-                inc_dev.as_ref(),
-                inc_ood.as_ref(),
-                fp_rate,
-            );
-            let _ = fs::write(
-                out_dir.join("gate_verdict.json"),
-                serde_json::to_vec_pretty(&verdict).unwrap_or_default(),
-            );
-            println!(
-                "[eval-wam] GATE {:?}: {} (promoted={}) reasons={:?}",
-                verdict.gate, verdict.status_label, verdict.promoted, verdict.reasons
-            );
-        }
+fn main() {
+    if let Err(e) = run_suite() {
+        eprintln!("[imagewam_eval_suite] {e}");
+        std::process::exit(1);
     }
 }

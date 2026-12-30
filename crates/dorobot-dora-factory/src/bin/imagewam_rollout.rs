@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use dorobot_dora_factory::eval_panel::{build_panel_reset_payload, EvalPanelEntry};
 use dorobot_dora_factory::imagewam_client::{
-    run_imagewam_inner_loop_episode, AlohaNanoWorkspace, ImageWamActionSpace,
+    run_imagewam_inner_loop_episode, checkpoint_digest, positive_count, AlohaNanoWorkspace, ImageWamActionSpace,
     ImageWamRolloutConfig,
 };
 
@@ -21,6 +21,7 @@ fn usage() -> ! {
         "Usage: imagewam_rollout --arena <URL> --endpoint <ws://.../v1/oasp/ws|http://...> \
          --model <ID> --scenario <PATH> --prompt <TEXT> [options]\n\
          Options:\n\
+         --checkpoint-sha256 <HEX>    Require responses from these exact weights\n\
          --token <BEARER_TOKEN>       OASP/OminiX-API Bearer token\n\
          --publish-dir <DIR>          Evidence Replay output directory (e.g. ~/Library/Application Support/AISLE Studio/aisle)\n\
          --action-space <native14|aloha> Action contract (default: aloha; use native14 for Stage-1 Adora Nano FLUX.2-4B)\n\
@@ -43,21 +44,11 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
-fn positive_count(option: &str, value: String) -> usize {
-    value
-        .parse::<usize>()
-        .ok()
-        .filter(|n| *n > 0)
-        .unwrap_or_else(|| {
-            eprintln!("{option} must be a positive integer");
-            std::process::exit(2);
-        })
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut arena = String::from("http://127.0.0.1:8767");
     let mut endpoint = String::from("ws://127.0.0.1:8001/v1/oasp/ws");
+    let mut checkpoint_sha256 = None;
     let mut token: Option<String> = std::env::var("OMINIX_API_KEY").ok();
     let mut model = String::from("ImageWAM-FLUX.2-9B-RoboTwin");
     let mut scenario: Option<PathBuf> = None;
@@ -91,6 +82,7 @@ fn main() {
             "--endpoint" => endpoint = next(&mut i),
             "--token" => token = Some(next(&mut i)),
             "--model" => model = next(&mut i),
+            "--checkpoint-sha256" => checkpoint_sha256 = Some(checkpoint_digest(&next(&mut i)).unwrap_or_else(|_| usage())),
             "--scenario" => scenario = Some(PathBuf::from(next(&mut i))),
             "--prompt" => prompt = next(&mut i),
             "--publish-dir" => publish_dir = Some(PathBuf::from(next(&mut i))),
@@ -102,28 +94,27 @@ fn main() {
                 });
             }
             "--best-of-k" => best_of_k = positive_count("--best-of-k", next(&mut i)),
-            "--panel-seed" => panel_seed = next(&mut i).parse().ok(),
+            "--panel-seed" => panel_seed = Some(next(&mut i).parse().unwrap_or_else(|_| usage())),
             "--domain-rand" => domain_rand = true,
-            "--perturb-xy" => perturb_xy = next(&mut i).parse().unwrap_or(0.055),
-            "--perturb-yaw" => perturb_yaw = next(&mut i).parse().unwrap_or(12.0),
+            "--perturb-xy" => perturb_xy = next(&mut i).parse().unwrap_or_else(|_| usage()),
+            "--perturb-yaw" => perturb_yaw = next(&mut i).parse().unwrap_or_else(|_| usage()),
             "--cycles" => cycles = positive_count("--cycles", next(&mut i)),
             "--exec-horizon" => exec_horizon = positive_count("--exec-horizon", next(&mut i)),
             "--sim-steps" => sim_steps = Some(positive_count("--sim-steps", next(&mut i))),
             "--flow-steps" => flow_steps = positive_count("--flow-steps", next(&mut i)),
-            "--seed" => seed = next(&mut i).parse().unwrap_or(42),
+            "--seed" => seed = next(&mut i).parse().unwrap_or_else(|_| usage()),
             "--workspace" => ws_mode = next(&mut i),
-            "--center-y" => center_y = next(&mut i).parse().unwrap_or(0.38),
+            "--center-y" => center_y = next(&mut i).parse().unwrap_or_else(|_| usage()),
             "--approach-base" => {
                 let raw = next(&mut i);
                 let parts: Vec<f64> = raw
                     .split(',')
-                    .filter_map(|s| s.trim().parse::<f64>().ok())
+                    .map(|s| s.trim().parse::<f64>().unwrap_or_else(|_| usage()))
                     .collect();
-                if parts.len() == 3 {
-                    approach_base = Some([parts[0], parts[1], parts[2]]);
-                }
+                if parts.len() != 3 || !parts.iter().all(|p| p.is_finite()) { usage(); }
+                approach_base = Some([parts[0], parts[1], parts[2]]);
             }
-            "--head-tilt" => head_tilt = next(&mut i).parse().unwrap_or(0.80),
+            "--head-tilt" => head_tilt = next(&mut i).parse().unwrap_or_else(|_| usage()),
             "--summary-out" => summary_out = Some(PathBuf::from(next(&mut i))),
             "-h" | "--help" => usage(),
             other => {
@@ -170,6 +161,7 @@ fn main() {
         imagewam_endpoint: endpoint,
         bearer_token: token,
         model,
+        checkpoint_sha256,
         prompt,
         scenario_path,
         publish_dir,

@@ -355,10 +355,10 @@ pub fn rescore(verdict: &Value, scenario: &Value) -> Result<SubgoalMetrics, Stri
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn drawer() -> (Value, Value) {
+    pub(crate) fn drawer() -> (Value, Value) {
         let pred = json!([
             {"name":"opening","type":"object_peak_moved_by","object":"tray","min_distance_m":0.18},
             {"name":"closed","type":"object_returned_near","object":"tray","max_distance_m":0.075},

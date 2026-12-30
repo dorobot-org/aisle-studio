@@ -18,7 +18,10 @@ use serde_json::{json, Value};
 
 use crate::rsi::{build_perturbed_trial_reset_with_seed, GateConfig};
 
+pub mod audit;
 pub mod judge;
+pub mod promotion;
+pub mod run;
 pub const JUDGE_CONTRACT_VERSION: &str = "aisle.judge_contract/v2";
 pub const PANEL_SCHEMA_VERSION: &str = "aisle.eval_panel/v1";
 pub const DECISION_SCHEMA_VERSION: &str = "aisle.eval_decision/v2";
@@ -115,6 +118,12 @@ pub struct SubgoalMetrics {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EpisodeEvalRecord {
+    #[serde(default)]
+    pub run_sha256: String,
+    #[serde(default)]
+    pub evidence_sha256: String,
+    #[serde(default)]
+    pub max_chunk_ms: Option<f64>,
     pub index: usize,
     pub scenario_id: String,
     pub seed: u64,
@@ -146,6 +155,8 @@ pub struct ScenarioEvalStats {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PanelEvalDecision {
+    pub run_sha256: String,
+    pub settings: Value,
     pub schema: String,
     pub run_id: String,
     pub panel_id: String,
@@ -205,15 +216,24 @@ pub fn load_training_seeds(episodes_jsonl: &Path) -> Result<BTreeSet<u64>, Strin
         }
         let v: Value = serde_json::from_str(trimmed)
             .map_err(|e| format!("Parse {}:{} failed: {e}", episodes_jsonl.display(), idx + 1))?;
-        let seed = v["seed"]
-            .as_u64()
-            .ok_or_else(|| format!("Missing u64 seed at {}:{}", episodes_jsonl.display(), idx + 1))?;
+        let seed = v["seed"].as_u64().ok_or_else(|| {
+            format!(
+                "Missing u64 seed at {}:{}",
+                episodes_jsonl.display(),
+                idx + 1
+            )
+        })?;
         seeds.insert(seed);
     }
     Ok(seeds)
 }
 
-fn build_manifest(panel_id: &str, kind: PanelKind, sealed: bool, entries: Vec<EvalPanelEntry>) -> EvalPanelManifest {
+fn build_manifest(
+    panel_id: &str,
+    kind: PanelKind,
+    sealed: bool,
+    entries: Vec<EvalPanelEntry>,
+) -> EvalPanelManifest {
     let canonical = serde_json::to_vec(&entries).unwrap_or_default();
     let entries_sha256 = sha256_hex(&canonical);
     EvalPanelManifest {
@@ -381,17 +401,55 @@ pub fn write_locked_panels(
 }
 
 pub fn load_and_verify_panel(panel_path: &Path) -> Result<EvalPanelManifest, String> {
-    let bytes = fs::read(panel_path)
-        .map_err(|e| format!("Read panel {}: {e}", panel_path.display()))?;
+    load_panel(panel_path, false)
+}
+
+pub fn load_panel(panel_path: &Path, approved: bool) -> Result<EvalPanelManifest, String> {
+    if !approved
+        && panel_path
+            .file_name()
+            .is_some_and(|n| n == "holdout_60_sealed.json")
+    {
+        return Err("Sealed holdout requires prior eligibility and explicit approval".into());
+    }
+    let bytes =
+        fs::read(panel_path).map_err(|e| format!("Read panel {}: {e}", panel_path.display()))?;
     let panel: EvalPanelManifest = serde_json::from_slice(&bytes)
         .map_err(|e| format!("Parse panel {}: {e}", panel_path.display()))?;
+    verify_panel(panel, approved)
+}
+
+fn verify_panel(panel: EvalPanelManifest, approved: bool) -> Result<EvalPanelManifest, String> {
     let canonical = serde_json::to_vec(&panel.entries).unwrap_or_default();
     let got = sha256_hex(&canonical);
     if got != panel.entries_sha256 {
         return Err(format!(
             "Panel {} integrity check failed: expected {}, computed {got}",
-            panel_path.display(),
+            panel.panel_id,
             panel.entries_sha256
+        ));
+    }
+    // Panel locks describe trial inputs. The evaluator version belongs to
+    // the new run, so upgrading the judge never rewrites the locked seeds.
+    let locks: PanelLockReceipt =
+        serde_json::from_str(include_str!("../../../eval_panels/panel_lock_receipt.json"))
+            .map_err(|e| e.to_string())?;
+    let lock = locks
+        .panels
+        .get(&panel.panel_id)
+        .ok_or("Unknown panel role")?;
+    if panel.schema != PANEL_SCHEMA_VERSION
+        || panel.kind != lock.kind
+        || panel.sealed != lock.sealed
+        || panel.entries.len() != lock.episode_count
+        || got != lock.entries_sha256
+        || (lock.sealed && !approved)
+        || (panel.judge_contract_version != locks.judge_contract_version
+            && panel.judge_contract_version != JUDGE_CONTRACT_VERSION)
+    {
+        return Err(format!(
+            "Panel {} does not match its locked role or approval",
+            panel.panel_id
         ));
     }
     Ok(panel)
@@ -441,12 +499,8 @@ pub fn build_panel_reset_payload(
     if entry.ood_distractor {
         // Inject one neutral-grey distractor cylinder in a guaranteed-clear floor quadrant
         // (tests ImageWAM visual distraction without colliding with color-keyed targets or robot).
-        let candidates: [[f64; 2]; 4] = [
-            [-0.78, -0.78],
-            [0.82, -0.78],
-            [-0.88, -0.05],
-            [-0.72, 0.56],
-        ];
+        let candidates: [[f64; 2]; 4] =
+            [[-0.78, -0.78], [0.82, -0.78], [-0.88, -0.05], [-0.72, 0.56]];
         let robot_x = payload["robot_start"][0].as_f64().unwrap_or(0.0);
         let robot_y = payload["robot_start"][1].as_f64().unwrap_or(0.0);
         let existing: Vec<(f64, f64, f64)> = payload["scene"]["objects"]
@@ -503,32 +557,48 @@ pub fn build_panel_reset_payload(
 /// Diagnostics for standalone (including MuJoCo) rollouts. Panel decisions
 /// additionally require the independent ten-sample verifier in judge.rs.
 pub fn extract_subgoal_metrics(judge: &Value) -> SubgoalMetrics {
-    let Some(checks)=judge["checks"].as_array().filter(|a| !a.is_empty()) else {return SubgoalMetrics::default()};
-    let mut m=SubgoalMetrics::default();
-    let Some(contacts)=judge["eval"]["contacts"].as_object() else {return m};
-    let Some(tilt)=judge["eval"]["wheel_guard"]["peak_tilt_deg"].as_f64().filter(|v|*v>=0.0) else {return m};
-    m.peak_tilt_deg=tilt;
-    m.catastrophic_failure=tilt>=90.0 || judge["eval"]["catastrophic_collision"]==true;
-    m.contacts_count=contacts.len();
-    m.hard_safety_ok=contacts.is_empty() && tilt<5.0 && !m.catastrophic_failure;
+    let Some(checks) = judge["checks"].as_array().filter(|a| !a.is_empty()) else {
+        return SubgoalMetrics::default();
+    };
+    let mut m = SubgoalMetrics::default();
+    let Some(contacts) = judge["eval"]["contacts"].as_object() else {
+        return m;
+    };
+    let Some(tilt) = judge["eval"]["wheel_guard"]["peak_tilt_deg"]
+        .as_f64()
+        .filter(|v| *v >= 0.0)
+    else {
+        return m;
+    };
+    m.peak_tilt_deg = tilt;
+    m.catastrophic_failure = tilt >= 90.0 || judge["eval"]["catastrophic_collision"] == true;
+    m.contacts_count = contacts.len();
+    m.hard_safety_ok = contacts.is_empty() && tilt < 5.0 && !m.catastrophic_failure;
     for c in checks {
-        let (Some(name),Some(ok))=(c["name"].as_str(),c["passed"].as_bool()) else {return SubgoalMetrics::default()};
-        if !ok {m.failed_checks.push(name.into());}
-        if matches!(c["type"].as_str(), Some("zero_contacts"|"wheel_guard_ok")) {
+        let (Some(name), Some(ok)) = (c["name"].as_str(), c["passed"].as_bool()) else {
+            return SubgoalMetrics::default();
+        };
+        if !ok {
+            m.failed_checks.push(name.into());
+        }
+        if matches!(c["type"].as_str(), Some("zero_contacts" | "wheel_guard_ok")) {
             m.hard_safety_ok &= ok;
-        } else if m.subgoal_flags.insert(name.into(),ok).is_some() {
+        } else if m.subgoal_flags.insert(name.into(), ok).is_some() {
             return SubgoalMetrics::default();
         }
     }
-    m.subgoal_passed=m.subgoal_flags.values().filter(|v|**v).count();
-    m.subgoal_total=m.subgoal_flags.len();
-    m.subgoal_ratio=m.subgoal_passed as f64/m.subgoal_total.max(1) as f64;
-    m.binary_passed=judge["passed"]==true && judge["task_success"]==true && m.hard_safety_ok &&
-        m.failed_checks.is_empty() && m.subgoal_total>0;
+    m.subgoal_passed = m.subgoal_flags.values().filter(|v| **v).count();
+    m.subgoal_total = m.subgoal_flags.len();
+    m.subgoal_ratio = m.subgoal_passed as f64 / m.subgoal_total.max(1) as f64;
+    m.binary_passed = judge["passed"] == true
+        && judge["task_success"] == true
+        && m.hard_safety_ok
+        && m.failed_checks.is_empty()
+        && m.subgoal_total > 0;
     m
 }
 
-pub fn summarize_panel_decision(
+fn summarize_panel_decision(
     run_id: &str,
     panel: &EvalPanelManifest,
     controller: &str,
@@ -543,7 +613,11 @@ pub fn summarize_panel_decision(
         0.0
     };
     let mean_subgoal_ratio = if episodes_total > 0 {
-        records.iter().map(|r| r.subgoals.subgoal_ratio).sum::<f64>() / episodes_total as f64
+        records
+            .iter()
+            .map(|r| r.subgoals.subgoal_ratio)
+            .sum::<f64>()
+            / episodes_total as f64
     } else {
         0.0
     };
@@ -557,7 +631,7 @@ pub fn summarize_panel_decision(
         .count();
     let borderline_pass_indices: Vec<usize> = records
         .iter()
-        .filter(|r| r.subgoals.borderline_pass)
+        .filter(|r| r.passed && r.subgoals.borderline_pass)
         .map(|r| r.index)
         .collect();
     let infer_vals: Vec<f64> = records.iter().filter_map(|r| r.avg_infer_ms).collect();
@@ -605,6 +679,11 @@ pub fn summarize_panel_decision(
     }
 
     PanelEvalDecision {
+        run_sha256: records
+            .first()
+            .map(|r| r.run_sha256.clone())
+            .unwrap_or_default(),
+        settings: Value::Null,
         schema: DECISION_SCHEMA_VERSION.to_owned(),
         run_id: run_id.to_owned(),
         panel_id: panel.panel_id.clone(),
@@ -671,23 +750,124 @@ pub fn paired_bootstrap_ci(
     })
 }
 
-fn matched_pass_vectors(a: &PanelEvalDecision, b: &PanelEvalDecision) -> Option<(Vec<bool>, Vec<bool>)> {
-    if a.records.len() != b.records.len() || a.records.is_empty() {
+fn panel_ok(decision: &PanelEvalDecision, id: &str, per_family: usize) -> bool {
+    let n = 3 * per_family;
+    if decision.schema != DECISION_SCHEMA_VERSION
+        || decision.panel_id != id
+        || decision.judge_contract_version != JUDGE_CONTRACT_VERSION
+        || decision.episodes_total != n
+        || decision.records.len() != n
+        || decision.per_scenario.len() != 3
+        || decision.run_sha256.is_empty()
+        || decision.panel_sha256.is_empty()
+        || decision.controller.trim().is_empty()
+    {
+        return false;
+    }
+    let mut keys = BTreeSet::new();
+    let mut indices = BTreeSet::new();
+    let mut hits = 0;
+    let mut completion = 0.;
+    for r in &decision.records {
+        let m = &r.subgoals;
+        if !keys.insert(r.seed)
+            || !indices.insert(r.index)
+            || r.index >= n
+            || r.scenario_id != STANDARD_SCENARIOS[r.index / per_family]
+            || r.run_sha256 != decision.run_sha256
+            || r.error.is_some()
+            || r.sim_ticks == 0
+            || m.subgoal_total == 0
+            || m.subgoal_passed > m.subgoal_total
+            || !m.peak_tilt_deg.is_finite()
+            || m.peak_tilt_deg < 0.0
+            || !m.subgoal_ratio.is_finite()
+            || (m.subgoal_ratio - m.subgoal_passed as f64 / m.subgoal_total as f64).abs() > 1e-9
+            || r.passed != (m.binary_passed && !r.timed_out)
+            || (r.passed
+                && (!m.hard_safety_ok
+                    || !m.all_target_objects_in_bounds
+                    || !m.settle_window_ok
+                    || m.contacts_count > 0
+                    || m.peak_tilt_deg >= 5.0
+                    || m.subgoal_passed != m.subgoal_total
+                    || !m.failed_checks.is_empty()
+                    || m.catastrophic_failure))
+        {
+            return false;
+        }
+        hits += usize::from(r.passed);
+        completion += m.subgoal_ratio;
+    }
+    hits == decision.episodes_passed
+        && (hits as f64 / n as f64 - decision.pass_rate).abs() < 1e-9
+        && (completion / n as f64 - decision.mean_subgoal_ratio).abs() < 1e-9
+        && STANDARD_SCENARIOS.iter().all(|id| {
+            decision.per_scenario.get(*id).is_some_and(|s| {
+                let passed = decision
+                    .records
+                    .iter()
+                    .filter(|r| r.scenario_id == *id && r.passed)
+                    .count();
+                s.episodes == per_family
+                    && s.passed == passed
+                    && s.scenario_id == *id
+                    && (s.pass_rate - passed as f64 / per_family as f64).abs() < 1e-9
+            })
+        })
+}
+
+fn matched_pass_vectors(
+    a: &PanelEvalDecision,
+    b: &PanelEvalDecision,
+) -> Option<(Vec<bool>, Vec<bool>)> {
+    if a.panel_id != b.panel_id
+        || a.panel_sha256 != b.panel_sha256
+        || a.judge_contract_version != b.judge_contract_version
+        || a.settings["scenario_sha256"] != b.settings["scenario_sha256"]
+        || a.records.len() != b.records.len()
+        || a.records.is_empty()
+    {
         return None;
     }
-    let map_a: BTreeMap<u64, bool> = a.records.iter().map(|r| (r.seed, r.passed)).collect();
-    let mut va = Vec::with_capacity(b.records.len());
-    let mut vb = Vec::with_capacity(b.records.len());
-    for rb in &b.records {
-        let pa = *map_a.get(&rb.seed)?;
-        va.push(pa);
-        vb.push(rb.passed);
+    let rows: BTreeMap<_, _> = a
+        .records
+        .iter()
+        .map(|r| ((r.index, r.scenario_id.as_str(), r.seed), r.passed))
+        .collect();
+    if rows.len() != a.records.len() {
+        return None;
+    }
+    let mut va = Vec::new();
+    let mut vb = Vec::new();
+    for r in &b.records {
+        va.push(*rows.get(&(r.index, r.scenario_id.as_str(), r.seed))?);
+        vb.push(r.passed);
     }
     Some((va, vb))
 }
 
-/// Evaluates ADR 0004 quantitative promotion Gates G1 / G2 / G3.
-pub fn evaluate_promotion_gate(
+fn latency(decision: &PanelEvalDecision) -> Option<(f64, usize)> {
+    let mut sum = 0.0;
+    let mut spikes = 0;
+    for r in &decision.records {
+        let ms = r.avg_infer_ms?;
+        let worst = r.max_chunk_ms?;
+        if !ms.is_finite() || !worst.is_finite() || ms <= 0. || worst + 1e-6 < ms {
+            return None;
+        }
+        sum += ms;
+        if worst > 1500. {
+            spikes += 1;
+        }
+    }
+    Some((sum / decision.records.len() as f64, spikes))
+}
+
+/// Quantitative rules applied after the CLI verifies the receipt set, audit
+/// and any approval artifacts. Never load or open a sealed input here.
+#[cfg(test)]
+fn evaluate_promotion_gate(
     gate: GateLevel,
     candidate_main: &PanelEvalDecision,
     candidate_ood: Option<&PanelEvalDecision>,
@@ -695,155 +875,142 @@ pub fn evaluate_promotion_gate(
     incumbent_ood: Option<&PanelEvalDecision>,
     audited_fp_rate: Option<f64>,
 ) -> GateVerdict {
-    let mut reasons = Vec::new();
-    let paired_bootstrap = incumbent_main
-        .and_then(|inc| matched_pass_vectors(inc, candidate_main))
-        .and_then(|(va, vb)| paired_bootstrap_ci(&va, &vb, 1000, 42));
+    evaluate_rules(
+        gate,
+        candidate_main,
+        candidate_ood,
+        incumbent_main,
+        incumbent_ood,
+        audited_fp_rate,
+        false,
+    )
+}
 
+fn evaluate_rules(
+    gate: GateLevel,
+    c: &PanelEvalDecision,
+    ood: Option<&PanelEvalDecision>,
+    incumbent: Option<&PanelEvalDecision>,
+    inc_ood: Option<&PanelEvalDecision>,
+    audited_fp_rate: Option<f64>,
+    latency_waiver: bool,
+) -> GateVerdict {
+    let mut reasons = Vec::new();
+    let (panel, per_family) = match gate {
+        GateLevel::G3SealedHoldout => ("holdout_60_sealed", 20),
+        _ => ("dev_30", 10),
+    };
+    if !panel_ok(c, panel, per_family) || c.pass_safety_violations != 0 {
+        reasons.push(format!(
+            "Expected a complete, verified {panel} with safe passes"
+        ));
+    }
+    if !audited_fp_rate.is_some_and(|p| (0.0..0.02).contains(&p)) {
+        reasons.push("A completed false-positive audit below 2% is required".into());
+    }
+    let stress_ok = |main: &PanelEvalDecision, stress: &PanelEvalDecision| {
+        panel_ok(stress, "ood_18", 6)
+            && main.settings == stress.settings
+            && main.controller == stress.controller
+            && stress.pass_safety_violations == 0
+    };
+    if gate != GateLevel::G3SealedHoldout && !ood.is_some_and(|s| stress_ok(c, s)) {
+        reasons.push("Missing or incompatible OOD evaluation of this controller".into());
+    }
+    let paired_bootstrap = incumbent
+        .and_then(|inc| matched_pass_vectors(inc, c))
+        .and_then(|(va, vb)| paired_bootstrap_ci(&va, &vb, 1000, 42));
+    if let Some(inc) = incumbent {
+        if paired_bootstrap.is_none() || !panel_ok(inc, panel, per_family) {
+            reasons.push("Incumbent and candidate must have matching panel, judge, scenarios and trial identities".into());
+        }
+    }
+    let min_successes = |s: &PanelEvalDecision, floor: usize| {
+        STANDARD_SCENARIOS
+            .iter()
+            .all(|id| s.per_scenario.get(*id).is_some_and(|x| x.passed >= floor))
+    };
     match gate {
         GateLevel::G1Stage1Dev => {
-            if candidate_main.pass_rate + 1e-9 < 0.40 {
-                reasons.push(format!(
-                    "Dev PASS {:.1}% < 40.0% threshold",
-                    candidate_main.pass_rate * 100.0
-                ));
+            if c.episodes_passed < 12 || c.mean_subgoal_ratio + 1e-9 < 0.65 || !min_successes(c, 2)
+            {
+                reasons.push("G1 requires 12/30, 65% mean subgoals and 2/10 in each family".into());
             }
-            if candidate_main.mean_subgoal_ratio + 1e-9 < 0.65 {
-                reasons.push(format!(
-                    "Dev mean sub-goal {:.1}% < 65.0% threshold",
-                    candidate_main.mean_subgoal_ratio * 100.0
-                ));
-            }
-            for sid in STANDARD_SCENARIOS {
-                let sc_pass = candidate_main
-                    .per_scenario
-                    .get(sid)
-                    .map_or(0.0, |s| s.pass_rate);
-                if sc_pass + 1e-9 < 0.20 {
-                    reasons.push(format!(
-                        "Scenario {sid} PASS {:.1}% < 20.0% floor",
-                        sc_pass * 100.0
-                    ));
-                }
-            }
-            if candidate_main.pass_safety_violations > 0 {
-                reasons.push(format!(
-                    "{} safety violations inside PASS episodes",
-                    candidate_main.pass_safety_violations
-                ));
-            }
-            match candidate_ood {
-                Some(ood) if ood.pass_rate + 1e-9 >= (4.0 / 18.0) => {}
-                Some(ood) => reasons.push(format!(
-                    "OOD Panel C PASS {:.1}% ({}/{}) < 22.2% (4/18)",
-                    ood.pass_rate * 100.0,
-                    ood.episodes_passed,
-                    ood.episodes_total
-                )),
-                None => reasons.push("Missing mandatory OOD Panel C evaluation".to_owned()),
-            }
-            match audited_fp_rate {
-                Some(fp) if fp < 0.02 => {}
-                Some(fp) => reasons.push(format!("Audited FP rate {:.2}% >= 2.0% ceiling", fp * 100.0)),
-                None => reasons.push("Missing mandatory False-Positive Audit (< 2%)".to_owned()),
+            if !ood.is_some_and(|s| s.episodes_passed >= 4) {
+                reasons.push("G1 requires 4/18 stress passes".into());
             }
         }
         GateLevel::G2Stage2Promotion => {
-            let Some(inc) = incumbent_main else {
-                reasons.push("Missing incumbent Dev Panel A baseline for G2 comparison".to_owned());
-                return GateVerdict {
-                    gate,
-                    promoted: false,
-                    status_label: "incumbent retained".to_owned(),
-                    reasons,
-                    paired_bootstrap,
-                };
-            };
-            let delta = candidate_main.pass_rate - inc.pass_rate;
-            if delta + 1e-9 < 0.10 {
-                reasons.push(format!(
-                    "Dev PASS delta {:+.1} pp < +10.0 pp promotion threshold",
-                    delta * 100.0
-                ));
-            }
-            for sid in STANDARD_SCENARIOS {
-                let inc_r = inc.per_scenario.get(sid).map_or(0.0, |s| s.pass_rate);
-                let cand_r = candidate_main
-                    .per_scenario
-                    .get(sid)
-                    .map_or(0.0, |s| s.pass_rate);
-                if cand_r + 0.05 + 1e-9 < inc_r {
-                    reasons.push(format!(
-                        "Scenario {sid} regressed by {:.1} pp (> 5.0 pp floor)",
-                        (cand_r - inc_r) * 100.0
-                    ));
+            if let (Some(inc), Some(stress), Some(old_stress)) = (incumbent, ood, inc_ood) {
+                if !stress_ok(inc, old_stress)
+                    || matched_pass_vectors(old_stress, stress).is_none()
+                    || stress.episodes_passed < old_stress.episodes_passed
+                {
+                    reasons.push("G2 requires paired stress results with no regression".into());
                 }
-            }
-            if let (Some(c_ood), Some(i_ood)) = (candidate_ood, incumbent_ood) {
-                if c_ood.pass_rate + 1e-9 < i_ood.pass_rate {
-                    reasons.push(format!(
-                        "OOD Panel C regressed: {:.1}% < incumbent {:.1}%",
-                        c_ood.pass_rate * 100.0,
-                        i_ood.pass_rate * 100.0
-                    ));
+                if STANDARD_SCENARIOS.iter().any(|id| {
+                    let rate =
+                        |d: &PanelEvalDecision| d.per_scenario.get(*id).map_or(0., |s| s.pass_rate);
+                    rate(c) + 0.05 + 1e-9 < rate(inc)
+                }) {
+                    reasons.push("Scenario regression exceeds five points".into());
+                }
+                match (latency(c), latency(inc), latency(stress)) {
+                    (Some((now, spikes)), Some((prev, old_spikes)), Some((_, stress_spikes))) => {
+                        if (spikes > 0 || stress_spikes > 0) && !latency_waiver {
+                            reasons.push(
+                                "Chunk latency exceeds 1500 ms without a documented exception"
+                                    .into(),
+                            );
+                        }
+                        let efficient =
+                            now <= prev * 0.75 || (old_spikes > 0 && spikes * 4 <= old_spikes * 3);
+                        if !(c.episodes_passed >= inc.episodes_passed.saturating_add(3)
+                            || (c.episodes_passed == inc.episodes_passed && efficient))
+                        {
+                            reasons.push("Need three additional passes or equal passes with 25% lower latency or fewer spikes".into());
+                        }
+                    }
+                    _ => reasons.push("Missing or invalid end-to-end chunk timing".into()),
                 }
             } else {
-                reasons.push("Missing OOD Panel C comparison against incumbent".to_owned());
-            }
-            if candidate_main.pass_safety_violations > 0 {
-                reasons.push(format!(
-                    "{} safety violations inside PASS episodes",
-                    candidate_main.pass_safety_violations
-                ));
+                reasons
+                    .push("G2 requires both incumbent panels and candidate stress results".into());
             }
         }
         GateLevel::G3SealedHoldout => {
-            if candidate_main.pass_rate + 1e-9 < 0.70 {
-                reasons.push(format!(
-                    "Sealed Holdout PASS {:.1}% < 70.0% release threshold",
-                    candidate_main.pass_rate * 100.0
-                ));
+            let absolute = c.episodes_passed >= 42;
+            let relative = paired_bootstrap
+                .as_ref()
+                .is_some_and(|ci| ci.delta_mean + 1e-9 >= 0.10 && ci.ci95_low > 0.);
+            if !absolute && !relative {
+                reasons.push(
+                    "Need 42/60 or a paired ten-point gain with a positive 95% lower bound".into(),
+                );
             }
-            for sid in STANDARD_SCENARIOS {
-                let sc_pass = candidate_main
-                    .per_scenario
-                    .get(sid)
-                    .map_or(0.0, |s| s.pass_rate);
-                if sc_pass + 1e-9 < 0.60 {
-                    reasons.push(format!(
-                        "Sealed Holdout {sid} PASS {:.1}% < 60.0% per-scenario floor",
-                        sc_pass * 100.0
-                    ));
-                }
+            if !min_successes(c, 12) {
+                reasons.push("Each G3 family requires 12/20".into());
             }
-            if candidate_main.pass_safety_violations > 0 {
-                reasons.push(format!(
-                    "{} safety violations inside PASS episodes",
-                    candidate_main.pass_safety_violations
-                ));
-            }
-            if let Some(ref ci) = paired_bootstrap {
-                if ci.ci95_low <= 0.0 {
-                    reasons.push(format!(
-                        "Paired bootstrap 95% CI [{:+.1} pp, {:+.1} pp] does not exclude 0",
-                        ci.ci95_low * 100.0,
-                        ci.ci95_high * 100.0
-                    ));
-                }
+            if c.records
+                .iter()
+                .any(|r| r.subgoals.catastrophic_failure || r.subgoals.peak_tilt_deg >= 90.0)
+            {
+                reasons.push(
+                    "Catastrophic contact or flip in holdout, including failed trials".into(),
+                );
             }
         }
     }
-
     let promoted = reasons.is_empty();
-    let status_label = if promoted {
-        "promoted".to_owned()
-    } else {
-        "incumbent retained".to_owned()
-    };
     GateVerdict {
         gate,
         promoted,
-        status_label,
+        status_label: (if promoted {
+            "promoted"
+        } else {
+            "incumbent retained"
+        })
+        .into(),
         reasons,
         paired_bootstrap,
     }
@@ -923,54 +1090,57 @@ mod tests {
         assert_eq!(objs[2]["id"].as_str().unwrap(), "ood_neutral_distractor");
     }
 
+    pub(super) fn make_rec(panel: &EvalPanelManifest, pass_per_sc: usize) -> PanelEvalDecision {
+        let mut per_sc_seen: BTreeMap<String, usize> = BTreeMap::new();
+        let recs: Vec<EpisodeEvalRecord> = panel
+            .entries
+            .iter()
+            .map(|e| {
+                let c = per_sc_seen.entry(e.scenario_id.clone()).or_insert(0);
+                let passed = *c < pass_per_sc;
+                *c += 1;
+                EpisodeEvalRecord {
+                    run_sha256: "test".into(),
+                    evidence_sha256: "test".into(),
+                    max_chunk_ms: Some(120.0),
+                    index: e.index,
+                    scenario_id: e.scenario_id.clone(),
+                    seed: e.seed,
+                    passed,
+                    timed_out: false,
+                    sim_ticks: 1000,
+                    sim_time_s: 10.0,
+                    wall_time_s: 5.0,
+                    avg_infer_ms: Some(120.0),
+                    subgoals: SubgoalMetrics {
+                        binary_passed: passed,
+                        catastrophic_failure: false,
+                        all_target_objects_in_bounds: true,
+                        settle_window_ok: passed,
+                        hard_safety_ok: true,
+                        contacts_count: 0,
+                        peak_tilt_deg: 0.5,
+                        subgoal_passed: if passed { 4 } else { 3 },
+                        subgoal_total: 4,
+                        subgoal_ratio: if passed { 1.0 } else { 0.75 },
+                        failed_checks: vec![],
+                        subgoal_flags: BTreeMap::new(),
+                        borderline_pass: false,
+                        borderline_reasons: vec![],
+                    },
+                    perturbation: json!({}),
+                    error: None,
+                    evidence_dir: Some(format!("/test/{}", e.index)),
+                }
+            })
+            .collect();
+        summarize_panel_decision("run", panel, "wam", recs)
+    }
+
     #[test]
     fn gates_g1_g2_g3_enforce_adr0004_thresholds() {
         let empty = BTreeSet::new();
         let (dev, holdout, ood) = build_standard_panels(&empty).unwrap();
-        let make_rec = |panel: &EvalPanelManifest, pass_per_sc: usize| {
-            let mut per_sc_seen: BTreeMap<String, usize> = BTreeMap::new();
-            let recs: Vec<EpisodeEvalRecord> = panel
-                .entries
-                .iter()
-                .map(|e| {
-                    let c = per_sc_seen.entry(e.scenario_id.clone()).or_insert(0);
-                    let passed = *c < pass_per_sc;
-                    *c += 1;
-                    EpisodeEvalRecord {
-                        index: e.index,
-                        scenario_id: e.scenario_id.clone(),
-                        seed: e.seed,
-                        passed,
-                        timed_out: false,
-                        sim_ticks: 1000,
-                        sim_time_s: 10.0,
-                        wall_time_s: 5.0,
-                        avg_infer_ms: Some(120.0),
-                        subgoals: SubgoalMetrics {
-                            binary_passed: passed,
-                            catastrophic_failure:false,
-                            all_target_objects_in_bounds:true,
-                            settle_window_ok:passed,
-                            hard_safety_ok: true,
-                            contacts_count: 0,
-                            peak_tilt_deg: 0.5,
-                            subgoal_passed: if passed { 4 } else { 3 },
-                            subgoal_total: 4,
-                            subgoal_ratio: if passed { 1.0 } else { 0.75 },
-                            failed_checks: vec![],
-                            subgoal_flags: BTreeMap::new(),
-                            borderline_pass: false,
-                            borderline_reasons: vec![],
-                        },
-                        perturbation: json!({}),
-                        error: None,
-                        evidence_dir: None,
-                    }
-                })
-                .collect();
-            summarize_panel_decision("run", panel, "wam", recs)
-        };
-
         let dev_pass = make_rec(&dev, 5); // 15/30 = 50% >= 40%
         let ood_pass = make_rec(&ood, 2); // 6/18 = 33% >= 22.2%
         let g1_ok = evaluate_promotion_gate(
@@ -1018,5 +1188,148 @@ mod tests {
             Some(0.0),
         );
         assert!(g3_ok.promoted, "{:?}", g3_ok.reasons);
+    }
+
+    fn timed(mut decision: PanelEvalDecision, ms: f64) -> PanelEvalDecision {
+        decision.mean_infer_ms = Some(ms);
+        for r in &mut decision.records {
+            r.avg_infer_ms = Some(ms);
+            r.max_chunk_ms = Some(ms);
+        }
+        decision
+    }
+
+    #[test]
+    fn promotion_review_matrix() {
+        use GateLevel::*;
+        let (dev, mut synthetic, ood) = build_standard_panels(&BTreeSet::new()).unwrap();
+        // No sealed file is read for this test. Give the fixture unrelated IDs.
+        for e in &mut synthetic.entries {
+            e.seed = 8500001 + e.index as u64;
+        }
+        synthetic.entries_sha256 = digest_for_test(&synthetic.entries);
+        let base = timed(make_rec(&dev, 5), 1200.);
+        let candidate = timed(make_rec(&dev, 7), 1200.);
+        let stress = timed(make_rec(&ood, 2), 1200.);
+        let g1 = |o, rate| {
+            evaluate_promotion_gate(G1Stage1Dev, &base, Some(o), None, None, Some(rate)).promoted
+        };
+        assert!(g1(&stress, 0.));
+        assert!(!g1(&stress, -0.1));
+        assert!(!g1(&stress, 0.02));
+        assert!(!g1(&base, 0.));
+        let g2 = |c: &PanelEvalDecision, i: &PanelEvalDecision| {
+            evaluate_promotion_gate(
+                G2Stage2Promotion,
+                c,
+                Some(&stress),
+                Some(i),
+                Some(&stress),
+                Some(0.),
+            )
+            .promoted
+        };
+        assert!(g2(&candidate, &base));
+        assert!(!g2(&base, &base));
+        assert!(g2(&timed(base.clone(), 800.), &base));
+        assert!(!g2(&timed(candidate.clone(), 12000.), &base));
+        let mut other = base.clone();
+        other.records[0].seed += 500;
+        assert!(!g2(&candidate, &other));
+        let absolute = make_rec(&synthetic, 15);
+        let prior = make_rec(&synthetic, 10);
+        let g3 = |c: &PanelEvalDecision, i: Option<&PanelEvalDecision>| {
+            evaluate_promotion_gate(G3SealedHoldout, c, None, i, None, Some(0.)).promoted
+        };
+        assert!(g3(&absolute, None));
+        assert!(g3(&absolute, Some(&absolute)));
+        assert!(g3(&make_rec(&synthetic, 13), Some(&prior)));
+        let mut flip = absolute.clone();
+        flip.records[19].subgoals.peak_tilt_deg = 178.;
+        flip.records[19].subgoals.hard_safety_ok = false;
+        assert!(!g3(&flip, Some(&prior)));
+        assert!(!g3(&make_rec(&synthetic, 11), Some(&prior)));
+    }
+
+    fn digest_for_test(entries: &[EvalPanelEntry]) -> String {
+        sha256_hex(&serde_json::to_vec(entries).unwrap())
+    }
+
+    #[test]
+    fn gate_boundaries_and_comparable_inputs() {
+        use GateLevel::*;
+        let (dev, synthetic, ood) = build_standard_panels(&BTreeSet::new()).unwrap();
+        let base = timed(make_rec(&dev, 4), 1200.);
+        let stress = make_rec(&ood, 2);
+        let g1 = |c: &PanelEvalDecision, o: &PanelEvalDecision| {
+            evaluate_promotion_gate(G1Stage1Dev, c, Some(o), None, None, Some(0.01999)).promoted
+        };
+        assert!(g1(&base, &stress));
+        assert!(!g1(&make_rec(&dev, 3), &stress));
+        assert!(!g1(&base, &make_rec(&ood, 1)));
+        {
+            let mut bad = base.clone();
+            bad.records[5].index = 6;
+            assert!(!g1(&bad, &stress));
+        }
+        let mut other = stress.clone();
+        other.settings = json!({"checkpoint_sha256":"different"});
+        assert!(!g1(&base, &other));
+        let mut stale = base.clone();
+        stale.judge_contract_version = "aisle.judge_contract/v1".into();
+        assert!(!g1(&stale, &stress));
+        let mut unsafe_pass = base.clone();
+        unsafe_pass.records[0].subgoals.peak_tilt_deg = 5.;
+        assert!(!g1(&unsafe_pass, &stress));
+
+        let better = make_rec(&dev, 5);
+        let g2 = |c: &PanelEvalDecision, o: &PanelEvalDecision, waiver| {
+            evaluate_rules(
+                G2Stage2Promotion,
+                c,
+                Some(o),
+                Some(&base),
+                Some(&stress),
+                Some(0.),
+                waiver,
+            )
+            .promoted
+        };
+        assert!(g2(&timed(base.clone(), 900.), &stress, false));
+        assert!(!g2(&timed(base.clone(), 900.01), &stress, false));
+        assert!(g2(&timed(better.clone(), 1500.), &stress, false));
+        assert!(!g2(&timed(better.clone(), 1500.01), &stress, false));
+        assert!(g2(&timed(better.clone(), 1500.01), &stress, true));
+        assert!(!g2(&better, &make_rec(&ood, 1), false));
+        let mut peak = stress.clone();
+        peak.records[1].max_chunk_ms = Some(1620.);
+        assert!(!g2(&better, &peak, false));
+        let mut records = better.records.clone();
+        let weaker = make_rec(&dev, 3);
+        records[..10].clone_from_slice(&weaker.records[..10]);
+        let stronger = make_rec(&dev, 7);
+        records[10..].clone_from_slice(&stronger.records[10..]);
+        let regression = summarize_panel_decision("run", &dev, "wam", records);
+        assert!(!g2(&regression, &stress, false));
+
+        let g3 = |c: &PanelEvalDecision, i: Option<&PanelEvalDecision>| {
+            evaluate_promotion_gate(G3SealedHoldout, c, None, i, None, Some(0.)).promoted
+        };
+        assert!(!g3(&make_rec(&synthetic, 13), None));
+        assert!(g3(&make_rec(&synthetic, 14), None));
+        assert!(g3(
+            &make_rec(&synthetic, 12),
+            Some(&make_rec(&synthetic, 10))
+        ));
+        let mut bad = make_rec(&synthetic, 15);
+        bad.records[17].subgoals.catastrophic_failure = true;
+        assert!(!g3(&bad, None));
+        assert!(!g3(&base, None));
+        let mut rows = make_rec(&synthetic, 19).records;
+        rows[..20].clone_from_slice(&make_rec(&synthetic, 11).records[..20]);
+        assert!(!g3(
+            &summarize_panel_decision("run", &synthetic, "wam", rows),
+            None
+        ));
     }
 }
