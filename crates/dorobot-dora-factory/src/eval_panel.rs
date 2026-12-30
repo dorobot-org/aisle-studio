@@ -100,6 +100,9 @@ pub struct SubgoalMetrics {
     pub binary_passed: bool,
     #[serde(default)]
     pub catastrophic_failure: bool,
+    /// A failed trial with an impact can only clear G3 if its severity is known.
+    #[serde(default)]
+    pub unclassified_contact: bool,
     #[serde(default)]
     pub all_target_objects_in_bounds: bool,
     #[serde(default)]
@@ -425,8 +428,7 @@ fn verify_panel(panel: EvalPanelManifest, approved: bool) -> Result<EvalPanelMan
     if got != panel.entries_sha256 {
         return Err(format!(
             "Panel {} integrity check failed: expected {}, computed {got}",
-            panel.panel_id,
-            panel.entries_sha256
+            panel.panel_id, panel.entries_sha256
         ));
     }
     // Panel locks describe trial inputs. The evaluator version belongs to
@@ -999,6 +1001,10 @@ fn evaluate_rules(
                     "Catastrophic contact or flip in holdout, including failed trials".into(),
                 );
             }
+            if c.records.iter().any(|r| r.subgoals.unclassified_contact) {
+                reasons
+                    .push("Cannot rule out catastrophic collisions on every holdout trial".into());
+            }
         }
     }
     let promoted = reasons.is_empty();
@@ -1115,6 +1121,7 @@ mod tests {
                     subgoals: SubgoalMetrics {
                         binary_passed: passed,
                         catastrophic_failure: false,
+                        unclassified_contact: false,
                         all_target_objects_in_bounds: true,
                         settle_window_ok: passed,
                         hard_safety_ok: true,
@@ -1323,6 +1330,9 @@ mod tests {
         ));
         let mut bad = make_rec(&synthetic, 15);
         bad.records[17].subgoals.catastrophic_failure = true;
+        assert!(!g3(&bad, None));
+        bad.records[17].subgoals.catastrophic_failure = false;
+        bad.records[17].subgoals.unclassified_contact = true;
         assert!(!g3(&bad, None));
         assert!(!g3(&base, None));
         let mut rows = make_rec(&synthetic, 19).records;

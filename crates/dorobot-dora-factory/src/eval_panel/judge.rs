@@ -241,6 +241,13 @@ fn observe(
         || eval["contact_forensics"]
             .as_object()
             .is_some_and(|m| m.values().any(|c| c["catastrophic"] == true));
+    // A count alone rules out a clean pass, but says nothing about impact
+    // severity. Preserve that uncertainty when evaluating the whole holdout.
+    let unclassified_contact = !eval["catastrophic_collision"].is_boolean()
+        && contacts.iter().any(|(name, count)| {
+            count.as_u64().unwrap_or(0) > 0
+                && !eval["contact_forensics"][name]["catastrophic"].is_boolean()
+        });
     let hard_safety_ok = safe && in_bounds && !catastrophe;
     let hits = flags.values().filter(|b| **b).count();
     let binary_passed = hard_safety_ok && hits == flags.len();
@@ -257,6 +264,7 @@ fn observe(
         borderline_pass: binary_passed && !borderline.is_empty(),
         borderline_reasons: borderline.into_iter().collect(),
         catastrophic_failure: catastrophe,
+        unclassified_contact,
         all_target_objects_in_bounds: in_bounds,
         settle_window_ok: false,
     })
@@ -292,6 +300,7 @@ fn aggregate(samples: &[Value], scenario: &Value) -> Result<SubgoalMetrics, Stri
             summary.peak_tilt_deg = summary.peak_tilt_deg.max(current.peak_tilt_deg);
             summary.hard_safety_ok &= current.hard_safety_ok;
             summary.catastrophic_failure |= current.catastrophic_failure;
+            summary.unclassified_contact |= current.unclassified_contact;
             summary.all_target_objects_in_bounds &= current.all_target_objects_in_bounds;
             for (name, hit) in &mut summary.subgoal_flags {
                 *hit &= current.subgoal_flags[name];
@@ -428,6 +437,24 @@ pub(super) mod tests {
         assert!(observe(&altered, p, &Value::Null, 10).is_err());
         altered["checks"] = json!([]);
         assert!(observe(&altered, p, &Value::Null, 10).is_err());
+    }
+
+    #[test]
+    fn collision_severity_must_be_measured_even_when_a_task_fails() {
+        let (sc, mut j) = drawer();
+        j["passed"] = json!(false);
+        j["task_success"] = json!(false);
+        j["checks"][2]["passed"] = json!(false);
+        j["eval"]["contacts"] = json!({"cabinet":1});
+        let score =
+            |sample: &Value| observe(sample, &sc["judge_predicates"], &Value::Null, 10).unwrap();
+        let unknown = score(&j);
+        assert!(unknown.unclassified_contact && !unknown.binary_passed);
+        j["eval"]["contact_forensics"] = json!({"cabinet":{"catastrophic":false}});
+        let mild = score(&j);
+        assert!(!mild.catastrophic_failure && !mild.unclassified_contact && !mild.binary_passed);
+        j["eval"]["contact_forensics"]["cabinet"]["catastrophic"] = json!(true);
+        assert!(score(&j).catastrophic_failure);
     }
 
     #[test]
