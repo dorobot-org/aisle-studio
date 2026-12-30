@@ -715,6 +715,8 @@ static PENDING_DORA_FACTORY_SCENARIO: std::sync::OnceLock<Mutex<Option<String>>>
 
 #[derive(Clone, Debug)]
 pub enum PendingDoraAction {
+    /// An unbound or unsupported task requires a deliberate scenario choice.
+    OpenTaskExperiment { scenario_id: Option<String> },
     /// Immediately select `scenario_id` in `仿真管理` and execute its frozen/patched Dora skill live.
     RerunLiveSkill { scenario_id: String },
     /// Immediately persist `spec`, switch to `自进化实验`, and dispatch it into the W1–W4 worker pool.

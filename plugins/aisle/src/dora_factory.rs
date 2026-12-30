@@ -924,6 +924,30 @@ script_mod! {
     }
 }
 
+#[derive(Default)]
+enum DraftOrigin {
+    #[default]
+    Browser,
+    /// None means the task cannot be represented by this catalog.
+    Task(Option<String>),
+}
+
+impl DraftOrigin {
+    fn scenario<'a>(
+        &self,
+        browser_id: Option<&str>,
+        catalog: &'a [DoraScenarioSummary],
+    ) -> Option<&'a DoraScenarioSummary> {
+        catalog.iter().find(|sc| match self {
+            Self::Browser => Some(sc.id.as_str()) == browser_id,
+            Self::Task(id) => {
+                sc.source == dora_factory::ScenarioSource::ActiveStudioTask
+                    && id.as_ref() == Some(&sc.id)
+            }
+        })
+    }
+}
+
 #[derive(Script, ScriptHook, Widget)]
 pub struct DoraFactoryPane {
     #[deref]
@@ -947,7 +971,9 @@ pub struct DoraFactoryPane {
     #[rust]
     catalog: Vec<DoraScenarioSummary>,
     #[rust]
-    selected_browser_scenario: Option<DoraScenarioSummary>,
+    selected_browser_scenario: Option<String>,
+    #[rust]
+    draft_origin: DraftOrigin,
     #[rust]
     primary_arena_url: String,
 
@@ -1086,15 +1112,15 @@ impl DoraFactoryPane {
         self.snapshot.experiments.iter().find(|e| e.id == id)
     }
 
+    fn new_draft(&self, zh: bool) -> RsiExperimentSpec {
+        let scenario = self.draft_origin
+            .scenario(self.selected_browser_scenario.as_deref(), &self.catalog);
+        RsiExperimentSpec::new_draft(scenario.map(|s| s.id.clone()).into_iter().collect(), zh)
+    }
+
     fn ensure_draft_spec(&mut self, zh: bool) -> &mut RsiExperimentSpec {
         if self.draft_spec.is_none() {
-            let default_sc = self
-                .selected_browser_scenario
-                .as_ref()
-                .map(|s| vec![s.id.clone()])
-                .or_else(|| self.catalog.first().map(|s| vec![s.id.clone()]))
-                .unwrap_or_default();
-            self.draft_spec = Some(RsiExperimentSpec::new_draft(default_sc, zh));
+            self.draft_spec = Some(self.new_draft(zh));
             self.builder_form_synced_id = None;
         }
         self.draft_spec.as_mut().unwrap()
@@ -1102,6 +1128,7 @@ impl DoraFactoryPane {
 
     fn load_spec_into_builder(&mut self, cx: &mut Cx, spec: RsiExperimentSpec) {
         self.draft_spec = Some(spec.normalized());
+        self.builder_dropdowns_key = (usize::MAX, 0);
         self.builder_form_synced_id = None;
         self.builder_feedback.clear();
         self.view_mode = RsiViewMode::Builder;
@@ -1137,7 +1164,7 @@ impl DoraFactoryPane {
                 "① Experiment and scope",
             ),
             (ids!(bld_name_lbl), "实验名称", "Name"),
-            (ids!(bld_sc_lbl), "添加场景", "Scenario"),
+            (ids!(bld_sc_lbl), "待添加", "To add"),
             (ids!(bld_add_sc_btn), "+ 加入所选场景", "+ Add scenario"),
             (ids!(bld_clear_sc_btn), "清空", "Clear"),
             (ids!(bld_origin_lbl), "进化起点", "Start from"),
@@ -1554,8 +1581,13 @@ impl DoraFactoryPane {
         catalog: &[DoraScenarioSummary],
         arena_url: &str,
     ) {
-        self.selected_browser_scenario = selected_sc;
-        if !catalog.is_empty() {
+        self.selected_browser_scenario = selected_sc.map(|sc| sc.id);
+        if !self.catalog.iter().map(|s| (&s.id, &s.title))
+            .eq(catalog.iter().map(|s| (&s.id, &s.title)))
+        {
+            self.builder_dropdowns_key = (usize::MAX, 0);
+        }
+        if !catalog.is_empty() || matches!(self.draft_origin, DraftOrigin::Task(_)) {
             self.catalog = catalog.to_vec();
         } else if self.catalog.is_empty() {
             self.catalog = dora_factory::list_unified_tasks_and_demos(
@@ -1604,7 +1636,9 @@ impl DoraFactoryPane {
         );
         self.view.button(cx, ids!(nav_builder)).set_text(
             cx,
-            if zh { "实验定义" } else { "Define Spec" },
+            if self.draft_spec.is_some() && self.view_mode != RsiViewMode::Builder {
+                if zh { "继续草稿" } else { "Resume draft" }
+            } else if zh { "实验定义" } else { "Define Spec" },
         );
         self.view.button(cx, ids!(nav_detail)).set_text(
             cx,
@@ -2182,7 +2216,10 @@ impl DoraFactoryPane {
                 .set_labels(cx, sc_labels);
             self.view
                 .drop_down(cx, ids!(bld_add_sc_choice))
-                .set_selected_item(cx, 0);
+                .set_selected_item(cx, self.draft_spec.as_ref()
+                    .and_then(|s| s.scenarios.first())
+                    .and_then(|id| self.catalog.iter().position(|sc| sc.id == *id))
+                    .unwrap_or(0));
 
             let mut clone_labels = vec![if zh {
                 "克隆历史实验…".into()
@@ -2209,11 +2246,21 @@ impl DoraFactoryPane {
         let val = rsi_experiments::validate_spec(&spec, &self.catalog, zh);
 
         // Selected scenarios readout
-        let sc_text = if spec.scenarios.is_empty() {
+        let missing_task = matches!(self.draft_origin, DraftOrigin::Task(_))
+            && self.draft_origin.scenario(None, &self.catalog).is_none()
+            && spec.scenarios.is_empty();
+        frame::set_button_enabled(cx, &self.view.widget(cx, ids!(bld_save_draft)), !missing_task);
+        let sc_text = if missing_task {
             if zh {
-                "⚠ 尚未选择任何场景 — 请点击「+ 左侧当前」或从下拉框添加场景。".into()
+                "当前任务未绑定或暂不支持。请从列表选择并添加场景后再保存。".into()
             } else {
-                "⚠ No scenarios selected — click + Left Selected or add from picker.".into()
+                "No supported task is bound. Choose and add a scenario before saving.".into()
+            }
+        } else if spec.scenarios.is_empty() {
+            if zh {
+                "尚未选择运行场景。请从列表选择并添加场景。".into()
+            } else {
+                "No scenarios to run. Choose and add a scenario from the list.".into()
             }
         } else {
             let names: Vec<String> = spec
@@ -2233,9 +2280,9 @@ impl DoraFactoryPane {
                 })
                 .collect();
             if zh {
-                format!("已选 {} 项：{}", spec.scenarios.len(), names.join("   "))
+                format!("将运行 {} 项  ·  {}", spec.scenarios.len(), names.join("   "))
             } else {
-                format!("Selected ({}): {}", spec.scenarios.len(), names.join("   "))
+                format!("Will run ({})  ·  {}", spec.scenarios.len(), names.join("   "))
             }
         };
         self.view
@@ -3235,13 +3282,7 @@ impl DoraFactoryPane {
             self.reload_snapshot();
             self.view.redraw(cx);
         } else if self.view.button(cx, ids!(rsi_new_btn)).clicked(actions) {
-            let default_sc = self
-                .selected_browser_scenario
-                .as_ref()
-                .map(|s| vec![s.id.clone()])
-                .or_else(|| self.catalog.first().map(|s| vec![s.id.clone()]))
-                .unwrap_or_default();
-            let draft = RsiExperimentSpec::new_draft(default_sc, zh);
+            let draft = self.new_draft(zh);
             self.load_spec_into_builder(cx, draft);
         }
 
@@ -3283,12 +3324,7 @@ impl DoraFactoryPane {
                         self.detail_tab = DetailSubTab::PlanDiff;
                         self.view.redraw(cx);
                     } else {
-                        let default_sc = self
-                            .selected_browser_scenario
-                            .as_ref()
-                            .map(|s| vec![s.id.clone()])
-                            .unwrap_or_default();
-                        let draft = RsiExperimentSpec::new_draft(default_sc, zh);
+                        let draft = self.new_draft(zh);
                         self.load_spec_into_builder(cx, draft);
                     }
                     return;
@@ -3356,13 +3392,7 @@ impl DoraFactoryPane {
                             .draft_spec
                             .as_ref()
                             .map(|s| s.scenarios.clone())
-                            .filter(|v| !v.is_empty())
-                            .or_else(|| {
-                                self.selected_browser_scenario
-                                    .as_ref()
-                                    .map(|s| vec![s.id.clone()])
-                            })
-                            .unwrap_or_default();
+                            .unwrap_or_else(|| self.new_draft(zh).scenarios);
                         let mut next = tpl.clone_as_new_draft(zh);
                         next.scenarios = cur_scs;
                         next.name = format!("{} · {}", next.id.to_ascii_uppercase(), tpl.name);
@@ -3744,6 +3774,19 @@ impl DoraFactoryPane {
 }
 
 impl DoraFactoryPaneRef {
+    pub fn open_for_task(&self, scenario_id: Option<String>) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.draft_origin = DraftOrigin::Task(scenario_id);
+            // Do not replace an in-progress draft just because Task was opened.
+            // Resume and New are separate choices on the overview.
+            inner.view_mode = if inner.draft_spec.is_some() {
+                RsiViewMode::Overview
+            } else {
+                RsiViewMode::Builder
+            };
+        }
+    }
+
     pub fn sync_with_context_and_catalog(
         &self,
         cx: &mut Cx,
@@ -3758,6 +3801,7 @@ impl DoraFactoryPaneRef {
 
     pub fn poll_background(&self) -> bool {
         if let Some(mut inner) = self.borrow_mut() {
+            inner.draft_origin = DraftOrigin::Browser;
             let root = inner.studio_root();
             let aisle = inner.aisle_root();
             let fin = inner.worker_pool.poll(&root, &aisle);
@@ -4065,5 +4109,47 @@ impl Widget for DoraFactoryPane {
             }
         }
         DrawStep::done()
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+    use dora_factory::ScenarioSource;
+
+    fn entry(id: &str, source: ScenarioSource) -> DoraScenarioSummary {
+        DoraScenarioSummary {
+            id: id.into(),
+            title: id.into(),
+            instruction: String::new(),
+            scenario_path: PathBuf::new(),
+            source,
+            scene_name: None,
+            physics_engine: String::new(),
+            runner_manifest: None,
+            object_count: 0,
+            dynamic_objects: vec![],
+            predicate_names: vec![],
+            training_run_count: 0,
+            frozen: None,
+        }
+    }
+
+    #[test]
+    fn task_draft_only_defaults_to_the_requested_active_binding() {
+        let catalog = [
+            entry("slalom", ScenarioSource::BuiltinDemo),
+            entry("saved", ScenarioSource::SavedStudioTask),
+            entry("reach", ScenarioSource::ActiveStudioTask),
+        ];
+        let selected = |origin: DraftOrigin| {
+            origin.scenario(Some("slalom"), &catalog).map(|sc| sc.id.as_str())
+        };
+        assert_eq!(selected(DraftOrigin::Browser), Some("slalom"));
+        assert_eq!(selected(DraftOrigin::Task(Some("reach".into()))), Some("reach"));
+        for id in [None, Some("slalom"), Some("saved"), Some("deleted")] {
+            assert_eq!(selected(DraftOrigin::Task(id.map(str::to_owned))), None);
+        }
+        assert!(DraftOrigin::Browser.scenario(None, &catalog).is_none());
     }
 }

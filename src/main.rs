@@ -8125,7 +8125,19 @@ impl MatchEvent for App {
             self.ui
                 .drop_down(cx, ids!(aisle_task.task_menu))
                 .set_selected_item(cx, 0);
-            dorobot_studio_core::studio_state::request_run_sub_mode("dora_factory");
+            let survey = dorobot_studio_core::survey::Survey::new(
+                dorobot_studio_core::runtime::user_data().join("aisle/survey"),
+            );
+            let scenario_id = self.backend.aisle().and_then(|w| {
+                dorobot_studio_core::api::dora_factory::active_studio_scenario_id(
+                    &survey, w.robot.name(),
+                )
+            });
+            dorobot_studio_core::studio_state::request_dora_action(
+                dorobot_studio_core::studio_state::PendingDoraAction::OpenTaskExperiment {
+                    scenario_id,
+                },
+            );
             self.navigate("aisle_run");
         } else if self.ui.button(cx, ids!(aisle_task.open_skill_library)).clicked(actions) {
             self.select_task_view(cx, TaskView::Skills);

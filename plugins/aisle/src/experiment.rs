@@ -1,5 +1,6 @@
 use dorobot_studio_core::{
     api::{aisle::Workbench, native_batch},
+    i18n::{self, Language},
     runtime,
     survey::task::BoundTask,
 };
@@ -120,6 +121,10 @@ pub struct ExperimentPane {
     controller_sha: String,
     #[rust]
     task: Option<BoundTask>,
+    #[rust]
+    bound_name: Option<String>,
+    #[rust]
+    binding_error: Option<String>,
     #[rust]
     config: Value,
     #[rust]
@@ -358,12 +363,27 @@ impl ExperimentPane {
             self.close_preview(cx);
             self.controller = w.prepared.clone();
             self.controller_sha = w.prepared_digest().unwrap_or_default().to_string();
-            self.task = self
-                .controller
-                .as_ref()
-                .and_then(|p| bound_task_source(p).ok().flatten())
-                .and_then(|p| fs::read(p).ok())
-                .and_then(|d| serde_json::from_slice(&d).ok());
+            let binding = self.controller.as_deref().map_or(Ok(None), |controller| {
+                bound_task_source(controller)?.map(|path| {
+                    let data = fs::read(path).map_err(|e| e.to_string())?;
+                    serde_json::from_slice::<BoundTask>(&data).map_err(|e| e.to_string())
+                }).transpose()
+            });
+            self.binding_error = binding.as_ref().err().cloned();
+            self.task = binding.ok().flatten();
+            // A library name belongs here only while its binding is the one
+            // pinned into this controller. Older controllers use the pinned instruction.
+            self.bound_name = self.task.as_ref().and_then(|task| {
+                let survey = dorobot_studio_core::survey::Survey::new(root().join("survey"));
+                let sha = w.plan["bound_task_sha256"].as_str()?;
+                let (active, _) = survey.active_task_for(&task.robot).ok()??;
+                if active != sha {
+                    return None;
+                }
+                let id = survey.active_task_source_for(&task.robot).ok()??;
+                let saved = survey.latest_saved_task(&id).ok()??;
+                Some(saved.name).filter(|name| !name.trim().is_empty())
+            });
             if let Some(config) = self.config.as_object_mut() {
                 config.remove("active_start_areas");
                 config.remove("active_scene_rules");
@@ -420,56 +440,49 @@ impl ExperimentPane {
         } else {
             None
         };
-        let text = if let Some(err) = &batch_err {
-            err.clone()
+        let issue = batch_err.as_ref().or(self.binding_error.as_ref());
+        let zh = i18n::language() == Language::Chinese;
+        let worker = match self.worker_alias() {
+            "local" if zh => "本机",
+            alias => alias,
+        };
+        let digest = self.controller_sha.get(..10).unwrap_or("");
+        let controller = if zh {
+            format!("控制器 {digest} · {worker}")
+        } else {
+            format!("Controller {digest} · {worker}")
+        };
+        let text = if let Some(err) = issue {
+            i18n::tr(err)
         } else if let Some(t) = &self.task {
-            let ctrl = self
-                .controller
-                .as_ref()
-                .and_then(|p| json_file(p).ok())
-                .unwrap_or_default();
-            let target = if matches!(
-                ctrl["kind"].as_str(),
-                Some("table-transfer" | "visual-approach")
-            ) {
-                String::new()
+            let count = t.scene.instances.len();
+            let name = self.bound_name.as_deref().unwrap_or(&t.instruction);
+            let scene = &t.scene.name;
+            let version = t.scene.revision;
+            let robot = &t.robot;
+            if zh {
+                format!("{name}   /   {scene} v{version} · {count} 个物体   /   {robot}   /   {controller}")
             } else {
-                match (ctrl["joint"].as_str(), ctrl["delta_rad"].as_f64()) {
-                    (Some(joint), Some(delta)) => format!("{joint} ({delta:+.2} rad)   /   "),
-                    _ => String::new(),
-                }
-            };
-            format!(
-                "{} · scene v{}   /   {}   /   {target}{}   /   controller {}   /   {}",
-                t.scene.name,
-                t.scene.revision,
-                t.robot,
-                t.instruction,
-                self.controller_sha.get(..10).unwrap_or(""),
-                self.worker_alias()
-            )
-        } else if let Some(ctrl_path) = &self.controller {
-            let ctrl = json_file(ctrl_path).unwrap_or_default();
+                let unit = if count == 1 { "object" } else { "objects" };
+                format!("{name}   /   {scene} v{version} · {count} {unit}   /   {robot}   /   {controller}")
+            }
+        } else if self.controller.is_some() {
+            let ctrl = &w.plan;
             let robot = ctrl["robot"].as_str().unwrap_or(self.robot_name.as_str());
             let target = match ctrl["kind"].as_str() {
-                Some("table-transfer") => "Table transfer".to_owned(),
-                Some("visual-approach") => "Visual approach".to_owned(),
-                _ => {
-                    let joint = ctrl["joint"].as_str().unwrap_or("left_j2_pitch");
-                    let delta = ctrl["delta_rad"].as_f64().unwrap_or(0.1);
-                    format!("{joint} ({delta:+.2} rad)")
-                }
+                Some("table-transfer") => i18n::tr("Table transfer"),
+                Some("visual-approach") => i18n::tr("Visual approach"),
+                _ => match (ctrl["joint"].as_str(), ctrl["delta_rad"].as_f64()) {
+                    (Some(joint), Some(delta)) => format!("{joint} ({delta:+.2} rad)"),
+                    _ => ctrl["task"].as_str().unwrap_or_default().to_owned(),
+                },
             };
-            format!(
-                "Active workspace   /   {robot}   /   {target}   /   controller {}   /   {}",
-                self.controller_sha.get(..10).unwrap_or(""),
-                self.worker_alias()
-            )
+            let scene = i18n::tr("No bound scene");
+            format!("{scene}   /   {robot} · {target}   /   {controller}")
         } else {
-            "Prepare a controller in Task first".into()
+            i18n::tr("Prepare a controller in Task first")
         };
-        let has_runnable =
-            (self.task.is_some() || self.controller.is_some()) && batch_err.is_none();
+        let has_runnable = self.controller.is_some() && issue.is_none();
         self.view.label(cx, ids!(exp_context)).set_text(cx, &text);
         dorobot_studio_core::ui::frame::set_button_enabled(
             cx,
@@ -1402,45 +1415,14 @@ impl ExperimentPane {
     }
 }
 impl ExperimentPaneRef {
-    pub fn update_with_scenario(
+    pub fn update(
         &self,
         cx: &mut Cx,
         w: &Workbench,
-        selected: Option<&dorobot_studio_core::api::dora_factory::DoraScenarioSummary>,
         bus: Option<&dorobot_studio_core::studio_state::StudioControlBus>,
     ) {
         if let Some(mut p) = self.borrow_mut() {
             p.context(cx, w, bus);
-            if let Some(sc) = selected {
-                let zh = dorobot_studio_core::i18n::language()
-                    == dorobot_studio_core::i18n::Language::Chinese;
-                let friendly = dorobot_studio_core::api::skill_registry::friendly_scenario_title(
-                    &sc.id,
-                    &sc.title,
-                    zh,
-                );
-                let cur_ctx = p.view.label(cx, ids!(exp_context)).text();
-                let banner = if sc.source
-                    == dorobot_studio_core::api::dora_factory::ScenarioSource::ActiveStudioTask
-                {
-                    if zh {
-                        format!("当前场景任务：{friendly}   ·   {cur_ctx}")
-                    } else {
-                        format!("Selected: {friendly}   ·   {cur_ctx}")
-                    }
-                } else if zh {
-                    format!(
-                        "关联场景：{friendly}（{} 物体）  ·  本地批量控制器：{cur_ctx}  ·  提示：扰动门禁进化请使用「自进化实验」",
-                        sc.object_count
-                    )
-                } else {
-                    format!(
-                        "Scenario: {friendly} ({} objs)  ·  Local batch controller: {cur_ctx}  ·  Tip: use RSI Experiments for Dora Gate perturbations",
-                        sc.object_count
-                    )
-                };
-                p.view.label(cx, ids!(exp_context)).set_text(cx, &banner);
-            }
         }
     }
 }

@@ -183,11 +183,23 @@ impl Panel {
                 .root
                 .scene_task_browser(cx, ids!(scene_browser))
                 .arena_url(cx);
-            self.prepared_run = false;
             match dora_act {
+                dorobot_studio_core::studio_state::PendingDoraAction::OpenTaskExperiment {
+                    scenario_id,
+                } => {
+                    self.dora_factory_open = true;
+                    self.experiment_open = false;
+                    self.root
+                        .scene_task_browser(cx, ids!(scene_browser))
+                        .refresh_catalog(cx, scenario_id.as_deref());
+                    self.root
+                        .dora_factory_pane(cx, ids!(dora_factory_pane))
+                        .open_for_task(scenario_id);
+                }
                 dorobot_studio_core::studio_state::PendingDoraAction::RerunLiveSkill {
                     scenario_id,
                 } => {
+                    self.prepared_run = false;
                     self.dora_factory_open = false;
                     self.experiment_open = false;
                     self.run_live_mode = true;
@@ -219,6 +231,7 @@ impl Panel {
                 dorobot_studio_core::studio_state::PendingDoraAction::LaunchRsiExperiment {
                     spec,
                 } => {
+                    self.prepared_run = false;
                     self.dora_factory_open = true;
                     self.experiment_open = false;
                     self.root
@@ -480,10 +493,10 @@ impl Panel {
             return;
         }
         if self.experiment_open {
-            self.label(cx, ids!(context_label), "AISLE · Nexus   /   Experiments");
+            self.label(cx, ids!(context_label), if zh_nav { "批量实验" } else { "Batch" });
             self.root
                 .experiment_pane(cx, ids!(experiment_pane))
-                .update_with_scenario(cx, w, selected_sc.as_ref(), bus);
+                .update(cx, w, bus);
             return;
         }
         if w.workers_open && !self.workers_loaded {

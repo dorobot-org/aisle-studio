@@ -1188,6 +1188,7 @@ impl SceneTaskBrowser {
                                 let was_selected =
                                     !self.selection_hidden && self.selected == sc_idx;
                                 self.selected = sc_idx;
+                                self.selection_hidden = false;
                                 if was_selected {
                                     if !self.expanded_scenarios.remove(&id) {
                                         self.expanded_scenarios.insert(id.clone());
@@ -1207,6 +1208,7 @@ impl SceneTaskBrowser {
                         if item.button(cx, ids!(leaf_btn)).clicked(actions) {
                             if let Some(sc) = self.scenarios.get(sc_idx) {
                                 self.selected = sc_idx;
+                                self.selection_hidden = false;
                                 self.pending_action = Some(
                                     SceneTaskBrowserAction::SelectedLiveStage(sc.id.clone()),
                                 );
@@ -1219,6 +1221,7 @@ impl SceneTaskBrowser {
                         if item.button(cx, ids!(leaf_btn)).clicked(actions) {
                             if let Some(sc) = self.scenarios.get(sc_idx) {
                                 self.selected = sc_idx;
+                                self.selection_hidden = false;
                                 self.pending_action = Some(
                                     SceneTaskBrowserAction::SelectedFrozenSkill(sc.id.clone()),
                                 );
@@ -1231,6 +1234,7 @@ impl SceneTaskBrowser {
                         if item.button(cx, ids!(leaf_btn)).clicked(actions) {
                             if let Some(sc) = self.scenarios.get(sc_idx) {
                                 self.selected = sc_idx;
+                                self.selection_hidden = false;
                                 self.pending_action =
                                     Some(SceneTaskBrowserAction::SelectedHistoryRun {
                                         scenario_id: sc.id.clone(),
@@ -1278,6 +1282,7 @@ impl SceneTaskBrowserRef {
 
     pub fn selected_scenario(&self) -> Option<DoraScenarioSummary> {
         self.borrow()
+            .filter(|i| !i.selection_hidden)
             .and_then(|i| i.scenarios.get(i.selected).cloned())
     }
 
@@ -1332,6 +1337,7 @@ impl SceneTaskBrowserRef {
         if let Some(mut inner) = self.borrow_mut() {
             if let Some(pos) = inner.scenarios.iter().position(|s| s.id == id) {
                 inner.selected = pos;
+                inner.selection_hidden = false;
                 inner.expanded_scenarios.insert(id.to_owned());
                 inner.rebuild_tree_rows();
                 inner.view.redraw(cx);

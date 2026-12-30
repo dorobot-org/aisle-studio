@@ -1795,5 +1795,8 @@
   "No batch.json or trial result.json files found in {0}": "在 {0} 中未找到 batch.json 或试验的 result.json",
   "Invalid batch.json: {0}": "批次文件 batch.json 无效。{0}",
   "Previous case": "上一个案例",
-  "Next case": "下一个案例"
+  "Next case": "下一个案例",
+  "Visual approach": "视觉接近",
+  "No bound scene": "未绑定场景",
+  "The scene task bound to this controller is missing or changed. Prepare it again in Task.": "控制器绑定的场景任务缺失或已更改。请前往「任务」重新准备控制器。"
 }
