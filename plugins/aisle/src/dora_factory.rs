@@ -933,6 +933,12 @@ enum DraftOrigin {
 }
 
 impl DraftOrigin {
+    // A task handoff must never persist a runnable draft with no chosen target.
+    // Reusable templates and standalone, unfinished browser drafts stay editable.
+    fn can_save(&self, spec: &RsiExperimentSpec) -> bool {
+        matches!(self, Self::Browser) || spec.scenarios.iter().any(|id| !id.trim().is_empty())
+    }
+
     fn scenario<'a>(
         &self,
         browser_id: Option<&str>,
@@ -2249,7 +2255,11 @@ impl DoraFactoryPane {
         let missing_task = matches!(self.draft_origin, DraftOrigin::Task(_))
             && self.draft_origin.scenario(None, &self.catalog).is_none()
             && spec.scenarios.is_empty();
-        frame::set_button_enabled(cx, &self.view.widget(cx, ids!(bld_save_draft)), !missing_task);
+        frame::set_button_enabled(
+            cx,
+            &self.view.widget(cx, ids!(bld_save_draft)),
+            self.draft_origin.can_save(&spec),
+        );
         let sc_text = if missing_task {
             if zh {
                 "当前任务未绑定或暂不支持。请从列表选择并添加场景后再保存。".into()
@@ -3427,12 +3437,14 @@ impl DoraFactoryPane {
                     let s = self.ensure_draft_spec(zh);
                     if !s.scenarios.contains(&sc.id) {
                         s.scenarios.push(sc.id);
+                        self.builder_feedback.clear();
                     }
                     self.view.redraw(cx);
                 }
             }
             if self.view.button(cx, ids!(bld_clear_sc_btn)).clicked(actions) {
                 self.ensure_draft_spec(zh).scenarios.clear();
+                self.builder_feedback.clear();
                 self.view.redraw(cx);
             }
 
@@ -3585,7 +3597,7 @@ impl DoraFactoryPane {
                 }
             }
             if self.view.button(cx, ids!(bld_save_draft)).clicked(actions) {
-                if let Some(spec) = self.draft_spec.clone() {
+                if let Some(spec) = self.draft_spec.clone().filter(|s| self.draft_origin.can_save(s)) {
                     match rsi_experiments::save_experiment_spec(&self.aisle_root(), &spec) {
                         Ok(p) => {
                             self.selected_exp_id = Some(spec.normalized().id);
@@ -3799,9 +3811,14 @@ impl DoraFactoryPaneRef {
         }
     }
 
-    pub fn poll_background(&self) -> bool {
+    pub fn use_browser_for_new_drafts(&self) {
         if let Some(mut inner) = self.borrow_mut() {
             inner.draft_origin = DraftOrigin::Browser;
+        }
+    }
+
+    pub fn poll_background(&self) -> bool {
+        if let Some(mut inner) = self.borrow_mut() {
             let root = inner.studio_root();
             let aisle = inner.aisle_root();
             let fin = inner.worker_pool.poll(&root, &aisle);
@@ -4132,6 +4149,19 @@ mod draft_tests {
             predicate_names: vec![],
             training_run_count: 0,
             frozen: None,
+        }
+    }
+
+    #[test]
+    fn clearing_a_task_draft_requires_an_explicit_selection_before_saving() {
+        let mut draft = RsiExperimentSpec::new_draft(Vec::new(), false);
+        assert!(DraftOrigin::Browser.can_save(&draft));
+        for origin in [DraftOrigin::Task(None), DraftOrigin::Task(Some("reach".into()))] {
+            assert!(!origin.can_save(&draft));
+            draft.scenarios.push("chosen".into());
+            assert!(origin.can_save(&draft));
+            draft.scenarios.clear();
+            assert!(!origin.can_save(&draft));
         }
     }
 

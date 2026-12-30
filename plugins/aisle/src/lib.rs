@@ -2239,11 +2239,19 @@ impl PluginPanel for Panel {
                 self.root.redraw(cx);
                 return true;
             }
-            match self
-                .root
-                .scene_task_browser(cx, ids!(scene_browser))
-                .action(actions)
-            {
+            let browser_action = self.root.scene_task_browser(cx, ids!(scene_browser)).action(actions);
+            // A real browser selection changes the default for the next draft.
+            // Switching tabs or polling background work must not change it.
+            if matches!(
+                &browser_action,
+                SceneTaskBrowserAction::SelectedScenario(_)
+                    | SceneTaskBrowserAction::SelectedLiveStage(_)
+                    | SceneTaskBrowserAction::SelectedFrozenSkill(_)
+                    | SceneTaskBrowserAction::SelectedHistoryRun { .. }
+            ) {
+                self.root.dora_factory_pane(cx, ids!(dora_factory_pane)).use_browser_for_new_drafts();
+            }
+            match browser_action {
                 SceneTaskBrowserAction::SelectedScenario(_sc_id)
                 | SceneTaskBrowserAction::SelectedLiveStage(_sc_id) => {
                     let is_mujoco_sc = self
