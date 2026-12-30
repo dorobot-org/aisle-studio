@@ -16,4 +16,5 @@ pub mod l2_skills;
 pub mod pose_tree;
 pub mod real_nano;
 pub mod rsi;
+pub mod system2_orchestrator;
 pub mod vlm_bridge;

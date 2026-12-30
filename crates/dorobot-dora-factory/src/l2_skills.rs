@@ -2024,3 +2024,274 @@ pub fn exec_visual_close_drawer_arm(
         ))
     }
 }
+
+// =========================================================================
+// System-2 Outer-Loop Station Alignment Primitives (for System-1 ImageWAM Handoff)
+// =========================================================================
+// 100% pure-Rust onboard-RGB perception + A* obstacle-free navigation.
+// Stops right BEFORE manipulation so neural ImageWAM (`native17_p14`) executes
+// all dexterous grasping, drawer pulling/pushing, lifting, placing, and tossing!
+
+/// Public onboard-RGB elevated-handle detector for System-2 stage completion verification.
+pub fn system2_scan_elevated_color_for_arm(
+    c: &mut impl L2ServiceClient,
+    color: &str,
+    center_z_world_m: f64,
+    reference_world: Option<XY>,
+    is_right: bool,
+) -> Result<(XY, XY, f64), String> {
+    scan_for_elevated_color_arm(c, color, center_z_world_m, reference_world, is_right)
+}
+
+/// System-2 outer-loop station alignment for `OpenDrawer`: navigates safely via A* corridor,
+/// visually locates the cyan handle via onboard RGB, servo-aligns base into the exact ±1.8 cm
+/// grasp sweet spot, and plants the opposite-arm counterweight. Returns `(init_handle_world_xy, aligned_handle_world_xy)`.
+#[allow(clippy::too_many_arguments)]
+pub fn system2_align_drawer_open_for_arm(
+    c: &mut impl L2ServiceClient,
+    obstacles: &[L2Obstacle],
+    handle_color: &str,
+    handle_hint_xy: XY,
+    handle_z_m: f64,
+    approach_yaw_deg: f64,
+    arm: &str,
+) -> Result<(XY, XY), String> {
+    const GRIP_HANDLE_OPEN_RAD: f64 = 0.06;
+    const TARGET_BX: f64 = 0.368;
+
+    let is_right = arm.eq_ignore_ascii_case("right");
+    let arm_str = if is_right { "right" } else { "left" };
+    let y_sign = if is_right { -1.0 } else { 1.0 };
+    let target_by: f64 = y_sign * 0.175;
+    let head_pan: f64 = y_sign * 0.28;
+
+    let (s, cs) = approach_yaw_deg.to_radians().sin_cos();
+    let fwd = [cs, s];
+    let left = [-s, cs];
+
+    let _ = c.call_manip("nav_posture", json!({ "steps": 55 }))?;
+    let stage_xy = [
+        handle_hint_xy[0] - fwd[0] * 0.60 - left[0] * target_by,
+        handle_hint_xy[1] - fwd[1] * 0.60 - left[1] * target_by,
+    ];
+    exec_safe_nav_corridor(c, obstacles, stage_xy, 0.30, 0.22)?;
+    exec_face_heading(c, approach_yaw_deg, 0.55)?;
+    let _ = c.call_manip("observe_posture", json!({ "steps": 55, "arm": arm_str }))?;
+    let _ = c.call_manip("head_look", json!({ "pan_rad": head_pan, "tilt_rad": 0.36, "steps": 24 }))?;
+
+    let (_, w_init, _) =
+        scan_for_elevated_color_arm(c, handle_color, handle_z_m, Some(handle_hint_xy), is_right)
+            .or_else(|_| scan_for_elevated_color_arm(c, handle_color, handle_z_m, None, is_right))?;
+    let mut ref_w = w_init;
+
+    for _ in 0..4 {
+        let (b, w, yaw) =
+            scan_for_elevated_color_arm(c, handle_color, handle_z_m, Some(ref_w), is_right)
+                .or_else(|_| {
+                    scan_for_elevated_color_arm(c, handle_color, handle_z_m, None, is_right)
+                })?;
+        ref_w = w;
+        if wrap_deg(approach_yaw_deg - yaw).abs() > 3.0 {
+            exec_face_heading(c, approach_yaw_deg, 0.55)?;
+            continue;
+        }
+        let dx = b[0] - TARGET_BX;
+        let dy = b[1] - target_by;
+        if (TARGET_BX - 0.018..=TARGET_BX + 0.028).contains(&b[0])
+            && (target_by - 0.028..=target_by + 0.028).contains(&b[1])
+        {
+            break;
+        }
+        if dy.abs() > 0.024 {
+            let _ = c.call_nav(
+                "strafe_distance",
+                json!({ "distance_m": clamp(dy * 0.92, -0.18, 0.18), "speed_m_s": 0.14 }),
+            )?;
+        }
+        if dx.abs() > 0.020 {
+            let _ = c.call_nav(
+                "drive_distance",
+                json!({ "distance_m": clamp(dx * 0.92, -0.18, 0.24), "speed_m_s": 0.11 }),
+            )?;
+        }
+    }
+    let _ = c.call_manip("step", json!({ "steps": 8 }))?;
+    if let Ok((_, w_fresh, _)) =
+        scan_for_elevated_color_arm(c, handle_color, handle_z_m, Some(ref_w), is_right)
+    {
+        ref_w = w_fresh;
+    }
+    let cw_vals = if is_right {
+        json!({
+            "left_j1_yaw": -2.55, "left_j2_pitch": 1.80, "left_j3_pitch": -1.55,
+            "left_j4_pitch": -0.40, "left_j5_roll": 0.0, "left_j6_gripper": 0.40,
+            "right_j6_gripper": GRIP_HANDLE_OPEN_RAD,
+        })
+    } else {
+        json!({
+            "right_j1_yaw": -2.55, "right_j2_pitch": 1.80, "right_j3_pitch": -1.55,
+            "right_j4_pitch": -0.40, "right_j5_roll": 0.0, "right_j6_gripper": 0.40,
+            "left_j6_gripper": GRIP_HANDLE_OPEN_RAD,
+        })
+    };
+    let _ = c.call_manip("set_joints", json!({ "values": cw_vals, "steps": 45, "settle_steps": 6 }))?;
+    Ok((w_init, ref_w))
+}
+
+/// System-2 outer-loop station alignment for floor object pickup: navigates safely via A* corridor,
+/// visually locates `color` via onboard RGB, and closed-loop servos the object into the exact ±8 mm
+/// grasp sweet spot `[0.338, ±0.206]` with counterweight already deployed.
+#[allow(clippy::too_many_arguments)]
+pub fn system2_align_floor_object_for_arm(
+    c: &mut impl L2ServiceClient,
+    obstacles: &[L2Obstacle],
+    color: &str,
+    search_hint_xy: XY,
+    obj_h: f64,
+    arm: &str,
+) -> Result<XY, String> {
+    let is_right = arm.eq_ignore_ascii_case("right");
+    let arm_str = if is_right { "right" } else { "left" };
+    let y_sign = if is_right { -1.0 } else { 1.0 };
+
+    let _ = c.call_manip("nav_posture", json!({ "steps": 55 }))?;
+    let (cur_p, _) = sense_pose(c)?;
+    let (staging, staging_yaw) =
+        pick_approach_staging_for_arm(cur_p, search_hint_xy, obstacles, 0.50, is_right);
+    let mut stage_obs: Vec<L2Obstacle> = obstacles.to_vec();
+    let cube_idx = stage_obs.len();
+    stage_obs.push(L2Obstacle {
+        name: color.to_owned(),
+        center: search_hint_xy,
+        half: [0.005, 0.005],
+        yaw_deg: 0.0,
+    });
+    let use_stage_obs = nav_plan(c, cur_p, staging, &stage_obs, 0.315)
+        .map(|pts| {
+            let mut plen = 0.0;
+            for w in pts.windows(2) {
+                plen += dist2(w[0], w[1]);
+            }
+            plen <= dist2(cur_p, staging) + 1.40
+        })
+        .unwrap_or(false);
+    if use_stage_obs {
+        exec_safe_nav_corridor(c, &stage_obs, staging, 0.315, 0.24)?;
+    } else {
+        stage_obs.truncate(cube_idx);
+        exec_safe_nav_corridor(c, &stage_obs, staging, 0.315, 0.24)?;
+    }
+    exec_face_heading(c, staging_yaw, 0.60)?;
+    let _ = c.call_manip("observe_posture", json!({ "steps": 55, "arm": arm_str }))?;
+    let _ = c.call_manip("head_look", json!({ "pan_rad": 0.0, "tilt_rad": 0.60, "steps": 25 }))?;
+
+    let (_, ref_w, _) = scan_for_color(c, color, obj_h, Some(search_hint_xy))
+        .or_else(|_| scan_for_color(c, color, obj_h, None))?;
+    let goal = [0.338, y_sign * 0.206];
+    let (_aligned, w) = visual_servo_to_grasp_zone_for_arm(c, color, obj_h, ref_w, goal, is_right)?;
+    let _ = c.call_manip("step", json!({ "steps": 8 }))?;
+    Ok(w)
+}
+
+/// System-2 outer-loop dock alignment for placing/tossing a held item onto a receptacle.
+#[allow(clippy::too_many_arguments)]
+pub fn system2_dock_to_receptacle_for_arm(
+    c: &mut impl L2ServiceClient,
+    obstacles: &[L2Obstacle],
+    color: &str,
+    rec: &L2ReceptacleSpec,
+    slot_offset_m: f64,
+    obj_height_m: f64,
+    is_right: bool,
+) -> Result<f64, String> {
+    dock_to_receptacle_arm(c, obstacles, color, rec, slot_offset_m, obj_height_m, None, is_right)
+}
+
+/// System-2 outer-loop station alignment for `CloseDrawer`: aligns the closing arm in front of
+/// the opened cyan drawer handle via onboard RGB + counterweight ready for ImageWAM push-close.
+#[allow(clippy::too_many_arguments)]
+pub fn system2_align_drawer_close_for_arm(
+    c: &mut impl L2ServiceClient,
+    obstacles: &[L2Obstacle],
+    handle_color: &str,
+    open_handle_hint_xy: XY,
+    handle_z_m: f64,
+    approach_yaw_deg: f64,
+    arm: &str,
+) -> Result<XY, String> {
+    const GRIP_HANDLE_OPEN_RAD: f64 = 0.06;
+    const TARGET_BX: f64 = 0.368;
+
+    let is_right = arm.eq_ignore_ascii_case("right");
+    let arm_str = if is_right { "right" } else { "left" };
+    let y_sign = if is_right { -1.0 } else { 1.0 };
+    let target_by: f64 = y_sign * 0.175;
+    let head_pan: f64 = y_sign * 0.28;
+
+    let (s, cs) = approach_yaw_deg.to_radians().sin_cos();
+    let fwd = [cs, s];
+    let left = [-s, cs];
+
+    let _ = c.call_manip("nav_posture", json!({ "steps": 55 }))?;
+    let stage_xy = [
+        open_handle_hint_xy[0] - fwd[0] * 0.56 - left[0] * target_by,
+        open_handle_hint_xy[1] - fwd[1] * 0.56 - left[1] * target_by,
+    ];
+    exec_safe_nav_corridor(c, obstacles, stage_xy, 0.30, 0.22)?;
+    exec_face_heading(c, approach_yaw_deg, 0.55)?;
+    let _ = c.call_manip("observe_posture", json!({ "steps": 55, "arm": arm_str }))?;
+    let _ = c.call_manip("head_look", json!({ "pan_rad": head_pan, "tilt_rad": 0.36, "steps": 24 }))?;
+
+    let (_, w_start, _) =
+        scan_for_elevated_color_arm(c, handle_color, handle_z_m, Some(open_handle_hint_xy), is_right)
+            .or_else(|_| scan_for_elevated_color_arm(c, handle_color, handle_z_m, None, is_right))?;
+    let mut ref_w = w_start;
+
+    for _ in 0..4 {
+        let (b, w, yaw) =
+            scan_for_elevated_color_arm(c, handle_color, handle_z_m, Some(ref_w), is_right)
+                .or_else(|_| {
+                    scan_for_elevated_color_arm(c, handle_color, handle_z_m, None, is_right)
+                })?;
+        ref_w = w;
+        if wrap_deg(approach_yaw_deg - yaw).abs() > 3.0 {
+            exec_face_heading(c, approach_yaw_deg, 0.55)?;
+            continue;
+        }
+        let dx = b[0] - TARGET_BX;
+        let dy = b[1] - target_by;
+        if (TARGET_BX - 0.018..=TARGET_BX + 0.028).contains(&b[0])
+            && (target_by - 0.028..=target_by + 0.028).contains(&b[1])
+        {
+            break;
+        }
+        if dy.abs() > 0.024 {
+            let _ = c.call_nav(
+                "strafe_distance",
+                json!({ "distance_m": clamp(dy * 0.92, -0.18, 0.18), "speed_m_s": 0.14 }),
+            )?;
+        }
+        if dx.abs() > 0.020 {
+            let _ = c.call_nav(
+                "drive_distance",
+                json!({ "distance_m": clamp(dx * 0.92, -0.18, 0.24), "speed_m_s": 0.11 }),
+            )?;
+        }
+    }
+    let _ = c.call_manip("step", json!({ "steps": 8 }))?;
+    let cw_vals = if is_right {
+        json!({
+            "left_j1_yaw": -2.55, "left_j2_pitch": 1.80, "left_j3_pitch": -1.55,
+            "left_j4_pitch": -0.40, "left_j5_roll": 0.0, "left_j6_gripper": 0.40,
+            "right_j6_gripper": GRIP_HANDLE_OPEN_RAD,
+        })
+    } else {
+        json!({
+            "right_j1_yaw": -2.55, "right_j2_pitch": 1.80, "right_j3_pitch": -1.55,
+            "right_j4_pitch": -0.40, "right_j5_roll": 0.0, "right_j6_gripper": 0.40,
+            "left_j6_gripper": GRIP_HANDLE_OPEN_RAD,
+        })
+    };
+    let _ = c.call_manip("set_joints", json!({ "values": cw_vals, "steps": 45, "settle_steps": 6 }))?;
+    Ok(ref_w)
+}

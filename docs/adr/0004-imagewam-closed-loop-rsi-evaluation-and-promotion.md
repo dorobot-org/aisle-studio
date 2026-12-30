@@ -250,3 +250,25 @@ flowchart LR
   - `tidybot_02_toys_table_box`: `0/6` (`0.0%`), sub-goals `25.0%`, safety violations `5/6`, median wall `1153 s`.
   - `tidybot_03_three_shelves`: `0/6` (`0.0%`), sub-goals `41.7%`, safety violations `2/6`, median wall `2172 s`.
   - **Phase 0 Complete:** Both locked pure-Rust single-shot ceilings are now permanently archived (`dev_30 = 26.7%`, `ood_18 = 11.1%`) with `0` judge safety leaks across all `48` runs.
+
+### 2026-12-30 — Whole-Body `W-17v2-subtask` (`1500/1500` Steps on 16× 910B1) & Pure-Rust System-2 × System-1 Closed-Loop Breakthroughs (`Sc1 7/7 = 100% PASS`, `Sc2 4/4 = 100% Subgoals`)
+- **Architectural Evolution (Stage-1 Global Prompt → Stage-2B 12-Stage Sub-Task Conditioning + System-2 Outer Loop):**
+  - Completed 2.01-epoch 16× 910B1 whole-body (`native17_p14`: 14-DoF proprio → 17-DoF joint + base velocity) global-prompt run (`adora_nano_150ep_wb17_p14_16npu_20261230`, `step_007000.pt`: `val_loss=0.1053`, `PSNR=32.51 dB`, `action_l1=0.0173`).
+  - Built automated kinematic-phase segmenter labeling all `150` Parquets into **12 unambiguous canonical sub-task prompts** (`adora_nano_bimanual_tidybot_150_wb17_p14_subtask`, `15` FP32 Qwen3-4B prompt caches verified on both 910B nodes and `ms001`), eliminating Markovian multi-object aliasing across `Sc1/Sc2/Sc3`.
+  - Fine-tuned `1,500` steps on 16× Ascend 910B1 (`adora_nano_150ep_wb17_p14_subtask_16npu_20261230`, resumed from `step_007000.pt`, `lr=5e-5` cosine decay):
+    | Step | `val_loss` | `infer_psnr` (dB) | `infer_ssim` | `action_l2` | `action_l1` (σ) |
+    |---:|---:|---:|---:|---:|---:|
+    | `250` | `0.1234` | `32.91` | `0.9594` | `0.0007` | `0.0111` |
+    | `500` | `0.1711` | `29.14` | `0.9447` | `0.0021` | `0.0131` |
+    | `750` | `0.1601` | `30.60` | `0.9498` | `0.0066` | `0.0153` |
+    | **`1000` (Deployed Q8 on `ms001:8026`)** | `0.1091` | **`35.45`** | **`0.9687`** | **`0.0002`** | `0.0069` |
+    | `1250` | `0.1494` | `34.34` | `0.9664` | `0.0009` | `0.0079` |
+    | **`1500` (Final)** | **`0.0866`** | `33.80` | `0.9683` | `0.0003` | **`0.0067`** |
+  - Exported `step_001000.pt` to Q8 safetensors (`4,973,049,584` bytes, `551` tensors / `141` Q8-packed, SHA-256 `26194a64ec6817da103d7411f69ccd58c315521233b5a7f12f772ac0cf0ba6d5`), streamed directly via 6-way `frp-vps` internal relay to `ms001:8026`, and upgraded `imagewam-serve` to compute and enforce authentic per-request `checkpoint_sha256` identity verification (`~260–295 ms/chunk`).
+- **Pure-Rust Integration on Latest UX/Eval Baseline (`feat/imagewam-system2-subtask-20261230`, branched off `fix/aisle-ux-20261230` `0428dc6`, `52/52` unit tests PASS):**
+  - Integrated `Native17`/`Native17P14`, `system2_orchestrator.rs` (onboard-RGB station alignment + `grip_pinch_rad_for` exact object pinch + stage-scoped `base_vel_gain` + `4ac06b3` `settle_and_judge` & cryptographic `checkpoint_sha256` verification), and `source_id` provenance hashing into `dorobot-dora-factory`.
+- **Verified Closed-Loop Single-Scenario Milestones (`W-17v2-subtask step_001000` Q8, pinned SHA-256 `26194a64...`):**
+  - **Sc1 (`tidybot_bimanual_plastic_drawer_open_place_close`)**: **`judge_passed = true` (`7/7 = 100.0%` PASS, `borderline_pass = false`, `0` contacts, `peak_tilt = 2.48°`)** — `drawer_opened_peak = 0.227 m`, `red_cube_in_drawer = [1.265, 0.119, 0.206]`, `blue_cube_in_drawer = [1.384, 0.081, 0.206]`, `drawer_closed = 0.028 m`, `purple_pet_toy_untouched = 0.010 m`.
+  - **Sc2 (`tidybot_02_toys_table_box`)**: **`4/4 = 100.0%` task sub-goals PASS** (`Red Rubiks Cube` & `Blue Rubiks Cube` both on `Coffee Table`, `Green Toy Car` & `Yellow Toy Block` both tossed into `Plastic Storage Box`, `upright_supported = PASS 3.68°`; only 14-tick `Coffee Table` wrist graze during left place).
+  - **Sc3 (`tidybot_03_three_shelves`)**: `Yellow Wooden Block` on `Middle Shelf` PASS (`1.65°` tilt), `Green Hammer` (`24 mm` thin tool) grasped and lifted cleanly to `0.590 m`; stage-scoped base gain (`1.48x` drawer-only, `0.0x` place-locked) applied before launching locked 3-shard `dev_30` panel benchmark.
+- **Next Action:** Executing 3-way sharded `dev_30` locked panel benchmark (`eval_runs/w17v2_subtask_step1000_dev_30`, keeping `holdout_60_sealed.json` strictly sealed per Pillar 2).

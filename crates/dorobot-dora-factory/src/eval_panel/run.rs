@@ -64,6 +64,7 @@ pub(super) fn source_id(wam: bool) -> String {
         hash.update(include_bytes!("../l2_skills.rs"));
         hash.update(include_bytes!("../l2_graph.rs"));
         hash.update(include_bytes!("../imagewam_client.rs"));
+        hash.update(include_bytes!("../system2_orchestrator.rs"));
         hash.update(include_bytes!("../bin/imagewam_eval_suite.rs"));
     } else {
         hash.update(include_bytes!("../l2_graph.rs"));
