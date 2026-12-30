@@ -30,6 +30,25 @@ fn scene_object<'a>(scene: &'a Value, name: &str) -> Result<&'a Value, String> {
         .ok_or_else(|| format!("Missing {name} in scenario"))
 }
 
+fn live_shelf<'a>(eval: &'a Value, spec: &Value) -> Result<&'a Value, String> {
+    let name = spec["name"].as_str().ok_or("Unnamed shelf")?;
+    let mut matches = eval["static_objects"]
+        .as_array()
+        .ok_or("Missing live shelf measurements")?
+        .iter()
+        .filter(|o| o["name"] == name);
+    let shelf = matches
+        .next()
+        .ok_or_else(|| format!("Missing live {name}"))?;
+    if matches.next().is_some()
+        || spec["asset_id"] != "bookshelf"
+        || vector(shelf, "dimensions_m")?.iter().any(|x| *x <= 0.)
+    {
+        return Err(format!("Invalid live shelf measurement for {name}"));
+    }
+    Ok(shelf)
+}
+
 /// Check the response envelope before interpreting any metrics. A protocol
 /// error is retryable, whereas a measured task failure counts in the panel.
 pub fn validate_checks<'a>(
@@ -174,27 +193,35 @@ fn observe(
                     let lift = scalar(m, "lift_m")?;
                     let min = scalar(pred, "min_lift_m")?;
                     margin(lift, min, "m");
-                    if !m["on_surface"].is_boolean() {
-                        return Err(format!("No surface result for {name}"));
+                    if !m["on_surface"].is_boolean()
+                        || placement::displacement(vector(m, "xyz_m")?, center) > 1e-6
+                    {
+                        return Err(format!("Inconsistent surface measurements for {name}"));
                     }
                     ok &= lift >= min && m["on_surface"] == true;
                     if let Some(tier) = pred.get("tier") {
                         let obj = scene_object(scene, object)?;
-                        let surf =
+                        let spec =
                             scene_object(scene, pred["surface"].as_str().ok_or("Missing shelf")?)?;
+                        let surf = live_shelf(eval, spec)?;
+                        // Older Nexus helpers report position and dimensions
+                        // but omit the fixed orientation from the reset scene.
+                        let yaw = match surf.get("yaw_deg").or_else(|| spec.get("yaw_deg")) {
+                            Some(value) => value.as_f64().ok_or("Invalid shelf heading")?,
+                            None => 0.,
+                        };
                         let gap = placement::shelf_gap(
                             tier.as_str().ok_or("Invalid tier")?,
                             vector(surf, "position_m")?,
                             vector(surf, "dimensions_m")?,
-                            surf["yaw_deg"].as_f64().unwrap_or(0.0),
+                            yaw,
                             center,
                             vector(obj, "dimensions_m")?[2],
                         );
                         if let Some(g) = gap {
                             margin(g.abs(), placement::SHELF_TOLERANCE_M, "m");
                         }
-                        ok &= surf["asset_id"] == "bookshelf"
-                            && gap.is_some_and(|d| d.abs() <= placement::SHELF_TOLERANCE_M);
+                        ok &= gap.is_some_and(|d| d.abs() <= placement::SHELF_TOLERANCE_M);
                     }
                 }
                 _ => return Err(format!("Unsupported panel predicate {kind}")),
@@ -401,6 +428,42 @@ pub(super) mod tests {
         assert!(observe(&altered, p, &Value::Null, 10).is_err());
         altered["checks"] = json!([]);
         assert!(observe(&altered, p, &Value::Null, 10).is_err());
+    }
+
+    #[test]
+    fn shelf_support_follows_the_live_geometry_in_every_sample() {
+        let (_, mut sample) = drawer();
+        let sc = json!({
+            "scene":{"objects":[
+                {"name":"apple","dimensions_m":[0.064,0.064,0.064]},
+                {"name":"shelf","asset_id":"bookshelf","dimensions_m":[0.54,0.42,0.68],
+                 "position_m":[0.,0.,0.]}]},
+            "judge_predicates":[
+                {"name":"placed","type":"object_on_surface","object":"apple",
+                 "surface":"shelf","tier":"middle","min_lift_m":0.18},
+                {"name":"contacts","type":"zero_contacts"},
+                {"name":"tilt","type":"wheel_guard_ok","max_tilt_deg":5.0}
+            ]
+        });
+        sample["checks"] = json!([
+            {"type":"object_on_surface","name":"placed","passed":true,
+             "measured":{"xyz_m":[0.,0.,0.386],"lift_m":0.33,"on_surface":true}},
+            {"type":"zero_contacts","name":"contacts","passed":true,"measured":{}},
+            {"type":"wheel_guard_ok","name":"tilt","passed":true,"measured":{}}
+        ]);
+        sample["eval"]["dynamic_objects"]["apple"] = json!({"xyz_m":[0.,0.,0.386]});
+        sample["eval"]["static_objects"] = json!([sc["scene"]["objects"][1]]);
+        let mut frames = vec![sample; 10];
+        for (i, frame) in frames.iter_mut().enumerate() {
+            frame["tick"] = json!(10 + i * 5);
+            frame["eval"]["tick"] = frame["tick"].clone();
+        }
+        assert!(aggregate(&frames, &sc).unwrap().binary_passed);
+        let changed = &mut frames[4]["eval"]["static_objects"][0];
+        changed["dimensions_m"][2] = json!(0.82);
+        assert!(!aggregate(&frames, &sc).unwrap().binary_passed);
+        frames[4]["eval"]["static_objects"] = json!([]);
+        assert!(aggregate(&frames, &sc).is_err());
     }
 
     #[test]

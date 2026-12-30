@@ -3829,6 +3829,7 @@ impl NanoSimSession {
                     "name": o.name,
                     "position_m": o.position_m,
                     "dimensions_m": o.dimensions_m,
+                    "yaw_deg": o.yaw_deg,
                     "top_z_m": o.position_m[2] + o.dimensions_m[2],
                 }));
             }
