@@ -61,19 +61,24 @@ class ZScoreCodec:
 
     @staticmethod
     def _extract_mean_std(raw: dict[str, Any], primary: str, fallback: str) -> tuple[np.ndarray, np.ndarray]:
+        def vector(values):
+            if not isinstance(values, list) or any(type(v) not in (int, float) for v in values):
+                raise ValueError(f"{primary} statistics must be numeric arrays")
+            return np.asarray(values, dtype=np.float64)
+
         block = raw.get(primary)
         if isinstance(block, dict) and "default" in block and isinstance(block["default"], dict):
             d = block["default"]
             mean = d.get("global_mean", d.get("mean"))
             std = d.get("global_std", d.get("std"))
             if mean is not None and std is not None:
-                return np.asarray(mean, dtype=np.float64), np.asarray(std, dtype=np.float64)
+                return vector(mean), vector(std)
         fb = raw.get(fallback, {})
         mean = fb.get("global_mean", fb.get("mean"))
         std = fb.get("global_std", fb.get("std"))
         if mean is None or std is None:
             raise KeyError(f"Could not locate mean/std for '{primary}' or '{fallback}' in dataset_stats.json")
-        return np.asarray(mean, dtype=np.float64), np.asarray(std, dtype=np.float64)
+        return vector(mean), vector(std)
 
     def normalize_proprio(self, proprio: np.ndarray) -> np.ndarray:
         arr = np.asarray(proprio, dtype=np.float64)
@@ -250,9 +255,11 @@ def run_parity_test(dataset_dir: Path, cache_dir: Path | None = None, context_le
             except ImportError as exc:
                 missing.append(f"Cache verification unavailable: {exc}")
                 break
-            if (ctx is None or mask is None or ctx.ndim != 3 or tuple(ctx.shape[:2]) != (1, context_len)
+            if (ctx is None or mask is None or ctx.ndim != 3 or ctx.shape[2] == 0
+                    or tuple(ctx.shape[:2]) != (1, context_len)
                     or tuple(mask.shape) != (1, context_len) or not ctx.isfinite().all().item()
-                    or not mask.isfinite().all().item() or not mask.any().item()):
+                    or not mask.isfinite().all().item() or not mask.any().item()
+                    or not ((mask == 0) | (mask == 1)).all().item()):
                 raise ValueError("Invalid cached prompt tensors")
             cache_hits += 1
     if cache_hits != total_tasks or total_tasks == 0:
