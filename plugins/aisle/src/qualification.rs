@@ -72,6 +72,7 @@ pub(super) struct Qualification {
     robot: Option<Robot>,
     pin: Option<PinCheck>,
     catalog: Value,
+    choice_language: Option<i18n::Language>,
     pending: Option<mpsc::Receiver<Result<QualificationReply, String>>>,
     operation: String,
     message: String,
@@ -115,6 +116,19 @@ impl Qualification {
 
 fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
+}
+
+fn case_status(passed: bool) -> String {
+    i18n::tr(if passed { "passed" } else { "failed" })
+}
+
+// The local verifier writes stable, English measurement fields. Translate just
+// these display fields and leave stored receipts and user-entered text intact.
+fn measurement_fields(source: &str) -> String {
+    if i18n::language() != i18n::Language::Chinese {
+        return source.to_owned();
+    }
+    source.split(" · ").map(i18n::tr).collect::<Vec<_>>().join(" · ")
 }
 
 fn replay_folder(id: &str, index: u64) -> PathBuf {
@@ -191,10 +205,65 @@ impl Panel {
         });
     }
 
+    fn sync_qualification_choices(&mut self, cx: &mut Cx, robot: Robot) {
+        let qa = &mut self.qualification;
+        let language = i18n::language();
+        if qa.choice_language == Some(language) {
+            return;
+        }
+        qa.choice_language = Some(language);
+        let v = &qa.catalog;
+        let count = v["report"]["cases"].as_u64().unwrap_or(0);
+        let failures = v["failures"].as_array();
+        let selector = self.root.drop_down(cx, ids!(qa_case_selector));
+        let labels = (0..count)
+            .map(|i| {
+                let failed = failures.is_some_and(|rows| {
+                    rows.iter().any(|row| row["index"].as_u64() == Some(i))
+                });
+                format!("{i} · {}", case_status(!failed))
+            })
+            .collect();
+        selector.set_labels(cx, labels);
+        selector.set_selected_item(cx, qa.case_index);
+        let mut labels: Vec<_> = v["replay_cases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| {
+                let status = case_status(row["passed"] == true);
+                let fixture = s(&row["opening"], "fixture");
+                format!("{} {} · {fixture} · {status}", i18n::tr("Case"), row["index"])
+            })
+            .collect();
+        if labels.is_empty() {
+            labels.push(i18n::tr("No measured cases"));
+        }
+        qa.replay_index = qa.replay_index.min(labels.len() - 1);
+        let cases = self.root.drop_down(cx, ids!(qa_cases));
+        cases.set_labels(cx, labels);
+        cases.set_selected_item(cx, qa.replay_index);
+        let ids = v["ids"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let labels = if ids.is_empty() {
+            vec![i18n::tr("No registrations")]
+        } else {
+            ids.iter()
+                .map(|id| {
+                    let short = id.as_str().unwrap_or("").chars().take(16).collect::<String>();
+                    format!("{} · {short}", robot.name())
+                })
+                .collect()
+        };
+        let dd = self.root.drop_down(cx, ids!(qa_selector));
+        dd.set_labels(cx, labels);
+        dd.set_selected_item(cx, ids.iter().position(|id| id == &v["selected"]).unwrap_or(0));
+    }
+
     pub(super) fn qualification_sync(&mut self, cx: &mut Cx, w: &Workbench) {
         if self.qualification.robot != Some(w.robot) {
             self.qualification.robot = Some(w.robot);
             self.qualification.catalog = Value::Null;
+            self.qualification.choice_language = None;
             self.qualification.progress = None;
             self.qualification_op(cx, w, "list", None);
         }
@@ -246,69 +315,9 @@ impl Panel {
                         self.qualification.inspected = Value::Null;
                         self.qualification.case_index = 0;
                         self.qualification.exposure_index = 0;
-                        let cases = v["report"]["cases"].as_u64().unwrap_or(0);
-                        let selector = self.root.drop_down(cx, ids!(qa_case_selector));
-                        let failures = v["failures"].as_array();
-                        selector.set_labels(
-                            cx,
-                            (0..cases)
-                                .map(|i| {
-                                    let failed = failures.is_some_and(|rows| {
-                                        rows.iter().any(|row| row["index"].as_u64() == Some(i))
-                                    });
-                                    format!("{i} · {}", if failed { "failed" } else { "passed" })
-                                })
-                                .collect(),
-                        );
-                        selector.set_selected_item(cx, 0);
                         self.qualification.replay_index = 0;
                     }
-                    let mut labels: Vec<_> = v["replay_cases"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|row| {
-                            let status = if row["passed"] == true {
-                                "passed"
-                            } else {
-                                "failed"
-                            };
-                            let fixture = s(&row["opening"], "fixture");
-                            format!("Case {} · {fixture} · {status}", row["index"])
-                        })
-                        .collect();
-                    if labels.is_empty() {
-                        labels.push("No measured cases".into());
-                    }
-                    self.qualification.replay_index =
-                        self.qualification.replay_index.min(labels.len() - 1);
-                    let cases = self.root.drop_down(cx, ids!(qa_cases));
-                    cases.set_labels(cx, labels);
-                    cases.set_selected_item(cx, self.qualification.replay_index);
-                    let ids = v["ids"].as_array().cloned().unwrap_or_default();
-                    let labels = if ids.is_empty() {
-                        vec!["No registrations".into()]
-                    } else {
-                        ids.iter()
-                            .map(|id| {
-                                format!(
-                                    "{} · {}",
-                                    w.robot.name(),
-                                    id.as_str()
-                                        .unwrap_or("")
-                                        .chars()
-                                        .take(16)
-                                        .collect::<String>()
-                                )
-                            })
-                            .collect()
-                    };
-                    let dd = self.root.drop_down(cx, ids!(qa_selector));
-                    dd.set_labels(cx, labels);
-                    dd.set_selected_item(
-                        cx,
-                        ids.iter().position(|id| id == &v["selected"]).unwrap_or(0),
-                    );
+                    self.qualification.choice_language = None;
                     if v["checked"] == true {
                         self.qualification.message =
                             "Recorded measurements checked against the registration.".into();
@@ -330,6 +339,7 @@ impl Panel {
                 }
             }
         }
+        self.sync_qualification_choices(cx, w.robot);
         if self.qualification.pin.as_ref().is_none_or(|check| !check.matches(w)) {
             self.qualification.pin = Some(PinCheck::start(w));
         }
@@ -350,11 +360,12 @@ impl Panel {
         let zh =
             dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
         let scope = if let Some(desc) = v["suite_description"].as_str().filter(|s| !s.is_empty()) {
-            format!("{} · {desc}", w.robot.name())
+            format!("{} · {}", w.robot.name(), measurement_fields(desc))
         } else if reg {
             format!(
-                "{} · archived release simulation · {}",
+                "{} · {} · {}",
                 w.robot.name(),
+                i18n::tr("archived release simulation"),
                 s(v, "protocol")
             )
         } else if zh {
@@ -374,28 +385,36 @@ impl Panel {
                 .flatten()
                 .filter_map(Value::as_str)
                 .map(|value| match value {
+                    "onboard_rgb" if zh => "机载 RGB",
                     "onboard_rgb" => "onboard RGB",
                     "imu" => "IMU",
+                    "joint_encoders" if zh => "关节编码器",
+                    "scene" if zh => "场景",
                     "joint_encoders" => "joint encoders",
                     v => v,
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "{} {} · {} · Nexus · {}\nPackage {}\nController {}\nRegistration {}",
+                "{} {} · {} · Nexus · {}\n{} {}\n{} {}\n{} {}",
                 s(pin, "name"),
                 s(pin, "version"),
-                s(pin, "source"),
+                i18n::tr(s(pin, "source")),
                 inputs,
+                i18n::tr("Package"),
                 s(pin, "package_sha256"),
+                if zh { "控制器" } else { "Controller" },
                 s(v, "controller_sha256"),
+                i18n::tr("Registration"),
                 selected
             )
         } else if issue.is_none() {
             format!(
-                "Prepared {} · {}\nController {}",
+                "{} {} · {}\n{} {}",
+                i18n::tr("Prepared"),
                 s(&w.plan["spec_skill"]["package"], "name"),
-                s(&w.plan["spec_skill"]["package"], "source"),
+                i18n::tr(s(&w.plan["spec_skill"]["package"], "source")),
+                if zh { "控制器" } else { "Controller" },
                 w.prepared_digest().unwrap_or("")
             )
         } else {
@@ -434,26 +453,25 @@ impl Panel {
             v["finished"].as_u64().unwrap_or(0) as usize,
         ));
         let result = if r.is_object() {
-            format!(
-                "{} / {} passed · {} verified · {} {} · {}",
-                r["successes"],
-                r["cases"],
-                r["verified"],
-                r["guard_bypasses"]
-                    .as_u64()
-                    .map(|n| n.to_string())
-                    .unwrap_or_else(|| "unmeasured".into()),
-                if local {
-                    "command-limit violations"
-                } else {
-                    "guard bypasses"
-                },
-                if r["qualified"] == true {
-                    "Simulation gate met"
-                } else {
-                    "Below simulation gate"
-                }
-            )
+            let limit = i18n::tr(if local { "command-limit violations" } else { "guard bypasses" });
+            let gate = i18n::tr(if r["qualified"] == true {
+                "Simulation gate met"
+            } else {
+                "Below simulation gate"
+            });
+            let count = r["guard_bypasses"]
+                .as_u64()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| i18n::tr("unmeasured"));
+            if zh {
+                format!("通过 {}/{} · 已核验 {} · {limit} {count} · {gate}",
+                    r["successes"], r["cases"], r["verified"])
+            } else {
+                format!("{} / {} passed · {} verified · {count} {limit} · {gate}",
+                    r["successes"], r["cases"], r["verified"])
+            }
+        } else if reg && zh {
+            format!("已完成 {finished}/{cases} · 已启动 {started}")
         } else if reg {
             format!("{finished} of {cases} finished · {started} started")
         } else {
@@ -467,7 +485,10 @@ impl Panel {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|r| format!("Case {} · {}", r["index"], s(r, "reason")))
+            .map(|r| {
+                let reason = measurement_fields(s(r, "reason"));
+                format!("{} {} · {reason}", i18n::tr("Case"), r["index"])
+            })
             .collect::<Vec<_>>()
             .join("\n");
         self.label(cx, ids!(qa_failures), &failures);
@@ -509,9 +530,18 @@ impl Panel {
             .button(cx, ids!(qa_inspect_retry))
             .set_enabled(cx, self.qualification.pending.is_none());
         if show {
-            let scored = |passed: &Value| if passed == true { "passed" } else { "failed" };
-            self.label(cx,ids!(qa_comparison),&format!("Case {} · baseline {} → candidate {} · {} scored ticks · {} command-limit violations\nCandidate {}",
-                c["case"],scored(&c["baseline_passed"]),scored(&c["candidate_passed"]),c["physics_ticks"],c["bypasses"],s(c,"candidate_controller_sha256")));
+            let index = &c["case"];
+            let baseline = case_status(c["baseline_passed"] == true);
+            let candidate = case_status(c["candidate_passed"] == true);
+            let ticks = &c["physics_ticks"];
+            let violations = &c["bypasses"];
+            let digest = s(c, "candidate_controller_sha256");
+            let comparison = if zh {
+                format!("用例 {index} · 基线 {baseline} → 候选 {candidate} · 计分 {ticks} 步 · 指令越限 {violations} 次\n候选控制器 {digest}")
+            } else {
+                format!("Case {index} · baseline {baseline} → candidate {candidate} · {ticks} scored ticks · {violations} command-limit violations\nCandidate {digest}")
+            };
+            self.label(cx, ids!(qa_comparison), &comparison);
         }
         let review = &v["latest_review"];
         let signer_ready = std::env::var_os("DOROBOT_QUALIFICATION_SIGNING_KEY").is_some()
@@ -631,18 +661,15 @@ impl Panel {
             .widget(cx, ids!(qa_case_picker))
             .set_visible(cx, qa.inspected_retry.is_none());
         let v = &qa.inspected;
-        self.label(cx, ids!(qa_case_coverage), s(v, "coverage"));
-        self.label(
-            cx,
-            ids!(qa_case_summary),
-            if v.is_object() {
-                s(v, "summary")
-            } else if qa.pending.is_some() {
-                "Reading the recorded case…"
-            } else {
-                &qa.message
-            },
-        );
+        self.label(cx, ids!(qa_case_coverage), &measurement_fields(s(v, "coverage")));
+        let summary = if v.is_object() {
+            measurement_fields(s(v, "summary"))
+        } else if qa.pending.is_some() {
+            i18n::tr("Reading the recorded case…")
+        } else {
+            i18n::tr(&qa.message)
+        };
+        self.label(cx, ids!(qa_case_summary), &summary);
         let n = v["exposures"].as_u64().unwrap_or(0) as usize;
         self.root
             .widget(cx, ids!(qa_exposures))
@@ -670,9 +697,12 @@ impl Panel {
                 cx,
                 ids!(qa_exposure_caption),
                 &format!(
-                    "{}\nCamera order · head, left wrist, right wrist · RGB {}",
+                    "{}\n{}",
                     s(v, "caption"),
-                    s(v, "frame_sha256").get(..12).unwrap_or("")
+                    i18n::tr(&format!(
+                        "Camera order · head, left wrist, right wrist · RGB {}",
+                        s(v, "frame_sha256").get(..12).unwrap_or("")
+                    ))
                 ),
             );
         }
@@ -778,5 +808,24 @@ impl Panel {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_measurements_keep_the_joint_and_values_across_languages() {
+        let source = "left_j2_pitch · measured 0.0788 rad · error 0.0212 rad (limit 0.015) · within joint limits true · 121 ticks · 0 command-limit violations";
+        let previous = i18n::language();
+        i18n::set_language(i18n::Language::Chinese);
+        assert_eq!(measurement_fields(source),
+            "left_j2_pitch · 实测 0.0788 rad · 误差 0.0212 rad（上限 0.015） · 关节未超限 · 121 步 · 指令越限 0 次");
+        assert_eq!(measurement_fields("fixed-base joint inspection · local simulation only · require 2/2 and zero command-limit violations"),
+            "固定底座关节检查 · 仅限本地仿真 · 要求通过 2/2，且指令越限次数为零");
+        i18n::set_language(i18n::Language::English);
+        assert_eq!(measurement_fields(source), source);
+        i18n::set_language(previous);
     }
 }
