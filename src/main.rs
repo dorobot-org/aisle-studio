@@ -6402,7 +6402,9 @@ impl App {
                         })
                     })
                     .unwrap_or_else(|| i18n::text(self.language, "Active workspace"));
-                let ctrl_ctx = if w.prepared.is_some() {
+                let ctrl_ctx = if w.prepared.is_some()
+                    && w.plan["bound_task_sha256"].as_str() == self.bound_digest.as_deref()
+                {
                     i18n::text(self.language, "Controller ready")
                 } else {
                     i18n::text(self.language, "Controller not ready")

@@ -469,6 +469,7 @@ impl Panel {
             return;
         }
         if cameras {
+            use dorobot_studio_core::i18n::tr;
             let has_cal = robot_caps.supports_camera_calibration;
             for id in [ids!(calibration_path) as &[LiveId], ids!(browse_calibration), ids!(import_calibration)] {
                 self.root.widget(cx, id).set_visible(cx, has_cal);
@@ -482,37 +483,33 @@ impl Panel {
             self.root.button(cx, ids!(clear_calibration)).set_enabled(cx, !w.busy());
             let mut lines = Vec::new();
             if !has_cal {
-                lines.push(robot_caps.calibration_note.to_string());
+                lines.push(tr(robot_caps.calibration_note));
             } else {
                 let profile = if w.robot_calibration.is_null() {
                     &w.room_info["settings"]
                 } else {
                     &w.robot_calibration
                 };
-                lines.push(
-                    profile["calibration_source"]
-                        .as_str()
-                        .unwrap_or("URDF camera defaults")
-                        .to_owned(),
-                );
+                lines.push(tr(profile["calibration_source"].as_str().unwrap_or("URDF camera defaults")));
                 for &(name, label) in robot_caps.camera_mounts {
+                    let label = tr(label);
                     let check = &profile["camera_mount_checks"][name];
                     lines.push(match check["max_check_px"].as_f64() {
                         Some(error) => {
-                            format!("{label} · {error:.2} px max on {} check points", check["check_points"])
+                            tr(&format!("{label} · {error:.2} px max on {} check points", check["check_points"]))
                         }
                         // A surveyed camera is described by the survey, not by the defaults.
-                        None => capabilities::surveyed_camera_line(label, &profile["cameras"][name])
+                        None => capabilities::surveyed_camera_line(&label, &profile["cameras"][name])
                             .unwrap_or_else(|| match name {
                                 "head" => format!("{label} · 640×480 RGB-D · FOV 69° · head_tilt"),
                                 "left_wrist" => format!("{label} · 640×480 RGB · FOV 64° · left_wrist_cam"),
                                 "right_wrist" => format!("{label} · 640×480 RGB · FOV 64° · right_wrist_cam"),
-                                _ => format!("{label} · 640×480 RGB · URDF default mount"),
+                                _ => format!("{label} · 640×480 RGB · {}", tr("URDF default mount")),
                             }),
                     });
                 }
                 if w.robot_calibration.is_null() && profile["cameras"].is_object() {
-                    lines.push("Camera mounts loaded from the active workspace survey.".into());
+                    lines.push(tr("Camera mounts loaded from the active workspace survey."));
                 }
             }
             self.label(cx, ids!(calibration_detail), &lines.join("\n"));

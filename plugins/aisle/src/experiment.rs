@@ -132,6 +132,8 @@ pub struct ExperimentPane {
     #[rust]
     config: Value,
     #[rust]
+    uses_default_name: bool,
+    #[rust]
     publish_saved: bool,
     #[rust]
     last_input: Option<Result<Value, String>>,
@@ -245,7 +247,8 @@ impl ExperimentPane {
         if let Err(error) = self.load_workers(cx) {
             self.note(cx, &error);
         }
-        self.config = json!({"name":"Experiment batch","repeat_count":4,"base_seed":42,"seed_mode":"sequence","parameters":[],"recording":{"robot_trace":false,"agent_history":false},"overrides":{},"record_cameras":true});
+        self.uses_default_name = true;
+        self.config = json!({"name":i18n::tr("Experiment batch"),"repeat_count":4,"base_seed":42,"seed_mode":"sequence","parameters":[],"recording":{"robot_trace":false,"agent_history":false},"overrides":{},"record_cameras":true});
         self.language_rev = i18n::language_revision();
         self.option_labels(cx);
         self.view.label(cx, ids!(exp_summary)).set_text(cx, &i18n::tr("No batch selected"));
@@ -294,6 +297,11 @@ impl ExperimentPane {
             return;
         }
         self.language_rev = revision;
+        if self.uses_default_name {
+            let name = i18n::tr("Experiment batch");
+            self.set(cx, ids!(exp_name), &name);
+            self.config["name"] = name.into();
+        }
         self.option_labels(cx);
         self.scopes(cx);
         self.feature_names(cx);
@@ -349,6 +357,7 @@ impl ExperimentPane {
         };
         if let Some(config) = config {
             self.close_preview(cx);
+            self.uses_default_name = false;
             self.config = config;
             self.last_input = None;
             self.form(cx);
@@ -466,6 +475,7 @@ impl ExperimentPane {
                     v["controller_sha256"].as_str() == Some(self.controller_sha.as_str())
                 })
             {
+                self.uses_default_name = false;
                 self.config = cfg;
                 self.form(cx);
                 self.view
@@ -812,7 +822,7 @@ impl ExperimentPane {
                         json_file(p)
                             .ok()
                             .and_then(|v| v["name"].as_str().map(String::from))
-                            .unwrap_or_else(|| "Unavailable configuration".into())
+                            .unwrap_or_else(|| i18n::tr("Unavailable configuration"))
                     })
                     .collect(),
             );
@@ -1154,6 +1164,7 @@ impl ExperimentPane {
             }
             self.config["worker_id"] = self.workers.identity.clone().into();
         }
+        self.uses_default_name = false;
         let mut cfg = self.config.clone();
         if let Some(task) = &self.task {
             cfg["scene"] = json!({"id":task.scene.id,"revision":task.scene.revision});
@@ -1202,6 +1213,9 @@ impl ExperimentPane {
             ($id:expr) => {
                 self.view.button(cx, $id).clicked(a)
             };
+        }
+        if self.view.text_input(cx, ids!(exp_name)).changed(a).is_some() {
+            self.uses_default_name = false;
         }
         if self.binding_changed && (clicked!(ids!(exp_preview))
             || clicked!(ids!(exp_preview_prev)) || clicked!(ids!(exp_preview_next))
@@ -1405,6 +1419,7 @@ impl ExperimentPane {
             if cfg["controller_sha256"].as_str() != Some(&self.controller_sha) {
                 return Err("Select the controller pinned by this configuration in Task".into());
             }
+            self.uses_default_name = false;
             self.config = cfg;
             self.form(cx);
             self.note(cx, "Configuration opened");

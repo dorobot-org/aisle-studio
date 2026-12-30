@@ -495,6 +495,14 @@ mod tests {
                 "本机未找到 codex 命令行工具。请先安装，然后点击「检查本地账号」。",
             ),
             (
+                "Placed 0/1 cubes",
+                "已放置 0/1 个方块",
+            ),
+            (
+                "Configuration saved",
+                "已保存配置",
+            ),
+            (
                 "Repetition 2 of 2 · Seed 38 · Nexus3D Native (Nano)",
                 "第 2/2 次试验 · 种子 38 · Nexus3D 原生仿真（Nano）",
             ),
