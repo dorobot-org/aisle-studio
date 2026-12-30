@@ -15,9 +15,9 @@ use std::{
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RunFilter {
-    #[default]
     With3D,
     Passed,
+    #[default]
     All,
 }
 
@@ -37,6 +37,7 @@ pub enum RunHistoryAction {
     #[default]
     None,
     Select(usize),
+    FilterChanged,
 }
 
 script_mod! {
@@ -118,6 +119,15 @@ script_mod! {
             filter_3d := FilterBtn { text: "3D" }
             filter_passed := FilterBtn { text: "Passed" }
             filter_all := FilterBtn { text: "All" }
+        }
+        hist_hidden := Label {
+            visible: false width: Fill height: Fit max_lines: 4
+            draw_text +: {
+                light: mod.widgets.ux.LIGHT
+                text_style: mod.widgets.ux.TEXT_META{}
+                get_color: fn() { return mix(#xBCC5D1, #x515A68, self.light) }
+            }
+            text: ""
         }
         View { width: Fill height: Fill flow: Overlay
             hist_empty := Label {
@@ -331,16 +341,8 @@ impl Widget for RunHistoryList {
         }
         if filter_changed {
             self.rebuild_filtered();
-            if !self
-                .filtered
-                .iter()
-                .any(|&i| Some(self.entries[i].orig_idx) == self.selected_orig_idx)
-            {
-                self.selected_orig_idx = self.filtered.first().map(|&i| self.entries[i].orig_idx);
-                if let Some(index) = self.selected_orig_idx {
-                    cx.widget_action(uid, RunHistoryAction::Select(index));
-                }
-            }
+            // Filtering must not replace the run in the replay or export pane.
+            cx.widget_action(uid, RunHistoryAction::FilterChanged);
             self.view.redraw(cx);
         }
         let list = self.view.portal_list(cx, ids!(hist_list));
@@ -425,15 +427,21 @@ impl RunHistoryListRef {
                 .collect();
             inner.rebuild_filtered();
         }
-        // A hidden external selection must not undo the user's filter.
-        inner.selected_orig_idx = selected
-            .and_then(|sel| history.iter().position(|p| p == sel))
-            .filter(|idx| {
-                inner
-                    .filtered
-                    .iter()
-                    .any(|&i| inner.entries[i].orig_idx == *idx)
-            });
+        inner.selected_orig_idx = selected.and_then(|sel| history.iter().position(|p| p == sel));
+        let hidden = inner.selected_orig_idx.filter(|index| {
+            !inner.filtered.iter().any(|&i| inner.entries[i].orig_idx == *index)
+        });
+        inner.view.widget(cx, ids!(hist_hidden)).set_visible(cx, hidden.is_some());
+        if let Some(index) = hidden {
+            let n = index + 1;
+            let text = match (inner.filter, zh) {
+                (RunFilter::With3D, true) => format!("当前记录 #{n} 未录制 3D。点击「全部」查看。"),
+                (RunFilter::With3D, false) => format!("Run #{n} has no 3D recording. Select All to show it."),
+                (_, true) => format!("当前记录 #{n} 未标记为通过。点击「全部」查看。"),
+                (_, false) => format!("Run #{n} is not marked as passed. Select All to show it."),
+            };
+            inner.view.label(cx, ids!(hist_hidden)).set_text(cx, &text);
+        }
         let shown = inner.filtered.len();
         let total = inner.entries.len();
         inner
@@ -463,12 +471,12 @@ impl RunHistoryListRef {
         inner
             .view
             .widget(cx, ids!(hist_empty))
-            .set_visible(cx, shown == 0);
+            .set_visible(cx, shown == 0 && hidden.is_none());
         inner
             .view
             .label(cx, ids!(hist_empty))
             .set_text(cx, if zh { "暂无符合条件的运行记录" } else { "No matching runs" });
-        for id in [ids!(hist_title) as &[LiveId], ids!(hist_count), ids!(hist_empty)] {
+        for id in [ids!(hist_title) as &[LiveId], ids!(hist_count), ids!(hist_empty), ids!(hist_hidden)] {
             let mut lbl = inner.view.widget(cx, id);
             script_apply_eval!(cx, lbl, { draw_text +: { light: #(light) } });
         }
@@ -521,6 +529,7 @@ mod tests {
                 has_3d: false,
             },
         ];
+        assert_eq!(filter_indices(&entries[2..], RunFilter::default()), vec![0]);
         assert_eq!(filter_indices(&entries, RunFilter::With3D), vec![0, 1]);
         assert_eq!(filter_indices(&entries, RunFilter::Passed), vec![0, 2]);
         assert_eq!(filter_indices(&entries, RunFilter::All), vec![0, 1, 2]);

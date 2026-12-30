@@ -716,7 +716,8 @@ script_mod! {
             }
             run_heading := InlineHeading{text:"Simulation Manager"}
             workers := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/globe.svg") text:"Remote worker"}
-            dora_open_evidence := RibbonBtn{visible:false draw_icon.svg:crate_resource("self:resources/modeling/export.svg") text:"Export & Sign-off →"}
+            dora_open_evidence := RibbonBtn{visible:false draw_icon.svg:crate_resource("self:resources/modeling/export.svg") text:"Replay →"}
+            dora_open_signoff := RibbonBtn{visible:false draw_icon.svg:crate_resource("self:resources/modeling/pulse.svg") text:"Sign-off →"}
         }
         context_label := Section{visible:false}
         PageBody{
@@ -814,7 +815,6 @@ script_mod! {
             switch_to_live_btn := RibbonPrimary{visible:false draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"● Watch Live · ON AIR"}
             run_rerun_btn := mod.widgets.ux.PrimaryButton{visible:false height:28 min_height:28 padding:Inset{left:11 right:11 top:0 bottom:0} text:"▶ Re-run"}
             readiness := Bar{width:Fit check_robot := FormButton{height:30 min_height:30 text:"Review robot"} check_scene := FormButton{height:30 min_height:30 text:"Review scene"}}
-            open_evidence := RibbonBtn{visible:false draw_icon.svg:crate_resource("self:resources/modeling/export.svg") text:"Export & Sign-off →"}
         }
         run_replay_wrap := View{visible:false width:Fill height:Fill flow:Down spacing:8
             run_replay_top := View{width:Fill height:Fill flow:Right spacing:8
@@ -1489,7 +1489,8 @@ impl PluginPanel for Panel {
                     (ids!(review_robot_empty), Themed::Both),
                     (ids!(review_scene_empty), Themed::Both),
                     (ids!(diagnose_ev), Themed::Both),
-                    (ids!(open_evidence), Themed::Both),
+                    (ids!(dora_open_evidence), Themed::Both),
+                    (ids!(dora_open_signoff), Themed::Both),
                     (ids!(sim_control_bar), Themed::Bg),
                     (ids!(live_quad_aux_card), Themed::Bg),
                     (ids!(live_quad_curve_card), Themed::Bg),
@@ -2676,13 +2677,13 @@ impl PluginPanel for Panel {
                 self.root.redraw(cx);
                 return true;
             }
-            if let RunHistoryAction::Select(orig_idx) = self
-                .root
-                .run_history_list(cx, ids!(ev_history_list))
-                .action(actions)
-            {
-                b.dispatch(Intent::Aisle(Action::SelectTrial(orig_idx)));
-                return true;
+            match self.root.run_history_list(cx, ids!(ev_history_list)).action(actions) {
+                RunHistoryAction::Select(orig_idx) => {
+                    b.dispatch(Intent::Aisle(Action::SelectTrial(orig_idx)));
+                    return true;
+                }
+                RunHistoryAction::FilterChanged => return true,
+                RunHistoryAction::None => {}
             }
             if self.root.button(cx, ids!(ev_view_both)).clicked(actions) {
                 self.ev_view_mode = EvidenceViewMode::Both;

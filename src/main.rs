@@ -964,6 +964,8 @@ impl App {
             "aisle_scene.scene_task_save",
             "aisle_scene.scene_task_saved",
             "aisle_scene.scene_task_cancel",
+            "aisle_run.dora_open_evidence",
+            "aisle_run.dora_open_signoff",
             "aisle_run.run_context_label",
             "aisle_run.run_report_title",
             "aisle_run.run_report_detail",
@@ -6829,7 +6831,16 @@ impl App {
                         "aisle_run.pause_run",
                         "aisle_run.restart_run",
                         "aisle_run.stop_run",
-                        "aisle_run.open_evidence",
+                        "aisle_run.dora_open_evidence",
+                        "aisle_run.dora_open_signoff",
+                        "aisle_evidence.ev_ribbon_export",
+                        "aisle_evidence.ev_history_list.hist_title",
+                        "aisle_evidence.ev_history_list.hist_count",
+                        "aisle_evidence.ev_history_list.hist_hidden",
+                        "aisle_evidence.ev_history_list.hist_empty",
+                        "aisle_evidence.ev_history_list.filter_all",
+                        "aisle_evidence.ev_history_list.filter_3d",
+                        "aisle_evidence.ev_history_list.filter_passed",
                         "aisle_run.experiment_mode",
                         "aisle_run.experiment_pane.exp_configs",
                         "aisle_run.experiment_pane.exp_load",
@@ -8142,15 +8153,11 @@ impl MatchEvent for App {
             dorobot_studio_core::studio_state::request_run_sub_mode("prepared");
             self.navigate("aisle_run");
         } else if self.ui.button(cx, ids!(aisle_run.dora_open_evidence)).clicked(actions) {
-            self.backend.dispatch(Intent::Aisle(AisleAction::RefreshHistory {
-                select_newest: true,
-            }));
             self.navigate("aisle_evidence");
-        } else if self.ui.button(cx, ids!(aisle_run.open_evidence)).clicked(actions) {
-            self.backend.dispatch(Intent::Aisle(AisleAction::RefreshHistory {
-                select_newest: false,
-            }));
+            self.pages.select_sub_mode("trial_mode", &mut self.backend);
+        } else if self.ui.button(cx, ids!(aisle_run.dora_open_signoff)).clicked(actions) {
             self.navigate("aisle_evidence");
+            self.pages.select_sub_mode("qa_signoff_mode", &mut self.backend);
         } else if self.ui.button(cx, ids!(aisle_evidence.ev_catalog.ev_edit_scene)).clicked(actions) {
             if let Some(name) = self
                 .ui
@@ -8697,9 +8704,9 @@ impl App {
                             (ids!(aisle_run.pause_run), "暂停 / 继续当前物理仿真", "Pause or resume simulation", TooltipPosition::Bottom),
                             (ids!(aisle_run.restart_run), "重置场景并从头重新仿真", "Restart simulation from tick 0", TooltipPosition::Bottom),
                             (ids!(aisle_run.stop_run), "立即停止当前仿真进程", "Stop active simulation", TooltipPosition::Bottom),
-                            (ids!(aisle_run.open_evidence), "前往「5 证据」进行曲线对比、导出数据集、批量档案或上机签核", "Open Evidence for curve metrics, dataset export, batch archives, and sign-off", TooltipPosition::Bottom),
                             (ids!(aisle_run.workers), "切换到远程计算节点（SSH Worker）执行仿真", "Switch between local and remote SSH worker", TooltipPosition::Bottom),
-                            (ids!(aisle_run.dora_open_evidence), "前往「5 证据」页查看历史回放、曲线与验收结论", "Open Evidence to review replays & verdicts", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_open_evidence), "打开当前运行的回放，有录像时可导出数据集", "Open this run in Replay to review it or export a recorded dataset", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_open_signoff), "打开「证据 → 发布签核」检查当前控制器", "Open Evidence → Release sign-off for the current controller", TooltipPosition::Bottom),
                             (ids!(aisle_run.live_cadence_basis), "切换实时画面刷新策略：按帧率 (FPS) 或按物理步长", "Switch live render cadence: by FPS or by physics steps", TooltipPosition::Top),
                             (ids!(aisle_run.live_cadence_rate), "切换实时画面刷新频率", "Cycle live refresh rate", TooltipPosition::Top),
                             (ids!(aisle_run.run_record_video), "开关证据 3D 轨迹录制", "Toggle Evidence 3D trace recording", TooltipPosition::Top),
