@@ -64,6 +64,13 @@ impl ExperimentPane {
                 labels.push(format!("{} (unregistered)", self.worker_alias()));
                 labels.len() - 1
             });
+        if i18n::language() == Language::Chinese {
+            for label in &mut labels {
+                if label == "local" {
+                    *label = "本机".into();
+                }
+            }
+        }
         let selector = self.view.drop_down(cx, ids!(exp_worker));
         selector.set_labels(cx, labels);
         selector.set_selected_item(cx, index);

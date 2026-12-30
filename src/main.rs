@@ -968,7 +968,7 @@ impl App {
             "aisle_run.run_report_detail",
             "aisle_run.experiment_pane.exp_context",
             "aisle_run.experiment_pane.exp_detail",
-            "aisle_run.experiment_pane.exp_worker_info",
+            "aisle_run.experiment_pane.exp_summary",
             "aisle_run.experiment_pane.exp_preview_values",
             "aisle_evidence.ev_catalog.ev_identity",
             "aisle_evidence.ev_catalog.ev_event_detail",

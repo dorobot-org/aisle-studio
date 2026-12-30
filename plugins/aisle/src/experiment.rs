@@ -116,6 +116,8 @@ pub struct ExperimentPane {
     #[rust]
     loaded: bool,
     #[rust]
+    language_rev: u64,
+    #[rust]
     controller: Option<PathBuf>,
     #[rust]
     controller_sha: String,
@@ -161,9 +163,6 @@ fn root() -> PathBuf {
 }
 fn json_file(p: &Path) -> io::Result<Value> {
     serde_json::from_slice(&fs::read(p)?).map_err(io::Error::other)
-}
-fn names(values: &[&str]) -> Vec<String> {
-    values.iter().map(|s| s.to_string()).collect()
 }
 fn placement_labels(placements: &Value) -> Vec<String> {
     let mut values = Vec::new();
@@ -242,26 +241,9 @@ impl ExperimentPane {
             self.note(cx, &error);
         }
         self.config = json!({"name":"Experiment batch","repeat_count":4,"base_seed":42,"seed_mode":"sequence","parameters":[],"recording":{"robot_trace":false,"agent_history":false},"overrides":{},"record_cameras":true});
-        for (id, labels) in [
-            (
-                ids!(exp_seed_mode) as &[LiveId],
-                names(&["Sequential seeds", "Explicit seed list", "Identical inputs"]),
-            ),
-            (ids!(exp_type), names(&TYPES)),
-            (
-                ids!(exp_binding),
-                names(&[
-                    "Pair spacing",
-                    "Object position",
-                    "Object yaw",
-                    "Object friction",
-                    "Ambient light",
-                ]),
-            ),
-            (ids!(exp_axis), names(&["X", "Y", "Z"])),
-        ] {
-            self.view.drop_down(cx, id).set_labels(cx, labels);
-        }
+        self.language_rev = i18n::language_revision();
+        self.option_labels(cx);
+        self.view.label(cx, ids!(exp_summary)).set_text(cx, &i18n::tr("No batch selected"));
         self.form(cx);
         if let Err(e) = self.archives(cx) {
             self.note(cx, &e.to_string());
@@ -273,6 +255,56 @@ impl ExperimentPane {
             }
         }
     }
+    fn option_labels(&self, cx: &mut Cx) {
+        for (id, labels) in [
+            (
+                ids!(exp_seed_mode) as &[LiveId],
+                i18n::tr_list(&["Sequential seeds", "Explicit seed list", "Identical inputs"]),
+            ),
+            (ids!(exp_type), i18n::tr_list(&TYPES)),
+            (
+                ids!(exp_binding),
+                i18n::tr_list(&[
+                    "Pair spacing",
+                    "Object position",
+                    "Object yaw",
+                    "Object friction",
+                    "Ambient light",
+                ]),
+            ),
+            (ids!(exp_axis), i18n::tr_list(&["X", "Y", "Z"])),
+        ] {
+            let choice = self.view.drop_down(cx, id);
+            let index = choice.selected_item();
+            choice.set_labels(cx, labels);
+            choice.set_selected_item(cx, index);
+        }
+    }
+
+    /// Relabel display values only. Re-loading the configuration would discard
+    /// unsaved edits and reset the user's current seed mode and feature.
+    fn refresh_language(&mut self, cx: &mut Cx) {
+        let revision = i18n::language_revision();
+        if self.language_rev == revision {
+            return;
+        }
+        self.language_rev = revision;
+        self.option_labels(cx);
+        self.scopes(cx);
+        self.feature_names(cx);
+        self.show_worker_choice(cx);
+        if self.configs.is_empty() {
+            self.view.drop_down(cx, ids!(exp_configs))
+                .set_labels(cx, vec![i18n::tr("No saved configurations")]);
+        }
+        if self.batches.is_empty() {
+            self.view.drop_down(cx, ids!(exp_batches))
+                .set_labels(cx, vec![i18n::tr("No batches yet")]);
+        }
+        self.rows(cx);
+        self.preview_labels(cx);
+    }
+
     fn resume_unfinished(&mut self, folder: &Path) -> Result<(), String> {
         if native_batch::recover_interrupted(folder)? {
             return Ok(());
@@ -357,6 +389,7 @@ impl ExperimentPane {
         self.robot_name = w.robot.name().to_owned();
         self.compliant = w.compliant;
         self.initialize(cx);
+        self.refresh_language(cx);
         if self.controller != w.prepared
             || self.controller_sha != w.prepared_digest().unwrap_or_default()
         {
@@ -642,12 +675,18 @@ impl ExperimentPane {
             .parse::<usize>()
             .unwrap_or(0)
             .min(10000);
-        self.view.drop_down(cx, ids!(exp_scope)).set_labels(
+        let scope = self.view.drop_down(cx, ids!(exp_scope));
+        let index = scope.selected_item();
+        let zh = i18n::language() == Language::Chinese;
+        scope.set_labels(
             cx,
-            std::iter::once("Batch defaults".into())
-                .chain((1..=count).map(|i| format!("Repetition {i}")))
+            std::iter::once(i18n::tr("Batch defaults"))
+                .chain((1..=count).map(|i| {
+                    if zh { format!("第 {i} 次") } else { format!("Repetition {i}") }
+                }))
                 .collect(),
         );
+        scope.set_selected_item(cx, if index <= count { index } else { 0 });
     }
     fn channels(&self, cx: &mut Cx) {
         let i = self.sel(cx, ids!(exp_scope)).to_string();
@@ -673,7 +712,7 @@ impl ExperimentPane {
         );
     }
     fn feature_names(&self, cx: &mut Cx) {
-        let items = std::iter::once("New feature".to_string())
+        let items: Vec<String> = std::iter::once(i18n::tr("New feature"))
             .chain(
                 self.config["parameters"]
                     .as_array()
@@ -682,9 +721,11 @@ impl ExperimentPane {
                     .filter_map(|v| v["name"].as_str().map(String::from)),
             )
             .collect();
-        self.view
-            .drop_down(cx, ids!(exp_features))
-            .set_labels(cx, items);
+        let features = self.view.drop_down(cx, ids!(exp_features));
+        let index = features.selected_item();
+        let valid = index < items.len();
+        features.set_labels(cx, items);
+        features.set_selected_item(cx, if valid { index } else { 0 });
     }
     fn config_input(&self, cx: &Cx) -> Result<Value, String> {
         let mut cfg = self.config.clone();
@@ -740,7 +781,7 @@ impl ExperimentPane {
             .collect();
         let configs_dd = self.view.drop_down(cx, ids!(exp_configs));
         if self.configs.is_empty() {
-            configs_dd.set_labels(cx, vec!["No saved configurations".into()]);
+            configs_dd.set_labels(cx, vec![i18n::tr("No saved configurations")]);
             configs_dd.set_selected_item(cx, 0);
             configs_dd.set_disabled(cx, true);
         } else {
@@ -770,7 +811,7 @@ impl ExperimentPane {
         });
         let batches_dd = self.view.drop_down(cx, ids!(exp_batches));
         if self.batches.is_empty() {
-            batches_dd.set_labels(cx, vec!["No batches yet".into()]);
+            batches_dd.set_labels(cx, vec![i18n::tr("No batches yet")]);
             batches_dd.set_selected_item(cx, 0);
             batches_dd.set_disabled(cx, true);
         } else {
@@ -788,7 +829,7 @@ impl ExperimentPane {
                                     v["created"].as_str().unwrap_or("").get(..19).unwrap_or("")
                                 )
                             })
-                            .unwrap_or_else(|| "Unavailable batch".into())
+                            .unwrap_or_else(|| i18n::tr("Unavailable batch"))
                     })
                     .collect(),
             );
@@ -838,6 +879,8 @@ impl ExperimentPane {
             .widget(cx, ids!(exp_rows))
             .set_visible(cx, rows.is_empty());
         if rows.is_empty() {
+            self.view.label(cx, ids!(exp_summary)).set_text(cx, &i18n::tr("No batch selected"));
+            self.view.label(cx, ids!(exp_detail)).set_text(cx, "");
             self.view
                 .label(cx, ids!(exp_rows))
                 .set_text(cx, "Start a batch to see its repetitions.");
@@ -875,6 +918,7 @@ impl ExperimentPane {
         let summary = match (zh, retries) {
             (true, 0) => format!("{initial} 次试验"),
             (true, _) => format!("{initial} 次试验，{retries} 次重试"),
+            (false, 0) if initial == 1 => "1 repetition".into(),
             (false, 0) => format!("{initial} repetitions"),
             (false, 1) => format!("{initial} repetitions + 1 retry"),
             (false, _) => format!("{initial} repetitions + {retries} retries"),
@@ -923,20 +967,20 @@ impl ExperimentPane {
                 }
             })
             .unwrap_or_default();
-        self.view.label(cx, ids!(exp_detail)).set_text(
-            cx,
-            &format!(
-                "Trial {} · {} · {}{retry}\n{sampled}\n{}",
-                selected["run_id"].as_str().unwrap_or(""),
-                selected["status"].as_str().unwrap_or(""),
-                self.job["configuration"]["worker"]
-                    .as_str()
-                    .unwrap_or("local"),
-                self.retry_error
-                    .as_deref()
-                    .unwrap_or_else(|| selected["reason"].as_str().unwrap_or(""))
-            ),
-        );
+        let run = selected["run_id"].as_str().unwrap_or("");
+        let status = i18n::tr(selected["status"].as_str().unwrap_or(""));
+        let worker = self.job["configuration"]["worker"].as_str().unwrap_or("local");
+        let worker = if zh && worker == "local" { "本机" } else { worker };
+        let reason = self.retry_error.as_deref()
+            .unwrap_or_else(|| selected["reason"].as_str().unwrap_or(""));
+        let mut lines = vec![format!("{} {run} · {status} · {worker}{retry}", i18n::tr("Trial"))];
+        if !sampled.is_empty() {
+            lines.push(sampled);
+        }
+        if !reason.is_empty() {
+            lines.push(i18n::tr(reason));
+        }
+        self.view.label(cx, ids!(exp_detail)).set_text(cx, &lines.join("\n"));
         let active = matches!(selected["status"].as_str(), Some("planned" | "running"));
         self.view
             .button(cx, ids!(exp_cancel))

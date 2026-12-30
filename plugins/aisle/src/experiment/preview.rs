@@ -10,14 +10,22 @@ use std::{io::Write, sync::mpsc};
 
 struct RenderedLayout {
     rgb: Vec<u8>,
+    caption: PreviewCaption,
+}
+
+struct PreviewCaption {
     heading: String,
-    values: String,
+    object_count: usize,
+    dimensions: String,
+    compliant: bool,
+    sampled: Vec<String>,
 }
 
 #[derive(Default)]
 pub(super) struct LayoutPreview {
     pub(super) repetition: usize,
     pending: Option<mpsc::Receiver<Result<RenderedLayout, String>>>,
+    caption: Option<PreviewCaption>,
 }
 
 impl ExperimentPane {
@@ -109,11 +117,12 @@ impl ExperimentPane {
             } else {
                 self.robot_name.clone()
             };
-            let fixture = if self.compliant { "compliant" } else { "standard" };
+            let compliant = self.compliant;
             let (tx, rx) = mpsc::channel();
             self.preview = LayoutPreview {
                 repetition,
                 pending: Some(rx),
+                caption: None,
             };
             self.show_preview(cx, true);
             self.view
@@ -132,24 +141,44 @@ impl ExperimentPane {
                 let heading = format!(
                     "Repetition {repetition} of {count} · Seed {seed} · Nexus3D Native ({robot})"
                 );
-                let mut values = vec![format!(
-                    "{} objects · {:.1} × {:.1} m · fixture {fixture}",
-                    scene.instances.len(),
-                    scene.room_m[0],
-                    scene.room_m[1],
-                )];
-                values.extend(sampled);
-                let values = values.join("  ·  ");
+                let caption = PreviewCaption {
+                    heading,
+                    object_count: scene.instances.len(),
+                    dimensions: format!("{:.1} × {:.1} m", scene.room_m[0], scene.room_m[1]),
+                    compliant,
+                    sampled,
+                };
                 let _ = tx.send(Ok(RenderedLayout {
                     rgb: view.image.into_raw(),
-                    heading,
-                    values,
+                    caption,
                 }));
                 SignalToUI::set_ui_signal();
             });
             return Ok(());
         }
         Err("Remote Python preview worker removed; select the local pure-Rust worker.".into())
+    }
+
+    pub(super) fn preview_labels(&self, cx: &mut Cx) {
+        let Some(caption) = &self.preview.caption else {
+            return;
+        };
+        let count = caption.object_count;
+        let dimensions = &caption.dimensions;
+        let mut values = if i18n::language() == Language::Chinese {
+            let fixture = if caption.compliant { "柔顺" } else { "标准" };
+            format!("{count} 个物体 · {dimensions} · {fixture}工况")
+        } else {
+            let unit = if count == 1 { "object" } else { "objects" };
+            let fixture = if caption.compliant { "compliant" } else { "standard" };
+            format!("{count} {unit} · {dimensions} · fixture {fixture}")
+        };
+        for sample in &caption.sampled {
+            values.push_str("  ·  ");
+            values.push_str(sample);
+        }
+        self.view.label(cx, ids!(exp_preview_status)).set_text(cx, &i18n::tr(&caption.heading));
+        self.view.label(cx, ids!(exp_preview_values)).set_text(cx, &values);
     }
 
     pub(super) fn poll_preview(&mut self, cx: &mut Cx) {
@@ -164,12 +193,8 @@ impl ExperimentPane {
         self.preview.pending = None;
         match result {
             Ok(layout) => {
-                self.view
-                    .label(cx, ids!(exp_preview_status))
-                    .set_text(cx, &layout.heading);
-                self.view
-                    .label(cx, ids!(exp_preview_values))
-                    .set_text(cx, &layout.values);
+                self.preview.caption = Some(layout.caption);
+                self.preview_labels(cx);
                 VideoPlayerWidgetRefExt::as_video_player(
                     &self.view.widget(cx, ids!(exp_preview_image)),
                 )
