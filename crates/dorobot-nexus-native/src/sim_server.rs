@@ -13,6 +13,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
+use dorobot_types::placement;
 use khal::backend::{Backend as _, GpuBackend};
 use nexus3d::prelude::{NexusPipeline, NexusPipelineMask, NexusState};
 use rapier3d::prelude as rp;
@@ -299,6 +300,8 @@ pub struct NanoSimSession {
     max_dyn_z: HashMap<String, f64>,
     max_dyn_z_tick: HashMap<String, usize>,
     max_dyn_disp: HashMap<String, f64>,
+    max_spatial_disp: HashMap<String, f64>,
+    outside_workspace: HashSet<String>,
     drop_dyn_tick: HashMap<String, usize>,
     fixed_env_body_names: HashMap<usize, String>,
     robot_body_ids: HashSet<usize>,
@@ -1358,6 +1361,8 @@ impl NanoSimSession {
             max_dyn_z: HashMap::new(),
             max_dyn_z_tick: HashMap::new(),
             max_dyn_disp: HashMap::new(),
+            max_spatial_disp: HashMap::new(),
+            outside_workspace: HashSet::new(),
             drop_dyn_tick: HashMap::new(),
             fixed_env_body_names,
             robot_body_ids,
@@ -1621,6 +1626,12 @@ impl NanoSimSession {
                     }
                 }
                 if let Some(p0) = self.initial_dyn_positions.get(name) {
+                    let current = [p.translation.x as f64, p.translation.y as f64, z];
+                    if !placement::in_workspace(current) {
+                        self.outside_workspace.insert(name.clone());
+                    }
+                    let peak = self.max_spatial_disp.entry(name.clone()).or_default();
+                    *peak = peak.max(placement::displacement(*p0, current));
                     let dx = p.translation.x as f64 - p0[0];
                     let dy = p.translation.y as f64 - p0[1];
                     let dist = dx.hypot(dy);
@@ -3389,6 +3400,7 @@ impl NanoSimSession {
         });
         let predicates = req["predicates"]
             .as_array()
+            .filter(|p| !p.is_empty())
             .ok_or_else(|| io::Error::other("Missing 'predicates' array"))?;
 
         let mut checks = Vec::new();
@@ -3550,12 +3562,23 @@ impl NanoSimSession {
                     });
                     match (init_pos, self.object_live_pose(obj_name)) {
                         (Some(p0), Some(p1)) => {
-                            let dist = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
-                            let ok = dist <= max_dist;
+                            let untouched = pred["untouched"] == true;
+                            let dist = if untouched {
+                                placement::displacement(p0, p1)
+                                    .max(self.max_spatial_disp.get(obj_name).copied().unwrap_or(0.0))
+                            } else {
+                                (p1[0] - p0[0]).hypot(p1[1] - p0[1])
+                            };
+                            let ok = placement::in_workspace(p1) && if untouched {
+                                // Positions are f32. Exclude the rounded 3 cm boundary.
+                                dist + (f32::EPSILON as f64) < max_dist
+                            } else {
+                                dist <= max_dist
+                            };
                             (
                                 ok,
                                 format!(
-                                    "'{obj_name}' final offset from closed start={dist:.3}m (req<={max_dist:.3})",
+                                    "'{obj_name}' displacement={dist:.4}m (limit={max_dist:.4})",
                                 ),
                                 json!({ "initial_xyz": p0, "final_xyz": p1, "distance_m": dist }),
                             )
@@ -3581,7 +3604,21 @@ impl NanoSimSession {
                     match (self.object_live_pose(obj_name), surf) {
                         (Some(pos), Some(s)) => {
                             let live_s = self.live_surface_object(s);
-                            let on = Self::point_on_rotated_surface(pos, &live_s);
+                            let gap = pred["tier"].as_str().and_then(|tier| {
+                                let obj = self.env.objects.iter().find(|o| o.name == obj_name)?;
+                                if live_s.asset_id.as_deref() != Some("bookshelf") {
+                                    return None;
+                                }
+                                placement::shelf_gap(
+                                    tier, live_s.position_m, live_s.dimensions_m, live_s.yaw_deg,
+                                    pos, obj.dimensions_m[2],
+                                )
+                            });
+                            let on = if pred.get("tier").is_some() {
+                                gap.is_some_and(|g| g.abs() <= placement::SHELF_TOLERANCE_M)
+                            } else {
+                                Self::point_on_rotated_surface(pos, &live_s)
+                            };
                             let lifted = lift_m >= min_lift;
                             let ok = on && lifted;
                             (
@@ -3593,7 +3630,7 @@ impl NanoSimSession {
                                     pos[2],
                                     live_s.position_m[2] + live_s.dimensions_m[2]
                                 ),
-                                json!({ "xyz_m": pos, "on_surface": on, "peak_z_m": peak_z, "lift_m": lift_m }),
+                                json!({ "xyz_m": pos, "on_surface": on, "peak_z_m": peak_z, "lift_m": lift_m, "support_gap_m": gap }),
                             )
                         }
                         _ => (
@@ -3775,6 +3812,8 @@ impl NanoSimSession {
                     json!({
                         "xyz_m": pos,
                         "initial_xyz_m": init_pos,
+                        "peak_displacement_m": self.max_spatial_disp.get(name).copied().unwrap_or(0.0),
+                        "in_bounds": placement::in_workspace(pos) && !self.outside_workspace.contains(name),
                         "max_z_m": max_z,
                         "max_z_tick": max_z_tick,
                         "drop_tick": drop_tick,
@@ -4637,6 +4676,61 @@ pub fn run_visual_approach_simulation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tidybot_judge_uses_the_requested_shelf_and_post_reset_distractor_pose() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let load = |id: &str| {
+            let path = root.join("tools/dora_skill_factory/scenarios").join(format!("{id}.json"));
+            let doc: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let scene = serde_json::from_value(doc["scene"].clone()).unwrap();
+            let urdf = root.join("data/adora_nano/adora_nano.urdf");
+            let sim = NanoSimSession::new(&urdf, scene, None, 320, 200).unwrap();
+            (sim, doc["judge_predicates"].clone())
+        };
+        let place = |sim: &mut NanoSimSession, name: &str, [x,y,z]: [f64; 3]| {
+            let id = sim.dynamic_body_by_name[name];
+            let xyz = &mut sim.body_poses[id].translation;
+            xyz.x = x as _;
+            xyz.y = y as _;
+            xyz.z = z as _;
+        };
+        let (mut sim, predicates) = load("tidybot_03_three_shelves");
+        let req = json!({"predicates":predicates});
+        assert!(sim.debug_judge_json(&json!({"predicates":[]})).is_err());
+        for (height, y, expected) in [
+            (0.355, 1.18, true), (0.0423, 1.18, false), (0.68, 1.18, false),
+            (0.355, 0.42, false), (0.42, 1.18, false),
+        ] {
+            for (name, x, z) in [
+                ("Red Apple", -0.84, 0.032), ("Yellow Wooden Block", 0.0, 0.027),
+                ("Blue Wrench", 0.73, 0.014), ("Green Hammer", 0.95, 0.019),
+            ] {
+                place(&mut sim, name, [x, y, height + z]);
+                sim.max_dyn_z.insert(name.to_owned(), 0.83);
+            }
+            let verdict = sim.debug_judge_json(&req).unwrap();
+            assert_eq!(verdict["passed"], expected, "{verdict}");
+        }
+        drop(sim);
+        let (mut sim, predicates) = load("tidybot_bimanual_plastic_drawer_open_place_close");
+        let pred = predicates.as_array().unwrap().iter()
+            .find(|p| p["name"] == "purple_pet_toy_untouched").unwrap();
+        let req = json!({"predicates":[pred]});
+        let name = "Purple Pet Toy";
+        let start = [-0.39, -0.38, 0.024];
+        sim.initial_dyn_positions.insert(name.to_owned(), start);
+        for (dx, z, expected) in [
+            (0.0, start[2], true), (0.029, start[2], true), (0.03, start[2], false),
+            (0.06, start[2], false), (0.0, -0.25, false),
+        ] {
+            place(&mut sim, name, [start[0] + dx, start[1], z]);
+            assert_eq!(sim.debug_judge_json(&req).unwrap()["passed"], expected, "{dx}, {z}");
+        }
+        sim.max_spatial_disp.insert(name.into(), 0.06);
+        place(&mut sim, name, start);
+        assert_eq!(sim.debug_judge_json(&req).unwrap()["passed"], false);
+    }
 
     #[test]
     fn fractional_video_cadence_never_accumulates_tick_error() {

@@ -1441,6 +1441,7 @@ dependencies = [
  "dora-pose-tree",
  "dora-pose-tree-wire",
  "dorobot-agent-bridge",
+ "dorobot-types",
  "libc",
  "makepad-mp4-index",
  "parquet",
@@ -1454,6 +1455,7 @@ dependencies = [
 name = "dorobot-nexus-native"
 version = "0.1.0-rc.3"
 dependencies = [
+ "dorobot-types",
  "gltf",
  "image",
  "khal",

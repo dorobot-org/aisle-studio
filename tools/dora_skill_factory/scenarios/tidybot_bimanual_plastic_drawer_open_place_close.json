@@ -133,10 +133,10 @@
     },
     {
       "name": "purple_pet_toy_untouched",
-      "type": "object_in_zone",
+      "type": "object_returned_near",
       "object": "Purple Pet Toy",
-      "x_range": [-0.63, -0.47],
-      "y_range": [-0.50, -0.34]
+      "untouched": true,
+      "max_distance_m": 0.03
     },
     {
       "name": "zero_furniture_contacts",
