@@ -929,9 +929,6 @@ impl App {
             "aisle_task.project_task.scene_label",
             "aisle_task.project_task.selection",
             "aisle_task.project_task.result",
-            "aisle_task.project_task.task_name",
-            "aisle_task.project_task.bound_instruction",
-            "aisle_task.project_task.bound_criteria",
             "aisle_task.project_task.task_record_video",
             "aisle_task.project_task.task_video_fps",
             "aisle_task.skill_contract",
@@ -1293,11 +1290,12 @@ impl App {
         let zh = self.language == Language::Chinese;
         let count = context.edited_count;
         let saved = context.saved_count;
+        let objects = |n| if n == 1 { "1 object".to_owned() } else { format!("{n} objects") };
         let description = match (&context.saved, zh) {
             (Some(pin), true) => format!("场景有未保存的修改。当前有 {count} 个物体，上次保存的 v{} 有 {saved} 个物体。", pin.revision),
-            (Some(pin), false) => format!("Unsaved changes · Objects now {count}   /   Saved v{} · {saved} objects", pin.revision),
+            (Some(pin), false) => format!("Unsaved changes · Now {}   /   Saved v{} · {}", objects(count), pin.revision, objects(saved)),
             (None, true) => format!("场景有 {count} 个物体。请先保存到项目，再创建任务。"),
-            (None, false) => format!("New scene · {count} objects. Save to the project before creating a task."),
+            (None, false) => format!("New scene · {}. Save to the project before creating a task.", objects(count)),
         };
         prompt.label(cx, ids!(scene_task_summary)).set_text(cx, &description);
         let action = match (route, zh) {

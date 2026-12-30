@@ -211,6 +211,33 @@ pub(super) fn scene_task_matches(task: &SavedTask, pin: &Revision, robot: Robot)
         && (task.robot.eq_ignore_ascii_case(robot.name()) || task.robot.eq_ignore_ascii_case("Any"))
 }
 
+// Recompute this from the saved document and the displayed form. A refresh,
+// language switch or edit must not hide a pending change of scene revision.
+fn activation_hint(saved: &SavedTask, draft: &SavedTask, zh: bool) -> String {
+    let name = &draft.name;
+    let instruction = draft.instruction.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !saved.id.is_empty() && saved.scene != draft.scene {
+        if let (Some(old), Some(new)) = (&saved.scene, &draft.scene) {
+            let change = match (old.id == new.id, zh) {
+                (true, true) => format!("场景 v{} → v{}", old.revision, new.revision),
+                (true, false) => format!("scene v{} → v{}", old.revision, new.revision),
+                (false, true) => "更换绑定场景".into(),
+                (false, false) => "change bound scene".into(),
+            };
+            return if zh {
+                format!("将保存「{name}」的新修订，{change} · {instruction}")
+            } else {
+                format!("Save new revision of “{name}” · {change} · {instruction}")
+            };
+        }
+    }
+    if zh {
+        format!("将保存并绑定「{name}」 · {instruction}")
+    } else {
+        format!("Save and bind “{name}” · {instruction}")
+    }
+}
+
 fn task_library_options(saved: &[SavedTask], current: &SavedTask) -> (Vec<String>, usize) {
     let mut labels = disambiguated_task_labels(saved);
     // Append the current draft so saved item indices still address saved_tasks.
@@ -617,7 +644,9 @@ impl TaskBinding {
         {
             format!("{} · 版本 {} · {} 个实例", s.name, s.revision, s.instances.len())
         } else {
-            format!("{} · revision {} · {} instances", s.name, s.revision, s.instances.len())
+            let count = s.instances.len();
+            let unit = if count == 1 { "instance" } else { "instances" };
+            format!("{} · revision {} · {count} {unit}", s.name, s.revision)
         };
         self.view.label(cx, ids!(scene_label)).set_text(cx, &text);
     }
@@ -684,12 +713,11 @@ impl TaskBinding {
         } else if draft.instruction.is_empty() {
             dorobot_studio_core::i18n::tr("Enter a task instruction to bind this scene.")
         } else {
-            let instruction = draft.instruction.split_whitespace().collect::<Vec<_>>().join(" ");
-            if dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese {
-                format!("将保存并绑定「{}」 · {}", draft.name, instruction)
-            } else {
-                format!("Save and bind “{}” · {}", draft.name, instruction)
-            }
+            activation_hint(
+                &self.current_task,
+                &draft,
+                dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese,
+            )
         };
         self.note(cx, &hint);
     }
@@ -758,35 +786,19 @@ impl TaskBindingRef {
                 .map(|s| s.name.clone())
                 .unwrap_or_else(|| pin.id.clone());
             let active_id = p.active_task_source_for(robot.name()).ok().flatten();
-            let matching: Vec<_> = w.saved_tasks.iter()
-                .filter(|task| scene_task_matches(task, &pin, robot))
-                .collect();
             // Prefer this revision even when a task on an older version is still active.
-            let chosen = matching.iter().min_by_key(|task| {
-                (task.scene.as_ref() != Some(&pin), Some(&task.id) != active_id.as_ref())
-            }).map(|task| (**task).clone());
+            let chosen = w.saved_tasks.iter()
+                .filter(|task| scene_task_matches(task, &pin, robot))
+                .min_by_key(|task| {
+                    (task.scene.as_ref() != Some(&pin), Some(&task.id) != active_id.as_ref())
+                })
+                .cloned();
             if let Some(chosen) = chosen {
-                let count = matching.len();
-                let name = chosen.name.clone();
-                let original = chosen.scene.as_ref().map_or(0, |s| s.revision);
-                let current = pin.revision;
                 w.task_file_path = None;
                 w.pending_video_sync = Some((chosen.record_video, chosen.video_fps));
                 w.load_task_into_form(cx, chosen);
                 w.sync_task_library_dropdown(cx);
                 w.sync(cx);
-                let msg = if original != current {
-                    if zh {
-                        format!("「{name}」原绑定 v{original}。点击「使用此任务」将保存新修订，绑定到「{scene_name}」v{current}。")
-                    } else {
-                        format!("'{name}' uses v{original}. Use this task will save a new revision bound to '{scene_name}' v{current}.")
-                    }
-                } else if zh {
-                    format!("已加载「{scene_name}」v{current} 的任务「{name}」（该场景共 {count} 个任务）")
-                } else {
-                    format!("Loaded '{name}' for '{scene_name}' v{current} ({count} tasks in this scene)")
-                };
-                w.note(cx, &msg);
             } else {
                 let base_name = if zh {
                     format!("{scene_name} 任务")
@@ -1193,7 +1205,7 @@ impl Widget for TaskBinding {
                 let msg = if dorobot_studio_core::i18n::language()
                     == dorobot_studio_core::i18n::Language::Chinese
                 {
-                    format!("任务 {} 已保存并绑定 · 点击「继续前往控制器」生成控制器", &sha[..10])
+                    format!("任务 {} 已保存并绑定 · 点击「前往任务策略」准备控制器", &sha[..10])
                 } else {
                     format!(
                         "Task {} saved & bound · continue to Controller to prepare it",
@@ -1245,6 +1257,26 @@ mod tests {
         assert_eq!(task_library_options(&[], &draft).0, vec![labels[index].clone()]);
         let (labels, index) = task_library_options(&tasks, &saved);
         assert_eq!((labels.len(), index), (1, 0));
+    }
+
+    #[test]
+    fn activation_previews_the_edited_instruction_and_any_rebinding() {
+        let saved = SavedTask {
+            id: "task-1".into(),
+            name: "Reach".into(),
+            scene: Some(Revision { id: "scene-a".into(), revision: 3 }),
+            ..Default::default()
+        };
+        let mut draft = saved.clone();
+        draft.instruction = "Pick\nup".into();
+        assert_eq!(super::activation_hint(&saved, &draft, false), "Save and bind “Reach” · Pick up");
+        draft.scene.as_mut().unwrap().revision = 4;
+        for zh in [true, false] {
+            let hint = super::activation_hint(&saved, &draft, zh);
+            assert!(hint.contains("v3 → v4") && hint.contains("Pick up"));
+        }
+        draft.scene.as_mut().unwrap().id = "scene-b".into();
+        assert!(super::activation_hint(&saved, &draft, true).contains("更换绑定场景"));
     }
 
     #[test]

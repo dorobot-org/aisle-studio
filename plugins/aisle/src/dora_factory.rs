@@ -2272,7 +2272,7 @@ impl DoraFactoryPane {
                             "✓ {} ({} {})",
                             friendly_scenario_title(&sc.id, &sc.title, zh),
                             sc.object_count,
-                            if zh { "物体" } else { "objects" }
+                            if zh { "个物体" } else if sc.object_count == 1 { "object" } else { "objects" }
                         )
                     } else {
                         format!("? {sid}")
