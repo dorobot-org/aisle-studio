@@ -951,6 +951,32 @@ pub fn build_perturbed_trial_reset_ex(
     domain_rand: bool,
 ) -> (u64, Value, Value) {
     let sid = scenario["id"].as_str().unwrap_or("scenario");
+    let seed = fnv1a_64(sid.as_bytes())
+        .wrapping_add((trial_idx as u64 + seed_offset).wrapping_mul(0x9e3779b97f4a7c15));
+    let nominal_unperturbed = trial_idx <= 1 && seed_offset == 0 && !domain_rand;
+    let run_source = format!("Dora Gate · Trial {trial_idx}/{}", cfg.trials);
+    build_perturbed_trial_reset_with_seed(
+        scenario,
+        seed,
+        &run_source,
+        cfg,
+        domain_rand,
+        nominal_unperturbed,
+    )
+}
+
+/// Deterministic reset builder accepting an explicit 64-bit `seed` (used by ADR 0004
+/// locked Dev / Sealed Holdout / OOD evaluation panels so every pure-Rust baseline and
+/// ImageWAM policy rollout starts from the exact same physics state).
+pub fn build_perturbed_trial_reset_with_seed(
+    scenario: &Value,
+    seed: u64,
+    run_source: &str,
+    cfg: &GateConfig,
+    domain_rand: bool,
+    nominal_unperturbed: bool,
+) -> (u64, Value, Value) {
+    let sid = scenario["id"].as_str().unwrap_or("scenario");
     let stitle = scenario["title"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
@@ -964,8 +990,6 @@ pub fn build_perturbed_trial_reset_ex(
         .chars()
         .take(140)
         .collect();
-    let seed = fnv1a_64(sid.as_bytes())
-        .wrapping_add((trial_idx as u64 + seed_offset).wrapping_mul(0x9e3779b97f4a7c15));
     let mut scene = scenario["scene"].clone();
     let mut robot_start = [
         scenario["robot_start"][0].as_f64().unwrap_or(0.0),
@@ -973,9 +997,7 @@ pub fn build_perturbed_trial_reset_ex(
         scenario["robot_start"][2].as_f64().unwrap_or(0.0),
     ];
 
-    if (trial_idx <= 1 && seed_offset == 0 && !domain_rand)
-        || (cfg.perturb_xy_m <= 1e-6 && cfg.perturb_yaw_deg <= 1e-6)
-    {
+    if nominal_unperturbed || (cfg.perturb_xy_m <= 1e-6 && cfg.perturb_yaw_deg <= 1e-6) {
         let mut payload = json!({
             "scene": scene,
             "robot_start": robot_start,
@@ -983,7 +1005,7 @@ pub fn build_perturbed_trial_reset_ex(
             "scenario_id": sid,
             "scenario_title": stitle,
             "task_summary": task_summary,
-            "run_source": format!("Dora Gate · Trial {trial_idx}/{}", cfg.trials),
+            "run_source": run_source,
         });
         if domain_rand {
             payload["domain_rand"] = json!({
@@ -1144,7 +1166,7 @@ pub fn build_perturbed_trial_reset_ex(
         "scenario_id": sid,
         "scenario_title": stitle,
         "task_summary": task_summary,
-        "run_source": format!("Dora Gate · Trial {trial_idx}/{}", cfg.trials),
+        "run_source": run_source,
     });
     if domain_rand {
         payload["domain_rand"] = json!({

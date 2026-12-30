@@ -22,6 +22,7 @@
 //!   3. `--scenario <id>` (Direct Outer-Loop Authoring + Multi-Trial Gate Verification).
 
 use std::fs;
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -29,6 +30,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dorobot_dora_factory::audit::audit_rust_skill_source;
+use dorobot_dora_factory::eval_panel::{
+    build_panel_reset_payload, extract_subgoal_metrics, load_and_verify_panel,
+    summarize_panel_decision, write_locked_panels, EpisodeEvalRecord,
+};
 use dorobot_dora_factory::fastwam_dataset::{
     merge_fastwam_datasets, FastWamDatasetWriter, VideoEncoder,
 };
@@ -328,6 +333,14 @@ struct Cli {
     publish_evidence_sample: usize,
     merge_datasets: Option<PathBuf>,
     merge_srcs: Vec<PathBuf>,
+    // ADR 0004 Pure-Rust Evaluation Panel Locking & Baseline Ceiling Runner
+    lock_eval_panels: Option<PathBuf>,
+    training_episodes: Option<PathBuf>,
+    eval_panel: Option<PathBuf>,
+    eval_out: Option<PathBuf>,
+    eval_shard: Option<(usize, usize)>,
+    unseal_holdout_approved: bool,
+    finalize_eval_panel: bool,
 }
 
 impl Cli {
@@ -514,6 +527,13 @@ fn parse_cli() -> Result<Cli, String> {
     let mut publish_evidence_sample: usize = 1;
     let mut merge_datasets: Option<PathBuf> = None;
     let mut merge_srcs: Vec<PathBuf> = Vec::new();
+    let mut lock_eval_panels: Option<PathBuf> = None;
+    let mut training_episodes: Option<PathBuf> = None;
+    let mut eval_panel: Option<PathBuf> = None;
+    let mut eval_out: Option<PathBuf> = None;
+    let mut eval_shard: Option<(usize, usize)> = None;
+    let mut unseal_holdout_approved = false;
+    let mut finalize_eval_panel = false;
 
     let parse_dims = |raw: &str| -> Result<[u32; 2], String> {
         let (ws, hs) = raw
@@ -605,6 +625,25 @@ fn parse_cli() -> Result<Cli, String> {
             "--publish-evidence-sample" => { publish_evidence_sample = next(i)?.parse().map_err(|_| "bad --publish-evidence-sample")?; i += 2; }
             "--merge-datasets" => { merge_datasets = Some(PathBuf::from(next(i)?)); i += 2; }
             "--merge-src" => { merge_srcs.push(PathBuf::from(next(i)?)); i += 2; }
+            "--lock-eval-panels" => { lock_eval_panels = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--training-episodes" => { training_episodes = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--eval-panel" => { eval_panel = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--eval-out" => { eval_out = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--eval-shard" => {
+                let raw = next(i)?;
+                let (ks, ns) = raw
+                    .split_once('/')
+                    .ok_or_else(|| format!("Invalid --eval-shard '{raw}' (expected K/N, 0-based)"))?;
+                let k: usize = ks.trim().parse().map_err(|_| "bad shard index")?;
+                let n: usize = ns.trim().parse().map_err(|_| "bad shard total")?;
+                if n == 0 || k >= n {
+                    return Err(format!("Invalid --eval-shard '{raw}' (need 0 <= K < N)"));
+                }
+                eval_shard = Some((k, n));
+                i += 2;
+            }
+            "--unseal-holdout-approved" => { unseal_holdout_approved = true; i += 1; }
+            "--finalize-eval-panel" => { finalize_eval_panel = true; i += 1; }
             other => return Err(format!("Unknown argument: {other}")),
         }
     }
@@ -681,6 +720,13 @@ fn parse_cli() -> Result<Cli, String> {
         publish_evidence_sample,
         merge_datasets,
         merge_srcs,
+        lock_eval_panels,
+        training_episodes,
+        eval_panel,
+        eval_out,
+        eval_shard,
+        unseal_holdout_approved,
+        finalize_eval_panel,
     })
 }
 
@@ -3735,6 +3781,258 @@ fn main() {
             builtin_factory_dir.join("skills").join(sid)
         }
     };
+
+    // =========================================================================
+    // Mode 0-ADR0004: Pure-Rust Eval Panel Lock & Baseline Ceiling Evaluator
+    // =========================================================================
+    if let Some(panels_dir) = cli.lock_eval_panels.as_ref() {
+        let receipt = write_locked_panels(panels_dir, cli.training_episodes.as_deref())
+            .unwrap_or_else(|e| {
+                eprintln!("[eval-lock] Failed: {e}");
+                std::process::exit(1);
+            });
+        println!(
+            "[eval-lock] LOCKED 3 panels in {} (training_checked={}, overlap={}):",
+            panels_dir.display(),
+            receipt.training_episodes_checked,
+            receipt.training_seed_overlap
+        );
+        for (pid, entry) in &receipt.panels {
+            println!(
+                "  - {pid:<18} eps={:<3} sealed={:<5} entries_sha256={}",
+                entry.episode_count, entry.sealed, entry.entries_sha256
+            );
+        }
+        return;
+    }
+
+    if let Some(panel_path) = cli.eval_panel.as_ref() {
+        let panel = load_and_verify_panel(panel_path).unwrap_or_else(|e| {
+            eprintln!("[eval-panel] {e}");
+            std::process::exit(1);
+        });
+        if panel.sealed && !cli.unseal_holdout_approved {
+            eprintln!(
+                "[eval-panel] REFUSED: '{}' is SEALED per ADR 0004 Pillar 2. Pass --unseal-holdout-approved ONLY after Dev+OOD promotion gates pass.",
+                panel.panel_id
+            );
+            std::process::exit(2);
+        }
+        let out_root = cli.eval_out.clone().unwrap_or_else(|| {
+            cli.studio_root
+                .join("eval_runs")
+                .join(format!("rust_baseline_{}", panel.panel_id))
+        });
+        let ep_records_dir = out_root.join("episodes");
+        fs::create_dir_all(&ep_records_dir).unwrap_or_else(|e| {
+            eprintln!("[eval-panel] Create {} failed: {e}", ep_records_dir.display());
+            std::process::exit(1);
+        });
+
+        let run_id = out_root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("eval_run")
+            .to_owned();
+
+        if !cli.finalize_eval_panel {
+            let mut eval_cli = cli.clone();
+            eval_cli.onboard_cameras = false;
+            eval_cli.record_video = false;
+
+            let tmp_root = tempfile::Builder::new()
+                .prefix(".tmp_eval_")
+                .tempdir_in(&out_root)
+                .unwrap_or_else(|e| {
+                    eprintln!("[eval-panel] Create temp dir failed: {e}");
+                    std::process::exit(1);
+                });
+
+            let mut scenario_cache: BTreeMap<String, (Value, PathBuf)> = BTreeMap::new();
+            for entry in &panel.entries {
+                if let Some((shard_k, shard_n)) = cli.eval_shard {
+                    if entry.index % shard_n != shard_k {
+                        continue;
+                    }
+                }
+                let rec_file = ep_records_dir.join(format!(
+                    "{:03}_{}_seed{}.json",
+                    entry.index, entry.scenario_id, entry.seed
+                ));
+                if rec_file.is_file() {
+                    println!(
+                        "[eval-panel] SKIP already completed #{} {} seed={}",
+                        entry.index, entry.scenario_id, entry.seed
+                    );
+                    continue;
+                }
+                let (scenario, plan_file) =
+                    if let Some(cached) = scenario_cache.get(&entry.scenario_id) {
+                        cached.clone()
+                    } else {
+                        let sc_path = resolve_scenario_path(&entry.scenario_id);
+                        let sc: Value = fs::read_to_string(&sc_path)
+                            .and_then(|s| {
+                                serde_json::from_str(&s)
+                                    .map_err(|e| io::Error::other(e.to_string()))
+                            })
+                            .unwrap_or_else(|e| {
+                                eprintln!(
+                                    "[eval-panel] Load scenario {}: {e}",
+                                    sc_path.display()
+                                );
+                                std::process::exit(1);
+                            });
+                        let plan = compile_scenario_to_l2_plan(
+                            &sc,
+                            eval_cli.perception_mode,
+                            eval_cli.execution_target,
+                        )
+                        .unwrap_or_else(|e| {
+                            eprintln!(
+                                "[eval-panel] Compile {} failed: {e}",
+                                entry.scenario_id
+                            );
+                            std::process::exit(1);
+                        });
+                        let pf = tmp_root
+                            .path()
+                            .join(format!("plan_{}.json", entry.scenario_id));
+                        fs::write(&pf, serde_json::to_vec_pretty(&plan).unwrap_or_default())
+                            .unwrap_or_else(|e| {
+                                eprintln!("[eval-panel] Write plan failed: {e}");
+                                std::process::exit(1);
+                            });
+                        scenario_cache.insert(entry.scenario_id.clone(), (sc.clone(), pf.clone()));
+                        (sc, pf)
+                    };
+
+                let (reset_payload, perturb_summary) =
+                    build_panel_reset_payload(&scenario, entry, &panel.panel_id);
+                let ep_tmp = tmp_root.path().join(format!("ep_{:03}", entry.index));
+                let _ = fs::create_dir_all(&ep_tmp);
+
+                let exec_res = execute_episode_with_reset(
+                    &eval_cli,
+                    &dora_node_bin,
+                    &runner_dir,
+                    &scenario,
+                    &reset_payload,
+                    &ep_tmp,
+                    false,
+                    None,
+                    Some(&plan_file),
+                    false,
+                    None,
+                );
+                let record = match exec_res {
+                    Ok((passed, verdict, _rc, wall_s, _frames, _fps, _log, timed_out)) => {
+                        let subgoals = extract_subgoal_metrics(&verdict);
+                        let effective_pass = passed && subgoals.binary_passed && !timed_out;
+                        println!(
+                            "[eval-panel] #{:02}/{} {} seed={} -> {} subgoals={}/{} contacts={} tilt={:.2}deg wall={:.1}s",
+                            entry.index + 1,
+                            panel.entries.len(),
+                            entry.scenario_id,
+                            entry.seed,
+                            if effective_pass { "PASS" } else { "FAIL" },
+                            subgoals.subgoal_passed,
+                            subgoals.subgoal_total,
+                            subgoals.contacts_count,
+                            subgoals.peak_tilt_deg,
+                            wall_s
+                        );
+                        EpisodeEvalRecord {
+                            index: entry.index,
+                            scenario_id: entry.scenario_id.clone(),
+                            seed: entry.seed,
+                            passed: effective_pass,
+                            timed_out,
+                            sim_ticks: verdict["tick"].as_u64().unwrap_or(0),
+                            sim_time_s: verdict["sim_time_s"].as_f64().unwrap_or(0.0),
+                            wall_time_s: (wall_s * 100.0).round() / 100.0,
+                            avg_infer_ms: None,
+                            subgoals,
+                            perturbation: perturb_summary,
+                            error: None,
+                            evidence_dir: None,
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[eval-panel] ERROR #{} {} seed={}: {err}",
+                            entry.index, entry.scenario_id, entry.seed
+                        );
+                        EpisodeEvalRecord {
+                            index: entry.index,
+                            scenario_id: entry.scenario_id.clone(),
+                            seed: entry.seed,
+                            passed: false,
+                            timed_out: false,
+                            sim_ticks: 0,
+                            sim_time_s: 0.0,
+                            wall_time_s: 0.0,
+                            avg_infer_ms: None,
+                            subgoals: extract_subgoal_metrics(&json!({"passed": false})),
+                            perturbation: perturb_summary,
+                            error: Some(err),
+                            evidence_dir: None,
+                        }
+                    }
+                };
+                let _ = fs::write(
+                    &rec_file,
+                    serde_json::to_vec_pretty(&record).unwrap_or_default(),
+                );
+                let _ = fs::remove_dir_all(&ep_tmp);
+            }
+        }
+
+        // Assemble decision.json whenever all episodes (or non-sharded / --finalize-eval-panel) are present.
+        if cli.eval_shard.is_none() || cli.finalize_eval_panel {
+            let mut records = Vec::new();
+            for entry in &panel.entries {
+                let rec_file = ep_records_dir.join(format!(
+                    "{:03}_{}_seed{}.json",
+                    entry.index, entry.scenario_id, entry.seed
+                ));
+                if let Ok(bytes) = fs::read(&rec_file) {
+                    if let Ok(rec) = serde_json::from_slice::<EpisodeEvalRecord>(&bytes) {
+                        records.push(rec);
+                    }
+                }
+            }
+            let decision =
+                summarize_panel_decision(&run_id, &panel, "pure-rust-l2-dora", records);
+            let _ = fs::write(
+                out_root.join("decision.json"),
+                serde_json::to_vec_pretty(&decision).unwrap_or_default(),
+            );
+            println!(
+                "[eval-panel] SUMMARY {} ({}): PASS={}/{} ({:.1}%) mean_subgoal={:.1}% pass_safety_viol={} borderline={}",
+                decision.panel_id,
+                decision.controller,
+                decision.episodes_passed,
+                decision.episodes_total,
+                decision.pass_rate * 100.0,
+                decision.mean_subgoal_ratio * 100.0,
+                decision.pass_safety_violations,
+                decision.borderline_pass_indices.len()
+            );
+            for (sid, st) in &decision.per_scenario {
+                println!(
+                    "  - {sid}: {}/{} ({:.1}%) subgoals={:.1}% safety_viol={} med_wall={:.1}s",
+                    st.passed,
+                    st.episodes,
+                    st.pass_rate * 100.0,
+                    st.mean_subgoal_ratio * 100.0,
+                    st.hard_safety_violations,
+                    st.median_wall_time_s
+                );
+            }
+        }
+        return;
+    }
 
     // =========================================================================
     // Mode 0-Dataset: Pure-Rust LeRobot v2.1 / FastWAM Bimanual Dataset Collection

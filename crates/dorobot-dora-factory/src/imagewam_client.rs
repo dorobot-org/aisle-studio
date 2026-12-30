@@ -13,7 +13,122 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::eval_panel::{extract_subgoal_metrics, SubgoalMetrics};
+use crate::fastwam_dataset::CANONICAL_BIMANUAL_JOINTS;
 use crate::http::{http_bytes, http_json_timeout, parse_host_port};
+
+/// Action-space contract for ImageWAM closed-loop rollouts (ADR 0004 §1.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageWamActionSpace {
+    /// Legacy upstream RoboTwin Aloha-AgileX 14-DoF retargeted through FK + Nano IK.
+    AlohaRetarget,
+    /// Native Adora Nano 14-DoF (`left_j1..6`, `right_j1..6`, `head_pan`, `head_tilt`) passthrough.
+    Native14,
+}
+
+impl Default for ImageWamActionSpace {
+    fn default() -> Self {
+        Self::AlohaRetarget
+    }
+}
+
+impl ImageWamActionSpace {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "aloha" | "aloha_retarget" | "retarget" => Ok(Self::AlohaRetarget),
+            "native14" | "native_14" | "nano14" | "direct" => Ok(Self::Native14),
+            other => Err(format!(
+                "Invalid --action-space '{other}' (expected 'native14' or 'aloha')"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AlohaRetarget => "aloha_retarget",
+            Self::Native14 => "native14",
+        }
+    }
+}
+
+/// Safe mechanical limits (radians) for Adora Nano native 14-DoF joints calibrated with
+/// generous headroom around `adora_nano_bimanual_tidybot_150/meta/dataset_stats.json`.
+pub const NATIVE14_JOINT_LIMITS: [(f64, f64); 14] = [
+    (-2.70, 1.50), // left_j1_yaw
+    (-2.75, 2.75), // left_j2_pitch
+    (-2.75, 2.75), // left_j3_pitch
+    (-1.60, 2.10), // left_j4_pitch
+    (-2.75, 2.75), // left_j5_roll
+    (-0.32, 0.72), // left_j6_gripper
+    (-2.70, 1.50), // right_j1_yaw
+    (-2.75, 2.75), // right_j2_pitch
+    (-2.75, 2.75), // right_j3_pitch
+    (-1.60, 2.10), // right_j4_pitch
+    (-2.75, 2.75), // right_j5_roll
+    (-0.32, 0.72), // right_j6_gripper
+    (-0.80, 0.80), // head_pan_joint
+    (-0.20, 0.95), // head_tilt_joint
+];
+
+pub fn clamp_native14_action(raw: &[f64; 14]) -> [f64; 14] {
+    let mut out = [0.0; 14];
+    for i in 0..14 {
+        let (lo, hi) = NATIVE14_JOINT_LIMITS[i];
+        let v = if raw[i].is_finite() { raw[i] } else { 0.0 };
+        out[i] = v.clamp(lo, hi);
+    }
+    out
+}
+
+pub fn read_native14_proprio_from_sense(sense: &Value, fallback: &[f64; 14]) -> [f64; 14] {
+    let mut out = *fallback;
+    let enc = &sense["encoders_by_name"];
+    for (i, name) in CANONICAL_BIMANUAL_JOINTS.iter().enumerate() {
+        if let Some(v) = enc[name].as_f64().filter(|x| x.is_finite()) {
+            out[i] = v;
+        }
+    }
+    out
+}
+
+/// Deterministic kinematic safety & smoothness cost (lower is better) for ADR 0004 Stage-2A
+/// Frozen-Weight Test-Time Compute (`--best-of-k K`). Penalizes non-finite values, joint-limit
+/// excursions, sudden first-step discontinuities, and excessive step-to-step velocity/jitter.
+pub fn score_native14_chunk_safety(current_proprio: &[f64; 14], chunk: &[[f64; 14]]) -> f64 {
+    if chunk.is_empty() {
+        return f64::INFINITY;
+    }
+    let mut cost = 0.0;
+    let mut prev = *current_proprio;
+    for (t, step) in chunk.iter().enumerate() {
+        let mut max_jump = 0.0_f64;
+        for j in 0..14 {
+            let v = step[j];
+            if !v.is_finite() {
+                return f64::INFINITY;
+            }
+            let (lo, hi) = NATIVE14_JOINT_LIMITS[j];
+            if v < lo {
+                cost += 100.0 * (lo - v);
+            } else if v > hi {
+                cost += 100.0 * (v - hi);
+            }
+            let dq = (v - prev[j]).abs();
+            if dq > max_jump {
+                max_jump = dq;
+            }
+            // Extra smoothness weight on initial continuity (`t == 0`)
+            let step_w = if t == 0 { 2.0 } else { 1.0 };
+            cost += step_w * dq * dq;
+        }
+        if max_jump > 0.35 {
+            cost += 25.0 * (max_jump - 0.35);
+        }
+        prev = clamp_native14_action(step);
+    }
+    cost / (chunk.len() as f64)
+}
 
 /// RoboTwin 2.0 `aloha-agilex` `dataset_stats.json` global mean state (ready tabletop pose).
 pub const ALOHA_MEAN_STATE: [f64; 14] = [
@@ -711,9 +826,15 @@ pub struct ImageWamRolloutConfig {
     pub flow_steps: usize,
     pub seed: u64,
     pub head_tilt_rad: f64,
-    /// Optional initial base pose `[x_m, y_m, yaw_deg]` (for workbench alignment in MuJoCo cloth tasks).
+    /// Optional initial base pose `[x_m, y_m, yaw_deg]` (for workbench alignment in MuJoCo or hybrid nav).
     pub approach_base_pose: Option<[f64; 3]>,
     pub workspace: AlohaNanoWorkspace,
+    /// Action-space contract (`Native14` direct Adora Nano joints vs legacy `AlohaRetarget`).
+    pub action_space: ImageWamActionSpace,
+    /// Stage-2A Test-Time Compute candidate count (`1` = standard single sample; `>1` = Best-of-K safety filter).
+    pub best_of_k: usize,
+    /// Optional pre-built deterministic `/reset` payload from `eval_panel::build_panel_reset_payload`.
+    pub custom_reset_payload: Option<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -730,6 +851,10 @@ pub struct ImageWamChunkLog {
     pub target_left_grip: f64,
     pub target_right_grip: f64,
     pub ik_errors: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub best_of_k_candidates: usize,
+    #[serde(default)]
+    pub selected_safety_cost: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -737,6 +862,7 @@ pub struct ImageWamRolloutSummary {
     pub model: String,
     pub backbone: String,
     pub transport: String,
+    pub action_space: String,
     pub scenario_id: String,
     pub prompt: String,
     pub cycles_executed: usize,
@@ -748,6 +874,7 @@ pub struct ImageWamRolloutSummary {
     pub wall_time_s: f64,
     pub sim_ticks: u64,
     pub judge_passed: Option<bool>,
+    pub subgoals: SubgoalMetrics,
     pub judge: Value,
     pub published_run_dir: Option<String>,
     pub chunks: Vec<ImageWamChunkLog>,
@@ -943,9 +1070,10 @@ pub fn run_imagewam_inner_loop_episode(
         .map_err(|e| format!("Parse scenario {}: {e}", cfg.scenario_path.display()))?;
     let scenario_id = sc_doc["id"].as_str().unwrap_or("unknown").to_owned();
     let scenario_title = sc_doc["title"].as_str().unwrap_or(&scenario_id).to_owned();
-    let is_mujoco = sc_doc["physics_engine"].as_str() == Some("mujoco") || cfg.workspace.dual_arm_ik;
+    let is_mujoco = sc_doc["physics_engine"].as_str() == Some("mujoco")
+        || (cfg.action_space == ImageWamActionSpace::AlohaRetarget && cfg.workspace.dual_arm_ik);
 
-    // 1. Connect to ms001 ImageWAM over OASP/1.0-draft WebSocket (or HTTP)
+    // 1. Connect to ImageWAM server over OASP/1.0-draft WebSocket (or HTTP)
     let mut wam = ImageWamClient::connect(&cfg.imagewam_endpoint, cfg.bearer_token.clone())?;
     let advertised = wam.advertised_models();
     if !advertised.is_empty() {
@@ -955,38 +1083,65 @@ pub fn run_imagewam_inner_loop_episode(
         );
     }
 
-    // 2. Reset simulator to the target scenario (inline `scene` works on BOTH `nano_sim_server` and `mujoco_sim_server`)
-    let mut reset_obj = serde_json::Map::new();
-    reset_obj.insert(
-        "scene_path".to_owned(),
-        json!(cfg.scenario_path.to_string_lossy()),
-    );
-    if let Some(scene) = sc_doc.get("scene").filter(|v| v.is_object()) {
-        reset_obj.insert("scene".to_owned(), scene.clone());
-    }
-    if let Some(dyn_objs) = sc_doc.get("dynamic_objects") {
-        reset_obj.insert("dynamic_objects".to_owned(), dyn_objs.clone());
-    }
-    if let Some(rstart) = sc_doc.get("robot_start") {
-        reset_obj.insert("robot_start".to_owned(), rstart.clone());
-    }
-    if let Some(jc) = sc_doc
-        .get("judge_checks")
-        .or_else(|| sc_doc.get("judge_predicates"))
-    {
-        reset_obj.insert("judge_checks".to_owned(), jc.clone());
-    }
-    reset_obj.insert("scenario_id".to_owned(), json!(scenario_id));
-    reset_obj.insert(
-        "scenario_title".to_owned(),
-        json!(format!("{scenario_title} · ImageWAM ({})", cfg.model)),
-    );
-    reset_obj.insert("task_summary".to_owned(), json!(cfg.prompt));
-    reset_obj.insert(
-        "run_source".to_owned(),
-        json!(format!("ImageWAM-OASP ({})", cfg.model)),
-    );
-    let reset_payload = Value::Object(reset_obj);
+    // 2. Reset simulator to the target scenario (uses locked ADR 0004 panel reset if provided)
+    let reset_payload = if let Some(custom) = &cfg.custom_reset_payload {
+        let mut cloned = custom.clone();
+        if let Some(obj) = cloned.as_object_mut() {
+            if !obj.contains_key("judge_checks") {
+                if let Some(jc) = sc_doc
+                    .get("judge_checks")
+                    .or_else(|| sc_doc.get("judge_predicates"))
+                {
+                    obj.insert("judge_checks".to_owned(), jc.clone());
+                }
+            }
+            obj.insert(
+                "run_source".to_owned(),
+                json!(format!(
+                    "ImageWAM-{} ({})",
+                    cfg.action_space.as_str(),
+                    cfg.model
+                )),
+            );
+        }
+        cloned
+    } else {
+        let mut reset_obj = serde_json::Map::new();
+        reset_obj.insert(
+            "scene_path".to_owned(),
+            json!(cfg.scenario_path.to_string_lossy()),
+        );
+        if let Some(scene) = sc_doc.get("scene").filter(|v| v.is_object()) {
+            reset_obj.insert("scene".to_owned(), scene.clone());
+        }
+        if let Some(dyn_objs) = sc_doc.get("dynamic_objects") {
+            reset_obj.insert("dynamic_objects".to_owned(), dyn_objs.clone());
+        }
+        if let Some(rstart) = sc_doc.get("robot_start") {
+            reset_obj.insert("robot_start".to_owned(), rstart.clone());
+        }
+        if let Some(jc) = sc_doc
+            .get("judge_checks")
+            .or_else(|| sc_doc.get("judge_predicates"))
+        {
+            reset_obj.insert("judge_checks".to_owned(), jc.clone());
+        }
+        reset_obj.insert("scenario_id".to_owned(), json!(scenario_id));
+        reset_obj.insert(
+            "scenario_title".to_owned(),
+            json!(format!("{scenario_title} · ImageWAM ({})", cfg.model)),
+        );
+        reset_obj.insert("task_summary".to_owned(), json!(cfg.prompt));
+        reset_obj.insert(
+            "run_source".to_owned(),
+            json!(format!(
+                "ImageWAM-{} ({})",
+                cfg.action_space.as_str(),
+                cfg.model
+            )),
+        );
+        Value::Object(reset_obj)
+    };
     let reset = arena_post(&cfg.arena_url, "/reset", &reset_payload, 60)?;
     let mut tick = reset["tick"].as_u64().unwrap_or(0);
 
@@ -1027,7 +1182,7 @@ pub fn run_imagewam_inner_loop_episode(
         None
     };
 
-    // 4. Optional initial approach to workbench / tabletop + neutral ready posture
+    // 4. Optional initial base approach (MuJoCo workbench alignment OR Stage-1 Hybrid outer-nav pose)
     if is_mujoco {
         let _ = http_json_timeout(
             &cfg.arena_url,
@@ -1036,14 +1191,14 @@ pub fn run_imagewam_inner_loop_episode(
             Some(&json!({ "hud_note": format!("ImageWAM OASP 闭环推理 · {} · {}", cfg.model, cfg.prompt) })),
             10,
         );
-        if let Some([bx, by, byaw]) = cfg.approach_base_pose {
-            tick = command_tick(
-                &cfg.arena_url,
-                "/act/base",
-                &json!({ "x_m": bx, "y_m": by, "yaw_deg": byaw, "steps": 30, "settle_steps": 6 }),
-                tick,
-            )?;
-        }
+    }
+    if let Some([bx, by, byaw]) = cfg.approach_base_pose {
+        tick = command_tick(
+            &cfg.arena_url,
+            "/act/base",
+            &json!({ "x_m": bx, "y_m": by, "yaw_deg": byaw, "steps": 30, "settle_steps": 6 }),
+            tick,
+        )?;
     }
     let init_joints = json!({
         "values": {
@@ -1069,21 +1224,42 @@ pub fn run_imagewam_inner_loop_episode(
         .map_err(|err| format!("Ready pose failed: {err}"))?;
 
     // 5. Closed-loop ImageWAM replan loop
-    let mut aloha_proprio = cfg.workspace.aloha_ref_state;
+    let default_native14 = [
+        0.12, 0.28, -1.10, 0.80, 0.0, NANO_GRIP_OPEN, -0.12, 0.28, -1.10, 0.80, 0.0,
+        NANO_GRIP_OPEN, 0.0, cfg.head_tilt_rad,
+    ];
+    let mut proprio = match cfg.action_space {
+        ImageWamActionSpace::AlohaRetarget => cfg.workspace.aloha_ref_state,
+        ImageWamActionSpace::Native14 => {
+            if let Ok(sense) = http_json_timeout(&cfg.arena_url, "GET", "/sense", None, 15) {
+                read_native14_proprio_from_sense(&sense, &default_native14)
+            } else {
+                default_native14
+            }
+        }
+    };
+    let best_of_k = cfg.best_of_k.max(1);
     let mut chunks_log = Vec::with_capacity(cfg.replan_cycles);
     let mut total_actions_exec = 0usize;
     let mut backbone = String::new();
     let mut transport = String::new();
 
     for cycle in 0..cfg.replan_cycles {
-        // Capture live 3-camera onboard RGB at a single constant resolution (256x192)
-        // so MuJoCo keeps one persistent OpenGL Renderer with zero context-recreate overhead;
-        // `imagewam-serve` resizes wrist cameras to 128x96 when building compact_288x256.
-        let head_png = http_bytes(&cfg.arena_url, "/camera/head.png?w=256&h=192")
+        let (head_q, wrist_q) = match cfg.action_space {
+            ImageWamActionSpace::Native14 => (
+                "/camera/head.png?w=320&h=240",
+                ("/camera/left_wrist.png?w=240&h=180", "/camera/right_wrist.png?w=240&h=180"),
+            ),
+            ImageWamActionSpace::AlohaRetarget => (
+                "/camera/head.png?w=256&h=192",
+                ("/camera/left_wrist.png?w=256&h=192", "/camera/right_wrist.png?w=256&h=192"),
+            ),
+        };
+        let head_png = http_bytes(&cfg.arena_url, head_q)
             .map_err(|e| format!("Cycle {cycle} head camera failed: {e}"))?;
-        let lw_png = http_bytes(&cfg.arena_url, "/camera/left_wrist.png?w=256&h=192")
+        let lw_png = http_bytes(&cfg.arena_url, wrist_q.0)
             .map_err(|e| format!("Cycle {cycle} left_wrist camera failed: {e}"))?;
-        let rw_png = http_bytes(&cfg.arena_url, "/camera/right_wrist.png?w=256&h=192")
+        let rw_png = http_bytes(&cfg.arena_url, wrist_q.1)
             .map_err(|e| format!("Cycle {cycle} right_wrist camera failed: {e}"))?;
 
         if cycle == 0 {
@@ -1092,99 +1268,159 @@ pub fn run_imagewam_inner_loop_episode(
             }
         }
 
-        // Call ms001 ImageWAM via OASP/1.0-draft (or HTTP)
-        let pred = wam.predict_action(&PredictActionRequest {
-            model: cfg.model.clone(),
-            prompt: cfg.prompt.clone(),
-            proprio: aloha_proprio,
-            head_png,
-            left_wrist_png: lw_png,
-            right_wrist_png: rw_png,
-            steps: cfg.flow_steps,
-            seed: cfg.seed.wrapping_add(cycle as u64),
-        })?;
+        // Call ImageWAM policy (with optional ADR 0004 Stage-2A Best-of-K safety selection)
+        let mut best_pred: Option<PredictActionResponse> = None;
+        let mut best_cost = f64::INFINITY;
+        for cand_idx in 0..best_of_k {
+            let cand_seed = cfg
+                .seed
+                .wrapping_add((cycle as u64).wrapping_mul(100))
+                .wrapping_add(cand_idx as u64);
+            let cand = wam.predict_action(&PredictActionRequest {
+                model: cfg.model.clone(),
+                prompt: cfg.prompt.clone(),
+                proprio,
+                head_png: head_png.clone(),
+                left_wrist_png: lw_png.clone(),
+                right_wrist_png: rw_png.clone(),
+                steps: cfg.flow_steps,
+                seed: cand_seed,
+            })?;
+            let cost = if best_of_k > 1 && cfg.action_space == ImageWamActionSpace::Native14 {
+                score_native14_chunk_safety(&proprio, &cand.actions)
+            } else {
+                0.0
+            };
+            if best_pred.is_none() || cost < best_cost {
+                best_cost = cost;
+                best_pred = Some(cand);
+            }
+        }
+        let pred = best_pred.ok_or_else(|| format!("Cycle {cycle}: no prediction returned"))?;
         backbone = pred.backbone.clone();
         transport = pred.transport.clone();
 
         let n_exec = cfg.exec_horizon.min(pred.actions.len());
-        let mut last_cmd = cfg.workspace.retarget_step(&pred.actions[0]);
         let mut last_aloha = pred.actions[0];
         let mut last_ik_err = BTreeMap::new();
+        let mut last_cmd = if cfg.action_space == ImageWamActionSpace::AlohaRetarget {
+            cfg.workspace.retarget_step(&pred.actions[0])
+        } else {
+            let c0 = clamp_native14_action(&pred.actions[0]);
+            RetargetedNanoCmd {
+                left_xyz: [c0[0], c0[1], c0[2]],
+                right_xyz: [c0[6], c0[7], c0[8]],
+                left_grip: c0[5],
+                right_grip: c0[11],
+                left_roll: c0[4],
+                right_roll: c0[10],
+            }
+        };
 
         for step_idx in 0..n_exec {
             let a = &pred.actions[step_idx];
-            let cmd = cfg.workspace.retarget_step(a);
             let mut joint_map = serde_json::Map::new();
-            joint_map.insert("head_pan_joint".to_owned(), json!(0.0));
-            joint_map.insert("head_tilt_joint".to_owned(), json!(cfg.head_tilt_rad));
-
-            let ik_req = if cfg.workspace.dual_arm_ik {
-                json!({
-                    "left":  { "target_xyz": cmd.left_xyz,  "mode": "free", "roll_rad": cmd.left_roll },
-                    "right": { "target_xyz": cmd.right_xyz, "mode": "free", "roll_rad": cmd.right_roll }
-                })
-            } else {
-                json!({"target_xyz":cmd.left_xyz,"mode":"down"})
-            };
-            let ik =
-                solve_joints(&cfg.arena_url, &ik_req, cfg.workspace.dual_arm_ik).map_err(|e| {
-                    format!("Cycle {cycle}, action {step_idx}, {total_actions_exec} executed: {e}")
-                })?;
-            joint_map.extend(ik["values"].as_object().unwrap().clone());
-            last_ik_err.clear();
-            if let Some(errs) = ik["errors_m"].as_object() {
-                for (name, error) in errs {
-                    if let Some(metres) = error.as_f64() {
-                        last_ik_err.insert(name.clone(), metres);
+            let settle_steps = match cfg.action_space {
+                ImageWamActionSpace::Native14 => {
+                    let clamped = clamp_native14_action(a);
+                    for (j, name) in CANONICAL_BIMANUAL_JOINTS.iter().enumerate() {
+                        joint_map.insert((*name).to_owned(), json!(clamped[j]));
                     }
+                    last_cmd = RetargetedNanoCmd {
+                        left_xyz: [clamped[0], clamped[1], clamped[2]],
+                        right_xyz: [clamped[6], clamped[7], clamped[8]],
+                        left_grip: clamped[5],
+                        right_grip: clamped[11],
+                        left_roll: clamped[4],
+                        right_roll: clamped[10],
+                    };
+                    last_aloha = clamped;
+                    0
                 }
-            }
-            if !cfg.workspace.dual_arm_ik {
-                if let Some(e) = ik["error_m"].as_f64() {
-                    last_ik_err.insert("left".to_owned(), e);
+                ImageWamActionSpace::AlohaRetarget => {
+                    let cmd = cfg.workspace.retarget_step(a);
+                    joint_map.insert("head_pan_joint".to_owned(), json!(0.0));
+                    joint_map.insert("head_tilt_joint".to_owned(), json!(cfg.head_tilt_rad));
+                    let ik_req = if cfg.workspace.dual_arm_ik {
+                        json!({
+                            "left":  { "target_xyz": cmd.left_xyz,  "mode": "free", "roll_rad": cmd.left_roll },
+                            "right": { "target_xyz": cmd.right_xyz, "mode": "free", "roll_rad": cmd.right_roll }
+                        })
+                    } else {
+                        json!({"target_xyz":cmd.left_xyz,"mode":"down"})
+                    };
+                    let ik = solve_joints(&cfg.arena_url, &ik_req, cfg.workspace.dual_arm_ik)
+                        .map_err(|e| {
+                            format!(
+                                "Cycle {cycle}, action {step_idx}, {total_actions_exec} executed: {e}"
+                            )
+                        })?;
+                    joint_map.extend(ik["values"].as_object().unwrap().clone());
+                    last_ik_err.clear();
+                    if let Some(errs) = ik["errors_m"].as_object() {
+                        for (name, error) in errs {
+                            if let Some(metres) = error.as_f64() {
+                                last_ik_err.insert(name.clone(), metres);
+                            }
+                        }
+                    }
+                    if !cfg.workspace.dual_arm_ik {
+                        if let Some(e) = ik["error_m"].as_f64() {
+                            last_ik_err.insert("left".to_owned(), e);
+                        }
+                        let r_j1 =
+                            (-(a[7] - cfg.workspace.aloha_ref_state[7]) * 0.8).clamp(-1.2, 1.2);
+                        let r_j2 =
+                            (0.28 + (a[8] - cfg.workspace.aloha_ref_state[8]) * 0.7).clamp(-2.0, 2.0);
+                        let r_j3 = (-1.10 - (a[9] - cfg.workspace.aloha_ref_state[9]) * 0.7)
+                            .clamp(-2.2, 2.2);
+                        let r_j4 = (0.80 + (a[11] - cfg.workspace.aloha_ref_state[11]) * 0.7)
+                            .clamp(-1.8, 1.8);
+                        joint_map.insert("right_j1_yaw".to_owned(), json!(r_j1));
+                        joint_map.insert("right_j2_pitch".to_owned(), json!(r_j2));
+                        joint_map.insert("right_j3_pitch".to_owned(), json!(r_j3));
+                        joint_map.insert("right_j4_pitch".to_owned(), json!(r_j4));
+                        joint_map.insert("right_j5_roll".to_owned(), json!(cmd.right_roll));
+                    }
+                    joint_map.insert("left_j6_gripper".to_owned(), json!(cmd.left_grip));
+                    joint_map.insert("right_j6_gripper".to_owned(), json!(cmd.right_grip));
+                    last_cmd = cmd;
+                    last_aloha = *a;
+                    2
                 }
-                // Map right arm smoothly from Aloha right-arm deltas around neutral pose
-                let r_j1 = (-(a[7] - cfg.workspace.aloha_ref_state[7]) * 0.8).clamp(-1.2, 1.2);
-                let r_j2 = (0.28 + (a[8] - cfg.workspace.aloha_ref_state[8]) * 0.7).clamp(-2.0, 2.0);
-                let r_j3 = (-1.10 - (a[9] - cfg.workspace.aloha_ref_state[9]) * 0.7).clamp(-2.2, 2.2);
-                let r_j4 = (0.80 + (a[11] - cfg.workspace.aloha_ref_state[11]) * 0.7).clamp(-1.8, 1.8);
-                joint_map.insert("right_j1_yaw".to_owned(), json!(r_j1));
-                joint_map.insert("right_j2_pitch".to_owned(), json!(r_j2));
-                joint_map.insert("right_j3_pitch".to_owned(), json!(r_j3));
-                joint_map.insert("right_j4_pitch".to_owned(), json!(r_j4));
-                joint_map.insert("right_j5_roll".to_owned(), json!(cmd.right_roll));
-            }
-
-            joint_map.insert("left_j6_gripper".to_owned(), json!(cmd.left_grip));
-            joint_map.insert("right_j6_gripper".to_owned(), json!(cmd.right_grip));
+            };
 
             let act_req = json!({
                 "values": Value::Object(joint_map),
                 "steps": cfg.sim_steps_per_action,
-                "settle_steps": 2
+                "settle_steps": settle_steps
             });
             tick = command_tick(&cfg.arena_url, "/act/joint", &act_req, tick).map_err(|e| {
                 format!("Cycle {cycle}, action {step_idx}, {total_actions_exec} executed: {e}")
             })?;
             total_actions_exec += 1;
-            last_cmd = cmd;
-            last_aloha = *a;
         }
 
         // Closed-loop proprio update from live simulator `/sense`
         if let Ok(sense) = http_json_timeout(&cfg.arena_url, "GET", "/sense", None, 15) {
-            aloha_proprio = cfg
-                .workspace
-                .update_aloha_proprio_from_sense(&last_aloha, &sense);
+            proprio = match cfg.action_space {
+                ImageWamActionSpace::AlohaRetarget => cfg
+                    .workspace
+                    .update_aloha_proprio_from_sense(&last_aloha, &sense),
+                ImageWamActionSpace::Native14 => {
+                    read_native14_proprio_from_sense(&sense, &last_aloha)
+                }
+            };
         } else {
-            aloha_proprio = last_aloha;
+            proprio = last_aloha;
         }
 
         println!(
-            "  [cycle {:02}/{}] {} infer={:.1}ms rt={:.1}ms L=({:.3},{:.3},{:.3}) g={:.2} R=({:.3},{:.3},{:.3}) g={:.2}",
+            "  [cycle {:02}/{}] {} ({}) infer={:.1}ms rt={:.1}ms L=({:.3},{:.3},{:.3}) g={:.2} R=({:.3},{:.3},{:.3}) g={:.2}",
             cycle + 1,
             cfg.replan_cycles,
             pred.transport,
+            cfg.action_space.as_str(),
             pred.infer_ms,
             pred.roundtrip_ms,
             last_cmd.left_xyz[0],
@@ -1210,11 +1446,13 @@ pub fn run_imagewam_inner_loop_episode(
             target_left_grip: last_cmd.left_grip,
             target_right_grip: last_cmd.right_grip,
             ik_errors: last_ik_err,
+            best_of_k_candidates: best_of_k,
+            selected_safety_cost: if best_of_k > 1 { Some(best_cost) } else { None },
         });
     }
 
-    // 6. Settle physics & query independent simulator Judge
-    tick = command_tick(&cfg.arena_url, "/act/step", &json!({"steps":25}), tick)?;
+    // 6. Settle physics (0.5 s = 50 ticks @ 100 Hz per ADR 0004 Pillar 1) & query independent Judge
+    tick = command_tick(&cfg.arena_url, "/act/step", &json!({"steps":50}), tick)?;
     let judge_req = if is_mujoco {
         json!({})
     } else {
@@ -1231,7 +1469,8 @@ pub fn run_imagewam_inner_loop_episode(
             }
         })
         .unwrap_or_else(|err| json!({"available":false,"error":err}));
-    let judge_passed = judge["passed"].as_bool();
+    let subgoals = extract_subgoal_metrics(&judge);
+    let judge_passed = judge["passed"].as_bool().map(|_| subgoals.binary_passed);
     let sim_ticks = judge["tick"].as_u64().unwrap_or(tick);
     let wall_time_s = t_ep.elapsed().as_secs_f64();
 
@@ -1311,13 +1550,16 @@ pub fn run_imagewam_inner_loop_episode(
                 "model": cfg.model,
                 "backbone": backbone,
                 "transport": transport,
+                "action_space": cfg.action_space.as_str(),
+                "best_of_k": best_of_k,
                 "cycles": chunks_log.len(),
                 "actions_executed": total_actions_exec,
                 "avg_infer_ms": (avg_infer_ms * 10.0).round() / 10.0,
                 "avg_roundtrip_ms": (avg_roundtrip_ms * 10.0).round() / 10.0,
                 "flow_steps": cfg.flow_steps,
-                "zero_shot_cross_embodiment": true
-            }
+                "zero_shot_cross_embodiment": cfg.action_space == ImageWamActionSpace::AlohaRetarget
+            },
+            "subgoals": subgoals
         });
         save(
             "imagewam_trace.json",
@@ -1332,6 +1574,7 @@ pub fn run_imagewam_inner_loop_episode(
         model: cfg.model.clone(),
         backbone,
         transport,
+        action_space: cfg.action_space.as_str().to_owned(),
         scenario_id,
         prompt: cfg.prompt.clone(),
         cycles_executed: chunks_log.len(),
@@ -1343,6 +1586,7 @@ pub fn run_imagewam_inner_loop_episode(
         wall_time_s,
         sim_ticks,
         judge_passed,
+        subgoals,
         judge,
         published_run_dir: published_str,
         chunks: chunks_log,
@@ -1425,5 +1669,39 @@ mod tests {
         assert!(c2.left_xyz[2] >= ws.z_bounds[0] && c2.left_xyz[2] <= ws.z_bounds[1]);
         assert!((c2.left_grip - NANO_GRIP_PINCH).abs() < 1e-6);
         assert!((c2.right_grip - NANO_GRIP_OPEN).abs() < 1e-6);
+    }
+
+    #[test]
+    fn native14_passthrough_clamps_limits_and_scores_smooth_chunks_better() {
+        assert_eq!(
+            ImageWamActionSpace::parse("native14").unwrap(),
+            ImageWamActionSpace::Native14
+        );
+        let raw = [
+            -5.0, 0.5, -1.0, 0.8, 0.0, 1.5, 0.1, 0.2, -0.5, 0.4, 0.0, -1.0, 2.0, f64::NAN,
+        ];
+        let clamped = clamp_native14_action(&raw);
+        assert!((clamped[0] - (-2.70)).abs() < 1e-9);
+        assert!((clamped[5] - 0.72).abs() < 1e-9);
+        assert!((clamped[11] - (-0.32)).abs() < 1e-9);
+        assert!((clamped[12] - 0.80).abs() < 1e-9);
+        assert_eq!(clamped[13], 0.0);
+
+        let cur = [0.0; 14];
+        let smooth = [[0.02; 14], [0.04; 14], [0.06; 14]];
+        let jerky = [[0.9; 14], [-0.9; 14], [3.5; 14]];
+        assert!(score_native14_chunk_safety(&cur, &smooth) < score_native14_chunk_safety(&cur, &jerky));
+
+        let sense = json!({
+            "encoders_by_name": {
+                "left_j1_yaw": -0.45,
+                "right_j6_gripper": 0.42,
+                "head_tilt_joint": 0.55
+            }
+        });
+        let read = read_native14_proprio_from_sense(&sense, &cur);
+        assert!((read[0] - (-0.45)).abs() < 1e-9);
+        assert!((read[11] - 0.42).abs() < 1e-9);
+        assert!((read[13] - 0.55).abs() < 1e-9);
     }
 }
