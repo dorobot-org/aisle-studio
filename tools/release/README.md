@@ -14,11 +14,13 @@ Run the release input check before a build. It uses the same Git archive and mes
 python3 tools/release/build_macos.py --build /tmp/aisle-studio-rc1 --check-inputs
 ```
 
-The builder checks the signed app before creating the DMG. To repeat the check after installation, mount the DMG, copy the app outside the checkout and run the command below. It checks the helper executables and bundled Python runtime, requests eight camera images in a local folding simulation and verifies two judge replies one physics tick apart.
+The builder checks the signed app before creating the DMG. To repeat the check, mount the DMG, copy the app outside the checkout and run the command below against that copy. The check verifies the packaged development and stress panels against their lock, rejects a bundled sealed panel, checks executable permissions, and starts both ImageWAM helpers with `--help` to catch outdated versions. It then uses the bundled Python runtime to request eight camera images, check two judge replies one physics tick apart, and stop two replays on and between sampling boundaries.
 
 ```sh
-python3 tools/release/check_runtime.py "/Applications/AISLE Studio.app"
+python3 tools/release/check_runtime.py "/path/to/staged/AISLE Studio.app"
 ```
+
+The [evaluation guide](../imagewam_eval/README.md) covers the two public panels and offline review. A policy endpoint is required only to collect learned rollouts. The Python checkpoint server and model weights are separate from the app.
 
 Optional hardware workflows use separate SDKs. Set `DOROBOT_LEROBOT_PYTHON` to the interpreter with LeRobot for SO-101. G1 observation requires `DOROBOT_G1_DDS_PYTHON` with Unitree SDK2 and Cyclone DDS. The offline simulation file check needs neither.
 

@@ -18,6 +18,11 @@ import tomllib
 import urllib.request
 import xml.etree.ElementTree as ET
 
+if __package__:
+    from .check_runtime import PUBLIC_PANELS, STUDIO_HELPERS, check_panels
+else:
+    from check_runtime import PUBLIC_PANELS, STUDIO_HELPERS, check_panels
+
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 AISLE_REV = "dbd34a71b6f82a011541b433306ca7e6a705e823"
@@ -50,8 +55,9 @@ def snapshot(repo, revision, target, *paths):
 STUDIO_INPUTS = (
     "data", "robots", "skills/aisle-nexus-task", "tools/dora_skill_factory", "tools/mujoco_sim_server",
     "tools/nexus_workflow", "tools/g1",
+    "eval_panels/panel_lock_receipt.json",
+    *(f"eval_panels/{panel}.json" for panel in PUBLIC_PANELS),
 )
-STUDIO_HELPERS = ("nano_sim_server", "dora_skill_factory", "nano_dora_node", "imagewam_rollout")
 G1_MESH_BASE = "https://raw.githubusercontent.com/unitreerobotics/unitree_ros/master/robots/g1_description/meshes/"
 
 
@@ -89,6 +95,7 @@ def prepare_meshes(studio, cache):
 
 def stage_studio(studio, cache, revision="HEAD"):
     snapshot(ROOT, revision, studio, *STUDIO_INPUTS)
+    check_panels(studio)
     prepare_meshes(studio, cache)
     for name in (
         "tools/mujoco_sim_server/mujoco_sim_server.py",
@@ -109,11 +116,13 @@ def stage_studio(studio, cache, revision="HEAD"):
 
 
 def stage_helpers(dest, release, dora):
-    dest.mkdir(parents=True, exist_ok=True)
-    binaries = []
-    for source in [*(release / name for name in STUDIO_HELPERS), dora]:
+    sources = [*(release / name for name in STUDIO_HELPERS), dora]
+    for source in sources:
         if not source.is_file() or not os.access(source, os.X_OK):
             raise ValueError(f"Missing executable helper: {source}")
+    dest.mkdir(parents=True, exist_ok=True)
+    binaries = []
+    for source in sources:
         path = dest / ("dora" if source == dora else source.name)
         shutil.copy2(source, path)
         binaries.append(path)

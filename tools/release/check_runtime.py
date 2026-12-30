@@ -2,7 +2,9 @@
 """Check a relocated AISLE Studio runtime without opening the desktop or using a device."""
 
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
 import socket
 import struct
@@ -10,6 +12,46 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+
+
+STUDIO_HELPERS = ("nano_sim_server", "dora_skill_factory", "nano_dora_node",
+                  "imagewam_rollout", "imagewam_eval_suite")
+PUBLIC_PANELS = ("dev_30", "ood_18")
+
+
+def check_panels(studio):
+    panels = studio / "eval_panels"
+    locks = json.loads((panels / "panel_lock_receipt.json").read_bytes())["panels"]
+    for name, count in zip(PUBLIC_PANELS, (30, 18)):
+        raw = (panels / (name + ".json")).read_bytes()
+        panel = json.loads(raw)
+        if (hashlib.sha256(raw).hexdigest() != locks[name]["file_sha256"]
+                or panel["panel_id"] != name or panel["sealed"]
+                or len(panel["entries"]) != count):
+            raise ValueError(f"Invalid packaged evaluation panel {name}")
+        print(f"Verified {count} locked public trials in {name}")
+    if (panels / "holdout_60_sealed.json").exists():
+        raise ValueError("The sealed evaluation panel cannot ship with Studio")
+
+
+def check_helpers(resources):
+    tools = resources / "runtime/bin"
+    for name in ("dora", *STUDIO_HELPERS, "ffmpeg", "ffprobe"):
+        helper = tools / name
+        if not helper.is_file() or not os.access(helper, os.X_OK):
+            raise FileNotFoundError(f"Missing executable helper {helper}")
+    with tempfile.TemporaryDirectory() as work:
+        for name in ("imagewam_rollout", "imagewam_eval_suite"):
+            help_text = subprocess.run(
+                [tools / name, "--help"], cwd=work, text=True, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, timeout=20, check=True,
+            ).stdout
+            required = ["--checkpoint-sha256", "--exec-horizon"]
+            if name == "imagewam_eval_suite":
+                required.extend(["--finalize", "--eligibility-verdict"])
+            if any(option not in help_text for option in required):
+                raise RuntimeError(f"Outdated evaluation helper {name}")
+            print(f"Verified {name} startup and evaluation options")
 
 
 def check_mujoco(resources):
@@ -71,6 +113,20 @@ def check_mujoco(resources):
                 if judge["tick"] != tick + step or len(judge["checks"]) != 8:
                     raise RuntimeError("Unexpected folding judge clock or check count")
                 print(f"MuJoCo judge returned 8 checks at tick {judge['tick']}")
+            # Stop both on and between recording boundaries.
+            for steps in (10, 9):
+                start = request("/debug/eval")["tick"]
+                request("/record/start", {"fps": 10, "stride": 10})
+                request("/act/step", {"steps": steps})
+                dest = Path(work) / f"replay-{steps}"
+                stopped = request("/record/stop", {"out_dir": str(dest)})
+                frames = json.loads((dest / "gpu_frames.json").read_bytes())["frames"]
+                samples = json.loads((dest / "recording.json").read_bytes())["samples"]
+                if (not stopped["ok"] or [f["tick"] for f in frames] != [start, start + steps]
+                        or [f["step"] for f in frames] != [s["step"] for s in samples]
+                        or not all(f["link_poses"] for f in frames)):
+                    raise RuntimeError(f"Invalid packaged replay with {steps} steps")
+                print(f"MuJoCo replay retained one final sample after {steps} steps")
         finally:
             if server.poll() is None:
                 server.terminate()
@@ -86,11 +142,8 @@ def main():
     parser.add_argument("app", type=Path, help="Path to AISLE Studio.app")
     args = parser.parse_args()
     resources = args.app.resolve() / "Contents/Resources"
-    for name in ("dora", "nano_sim_server", "dora_skill_factory", "nano_dora_node",
-                 "imagewam_rollout", "ffmpeg", "ffprobe"):
-        helper = resources / "runtime/bin" / name
-        if not helper.is_file() or not (helper.stat().st_mode & 0o111):
-            raise FileNotFoundError(f"Missing executable helper {helper}")
+    check_helpers(resources)
+    check_panels(resources / "studio")
     check_mujoco(resources)
 
 
