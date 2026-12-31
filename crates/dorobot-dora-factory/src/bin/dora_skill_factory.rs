@@ -323,6 +323,7 @@ struct Cli {
     max_attempts: Option<usize>,
     seed_start: u64,
     domain_rand: bool,
+    counterfactual_recovery: bool,
     onboard_cameras: bool,
     head_dims: [u32; 2],
     wrist_dims: [u32; 2],
@@ -517,6 +518,7 @@ fn parse_cli() -> Result<Cli, String> {
     let mut max_attempts: Option<usize> = None;
     let mut seed_start: u64 = 1;
     let mut domain_rand = false;
+    let mut counterfactual_recovery = false;
     let mut onboard_cameras = false;
     let mut head_dims: [u32; 2] = [320, 240];
     let mut wrist_dims: [u32; 2] = [240, 180];
@@ -615,6 +617,7 @@ fn parse_cli() -> Result<Cli, String> {
             "--max-attempts" => { max_attempts = Some(next(i)?.parse().map_err(|_| "bad --max-attempts")?); i += 2; }
             "--seed-start" => { seed_start = next(i)?.parse().map_err(|_| "bad --seed-start")?; i += 2; }
             "--domain-rand" => { domain_rand = true; i += 1; }
+            "--counterfactual-recovery" => { counterfactual_recovery = true; i += 1; }
             "--onboard-cameras" | "--capture-onboard-cameras" => { onboard_cameras = true; i += 1; }
             "--head-dims" => { head_dims = parse_dims(&next(i)?)?; i += 2; }
             "--wrist-dims" => { wrist_dims = parse_dims(&next(i)?)?; i += 2; }
@@ -710,6 +713,7 @@ fn parse_cli() -> Result<Cli, String> {
         max_attempts,
         seed_start: seed_start.max(1),
         domain_rand,
+        counterfactual_recovery,
         onboard_cameras,
         head_dims,
         wrist_dims,
@@ -4079,17 +4083,43 @@ fn main() {
             let ep_dir = tmp_root.join(format!("attempt_{trial_num:04}"));
             let _ = fs::create_dir_all(&ep_dir);
 
-            // Inject controlled recovery-jitter on ~20% of DR episodes for authentic visual-servo recovery data.
+            // Inject controlled recovery-jitter for authentic visual-servo recovery data.
+            // In `--counterfactual-recovery` (Stage-2 RSI) mode, inject recovery jitter across
+            // rotating / all sort rules (including thin tools & low-profile toys) on 50% of DR runs.
             let mut ep_plan = base_plan.clone();
-            let use_recovery = collect_cli.domain_rand
-                && ((attempt_idx as u64 + collect_cli.seed_start) % 5 == 2);
-            if use_recovery {
-                if let Some(first_rule) = ep_plan.rules.first_mut() {
-                    let mut gp = first_rule.grasp_policy.clone().unwrap_or_default();
+            let use_recovery = if collect_cli.counterfactual_recovery
+                && collect_cli.domain_rand
+                && !ep_plan.rules.is_empty()
+            {
+                let k = attempt_idx as u64 + collect_cli.seed_start;
+                if k % 4 == 0 {
+                    for rule in &mut ep_plan.rules {
+                        let mut gp = rule.grasp_policy.clone().unwrap_or_default();
+                        gp.recovery_jitter_m = Some(0.018);
+                        rule.grasp_policy = Some(gp);
+                    }
+                    true
+                } else if k % 2 == 0 {
+                    let ridx = ((k / 2) as usize) % ep_plan.rules.len();
+                    let mut gp = ep_plan.rules[ridx].grasp_policy.clone().unwrap_or_default();
                     gp.recovery_jitter_m = Some(0.018);
-                    first_rule.grasp_policy = Some(gp);
+                    ep_plan.rules[ridx].grasp_policy = Some(gp);
+                    true
+                } else {
+                    false
                 }
-            }
+            } else {
+                let r = collect_cli.domain_rand
+                    && ((attempt_idx as u64 + collect_cli.seed_start) % 5 == 2);
+                if r {
+                    if let Some(first_rule) = ep_plan.rules.first_mut() {
+                        let mut gp = first_rule.grasp_policy.clone().unwrap_or_default();
+                        gp.recovery_jitter_m = Some(0.018);
+                        first_rule.grasp_policy = Some(gp);
+                    }
+                }
+                r
+            };
             let plan_file = tmp_root.join(format!("plan_{trial_num:04}.json"));
             if let Err(e) = fs::write(
                 &plan_file,

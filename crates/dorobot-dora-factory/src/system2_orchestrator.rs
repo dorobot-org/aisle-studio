@@ -588,12 +588,28 @@ impl L2ServiceClient for ArenaHttpL2Client {
                                 .min(q6_0 + 0.055)
                                 .max((q6_0 + 0.045).min(pinch_rad))
                                 .clamp(-0.15, 0.855)
+                        } else if thin {
+                            // Thin tool (<= 26mm) where neural pick stopped slightly under-closed:
+                            // gently settle onto `pinch_rad` instead of capping at q6_0 + 0.125
+                            // (which leaves jaws too wide for 16-24mm tool handles).
+                            pinch_rad.clamp(0.42, 0.855)
                         } else {
                             pinch_rad
-                                .min(q6_0 + 0.125)
+                                .min(q6_0 + 0.145)
                                 .max((q6_0 + 0.045).min(pinch_rad))
                                 .clamp(-0.15, 0.855)
                         };
+                        if q6_0 + 0.05 < hold_rad {
+                            let _ = self.post_arena(
+                                "/act/joint",
+                                &json!({
+                                    "values": { format!("{act}_j6_gripper"): hold_rad },
+                                    "steps": 28,
+                                    "settle_steps": 8,
+                                }),
+                                30,
+                            );
+                        }
                         let y_sign = if is_right { -1.0 } else { 1.0 };
                         // 1. Vertical +4.5cm IK lift cleanly off the floor BEFORE curling wrist
                         if let Ok(fk) = self.post_arena("/kinematics/fk", &json!({}), 20) {
@@ -1341,6 +1357,12 @@ pub fn run_system2_episode(
                         26
                     };
                     let label = format!("pick_{}", rule.color);
+                    let target_pinch = grip_pinch_rad_for(rule.obj_width_m, rule.obj_height_m);
+                    let min_grip_exit = if rule.obj_height_m <= 0.026 {
+                        (target_pinch - 0.14).max(0.46)
+                    } else {
+                        (target_pinch - 0.09).max(0.34)
+                    };
                     let mut hold_streak = 0usize;
                     let ok = run_wam_burst(
                         &mut burst_state,
@@ -1352,10 +1374,10 @@ pub fn run_system2_episode(
                         |client, p14| {
                             let grip_idx = if is_right { 11 } else { 5 };
                             let j2_idx = if is_right { 7 } else { 1 };
-                            // Once neural ImageWAM has descended to elbow-down grasp (j2 < -1.5)
-                            // and closed jaws onto the object (grip > 0.20) with wrist-cam confirmation,
-                            // wait 2 consecutive checks (~0.8s) to settle firmly before compliant lift.
-                            if p14[grip_idx] > 0.20 && p14[j2_idx] < -1.5 {
+                            // Wait until neural ImageWAM has descended to elbow-down grasp (j2 < -1.5)
+                            // AND actually closed jaws near the object's physical pinch width
+                            // (prevents premature early-exit at q6=0.22..0.28 while jaws are still open!).
+                            if p14[grip_idx] >= min_grip_exit && p14[j2_idx] < -1.5 {
                                 if confirm_held_for_arm(client, &rule.color, rule.obj_height_m, is_right)
                                     .unwrap_or(false)
                                 {

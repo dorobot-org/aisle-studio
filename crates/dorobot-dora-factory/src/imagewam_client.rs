@@ -730,7 +730,8 @@ fn http_predict_action(
     req: &PredictActionRequest,
 ) -> Result<PredictActionResponse, String> {
     let mut last_err = String::new();
-    for attempt in 0..4u32 {
+    const MAX_ATTEMPTS: u32 = 10;
+    for attempt in 0..MAX_ATTEMPTS {
         match http_predict_action_once(base_url, bearer_token, req) {
             Ok(resp) => return Ok(resp),
             Err(err) => {
@@ -741,12 +742,12 @@ fn http_predict_action(
                     || err.contains("UnexpectedEof")
                     || err.contains("timed out");
                 last_err = err;
-                if !transient || attempt + 1 == 4 {
+                if !transient || attempt + 1 == MAX_ATTEMPTS {
                     return Err(last_err);
                 }
-                let backoff_ms = 1500u64 * (attempt as u64 + 1);
+                let backoff_ms = (1500u64 * (attempt as u64 + 1)).min(5000);
                 eprintln!(
-                    "[imagewam_client] transient HTTP error (attempt {}/4, retrying in {}ms): {}",
+                    "[imagewam_client] transient HTTP error (attempt {}/{MAX_ATTEMPTS}, retrying in {}ms): {}",
                     attempt + 1,
                     backoff_ms,
                     last_err
