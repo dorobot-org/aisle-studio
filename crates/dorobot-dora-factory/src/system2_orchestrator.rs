@@ -726,9 +726,24 @@ impl L2ServiceClient for ArenaHttpL2Client {
                                 45,
                             );
                         }
-                        // Keep single compliant hold_rad through ZF-STEP3 & CUP-G (NEVER double-squeeze
-                        // q6_mid + 0.115 on top of hold_rad, which pops 48mm spheres like Red Apple!).
-                        let carry_rad = hold_rad;
+                        // Match `nano_dora_node::cradle_carry_lift_with_policy_arm` mid-lift grip lock:
+                        // keep constant gentle `hold_rad` ONLY for narrow V-wedge `thin_tool` grasps
+                        // (`q6_0 >= 0.42`), while re-locking wider parallel jaws (48mm Red Apple,
+                        // Rubiks Cubes, and 48mm heavy steel Hammer head) up to `pinch_rad` so they
+                        // never ooze out during 1m transit turns!
+                        let q6_mid = self
+                            .get_sense()
+                            .ok()
+                            .and_then(|s| s["encoders_by_name"][format!("{act}_j6_gripper")].as_f64())
+                            .unwrap_or(hold_rad);
+                        let carry_rad = if thin_tool {
+                            hold_rad
+                        } else {
+                            pinch_rad
+                                .min(q6_mid + 0.115)
+                                .max((q6_mid + 0.040).min(pinch_rad))
+                                .clamp(-0.15, 0.855)
+                        };
                         // ZF-STEP3 (smooth mid-air cradle before CUP-G so cube never drops at z=0.38m!)
                         let _ = self.post_arena(
                             "/act/joint",
