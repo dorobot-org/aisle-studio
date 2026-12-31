@@ -515,92 +515,28 @@ pub(crate) fn ensure_mujoco_server_running(arena_url: &str) {
                 // MuJoCo server onto the same port (callers will fail closed on engine mismatch).
                 return;
             }
-            if let Ok(mut guard) = MUJOCO_SERVER_CHILD.lock() {
-                if let Some(child) = guard.as_mut() {
-                    if matches!(child.try_wait(), Ok(None)) {
-                        return;
-                    }
-                    *guard = None;
-                }
-            }
-            let bind = url
-                .trim()
-                .trim_start_matches("http://")
-                .trim_start_matches("https://")
-                .trim_end_matches('/')
-                .to_owned();
-            let home = std::env::var("HOME").unwrap_or_default();
-            let mut script_cands = vec![
-                std::path::PathBuf::from("tools/mujoco_sim_server/mujoco_sim_server.py"),
-                std::path::PathBuf::from(&home).join("home/dorobot/aisle-studio/tools/mujoco_sim_server/mujoco_sim_server.py"),
-            ];
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
-                    script_cands.push(
-                        contents.join("Resources/studio/tools/mujoco_sim_server/mujoco_sim_server.py"),
-                    );
-                }
-            }
-            let Some(script) = script_cands.into_iter().find(|p| p.is_file()) else {
+            let studio = dorobot_studio_core::runtime::root();
+            let scene = studio
+                .join("tools/dora_skill_factory/scenarios/tidybot_10_bimanual_tshirt_fold.json");
+            let Ok(mut cmd) =
+                dorobot_studio_core::api::dora_factory::build_start_mujoco_arena_command(
+                    &studio,
+                    &url,
+                    Some(&scene),
+                )
+            else {
                 return;
             };
-            let mut py_cands = Vec::new();
-            if let Ok(p) = std::env::var("DOROBOT_MUJOCO_PYTHON") {
-                py_cands.push(std::path::PathBuf::from(p));
-            }
-            py_cands.push(
-                std::path::PathBuf::from(&home)
-                    .join("home/dorobot/dorobot-nexus/mujoco-stack/venv/bin/python"),
-            );
-            py_cands.push(
-                std::path::PathBuf::from(&home)
-                    .join("home/dorobot-nexus/mujoco-stack/venv/bin/python"),
-            );
-            py_cands.push(std::path::PathBuf::from("python3"));
-            let py = py_cands
-                .into_iter()
-                .find(|p| p.to_string_lossy() == "python3" || p.is_file())
-                .unwrap_or_else(|| std::path::PathBuf::from("python3"));
-
-            let mut urdf_cands = vec![
-                std::path::PathBuf::from("data/adora_nano/adora_nano.urdf"),
-                std::path::PathBuf::from(&home).join("home/dorobot/aisle-studio/data/adora_nano/adora_nano.urdf"),
-            ];
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
-                    urdf_cands.push(contents.join("Resources/studio/data/adora_nano/adora_nano.urdf"));
+            // Several views can request the same server on one UI tick.
+            // Hold the slot through spawn so only one can own the new child.
+            if let Ok(mut guard) = MUJOCO_SERVER_CHILD.lock() {
+                if guard
+                    .as_mut()
+                    .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+                {
+                    return;
                 }
-            }
-            let urdf = urdf_cands
-                .into_iter()
-                .find(|p| p.is_file())
-                .unwrap_or_else(|| std::path::PathBuf::from("data/adora_nano/adora_nano.urdf"));
-
-            let mut scene_cands = vec![
-                std::path::PathBuf::from("tools/dora_skill_factory/scenarios/tidybot_10_bimanual_tshirt_fold.json"),
-                std::path::PathBuf::from(&home).join("home/dorobot/aisle-studio/tools/dora_skill_factory/scenarios/tidybot_10_bimanual_tshirt_fold.json"),
-            ];
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
-                    scene_cands.push(contents.join(
-                        "Resources/studio/tools/dora_skill_factory/scenarios/tidybot_10_bimanual_tshirt_fold.json",
-                    ));
-                }
-            }
-            let mut cmd = std::process::Command::new(py);
-            cmd.arg(script).arg("--bind").arg(&bind).arg("--urdf").arg(urdf);
-            if let Some(scene) = scene_cands.into_iter().find(|p| p.is_file()) {
-                cmd.arg("--scene").arg(scene);
-            }
-            if let Ok(child) = cmd
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-            {
-                if let Ok(mut guard) = MUJOCO_SERVER_CHILD.lock() {
-                    *guard = Some(child);
-                }
+                *guard = cmd.spawn().ok();
             }
         });
 }

@@ -29,6 +29,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dorobot_dora_factory::audit::audit_rust_skill_source;
+use dorobot_dora_factory::eval_panel::{
+    build_panel_reset_payload, judge, load_panel, run::{atomic_write, file_digest, reference_execution, Run},
+    write_locked_panels, EpisodeEvalRecord,
+};
+use dorobot_dora_factory::fastwam_dataset::{
+    merge_fastwam_datasets, FastWamDatasetWriter, VideoEncoder,
+};
 use dorobot_dora_factory::http::{http_bytes, http_json, http_json_timeout};
 use dorobot_dora_factory::l2_graph::{
     audit_l2_plan, compile_scenario_to_l2_plan, write_l2_dataflow_yaml, write_l2_node_manifests,
@@ -36,9 +43,9 @@ use dorobot_dora_factory::l2_graph::{
 };
 use dorobot_dora_factory::real_nano::run_real_nano_preflight_self_test;
 use dorobot_dora_factory::rsi::{
-    analyze_atomic_composition, build_perturbed_trial_reset, compile_trajectory_to_rust_skill,
-    publish_gate_evidence_trial, AtomicServiceComposition, ExplorationProxy, GateConfig,
-    GateReport, GateTrialResult, RsiTrajectory, ATOMIC_GRAPH_NODES,
+    analyze_atomic_composition, build_perturbed_trial_reset, build_perturbed_trial_reset_ex,
+    compile_trajectory_to_rust_skill, publish_gate_evidence_trial, AtomicServiceComposition,
+    ExplorationProxy, GateConfig, GateReport, GateTrialResult, RsiTrajectory, ATOMIC_GRAPH_NODES,
 };
 use dorobot_dora_factory::vlm_bridge::DEFAULT_VLM_MANIFEST_REL;
 use serde_json::{json, Value};
@@ -310,6 +317,29 @@ struct Cli {
     right_arm_port: Option<String>,
     preflight_real_nano: bool,
     export_l2_manifests: bool,
+    // Pure-Rust FastWAM / LeRobot v2.1 Bimanual Dataset Collector & Shard Merger
+    collect_dataset: Option<PathBuf>,
+    episodes: usize,
+    max_attempts: Option<usize>,
+    seed_start: u64,
+    domain_rand: bool,
+    onboard_cameras: bool,
+    head_dims: [u32; 2],
+    wrist_dims: [u32; 2],
+    render_threads: usize,
+    keep_raw: bool,
+    retry_recording: Option<PathBuf>,
+    publish_evidence_sample: usize,
+    merge_datasets: Option<PathBuf>,
+    merge_srcs: Vec<PathBuf>,
+    // ADR 0004 Pure-Rust Evaluation Panel Locking & Baseline Ceiling Runner
+    lock_eval_panels: Option<PathBuf>,
+    training_episodes: Option<PathBuf>,
+    eval_panel: Option<PathBuf>,
+    eval_out: Option<PathBuf>,
+    eval_shard: Option<(usize, usize)>,
+    unseal_holdout_approved: bool,
+    finalize_eval_panel: bool,
 }
 
 impl Cli {
@@ -482,6 +512,37 @@ fn parse_cli() -> Result<Cli, String> {
     let mut right_arm_port: Option<String> = None;
     let mut preflight_real_nano = false;
     let mut export_l2_manifests = false;
+    let mut collect_dataset: Option<PathBuf> = None;
+    let mut episodes: usize = 50;
+    let mut max_attempts: Option<usize> = None;
+    let mut seed_start: u64 = 1;
+    let mut domain_rand = false;
+    let mut onboard_cameras = false;
+    let mut head_dims: [u32; 2] = [320, 240];
+    let mut wrist_dims: [u32; 2] = [240, 180];
+    let mut render_threads: usize = 6;
+    let mut keep_raw = false;
+    let mut retry_recording = None;
+    let mut publish_evidence_sample: usize = 1;
+    let mut merge_datasets: Option<PathBuf> = None;
+    let mut merge_srcs: Vec<PathBuf> = Vec::new();
+    let mut lock_eval_panels: Option<PathBuf> = None;
+    let mut training_episodes: Option<PathBuf> = None;
+    let mut eval_panel: Option<PathBuf> = None;
+    let mut eval_out: Option<PathBuf> = None;
+    let mut eval_shard: Option<(usize, usize)> = None;
+    let mut unseal_holdout_approved = false;
+    let mut finalize_eval_panel = false;
+
+    let parse_dims = |raw: &str| -> Result<[u32; 2], String> {
+        let (ws, hs) = raw
+            .split_once('x')
+            .or_else(|| raw.split_once('X'))
+            .ok_or_else(|| format!("Invalid dims '{raw}' (expected WxH)"))?;
+        let w: u32 = ws.trim().parse().map_err(|_| format!("Invalid width in '{raw}'"))?;
+        let h: u32 = hs.trim().parse().map_err(|_| format!("Invalid height in '{raw}'"))?;
+        Ok([w.clamp(64, 1280), h.clamp(64, 960)])
+    };
 
     let mut i = 1;
     while i < args.len() {
@@ -549,8 +610,44 @@ fn parse_cli() -> Result<Cli, String> {
             "--preflight-real-nano" => { preflight_real_nano = true; i += 1; }
             "--export-l2-manifests" => { export_l2_manifests = true; i += 1; }
             "--python-bin" => { python_bin = next(i)?; i += 2; }
+            "--collect-dataset" => { collect_dataset = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--episodes" => { episodes = next(i)?.parse().map_err(|_| "bad --episodes")?; i += 2; }
+            "--max-attempts" => { max_attempts = Some(next(i)?.parse().map_err(|_| "bad --max-attempts")?); i += 2; }
+            "--seed-start" => { seed_start = next(i)?.parse().map_err(|_| "bad --seed-start")?; i += 2; }
+            "--domain-rand" => { domain_rand = true; i += 1; }
+            "--onboard-cameras" | "--capture-onboard-cameras" => { onboard_cameras = true; i += 1; }
+            "--head-dims" => { head_dims = parse_dims(&next(i)?)?; i += 2; }
+            "--wrist-dims" => { wrist_dims = parse_dims(&next(i)?)?; i += 2; }
+            "--render-threads" => { render_threads = next(i)?.parse().map_err(|_| "bad --render-threads")?; i += 2; }
+            "--retry-recording" => { retry_recording = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--keep-raw" => { keep_raw = true; i += 1; }
+            "--publish-evidence-sample" => { publish_evidence_sample = next(i)?.parse().map_err(|_| "bad --publish-evidence-sample")?; i += 2; }
+            "--merge-datasets" => { merge_datasets = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--merge-src" => { merge_srcs.push(PathBuf::from(next(i)?)); i += 2; }
+            "--lock-eval-panels" => { lock_eval_panels = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--training-episodes" => { training_episodes = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--eval-panel" => { eval_panel = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--eval-out" => { eval_out = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--eval-shard" => {
+                let raw = next(i)?;
+                let (ks, ns) = raw
+                    .split_once('/')
+                    .ok_or_else(|| format!("Invalid --eval-shard '{raw}' (expected K/N, 0-based)"))?;
+                let k: usize = ks.trim().parse().map_err(|_| "bad shard index")?;
+                let n: usize = ns.trim().parse().map_err(|_| "bad shard total")?;
+                if n == 0 || k >= n {
+                    return Err(format!("Invalid --eval-shard '{raw}' (need 0 <= K < N)"));
+                }
+                eval_shard = Some((k, n));
+                i += 2;
+            }
+            "--unseal-holdout-approved" => { unseal_holdout_approved = true; i += 1; }
+            "--finalize-eval-panel" => { finalize_eval_panel = true; i += 1; }
             other => return Err(format!("Unknown argument: {other}")),
         }
+    }
+    if retry_recording.is_some() && (collect_dataset.is_none() || merge_datasets.is_some()) {
+        return Err("--retry-recording requires --collect-dataset and cannot merge".into());
     }
     Ok(Cli {
         studio_root,
@@ -608,6 +705,27 @@ fn parse_cli() -> Result<Cli, String> {
         right_arm_port,
         preflight_real_nano,
         export_l2_manifests,
+        collect_dataset,
+        episodes: episodes.max(1),
+        max_attempts,
+        seed_start: seed_start.max(1),
+        domain_rand,
+        onboard_cameras,
+        head_dims,
+        wrist_dims,
+        render_threads: render_threads.clamp(1, 16),
+        keep_raw,
+        retry_recording,
+        publish_evidence_sample,
+        merge_datasets,
+        merge_srcs,
+        lock_eval_panels,
+        training_episodes,
+        eval_panel,
+        eval_out,
+        eval_shard,
+        unseal_holdout_approved,
+        finalize_eval_panel,
     })
 }
 
@@ -910,16 +1028,16 @@ fn run_dora_with_timeout(
                 }
                 if last_heartbeat.elapsed() >= Duration::from_secs(3) {
                     last_heartbeat = Instant::now();
-                    if let Ok(sense) = http_json_timeout(arena_url, "GET", "/sense", None, 3) {
-                        let tick = sense["tick"].as_u64().unwrap_or(0);
-                        let sim_s = sense["sim_time_s"]
+                    if let Ok(ev) = http_json_timeout(arena_url, "GET", "/debug/eval", None, 3) {
+                        let tick = ev["tick"].as_u64().unwrap_or(0);
+                        let sim_s = ev["sim_time_s"]
                             .as_f64()
                             .unwrap_or(tick as f64 * 0.01);
-                        let tilt = sense["wheel_guard"]["tilt_deg"].as_f64().unwrap_or(0.0);
-                        let peak = sense["wheel_guard"]["peak_tilt_deg"]
+                        let tilt = ev["wheel_guard"]["tilt_deg"].as_f64().unwrap_or(0.0);
+                        let peak = ev["wheel_guard"]["peak_tilt_deg"]
                             .as_f64()
                             .unwrap_or(tilt);
-                        let contacts = sense["contacts_count"].as_u64().unwrap_or(0);
+                        let contacts = ev["contacts"].as_object().map_or(0, |m| m.len());
                         if last_tick != Some(tick) || start.elapsed().as_secs() % 9 < 3 {
                             last_tick = Some(tick);
                             println!(
@@ -1136,6 +1254,135 @@ fn invoke_outer_agent(
     )
 }
 
+fn invoke_pat_ominix_outer_agent(
+    cli: &Cli,
+    outer_agent: &str,
+    prompt: &str,
+    images: &[PathBuf],
+    out_msg: &Path,
+    round_num: usize,
+) -> Result<String, String> {
+    use dorobot_dora_factory::http::parse_host_port;
+    use dorobot_dora_factory::imagewam_client::base64_encode;
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    let base_url = std::env::var("OMINIX_API_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:8001".to_owned());
+    let api_key = std::env::var("OMINIX_API_KEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let model = cli
+        .agent_model
+        .clone()
+        .or_else(|| std::env::var("PAT_ORCHESTRATOR_MODEL").ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| "PAT-orchestrator".to_owned());
+
+    let mut content_parts: Vec<Value> = Vec::new();
+    for img_path in images {
+        if let Ok(bytes) = fs::read(img_path) {
+            let b64 = base64_encode(&bytes);
+            content_parts.push(json!({
+                "type": "image_url",
+                "image_url": { "url": format!("data:image/png;base64,{b64}") }
+            }));
+        }
+    }
+    content_parts.push(json!({ "type": "text", "text": prompt }));
+
+    let payload = json!({
+        "model": model,
+        "temperature": 0.0,
+        "max_tokens": 2048,
+        "messages": [
+            {
+                "role": "system",
+                "content": "You are PAT-orchestrator, an expert robotic L2 skill planner for Adora Nano. Follow the dorobot.l2.plan/1 JSON schema strictly and output ONE complete valid JSON object inside a ```json ... ``` fenced block."
+            },
+            {
+                "role": "user",
+                "content": content_parts
+            }
+        ]
+    });
+    let body = serde_json::to_vec(&payload).map_err(|e| format!("PAT JSON encode failed: {e}"))?;
+    let host_port = parse_host_port(&base_url);
+    let addr = host_port
+        .to_socket_addrs()
+        .map_err(|e| format!("Resolve OminiX-API {host_port} failed: {e}"))?
+        .next()
+        .ok_or_else(|| format!("Resolve OminiX-API {host_port} returned no addresses"))?;
+    let timeout_s = cli.agent_timeout_s.max(120);
+    let t0 = Instant::now();
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10))
+        .map_err(|e| format!("Connect OminiX-API {host_port} failed: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(timeout_s)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+
+    let auth_hdr = match api_key {
+        Some(k) => format!("Authorization: Bearer {}\r\n", k.trim()),
+        None => String::new(),
+    };
+    let req_hdr = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\n\
+         Host: {host_port}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         {auth_hdr}\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    stream
+        .write_all(req_hdr.as_bytes())
+        .map_err(|e| format!("PAT HTTP header write failed: {e}"))?;
+    stream
+        .write_all(&body)
+        .map_err(|e| format!("PAT HTTP body write failed: {e}"))?;
+
+    let response = dorobot_dora_factory::http::read_http_response(stream)
+        .map_err(|e| format!("PAT HTTP read failed: {e}"))?;
+    let status = response.status;
+    let head = response.headers;
+    let mut node_id = String::from("?");
+    let mut replica_id = String::from("?");
+    for line in head.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("x-ominix-node-id") {
+                node_id = v.trim().to_owned();
+            } else if k.trim().eq_ignore_ascii_case("x-ominix-replica-id") {
+                replica_id = v.trim().to_owned();
+            }
+        }
+    }
+    let resp_bytes = &response.body;
+    if !(200..300).contains(&status) {
+        return Err(format!(
+            "PAT-orchestrator ({outer_agent}) HTTP {status}: {}",
+            String::from_utf8_lossy(resp_bytes)
+        ));
+    }
+    let val: Value = serde_json::from_slice(resp_bytes)
+        .map_err(|e| format!("PAT-orchestrator invalid JSON response: {e}"))?;
+    let reply = val["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    let in_tok = val["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
+    let out_tok = val["usage"]["completion_tokens"].as_u64().unwrap_or(0);
+    let tps = val["usage"]["generation_tps"].as_f64().unwrap_or(0.0);
+    let dt = t0.elapsed().as_secs_f64();
+    println!(
+        "[agent:{outer_agent}] round={round_num} model={model} node={node_id} replica={replica_id} elapsed={dt:.2}s in={in_tok} out={out_tok} tps={tps:.1} imgs={}",
+        images.len()
+    );
+    let _ = fs::write(out_msg, &reply);
+    if reply.trim().is_empty() {
+        return Err("PAT-orchestrator returned empty content".to_owned());
+    }
+    Ok(reply)
+}
+
 fn invoke_outer_agent_with_images(
     cli: &Cli,
     outer_agent: &str,
@@ -1145,6 +1392,12 @@ fn invoke_outer_agent_with_images(
     allow_shell_tools: bool,
     round_num: usize,
 ) -> Result<String, String> {
+    if matches!(
+        outer_agent.trim().to_ascii_lowercase().as_str(),
+        "pat" | "pat-orchestrator" | "ominix" | "ominix-pat"
+    ) {
+        return invoke_pat_ominix_outer_agent(cli, outer_agent, prompt, images, out_msg, round_num);
+    }
     use dorobot_agent_bridge::{
         load_profile_from_path, run_prompt_streaming, AgentPolicy, AgentRunSpec, BridgeEvent,
         RuntimeKind, SandboxMode, TurnStop,
@@ -1772,7 +2025,11 @@ fn execute_episode_with_reset(
         .map_err(|e| e.to_string())?;
 
     // Always record lightweight native 3D replay frames (`gpu_frames.json` on Nexus OR `/record/start` on MuJoCo).
-    let gpu_fps = if record_video { cli.sim_fps.max(1) } else { 10 };
+    let gpu_fps = if record_video || cli.onboard_cameras {
+        cli.sim_fps.max(1)
+    } else {
+        10
+    };
     let mut actual_sim_fps = gpu_fps as f64;
     let mut using_mujoco_recorder = false;
     if let Ok(vstart) = http_json(
@@ -1784,13 +2041,15 @@ fn execute_episode_with_reset(
             "fps": gpu_fps,
             "robot": "Adora Nano",
             "view": "operator",
+            "capture_onboard_cameras": cli.onboard_cameras,
+            "head_dims": cli.head_dims,
+            "wrist_dims": cli.wrist_dims,
         })),
     ) {
-        let stride = vstart["stride_ticks"]
-            .as_u64()
-            .unwrap_or((100 / gpu_fps) as u64)
-            .max(1);
-        actual_sim_fps = 100.0 / stride as f64;
+        actual_sim_fps = vstart["fps"]
+            .as_f64()
+            .filter(|fps| *fps > 0.0)
+            .unwrap_or(gpu_fps as f64);
     } else {
         let mj_stride = (100 / gpu_fps.max(1)).max(1);
         if http_json(
@@ -1891,7 +2150,13 @@ fn execute_episode_with_reset(
     let _ = io::stdout().flush();
     let (rc, timed_out, log_text) =
         run_dora_with_timeout(&cli.dora_bin, &df_path, run_dir, &cli.arena_url, timeout_s);
-    let _ = fs::write(run_dir.join("dora.log"), &log_text);
+    let log_write = fs::write(run_dir.join("dora.log"), &log_text);
+
+    // Record the entire settle interval. Always stop the recorder, even
+    // when the judge is unavailable or returns inconsistent telemetry.
+    let panel_verdict = cli.eval_panel.as_ref().map(|_| {
+        judge::settle_and_judge(&cli.arena_url, scenario, None)
+    });
 
     let frames = if using_mujoco_recorder {
         match http_json(
@@ -1916,6 +2181,16 @@ fn execute_episode_with_reset(
         }
     };
     capture_keyframes(&cli.arena_url, run_dir);
+
+    if let Some(result) = panel_verdict {
+        let (verdict, metrics) = result?;
+        if frames == 0 {
+            return Err("Reference recorder did not publish any frames".into());
+        }
+        log_write.map_err(|e| format!("Write Dora log: {e}"))?;
+        return Ok((metrics.binary_passed && !timed_out, verdict, rc, t0.elapsed().as_secs_f64(),
+            frames, actual_sim_fps, log_text, timed_out));
+    }
 
     let judge_preds = scenario
         .get("judge_predicates")
@@ -3355,6 +3630,189 @@ fn sync_runner_sdk_files(builtin_runner: &Path, dst_runner: &Path) {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PendingExport {
+    scenario_id: String,
+    instruction: String,
+    seed: u64,
+    domain_rand: bool,
+    episode_index: usize,
+    fps: f64,
+}
+
+fn retry_export(cli: &Cli, root: &Path, recording: &Path) -> Result<(), String> {
+    let pending = recording.with_file_name("pending_export.json");
+    let descriptor = fs::read(&pending).map_err(|e| format!("Read {}: {e}", pending.display()))?;
+    let export: PendingExport = serde_json::from_slice(&descriptor).map_err(|e| e.to_string())?;
+    let mut writer = FastWamDatasetWriter::open_or_create(root, export.fps)?;
+    if writer.episode_count() != export.episode_index {
+        return Err(format!(
+            "Expected episode {}, found {}. Check for an already exported recording.",
+            export.episode_index,
+            writer.episode_count()
+        ));
+    }
+    let episode = writer.append_from_recording(
+        recording,
+        &export.scenario_id,
+        &export.instruction,
+        export.seed,
+        export.domain_rand,
+        &cli.ffmpeg_bin,
+        !cli.keep_raw,
+    )?;
+    let _ = fs::remove_file(pending);
+    println!(
+        "[collect] Recovered episode {} ({} frames)",
+        episode.episode_index, episode.length
+    );
+    Ok(())
+}
+
+/// The Rust controller uses the same manifest, receipt checks and settle
+/// measurements as the learned policy. Only a finalizer issues a decision.
+fn run_reference_panel(
+    cli: &Cli,
+    panel_path: &Path,
+    dora_node: &Path,
+    runner: &Path,
+    resolve: impl Fn(&str) -> PathBuf,
+) -> Result<(), String> {
+    if cli.execution_target != L2ExecutionTarget::Sim {
+        return Err("Reference panels require a simulator".into());
+    }
+    // Calibration has no eligible checkpoint. It is restricted to the two
+    // public panels, even if a caller supplies the legacy unseal flag.
+    if cli.unseal_holdout_approved {
+        return Err("Only the checkpoint suite can authorize a sealed evaluation".into());
+    }
+    let panel = load_panel(panel_path, false)?;
+    let root = cli.eval_out.clone().unwrap_or_else(|| {
+        cli.studio_root
+            .join("eval_runs")
+            .join(format!("rust_baseline_{}", panel.panel_id))
+    });
+    let run = Run::open(
+        &root,
+        panel,
+        "pure-rust-l2-dora",
+        json!({
+            "kind":"reference","perception":cli.perception_mode.as_str(),
+            "target":cli.execution_target.as_str(),"node_sha256":file_digest(dora_node)?,
+            "timeout_override":std::env::var("DOROBOT_TRIAL_TIMEOUT_S").ok(),
+        }),
+        resolve,
+    )?;
+    if !cli.finalize_eval_panel {
+        let mut options = cli.clone();
+        options.onboard_cameras = false;
+        options.record_video = false;
+        let evidence = run.root.join("evidence");
+        fs::create_dir_all(&evidence).map_err(|e| e.to_string())?;
+        let plans = tempfile::tempdir_in(&run.root).map_err(|e| e.to_string())?;
+        for entry in &run.panel.entries {
+            if cli.eval_shard.is_some_and(|(k, n)| entry.index % n != k) {
+                continue;
+            }
+            let Some(trial) = run.start(entry)? else {
+                println!("[eval-panel] SKIP verified trial #{}", entry.index);
+                continue;
+            };
+            let scenario = &run.scenarios[&entry.scenario_id];
+            let plan_path = plans
+                .path()
+                .join(format!("plan_{}.json", entry.scenario_id));
+            if !plan_path.exists() {
+                let plan = compile_scenario_to_l2_plan(
+                    scenario,
+                    options.perception_mode,
+                    options.execution_target,
+                )
+                .map_err(|e| format!("Compile {}: {e}", entry.scenario_id))?;
+                atomic_write(&plan_path, &plan)?;
+            }
+            let (payload, perturbation) =
+                build_panel_reset_payload(scenario, entry, &run.panel.panel_id);
+            let attempt = tempfile::Builder::new()
+                .prefix(&format!("{:03}_{}_", entry.index, entry.seed))
+                .tempdir_in(&evidence)
+                .map_err(|e| e.to_string())?;
+            let dir = attempt.path().join("replay");
+            let (passed, mut verdict, rc, wall, _, _, log, timed_out) = execute_episode_with_reset(
+                &options,
+                dora_node,
+                runner,
+                scenario,
+                &payload,
+                &dir,
+                false,
+                None,
+                Some(&plan_path),
+                false,
+                None,
+            )?;
+            // Preserve all completed attempts, even if the controller failed
+            // for an unknown reason and we need to retry this index.
+            let _published = attempt.keep();
+            let outcome = reference_execution(rc, timed_out, &log).map_err(|e| {
+                format!("{e} on trial {}, see {}", entry.index, dir.join("dora.log").display())
+            })?;
+            let passed = passed && rc == 0;
+            verdict["reference_execution"] = outcome;
+            atomic_write(&dir.join("result.json"), &verdict)?;
+            let subgoals = judge::rescore(&verdict, scenario)?;
+            let row = EpisodeEvalRecord {
+                index: entry.index,
+                scenario_id: entry.scenario_id.clone(),
+                seed: entry.seed,
+                passed,
+                timed_out,
+                sim_ticks: verdict["tick"].as_u64().ok_or("Missing simulator tick")?,
+                sim_time_s: verdict["sim_time_s"]
+                    .as_f64()
+                    .ok_or("Missing simulator time")?,
+                wall_time_s: wall,
+                avg_infer_ms: None,
+                max_chunk_ms: None,
+                subgoals,
+                perturbation,
+                error: None,
+                evidence_dir: None,
+                run_sha256: String::new(),
+                evidence_sha256: String::new(),
+            };
+            trial.record(row, &verdict, &dir)?;
+            println!(
+                "[eval-panel] #{} {} seed={} {} {:.1}s",
+                entry.index,
+                entry.scenario_id,
+                entry.seed,
+                if passed { "PASS" } else { "FAIL" },
+                wall
+            );
+        }
+    }
+    if cli.eval_shard.is_none() || cli.finalize_eval_panel {
+        let decision = run.decision()?;
+        dorobot_dora_factory::eval_panel::audit::publish(&run.root, &decision)?;
+        println!("[eval-panel] SUMMARY {}: PASS={}/{} ({:.1}%) subgoals={:.1}% safety violations on passes={}",
+            decision.panel_id,decision.episodes_passed,decision.episodes_total,decision.pass_rate*100.,
+            decision.mean_subgoal_ratio*100.,decision.pass_safety_violations);
+        for (id, stats) in decision.per_scenario {
+            println!(
+                "  {id}: {}/{} ({:.1}%) subgoals={:.1}% violations={} median wall={:.1}s",
+                stats.passed,
+                stats.episodes,
+                stats.pass_rate * 100.,
+                stats.mean_subgoal_ratio * 100.,
+                stats.hard_safety_violations,
+                stats.median_wall_time_s
+            );
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     let cli = match parse_cli() {
         Ok(c) => c,
@@ -3395,14 +3853,52 @@ fn main() {
         }
     }
 
-    let health = match http_json(&cli.arena_url, "GET", "/health", None) {
-        Ok(h) => h,
-        Err(e) => {
-            eprintln!("[dora_skill_factory] Arena offline at {}: {e}", cli.arena_url);
+    // Offline Utility Mode C: Pure-Rust FastWAM / LeRobot v2.1 Shard Merger (0 Python, no arena needed)
+    if let Some(dst_dir) = cli.merge_datasets.as_deref() {
+        match merge_fastwam_datasets(dst_dir, &cli.merge_srcs) {
+            Ok(summary) => {
+                println!(
+                    "[collect:merge] Merged {} shard(s) -> {} | episodes={} frames={} active_frames={} tasks={}",
+                    cli.merge_srcs.len(),
+                    summary.dst_root.display(),
+                    summary.total_episodes,
+                    summary.total_frames,
+                    summary.total_active_frames,
+                    summary.total_tasks
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!("[collect:merge] Failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if let Some(root) = &cli.collect_dataset {
+        if let Err(err) = VideoEncoder::detect(&cli.ffmpeg_bin) {
+            eprintln!("[collect] {err}");
             std::process::exit(1);
         }
-    };
-    println!("[dora_skill_factory] Pure-Rust 0-Python Arena healthy: {health}");
+        if let Some(recording) = &cli.retry_recording {
+            if let Err(err) = retry_export(&cli, root, recording) {
+                eprintln!("[collect] Cannot retry export: {err}");
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
+
+    if !(cli.eval_panel.is_some() && cli.finalize_eval_panel) {
+        let health = match http_json(&cli.arena_url, "GET", "/health", None) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("[dora_skill_factory] Arena offline at {}: {e}", cli.arena_url);
+                std::process::exit(1);
+            }
+        };
+        println!("[dora_skill_factory] Pure-Rust 0-Python Arena healthy: {health}");
+    }
 
     let dora_node_bin = match find_nano_dora_node(&cli.studio_root) {
         Ok(p) => p,
@@ -3446,6 +3942,399 @@ fn main() {
             builtin_factory_dir.join("skills").join(sid)
         }
     };
+
+    // =========================================================================
+    // Mode 0-ADR0004: Pure-Rust Eval Panel Lock & Baseline Ceiling Evaluator
+    // =========================================================================
+    if let Some(panels_dir) = cli.lock_eval_panels.as_ref() {
+        let receipt = write_locked_panels(panels_dir, cli.training_episodes.as_deref())
+            .unwrap_or_else(|e| {
+                eprintln!("[eval-lock] Failed: {e}");
+                std::process::exit(1);
+            });
+        println!(
+            "[eval-lock] LOCKED 3 panels in {} (training_checked={}, overlap={}):",
+            panels_dir.display(),
+            receipt.training_episodes_checked,
+            receipt.training_seed_overlap
+        );
+        for (pid, entry) in &receipt.panels {
+            println!(
+                "  - {pid:<18} eps={:<3} sealed={:<5} entries_sha256={}",
+                entry.episode_count, entry.sealed, entry.entries_sha256
+            );
+        }
+        return;
+    }
+
+    if let Some(path) = &cli.eval_panel {
+        if let Err(error) = run_reference_panel(&cli, path, &dora_node_bin, &runner_dir, resolve_scenario_path) {
+            eprintln!("[eval-panel] {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    // =========================================================================
+    // Mode 0-Dataset: Pure-Rust LeRobot v2.1 / FastWAM Bimanual Dataset Collection
+    //                 (`--collect-dataset <dir> --scenario <id> --domain-rand --onboard-cameras`)
+    // =========================================================================
+    if let Some(dataset_root) = cli.collect_dataset.clone() {
+        let Some(sid) = cli.scenario.as_deref() else {
+            eprintln!("[collect] --collect-dataset requires --scenario <id>");
+            std::process::exit(2);
+        };
+        let sc_path = cli
+            .scenario_file
+            .clone()
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| resolve_scenario_path(sid));
+        let scenario: Value = fs::read_to_string(&sc_path)
+            .and_then(|s| serde_json::from_str(&s).map_err(|e| io::Error::other(e.to_string())))
+            .unwrap_or_else(|e| {
+                eprintln!("[collect] Failed to load scenario {}: {e}", sc_path.display());
+                std::process::exit(1);
+            });
+
+        let base_plan: L2Plan = if let Some(explicit) = cli.l2_plan_path.as_deref() {
+            fs::read_to_string(explicit)
+                .and_then(|s| serde_json::from_str(&s).map_err(|e| io::Error::other(e.to_string())))
+                .unwrap_or_else(|e| {
+                    eprintln!("[collect] Failed to load --plan {}: {e}", explicit.display());
+                    std::process::exit(1);
+                })
+        } else {
+            compile_scenario_to_l2_plan(&scenario, cli.perception_mode, cli.execution_target)
+                .unwrap_or_else(|e| {
+                    eprintln!("[collect] Compile scenario '{sid}' to L2 plan failed: {e}");
+                    std::process::exit(1);
+                })
+        };
+        let audit_issues = audit_l2_plan(&base_plan);
+        if !audit_issues.is_empty() {
+            eprintln!("[collect] L2 plan audit failed: {audit_issues:?}");
+            std::process::exit(1);
+        }
+
+        let mut collect_cli = cli.clone();
+        collect_cli.onboard_cameras = true;
+        if collect_cli.sim_fps < 15 {
+            collect_cli.sim_fps = 20;
+        }
+
+        let target_eps = collect_cli.episodes;
+        let max_attempts = collect_cli.max_attempts.unwrap_or(target_eps * 2).max(target_eps);
+        let perturb_xy = collect_cli
+            .gate_perturb_xy
+            .unwrap_or(if collect_cli.domain_rand { 0.055 } else { 0.025 });
+        let perturb_yaw = collect_cli
+            .gate_perturb_yaw_deg
+            .unwrap_or(if collect_cli.domain_rand { 12.0 } else { 4.0 });
+        let collect_gate_cfg = GateConfig {
+            trials: max_attempts,
+            gate_ratio: 1.0,
+            perturb_xy_m: perturb_xy,
+            perturb_yaw_deg: perturb_yaw,
+            early_stop_on_impossible: false,
+        };
+
+        let mut writer = FastWamDatasetWriter::open_or_create(&dataset_root, collect_cli.sim_fps as f64)
+            .unwrap_or_else(|e| {
+                eprintln!("[collect] Open dataset {} failed: {e}", dataset_root.display());
+                std::process::exit(1);
+            });
+        let initial_count = writer.episode_count();
+        let mut collected_this_run = 0usize;
+        let mut failed_this_run = 0usize;
+        let mut evidence_published = 0usize;
+        let t_batch = Instant::now();
+        let task_instruction = scenario["instruction"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| scenario["title"].as_str())
+            .unwrap_or(sid)
+            .to_owned();
+
+        // Private, unique directories also protect retained attempts across PID reuse.
+        let tmp_root = tempfile::Builder::new()
+            .prefix(".tmp_collect_")
+            .tempdir_in(&dataset_root)
+            .unwrap_or_else(|e| {
+                eprintln!("[collect] Cannot create temporary recording directory: {e}");
+                std::process::exit(1);
+            })
+            .keep();
+
+        println!(
+            "[collect] Starting Pure-Rust FastWAM collection: scenario={sid} target={target_eps} (existing={initial_count}) seed_start={} dr={} fps={} perturb=±{perturb_xy:.3}m/±{perturb_yaw:.1}°",
+            collect_cli.seed_start, collect_cli.domain_rand, collect_cli.sim_fps
+        );
+        let _ = io::stdout().flush();
+
+        for attempt_idx in 0..max_attempts {
+            if collected_this_run >= target_eps {
+                break;
+            }
+            let trial_num = attempt_idx + 1;
+            let ep_dir = tmp_root.join(format!("attempt_{trial_num:04}"));
+            let _ = fs::create_dir_all(&ep_dir);
+
+            // Inject controlled recovery-jitter on ~20% of DR episodes for authentic visual-servo recovery data.
+            let mut ep_plan = base_plan.clone();
+            let use_recovery = collect_cli.domain_rand
+                && ((attempt_idx as u64 + collect_cli.seed_start) % 5 == 2);
+            if use_recovery {
+                if let Some(first_rule) = ep_plan.rules.first_mut() {
+                    let mut gp = first_rule.grasp_policy.clone().unwrap_or_default();
+                    gp.recovery_jitter_m = Some(0.018);
+                    first_rule.grasp_policy = Some(gp);
+                }
+            }
+            let plan_file = tmp_root.join(format!("plan_{trial_num:04}.json"));
+            if let Err(e) = fs::write(
+                &plan_file,
+                serde_json::to_vec_pretty(&ep_plan).unwrap_or_default(),
+            ) {
+                eprintln!("[collect] Write ep plan failed: {e}");
+                break;
+            }
+
+            let (seed, reset_payload, perturb_summary) = build_perturbed_trial_reset_ex(
+                &scenario,
+                trial_num,
+                &collect_gate_cfg,
+                collect_cli.seed_start.saturating_sub(1),
+                collect_cli.domain_rand,
+            );
+
+            let exec_res = execute_episode_with_reset(
+                &collect_cli,
+                &dora_node_bin,
+                &runner_dir,
+                &scenario,
+                &reset_payload,
+                &ep_dir,
+                false,
+                None,
+                Some(&plan_file),
+                true,
+                None,
+            );
+
+            match exec_res {
+                Ok((passed, verdict, rc, wall_s, frames, actual_fps, _log_text, timed_out)) => {
+                    let contacts_count = verdict["eval"]["contacts"]
+                        .as_object()
+                        .map_or(0, |m| m.len());
+                    if passed && contacts_count == 0 && !timed_out {
+                        if evidence_published < collect_cli.publish_evidence_sample {
+                            if let Some(ev_root) = resolve_evidence_dir(&collect_cli, &factory_dir) {
+                                let single_report = GateReport::from_trials(
+                                    sid,
+                                    &GateConfig {
+                                        trials: 1,
+                                        gate_ratio: 1.0,
+                                        perturb_xy_m: perturb_xy,
+                                        perturb_yaw_deg: perturb_yaw,
+                                        early_stop_on_impossible: false,
+                                    },
+                                    vec![GateTrialResult {
+                                        trial: 1,
+                                        seed,
+                                        perturbation: perturb_summary.clone(),
+                                        passed: true,
+                                        ticks: verdict["tick"].as_u64().unwrap_or(0),
+                                        sim_time_s: verdict["sim_time_s"].as_f64().unwrap_or(0.0),
+                                        wall_time_s: (wall_s * 100.0).round() / 100.0,
+                                        contacts_count: 0,
+                                        peak_tilt_deg: verdict["eval"]["wheel_guard"]["peak_tilt_deg"]
+                                            .as_f64()
+                                            .unwrap_or(0.0),
+                                        dora_rc: rc,
+                                        timed_out: false,
+                                        failed_checks: Vec::new(),
+                                        checks: verdict["checks"].clone(),
+                                        forensics: json!({}),
+                                        keyframes: Vec::new(),
+                                        log_tail: String::new(),
+                                    }],
+                                    false,
+                                );
+                                let comp = AtomicServiceComposition {
+                                    schema: "dorobot.dora.atomic_composition/1".to_owned(),
+                                    dora_version: "1.1.0".to_owned(),
+                                    graph_nodes: L2_SKILL_NODE_IDS.iter().map(|s| (*s).to_owned()).collect(),
+                                    services_used: vec![
+                                        "pose_tree_node".to_owned(),
+                                        "perception_node".to_owned(),
+                                        "nav_node".to_owned(),
+                                        "manip_node".to_owned(),
+                                    ],
+                                    operations_used: vec!["fastwam-bimanual-collect".to_owned()],
+                                    crystallized_skills_used: ep_plan.crystallized_skills_used(),
+                                    perception_grounded: true,
+                                    source_trajectory_steps: 0,
+                                    distill_mode: "l2-bimanual-collect".to_owned(),
+                                };
+                                if let Ok(ev_dir) = publish_gate_evidence_trial(
+                                    &ev_root,
+                                    &scenario,
+                                    &ep_dir,
+                                    &verdict,
+                                    &single_report,
+                                    &comp,
+                                    None,
+                                    "aisle-bimanual-collector",
+                                    "l2-bimanual-dr+dora1.1.0",
+                                    wall_s,
+                                    frames,
+                                    actual_fps,
+                                ) {
+                                    println!("[collect] Published AISLE Evidence sample -> {}", ev_dir.display());
+                                    evidence_published += 1;
+                                }
+                            }
+                        }
+
+                        // A recoverable error stops collection before a subsequent reset can
+                        // replace the simulator's pending frames or reuse this episode number.
+                        let export = PendingExport {
+                            scenario_id: sid.to_owned(),
+                            instruction: task_instruction.clone(),
+                            seed,
+                            domain_rand: collect_cli.domain_rand,
+                            episode_index: writer.episode_count(),
+                            fps: actual_fps,
+                        };
+                        let pending = ep_dir.join("pending_export.json");
+                        if let Err(e) = serde_json::to_vec_pretty(&export)
+                            .map_err(io::Error::other)
+                            .and_then(|data| fs::write(&pending, data))
+                        {
+                            failed_this_run += 1;
+                            eprintln!(
+                                "[collect] Cannot write {}: {e}. Recording retained.",
+                                pending.display()
+                            );
+                            break;
+                        }
+
+                        // Deferred multi-core 3-camera RGB24 render ONLY after Judge PASS!
+                        let render_res = http_json_timeout(
+                            &collect_cli.arena_url,
+                            "POST",
+                            "/video/render_onboard",
+                            Some(&json!({ "threads": collect_cli.render_threads })),
+                            600,
+                        );
+                        if let Err(e) = render_res {
+                            failed_this_run += 1;
+                            eprintln!("[collect] Deferred 3-cam render failed on attempt {trial_num}: {e}. Retry POST /video/render_onboard before reset, then use --retry-recording {}", ep_dir.join("recording.json").display());
+                            break;
+                        } else {
+                            let r_wall = render_res
+                                .as_ref()
+                                .ok()
+                                .and_then(|v| v["wall_s"].as_f64())
+                                .unwrap_or(0.0);
+                            match writer.append_from_recording(
+                                &ep_dir.join("recording.json"),
+                                sid,
+                                &task_instruction,
+                                seed,
+                                collect_cli.domain_rand,
+                                &collect_cli.ffmpeg_bin,
+                                !collect_cli.keep_raw,
+                            ) {
+                                Ok(ep_sum) => {
+                                    collected_this_run += 1;
+                                    let active_pct = if ep_sum.length > 0 {
+                                        (ep_sum.active_frames as f64 / ep_sum.length as f64) * 100.0
+                                    } else {
+                                        0.0
+                                    };
+                                    println!(
+                                        "[collect] PASS {collected_this_run}/{target_eps} (ep={:06}, attempt={trial_num}, seed={seed}, recovery={use_recovery}, frames={}, active={} ({active_pct:.1}%), sim={wall_s:.1}s, render={r_wall:.1}s)",
+                                        ep_sum.episode_index,
+                                        ep_sum.length,
+                                        ep_sum.active_frames
+                                    );
+                                    let _ = io::stdout().flush();
+                                }
+                                Err(e) => {
+                                    failed_this_run += 1;
+                                    eprintln!("[collect] Export failed on attempt {trial_num}: {e}. Retained input for --collect-dataset {} --retry-recording {}", dataset_root.display(), ep_dir.join("recording.json").display());
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        failed_this_run += 1;
+                        let failed_names: Vec<&str> = verdict["checks"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|c| !c["passed"].as_bool().unwrap_or(false))
+                            .filter_map(|c| c["name"].as_str())
+                            .collect();
+                        let forensics = &verdict["eval"]["contact_forensics"];
+                        if contacts_count > 0 && forensics.as_object().is_some_and(|m| !m.is_empty()) {
+                            eprintln!(
+                                "[collect] REJECT attempt={trial_num} (seed={seed}, rc={rc}, timeout={timed_out}, contacts={contacts_count}, failed={failed_names:?}, wall={wall_s:.1}s) forensics={forensics}"
+                            );
+                        } else {
+                            eprintln!(
+                                "[collect] REJECT attempt={trial_num} (seed={seed}, rc={rc}, timeout={timed_out}, contacts={contacts_count}, failed={failed_names:?}, wall={wall_s:.1}s)"
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    failed_this_run += 1;
+                    eprintln!("[collect] Execution error attempt={trial_num}: {e}");
+                }
+            }
+
+            // Only committed or rejected trials reach cleanup.
+            if !collect_cli.keep_raw {
+                let _ = fs::remove_dir_all(&ep_dir);
+                let _ = fs::remove_file(&plan_file);
+            }
+        }
+        if !collect_cli.keep_raw {
+            let _ = fs::remove_dir(&tmp_root); // Preserve attempts retained for recovery.
+        }
+
+        let report = json!({
+            "schema": "fastwam.collection_report/1",
+            "scenario_id": sid,
+            "target_episodes": target_eps,
+            "collected_this_run": collected_this_run,
+            "failed_this_run": failed_this_run,
+            "total_dataset_episodes": writer.episode_count(),
+            "total_frames": writer.total_frames(),
+            "total_active_frames": writer.total_active_frames(),
+            "seed_start": collect_cli.seed_start,
+            "domain_rand": collect_cli.domain_rand,
+            "fps": collect_cli.sim_fps,
+            "wall_s": (t_batch.elapsed().as_secs_f64() * 100.0).round() / 100.0,
+        });
+        let _ = fs::write(
+            dataset_root.join("collection_report.json"),
+            serde_json::to_vec_pretty(&report).unwrap_or_default(),
+        );
+        println!(
+            "[collect] DONE scenario={sid} collected={collected_this_run}/{target_eps} failed={failed_this_run} total_frames={} active={} wall={:.1}s -> {}",
+            writer.total_frames(),
+            writer.total_active_frames(),
+            t_batch.elapsed().as_secs_f64(),
+            dataset_root.display()
+        );
+        if collected_this_run < target_eps {
+            std::process::exit(1);
+        }
+        return;
+    }
 
     // =========================================================================
     // Mode 0A: Standalone Automated Student Variant Generalization Gate

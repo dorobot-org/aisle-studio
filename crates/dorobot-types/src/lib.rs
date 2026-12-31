@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod placement;
+
 /// 3D point with optional color and intensity
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Point3D {

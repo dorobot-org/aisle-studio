@@ -34,11 +34,6 @@ impl SkillFilter {
     }
 }
 
-struct CatalogReply {
-    catalog: RegistryCatalog,
-    prepare_after: bool,
-}
-
 #[derive(Default)]
 pub(super) struct Skills {
     robot: Option<Robot>,
@@ -46,7 +41,8 @@ pub(super) struct Skills {
     filter: SkillFilter,
     selected_id: Option<String>,
     lang_rev: u64,
-    pending: Option<mpsc::Receiver<Result<CatalogReply, String>>>,
+    pending: Option<mpsc::Receiver<Result<RegistryCatalog, String>>>,
+    pin_revision: u64,
     error: String,
     dirty_dropdown: bool,
 }
@@ -138,50 +134,17 @@ impl Panel {
         self.skills.dirty_dropdown = false;
     }
 
-    fn catalog_operation(
-        &mut self,
-        robot: Robot,
-        operation: &'static str,
-        target: Option<(String, String)>,
-    ) {
+    fn refresh_skills(&mut self, robot: Robot) {
         let studio = runtime::root();
         let aisle_root = runtime::user_data().join("aisle");
         let state = aisle_root.join("spec-skills");
         let (tx, rx) = mpsc::channel();
+        self.skills.pin_revision = skill_registry::pin_revision();
         self.skills.pending = Some(rx);
         self.skills.error.clear();
         std::thread::spawn(move || {
-            let result = match operation {
-                "select" => target
-                    .ok_or_else(|| "Missing skill selection".to_owned())
-                    .and_then(|(id, sha)| {
-                        skill_registry::select(
-                            &studio,
-                            &aisle_root,
-                            &state,
-                            robot.name(),
-                            &id,
-                            Some(&sha),
-                        )
-                        .map(|catalog| CatalogReply {
-                            catalog,
-                            prepare_after: true,
-                        })
-                        .map_err(|e| e.to_string())
-                    }),
-                "clear" => skill_registry::clear(&studio, &aisle_root, &state, robot.name())
-                    .map(|catalog| CatalogReply {
-                        catalog,
-                        prepare_after: false,
-                    })
-                    .map_err(|e| e.to_string()),
-                _ => skill_registry::discover(&studio, &aisle_root, &state, robot.name(), false)
-                    .map(|catalog| CatalogReply {
-                        catalog,
-                        prepare_after: false,
-                    })
-                    .map_err(|e| e.to_string()),
-            };
+            let result = skill_registry::discover(&studio, &aisle_root, &state, robot.name(), false)
+                .map_err(|e| e.to_string());
             let _ = tx.send(result);
             SignalToUI::set_ui_signal();
         });
@@ -196,7 +159,7 @@ impl Panel {
             .widget(cx, ids!(skill_applied))
             .set_visible(cx, active.is_object());
         if active.is_object() {
-            let prefix = if zh { "当前锁定策略 · " } else { "Active policy · " };
+            let prefix = if zh { "已准备控制器使用的策略 · " } else { "Prepared controller policy · " };
             self.label(
                 cx,
                 ids!(skill_applied),
@@ -210,7 +173,12 @@ impl Panel {
         );
         self.root.button(cx, ids!(open_skill_factory)).set_text(
             cx,
-            if zh { "一键学习并验收 →" } else { "Learn & Verify →" },
+            match (w.robot, zh) {
+                (Robot::Nano, true) => "一键学习并验收 →",
+                (Robot::Nano, false) => "Learn & Verify →",
+                (Robot::G1, true) => "学习验收仅支持 Nano",
+                (Robot::G1, false) => "Learn & Verify · Nano only",
+            },
         );
         self.root
             .button(cx, ids!(open_skill_factory))
@@ -230,7 +198,9 @@ impl Panel {
                 SkillFilter::DeveloperAssets
             };
             self.skills.dirty_dropdown = true;
-            self.catalog_operation(w.robot, "list", None);
+            self.refresh_skills(w.robot);
+        } else if self.skills.pin_revision != skill_registry::pin_revision() {
+            self.refresh_skills(w.robot);
         }
         let lang_rev = i18n::language_revision();
         if self.skills.lang_rev != lang_rev {
@@ -330,12 +300,11 @@ impl Panel {
                 Err(mpsc::TryRecvError::Empty) => None,
                 Err(_) => Some(Err("Skill registry worker stopped".into())),
             });
-        let mut trigger_prepare_pinned = false;
         if let Some(reply) = reply {
             self.skills.pending = None;
             match reply {
-                Ok(rep) => {
-                    self.skills.catalog = rep.catalog;
+                Ok(catalog) => {
+                    self.skills.catalog = catalog;
                     if let Some(sel) = &self.skills.catalog.selected {
                         self.skills.selected_id = Some(sel.id.clone());
                     } else if self
@@ -348,7 +317,6 @@ impl Panel {
                             self.filtered_skills().first().map(|e| e.id.clone());
                     }
                     self.skills.dirty_dropdown = true;
-                    trigger_prepare_pinned = rep.prepare_after;
                 }
                 Err(e) => self.skills.error = e,
             }
@@ -497,9 +465,9 @@ impl Panel {
                         }
                         (skill_registry::VerificationTier::TrialDistilled, _) => {
                             if zh {
-                                "待验收草稿 · 建议前往「自动学习与验收」补跑多轮测试".into()
+                                "待验收草稿 · 前往「运行 → 自进化实验」补跑多轮测试".into()
                             } else {
-                                "Draft · Run multi-trial verification in Learn & Verify".into()
+                                "Draft · Verify multiple trials in Run → RSI Experiments".into()
                             }
                         }
                         _ => e.verification_tier.label(zh).to_owned(),
@@ -594,9 +562,9 @@ impl Panel {
                 "Developer view: inspect Dora services, SPEC packages, diagnostic baselines, and SHA-256 digests.".into()
             }
         } else if zh {
-            "提示：每个示例都自带专属房间与验收标准，点右上角「打开并体验此示例 →」即可直接看 3D 回放或复测；为自己的房间学习新任务，请回到「任务策略」页。".into()
+            "每个示例都有自己的房间与验收标准。点击「打开并体验此示例 →」查看 3D 回放或复测。创建自己的场景请前往「场景 → 场景布局」。".into()
         } else {
-            "Tip: Each example includes its own room & grading rules. Click Open & Run Example to watch 3D replay or re-test; author custom rooms on Task Policy.".into()
+            "Each example has its own room and grading rules. Choose Open & Run Example to watch a replay or retest. Create your own room in Scene → Layout.".into()
         };
         if !errors.is_empty() {
             status.push('\n');
@@ -622,7 +590,6 @@ impl Panel {
                 .button(cx, id)
                 .set_enabled(cx, enabled && !pending && !w.busy());
         }
-        let _ = trigger_prepare_pinned;
     }
 
     pub(super) fn skill_actions(
@@ -679,6 +646,7 @@ impl Panel {
                     Some(&entry.package_sha256),
                 ) {
                     Ok(cat) => {
+                        self.skills.pin_revision = skill_registry::pin_revision();
                         self.skills.catalog = cat;
                         self.skills.dirty_dropdown = true;
                         self.skills.error.clear();
@@ -692,11 +660,18 @@ impl Panel {
             return true;
         }
         if self.root.button(cx, ids!(skill_clear)).clicked(actions) {
-            self.catalog_operation(robot, "clear", None);
+            let state = runtime::user_data().join("aisle/spec-skills");
+            match skill_registry::clear_pin(&state, robot.name()) {
+                Ok(()) => {
+                    self.skills.catalog.selected = None;
+                    self.refresh_skills(robot);
+                }
+                Err(e) => self.skills.error = e.to_string(),
+            }
             return true;
         }
         if self.root.button(cx, ids!(skill_refresh)).clicked(actions) {
-            self.catalog_operation(robot, "list", None);
+            self.refresh_skills(robot);
             return true;
         }
         false

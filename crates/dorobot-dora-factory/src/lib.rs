@@ -7,7 +7,10 @@
 //!      `dorobot-org/dorobot` `arm_node.py` & `robot_gate` contract
 pub mod audit;
 pub mod bimanual_fold;
+pub mod eval_panel;
+pub mod fastwam_dataset;
 pub mod http;
+pub mod imagewam_client;
 pub mod l2_graph;
 pub mod l2_skills;
 pub mod pose_tree;

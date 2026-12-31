@@ -6,24 +6,27 @@
 //! `POST /kinematics/{fk,ik}`, `POST /vision/detect`) so Codex, external agents, or modular
 //! controllers can command Nano directly with zero Python and zero AISLE boilerplate.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
+use dorobot_types::placement;
 use khal::backend::{Backend as _, GpuBackend};
 use nexus3d::prelude::{NexusPipeline, NexusPipelineMask, NexusState};
 use rapier3d::prelude as rp;
 use rapier3d_urdf::{UrdfLoaderOptions, UrdfMultibodyOptions, UrdfRobot};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::kinematics::{
-    left_grip_offset_for_cube, wheel_rates, NanoKinematics, Transform3,
+    left_grip_offset_for_cube, right_grip_offset_for_cube, wheel_rates, NanoKinematics, Transform3,
 };
 use crate::navigation::{NavMap, ObstacleBox2};
 use crate::pickup::fix_urdf_rpy_frames;
-use crate::renderer::{self, LinkBodyBinding, RobotRenderModel};
+use crate::renderer::{self, DomainRandVisual, LinkBodyBinding, RobotRenderModel};
 use crate::vision::{
     detect_objects_in_camera, detect_table_edge, fuse_object_observations,
     heuristic_held_in_jaw_cavity, heuristic_held_in_jaws, scan_floor_clearance_sectors,
@@ -36,7 +39,8 @@ use crate::{
     NexusEnvironment, SimViewWindow,
 };
 
-const DT: f32 = 0.01;
+const TICKS_PER_SECOND: usize = 100;
+const DT: f32 = 1.0 / TICKS_PER_SECOND as f32;
 const BASE_SPAWN_Z: f32 = 0.036;
 
 #[derive(Clone, Debug)]
@@ -57,17 +61,184 @@ struct JointMotorRef {
 
 static NEXT_SIM_ENV_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-#[derive(Clone, Debug)]
+struct RecordedPoseSnapshot {
+    tick: usize,
+    body_poses: Vec<nexus3d::rbd::math::Pose>,
+    dynamic_poses: HashMap<String, nexus3d::rbd::math::Pose>,
+    cloth_states: Vec<crate::LiveClothState>,
+}
+
+struct DeferredOnboardRecording {
+    out_dir: PathBuf,
+    fps: u32,
+    head_dims: [u32; 2],
+    wrist_dims: [u32; 2],
+    frames: Vec<RecordedPoseSnapshot>,
+}
+
 struct VideoRecorder {
     out_dir: PathBuf,
     robot: String,
     fps: u32,
-    stride_ticks: usize,
-    last_capture_tick: usize,
-    frame_idx: usize,
+    start_tick: usize,
     video_steps: Vec<usize>,
     samples: Vec<Value>,
     gpu_recorder: crate::GpuReplayRecorder,
+    deferred_onboard: Option<DeferredOnboardRecording>,
+}
+
+// Capture on the first physics tick at or after each nominal sample time.
+// Measuring from the start of the clip prevents fractional periods from drifting.
+fn capture_due(elapsed_ticks: usize, fps: u32, captured: usize) -> bool {
+    elapsed_ticks as u128 * fps as u128 >= captured as u128 * TICKS_PER_SECOND as u128
+}
+
+impl VideoRecorder {
+    fn due(&self, tick: usize) -> bool {
+        capture_due(
+            tick.saturating_sub(self.start_tick),
+            self.fps,
+            self.video_steps.len(),
+        )
+    }
+}
+
+/// Complete Sim2Real domain randomization config applied deterministically per episode seed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DomainRandConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub seed: u64,
+    #[serde(default)]
+    pub visual: DomainRandVisual,
+    /// Per-camera extrinsic perturbation `[dx, dy, dz, droll, dpitch, dyaw]` (metres, radians).
+    #[serde(default)]
+    pub head_extrinsic_jitter: [f64; 6],
+    #[serde(default)]
+    pub left_wrist_extrinsic_jitter: [f64; 6],
+    #[serde(default)]
+    pub right_wrist_extrinsic_jitter: [f64; 6],
+    /// Global multiplicative scale applied to object friction coefficients on reset.
+    #[serde(default = "default_one_f64")]
+    pub friction_scale: f64,
+    /// Global multiplicative scale applied to movable object masses on reset.
+    #[serde(default = "default_one_f64")]
+    pub mass_scale: f64,
+    /// Motor proportional gain scale (simulates real Feetech servo stiffness spread).
+    #[serde(default = "default_one_f32")]
+    pub motor_kp_scale: f32,
+    /// Simulated servo bus latency in 10 ms ticks (`0..=2`).
+    #[serde(default)]
+    pub action_delay_ticks: usize,
+}
+
+fn default_one_f64() -> f64 {
+    1.0
+}
+fn default_one_f32() -> f32 {
+    1.0
+}
+
+impl Default for DomainRandConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            seed: 0,
+            visual: DomainRandVisual::default(),
+            head_extrinsic_jitter: [0.0; 6],
+            left_wrist_extrinsic_jitter: [0.0; 6],
+            right_wrist_extrinsic_jitter: [0.0; 6],
+            friction_scale: 1.0,
+            mass_scale: 1.0,
+            motor_kp_scale: 1.0,
+            action_delay_ticks: 0,
+        }
+    }
+}
+
+impl DomainRandConfig {
+    pub fn from_seed_and_request(seed: u64, req: &Value) -> Self {
+        let mut s = seed.wrapping_add(0xD1B5_4A32_D192_ED03);
+        let mut next_signed = || -> f64 {
+            s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let u = ((z >> 11) as f64) / ((1u64 << 53) as f64);
+            u * 2.0 - 1.0
+        };
+        let pos_j = req["camera_extrinsic_pos_m"]
+            .as_f64()
+            .unwrap_or(0.004)
+            .clamp(0.0, 0.015);
+        let deg_j = req["camera_extrinsic_deg"]
+            .as_f64()
+            .unwrap_or(1.0)
+            .clamp(0.0, 3.0)
+            .to_radians();
+        let mut sample_cam = || -> [f64; 6] {
+            [
+                next_signed() * pos_j,
+                next_signed() * pos_j,
+                next_signed() * pos_j,
+                next_signed() * deg_j,
+                next_signed() * deg_j,
+                next_signed() * deg_j,
+            ]
+        };
+        let head_extrinsic_jitter = sample_cam();
+        let left_wrist_extrinsic_jitter = sample_cam();
+        let right_wrist_extrinsic_jitter = sample_cam();
+        drop(sample_cam);
+        let fric_span = req["friction_span"].as_f64().unwrap_or(0.20).clamp(0.0, 0.45);
+        let mass_span = req["mass_span"].as_f64().unwrap_or(0.15).clamp(0.0, 0.35);
+        // Inner 100 Hz PD rigid-contact loop must remain zero-delay for stiff-pinch stability;
+        // outer 20 Hz policy latency augmentation is applied at training time.
+        let max_delay = req["max_action_delay_ticks"]
+            .as_u64()
+            .unwrap_or(0)
+            .min(2) as usize;
+        let delay = if max_delay == 0 {
+            0
+        } else {
+            ((next_signed() + 1.0) * 0.5 * (max_delay as f64 + 0.99)).floor() as usize
+        }
+        .min(max_delay);
+        let visual_on = req["visual"].as_bool().unwrap_or(true);
+        Self {
+            enabled: true,
+            seed,
+            visual: if visual_on {
+                DomainRandVisual::from_seed(seed)
+            } else {
+                DomainRandVisual::default()
+            },
+            head_extrinsic_jitter,
+            left_wrist_extrinsic_jitter,
+            right_wrist_extrinsic_jitter,
+            friction_scale: (1.0 + next_signed() * fric_span).clamp(0.65, 1.40),
+            mass_scale: (1.0 + next_signed() * mass_span).clamp(0.70, 1.35),
+            motor_kp_scale: (1.0 + next_signed() * 0.05).clamp(0.92, 1.05) as f32,
+            action_delay_ticks: delay,
+        }
+    }
+
+    fn camera_jitter_tf(&self, cam: OnboardCameraId) -> Option<Transform3> {
+        if !self.enabled {
+            return None;
+        }
+        let j = match cam {
+            OnboardCameraId::Head => self.head_extrinsic_jitter,
+            OnboardCameraId::LeftWrist => self.left_wrist_extrinsic_jitter,
+            OnboardCameraId::RightWrist => self.right_wrist_extrinsic_jitter,
+        };
+        if j.iter().all(|v| v.abs() < 1e-9) {
+            return None;
+        }
+        Some(Transform3::from_xyz_rpy([j[0], j[1], j[2]], [j[3], j[4], j[5]]))
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -113,6 +284,8 @@ pub struct NanoSimSession {
     pub kin: NanoKinematics,
     robot_render_model: Arc<RobotRenderModel>,
     pub env: NexusEnvironment,
+    // Keep the hydrated, unrandomized scene across resets that omit a new scene.
+    base_env: NexusEnvironment,
     pub env_id: u64,
     robot_start: [f64; 3],
     dynamic_names: Vec<String>,
@@ -126,6 +299,9 @@ pub struct NanoSimSession {
     initial_dyn_positions: HashMap<String, [f64; 3]>,
     max_dyn_z: HashMap<String, f64>,
     max_dyn_z_tick: HashMap<String, usize>,
+    max_dyn_disp: HashMap<String, f64>,
+    max_spatial_disp: HashMap<String, f64>,
+    outside_workspace: HashSet<String>,
     drop_dyn_tick: HashMap<String, usize>,
     fixed_env_body_names: HashMap<usize, String>,
     robot_body_ids: HashSet<usize>,
@@ -157,7 +333,10 @@ pub struct NanoSimSession {
     live_snapshot: Option<Arc<RwLock<LiveFrameSnapshot>>>,
     cam_width: u32,
     cam_height: u32,
+    domain_rand: DomainRandConfig,
+    action_delay_ring: VecDeque<Vec<f64>>,
     video: Option<VideoRecorder>,
+    last_deferred_onboard: Option<DeferredOnboardRecording>,
 }
 
 fn pose_z2y(p: rp::Pose) -> rp::Pose {
@@ -1166,6 +1345,7 @@ impl NanoSimSession {
             pipeline,
             kin,
             robot_render_model,
+            base_env: env.clone(),
             env,
             env_id: NEXT_SIM_ENV_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             robot_start,
@@ -1180,6 +1360,9 @@ impl NanoSimSession {
             initial_dyn_positions: HashMap::new(),
             max_dyn_z: HashMap::new(),
             max_dyn_z_tick: HashMap::new(),
+            max_dyn_disp: HashMap::new(),
+            max_spatial_disp: HashMap::new(),
+            outside_workspace: HashSet::new(),
             drop_dyn_tick: HashMap::new(),
             fixed_env_body_names,
             robot_body_ids,
@@ -1211,7 +1394,10 @@ impl NanoSimSession {
             live_snapshot: None,
             cam_width: cam_width.clamp(160, 1280),
             cam_height: cam_height.clamp(120, 960),
+            domain_rand: DomainRandConfig::default(),
+            action_delay_ring: VecDeque::new(),
             video: None,
+            last_deferred_onboard: None,
         };
         // Settle robot cleanly into initial observation posture on the floor.
         session.step_ticks(45, [0.0; 3])?;
@@ -1237,6 +1423,7 @@ impl NanoSimSession {
                 session.initial_dyn_positions.insert(name.clone(), pos);
                 session.max_dyn_z.insert(name.clone(), pos[2]);
                 session.max_dyn_z_tick.insert(name.clone(), 0);
+                session.max_dyn_disp.insert(name.clone(), 0.0);
             }
         }
         session.last_hud_note = "READY".to_owned();
@@ -1257,7 +1444,51 @@ impl NanoSimSession {
         explicit_dynamic: Option<Vec<String>>,
         robot_start: Option<[f64; 3]>,
     ) -> io::Result<()> {
-        let env = new_env.unwrap_or_else(|| self.env.clone());
+        self.reset_with_start_and_dr(new_env, explicit_dynamic, robot_start, None)
+    }
+
+    pub fn reset_with_start_and_dr(
+        &mut self,
+        new_env: Option<NexusEnvironment>,
+        explicit_dynamic: Option<Vec<String>>,
+        robot_start: Option<[f64; 3]>,
+        domain_rand: Option<DomainRandConfig>,
+    ) -> io::Result<()> {
+        let mut base_env = new_env.unwrap_or_else(|| self.base_env.clone());
+        crate::object_library::hydrate_environment(&mut base_env, self.urdf_path.parent());
+        let mut env = base_env.clone();
+        let dr = domain_rand.unwrap_or_default();
+        if dr.enabled {
+            let mut s = dr.seed.wrapping_add(0x517C_C1B7_2722_0A95);
+            let mut jitter = |span: f64| -> f64 {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let u = ((s >> 11) as f64) / ((1u64 << 53) as f64);
+                1.0 + (u * 2.0 - 1.0) * span
+            };
+            for obj in &mut env.objects {
+                let aid_lc = obj.asset_id.as_deref().unwrap_or("").to_ascii_lowercase();
+                if aid_lc.contains("plastic_drawer") {
+                    // Preserve smooth plastic rail slide without ice-skating overshoot.
+                    let rail_f = (dr.friction_scale * jitter(0.05)).clamp(0.95, 1.30);
+                    obj.friction = ((obj.friction as f64) * rail_f).clamp(0.115, 0.165) as f32;
+                    if obj.movable {
+                        if let Some(m) = obj.mass_kg {
+                            let rail_m = (dr.mass_scale * jitter(0.04)).clamp(0.92, 1.25);
+                            obj.mass_kg = Some(((m as f64) * rail_m).clamp(0.095, 0.13) as f32);
+                        }
+                    }
+                    continue;
+                }
+                let per_obj_f = (dr.friction_scale * jitter(0.08)).clamp(0.55, 1.50);
+                obj.friction = ((obj.friction as f64) * per_obj_f).clamp(0.08, 1.80) as f32;
+                if obj.movable {
+                    if let Some(m) = obj.mass_kg {
+                        let per_obj_m = (dr.mass_scale * jitter(0.06)).clamp(0.65, 1.40);
+                        obj.mass_kg = Some(((m as f64) * per_obj_m).clamp(0.015, 5.0) as f32);
+                    }
+                }
+            }
+        }
         let dyn_names = explicit_dynamic;
         let start = robot_start.unwrap_or(self.robot_start);
         let prev_snapshot = self.live_snapshot.clone();
@@ -1272,6 +1503,8 @@ impl NanoSimSession {
         )?;
         rebuilt.live_snapshot = prev_snapshot;
         rebuilt.run_meta = prev_meta;
+        rebuilt.domain_rand = dr;
+        rebuilt.base_env = base_env;
         *self = rebuilt;
         self.publish_live_snapshot();
         Ok(())
@@ -1392,6 +1625,23 @@ impl NanoSimSession {
                         self.drop_dyn_tick.insert(name.clone(), self.tick);
                     }
                 }
+                if let Some(p0) = self.initial_dyn_positions.get(name) {
+                    let current = [p.translation.x as f64, p.translation.y as f64, z];
+                    if !placement::in_workspace(current) {
+                        self.outside_workspace.insert(name.clone());
+                    }
+                    let peak = self.max_spatial_disp.entry(name.clone()).or_default();
+                    *peak = peak.max(placement::displacement(*p0, current));
+                    let dx = p.translation.x as f64 - p0[0];
+                    let dy = p.translation.y as f64 - p0[1];
+                    let dist = dx.hypot(dy);
+                    if dist.is_finite() {
+                        let d_entry = self.max_dyn_disp.entry(name.clone()).or_insert(0.0);
+                        if dist > *d_entry {
+                            *d_entry = dist;
+                        }
+                    }
+                }
             }
         }
     }
@@ -1474,11 +1724,26 @@ impl NanoSimSession {
         out_dir: &Path,
         fps: u32,
         robot: &str,
+        view: SimViewWindow,
+    ) -> io::Result<Value> {
+        self.start_video_with_onboard(out_dir, fps, robot, view, false, [256, 192], [128, 96])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_video_with_onboard(
+        &mut self,
+        out_dir: &Path,
+        fps: u32,
+        robot: &str,
         _view: SimViewWindow,
+        capture_onboard_cameras: bool,
+        head_dims: [u32; 2],
+        wrist_dims: [u32; 2],
     ) -> io::Result<Value> {
         std::fs::create_dir_all(out_dir)?;
         let fps_clamped = fps.clamp(1, 30);
-        let stride_ticks = (100u32 / fps_clamped).max(1) as usize;
+        let stride_ticks = (TICKS_PER_SECOND % fps_clamped as usize == 0)
+            .then_some(TICKS_PER_SECOND / fps_clamped as usize);
         let gpu_recorder = crate::GpuReplayRecorder::new(
             robot,
             fps_clamped,
@@ -1486,16 +1751,29 @@ impl NanoSimSession {
             self.env_id,
             Arc::new(self.env.clone()),
         );
+        let deferred_onboard = if capture_onboard_cameras {
+            let hw = [head_dims[0].clamp(64, 640), head_dims[1].clamp(48, 480)];
+            let ww = [wrist_dims[0].clamp(64, 640), wrist_dims[1].clamp(48, 480)];
+            Some(DeferredOnboardRecording {
+                out_dir: out_dir.to_path_buf(),
+                fps: fps_clamped,
+                head_dims: hw,
+                wrist_dims: ww,
+                frames: Vec::with_capacity(1200),
+            })
+        } else {
+            None
+        };
+        self.last_deferred_onboard = None;
         self.video = Some(VideoRecorder {
             out_dir: out_dir.to_path_buf(),
             robot: robot.to_owned(),
             fps: fps_clamped,
-            stride_ticks,
-            last_capture_tick: self.tick,
-            frame_idx: 0,
+            start_tick: self.tick,
             video_steps: Vec::new(),
             samples: Vec::new(),
             gpu_recorder,
+            deferred_onboard,
         });
         self.refresh_poses_and_encoders();
         self.check_contacts();
@@ -1505,7 +1783,10 @@ impl NanoSimSession {
             "out_dir": out_dir.to_string_lossy(),
             "fps": fps_clamped,
             "gpu_trace": true,
+            "capture_onboard_cameras": capture_onboard_cameras,
+            "deferred_onboard": capture_onboard_cameras,
             "stride_ticks": stride_ticks,
+            "ticks_per_second": TICKS_PER_SECOND,
             "tick": self.tick,
         }))
     }
@@ -1514,9 +1795,9 @@ impl NanoSimSession {
         let should = match self.video.as_ref() {
             Some(rec) => {
                 if force {
-                    rec.video_steps.last().copied() != Some(self.tick) || rec.frame_idx == 0
+                    rec.video_steps.last().copied() != Some(self.tick)
                 } else {
-                    self.tick >= rec.last_capture_tick + rec.stride_ticks
+                    rec.due(self.tick)
                 }
             }
             None => false,
@@ -1525,6 +1806,7 @@ impl NanoSimSession {
             return Ok(());
         }
         let dyn_poses = self.dynamic_poses_map();
+        let cloth_states = self.cloth_states();
         let mut gpu_frame = crate::LiveSceneFrame::from_nexus(
             &self.body_poses,
             &self.link_bindings,
@@ -1538,19 +1820,27 @@ impl NanoSimSession {
             self.env_id,
             Some(self.last_hud_note.clone()),
         );
-        gpu_frame.cloth_states = self.cloth_states();
+        gpu_frame.cloth_states = cloth_states.clone();
         let Some(rec) = self.video.as_mut() else {
             return Ok(());
         };
+        if let Some(def) = rec.deferred_onboard.as_mut() {
+            def.frames.push(RecordedPoseSnapshot {
+                tick: self.tick,
+                body_poses: self.body_poses.clone(),
+                dynamic_poses: dyn_poses,
+                cloth_states,
+            });
+        }
         rec.gpu_recorder.push(&gpu_frame);
         rec.video_steps.push(self.tick);
         rec.samples.push(json!({
             "step": self.tick,
+            "timestamp_s": (self.tick - rec.start_tick) as f64 / TICKS_PER_SECOND as f64,
             "state": self.q_meas,
             "action": self.q_target,
+            "base_odom": [self.odom_x_m, self.odom_y_m, self.odom_yaw_rad],
         }));
-        rec.frame_idx += 1;
-        rec.last_capture_tick = self.tick;
         Ok(())
     }
 
@@ -1560,33 +1850,156 @@ impl NanoSimSession {
         }
         self.refresh_poses_and_encoders();
         self.check_contacts();
+        // Include the actual final tick once, even if it falls between scheduled samples.
         self.maybe_record_video_frame(true)?;
-        let rec = self.video.take().unwrap();
+        let rec = self.video.as_ref().unwrap();
+        let deferred_frames = rec
+            .deferred_onboard
+            .as_ref()
+            .map_or(0, |d| d.frames.len());
         let gpu_frames_len = rec.gpu_recorder.len();
         rec.gpu_recorder.write_to(&rec.out_dir.join("gpu_frames.json"))?;
         let recording_json = json!({
             "robot": rec.robot,
             "robot_type": "adora_nano",
             "fps": rec.fps,
-            "dt_s": DT,
+            "dt_s": 1.0 / TICKS_PER_SECOND as f64,
+            "duration_s": (self.tick - rec.start_tick) as f64 / TICKS_PER_SECOND as f64,
+            "includes_final_tick": true,
             "robot_trace": false,
             "video_trace": true,
             "gpu_trace": true,
             "video_steps": rec.video_steps,
             "video_frames": gpu_frames_len,
             "gpu_frames": gpu_frames_len,
+            "onboard_cameras": Value::Null,
+            "domain_rand": self.domain_rand,
             "joints": self.kin.names,
             "samples": rec.samples,
         });
         crate::atomic_write_json(&rec.out_dir.join("recording.json"), &recording_json)?;
+        let mut rec = self.video.take().unwrap();
+        self.last_deferred_onboard = rec.deferred_onboard.take();
         Ok(json!({
             "ok": true,
             "recording": false,
             "out_dir": rec.out_dir.to_string_lossy(),
             "video_frames": gpu_frames_len,
             "gpu_frames": gpu_frames_len,
+            "onboard_frames": deferred_frames,
             "fps": rec.fps,
             "last_tick": self.tick,
+        }))
+    }
+
+    /// Multi-core post-PASS offline renderer for deferred 3-camera onboard RGB24 streams.
+    /// Renders ONLY passing episodes in parallel batches across CPU cores with full Sim2Real
+    /// visual + camera-extrinsic domain randomization, then patches `recording.json`.
+    pub fn render_deferred_onboard(&mut self, threads_req: usize) -> io::Result<Value> {
+        let Some(def) = self.last_deferred_onboard.as_ref() else {
+            return Err(io::Error::other(
+                "No deferred onboard recording pending (call /video/start with capture_onboard_cameras=true)",
+            ));
+        };
+        let t0 = std::time::Instant::now();
+        let raw_dir = def.out_dir.join("onboard_raw");
+        std::fs::create_dir_all(&raw_dir)?;
+        let mut head_w = BufWriter::with_capacity(512 * 1024, File::create(raw_dir.join("cam_high.rgb24"))?);
+        let mut lw_w = BufWriter::with_capacity(256 * 1024, File::create(raw_dir.join("cam_left_wrist.rgb24"))?);
+        let mut rw_w = BufWriter::with_capacity(256 * 1024, File::create(raw_dir.join("cam_right_wrist.rgb24"))?);
+
+        let avail = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let threads = threads_req.clamp(1, avail.min(16));
+        let batch_size = (threads * 2).max(2);
+        let hd = def.head_dims;
+        let wd = def.wrist_dims;
+        let total = def.frames.len();
+        let this: &Self = &*self;
+
+        for chunk in def.frames.chunks(batch_size) {
+            let rendered: Vec<io::Result<(Vec<u8>, Vec<u8>, Vec<u8>)>> =
+                std::thread::scope(|scope| {
+                    let per_worker = chunk.len().div_ceil(threads).max(1);
+                    let mut handles = Vec::new();
+                    for sub in chunk.chunks(per_worker) {
+                        handles.push(scope.spawn(move || {
+                            let mut out = Vec::with_capacity(sub.len());
+                            for snap in sub {
+                                let r = (|| -> io::Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+                                    let h = this.render_onboard_rgb_for_snapshot(
+                                        snap,
+                                        OnboardCameraId::Head,
+                                        hd[0],
+                                        hd[1],
+                                        true,
+                                    )?;
+                                    let lw = this.render_onboard_rgb_for_snapshot(
+                                        snap,
+                                        OnboardCameraId::LeftWrist,
+                                        wd[0],
+                                        wd[1],
+                                        true,
+                                    )?;
+                                    let rw = this.render_onboard_rgb_for_snapshot(
+                                        snap,
+                                        OnboardCameraId::RightWrist,
+                                        wd[0],
+                                        wd[1],
+                                        true,
+                                    )?;
+                                    Ok((h, lw, rw))
+                                })();
+                                out.push(r);
+                            }
+                            out
+                        }));
+                    }
+                    let mut combined = Vec::with_capacity(chunk.len());
+                    for h in handles {
+                        match h.join() {
+                            Ok(v) => combined.extend(v),
+                            Err(_) => combined.push(Err(io::Error::other("render worker panicked"))),
+                        }
+                    }
+                    combined
+                });
+            for item in rendered {
+                let (h_rgb, lw_rgb, rw_rgb) = item?;
+                head_w.write_all(&h_rgb)?;
+                lw_w.write_all(&lw_rgb)?;
+                rw_w.write_all(&rw_rgb)?;
+            }
+        }
+        head_w.flush()?;
+        lw_w.flush()?;
+        rw_w.flush()?;
+
+        let onboard_meta = json!({
+            "raw_dir": raw_dir.to_string_lossy(),
+            "frames": total,
+            "fps": def.fps,
+            "cameras": {
+                "observation.images.cam_high": { "file": "cam_high.rgb24", "width": hd[0], "height": hd[1] },
+                "observation.images.cam_left_wrist": { "file": "cam_left_wrist.rgb24", "width": wd[0], "height": wd[1] },
+                "observation.images.cam_right_wrist": { "file": "cam_right_wrist.rgb24", "width": wd[0], "height": wd[1] }
+            }
+        });
+        let rec_path = def.out_dir.join("recording.json");
+        let rec_text = std::fs::read_to_string(&rec_path)?;
+        let mut rec_val: Value = serde_json::from_str(&rec_text)
+            .map_err(|e| io::Error::other(format!("Parse recording.json failed: {e}")))?;
+        rec_val["onboard_cameras"] = onboard_meta.clone();
+        crate::atomic_write_json(&rec_path, &rec_val)?;
+        self.last_deferred_onboard = None;
+
+        Ok(json!({
+            "ok": true,
+            "frames": total,
+            "threads": threads,
+            "wall_s": (t0.elapsed().as_secs_f64() * 100.0).round() / 100.0,
+            "onboard_cameras": onboard_meta,
         }))
     }
 
@@ -1783,6 +2196,21 @@ impl NanoSimSession {
         for k in 0..3 {
             self.wheel_applied[k] += (wheel_cmd[k] - self.wheel_applied[k]).clamp(-0.05, 0.05);
         }
+        let q_cmd_delayed: Option<Vec<f64>> =
+            if self.domain_rand.enabled && self.domain_rand.action_delay_ticks > 0 {
+                self.action_delay_ring.push_back(self.q_target.clone());
+                while self.action_delay_ring.len() > self.domain_rand.action_delay_ticks + 1 {
+                    self.action_delay_ring.pop_front();
+                }
+                self.action_delay_ring.front().cloned()
+            } else {
+                None
+            };
+        let kp_scale = if self.domain_rand.enabled {
+            self.domain_rand.motor_kp_scale
+        } else {
+            1.0
+        };
         for jr in &self.joint_refs {
             let cmd_vel = if jr.is_wheel {
                 let w_idx = match jr.name.as_str() {
@@ -1792,12 +2220,16 @@ impl NanoSimSession {
                 };
                 (self.wheel_applied[w_idx] as f32).clamp(-jr.vel_limit, jr.vel_limit)
             } else {
-                let err = (self.q_target[jr.kin_idx] - self.q_meas[jr.kin_idx]) as f32;
+                let q_des = q_cmd_delayed
+                    .as_deref()
+                    .and_then(|v| v.get(jr.kin_idx).copied())
+                    .unwrap_or(self.q_target[jr.kin_idx]);
+                let err = (q_des - self.q_meas[jr.kin_idx]) as f32;
                 let qd = self.v_dofs.get(jr.dof_idx).copied().unwrap_or(0.0);
                 let (kp, kd, vmax) = if jr.is_gripper {
-                    (10.0f32, 0.15f32, 1.8f32)
+                    (10.0f32 * kp_scale, 0.15f32, 1.8f32)
                 } else {
-                    (18.0f32, 0.55f32, jr.vel_limit.min(3.2))
+                    (18.0f32 * kp_scale, 0.55f32, jr.vel_limit.min(3.2))
                 };
                 (kp * err - kd * qd).clamp(-vmax, vmax)
             };
@@ -1854,7 +2286,7 @@ impl NanoSimSession {
         let due_video = self
             .video
             .as_ref()
-            .is_some_and(|v| self.tick >= v.last_capture_tick + v.stride_ticks);
+            .is_some_and(|v| v.due(self.tick));
         let due_contact = due_video || self.tick % 10 == 0;
         let due_live = self.live_snapshot.is_some() && self.tick % 5 == 0;
         if due_contact || due_live {
@@ -2153,13 +2585,69 @@ impl NanoSimSession {
     /// Renders an onboard camera (`head`, `left_wrist`, `right_wrist`) to RGB24 (`w * h * 3`)
     /// using the live Nexus 3D world pose of its mount link.
     pub fn render_onboard_rgb(&self, cam: OnboardCameraId, w: u32, h: u32) -> io::Result<Vec<u8>> {
+        self.render_onboard_rgb_ex(cam, w, h, false)
+    }
+
+    pub fn render_onboard_rgb_ex(
+        &self,
+        cam: OnboardCameraId,
+        w: u32,
+        h: u32,
+        apply_extrinsic_jitter: bool,
+    ) -> io::Result<Vec<u8>> {
+        let dyn_poses = self.dynamic_poses_map();
+        let cloth_states = self.cloth_states();
+        self.render_onboard_rgb_from_state(
+            &self.body_poses,
+            &dyn_poses,
+            &cloth_states,
+            self.tick,
+            cam,
+            w,
+            h,
+            apply_extrinsic_jitter,
+        )
+    }
+
+    fn render_onboard_rgb_for_snapshot(
+        &self,
+        snap: &RecordedPoseSnapshot,
+        cam: OnboardCameraId,
+        w: u32,
+        h: u32,
+        apply_extrinsic_jitter: bool,
+    ) -> io::Result<Vec<u8>> {
+        self.render_onboard_rgb_from_state(
+            &snap.body_poses,
+            &snap.dynamic_poses,
+            &snap.cloth_states,
+            snap.tick,
+            cam,
+            w,
+            h,
+            apply_extrinsic_jitter,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_onboard_rgb_from_state(
+        &self,
+        body_poses: &[nexus3d::rbd::math::Pose],
+        dyn_poses: &HashMap<String, nexus3d::rbd::math::Pose>,
+        cloth_states: &[crate::LiveClothState],
+        tick: usize,
+        cam: OnboardCameraId,
+        w: u32,
+        h: u32,
+        apply_extrinsic_jitter: bool,
+    ) -> io::Result<Vec<u8>> {
         let Some(&link_body_idx) = self.link_body_by_name.get(cam.parent_link()) else {
             return Err(io::Error::other(format!(
                 "Camera mount link '{}' missing from Nexus bodies",
                 cam.parent_link()
             )));
         };
-        let Some(p) = self.body_poses.get(link_body_idx) else {
+        let Some(p) = body_poses.get(link_body_idx) else {
             return Err(io::Error::other("Camera mount link pose unavailable"));
         };
         let world_from_link = Transform3::from_pos_quat_xyzw(
@@ -2171,7 +2659,15 @@ impl NanoSimSession {
                 p.rotation.w as f64,
             ],
         );
-        let world_from_cam = world_from_link.mul(&cam.link_from_camera_gl());
+        let link_from_cam = if apply_extrinsic_jitter {
+            match self.domain_rand.camera_jitter_tf(cam) {
+                Some(j) => cam.link_from_camera_gl().mul(&j),
+                None => cam.link_from_camera_gl(),
+            }
+        } else {
+            cam.link_from_camera_gl()
+        };
+        let world_from_cam = world_from_link.mul(&link_from_cam);
         let eye = [
             world_from_cam.pos[0] as f32,
             world_from_cam.pos[1] as f32,
@@ -2188,9 +2684,16 @@ impl NanoSimSession {
             world_from_cam.rot[1][1] as f32,
             world_from_cam.rot[2][1] as f32,
         ];
-        let dyn_poses = self.dynamic_poses_map();
-        let cloth_states = self.cloth_states();
-        Ok(renderer::render_onboard_camera_rgb_with_cloth(
+        let cam_salt = match cam {
+            OnboardCameraId::Head => 1u64,
+            OnboardCameraId::LeftWrist => 2u64,
+            OnboardCameraId::RightWrist => 3u64,
+        };
+        let dr_vis = self
+            .domain_rand
+            .enabled
+            .then_some(&self.domain_rand.visual);
+        Ok(renderer::render_onboard_camera_rgb_with_cloth_dr(
             w,
             h,
             eye,
@@ -2198,13 +2701,15 @@ impl NanoSimSession {
             up,
             DEFAULT_FOV_Y_DEG as f32,
             Some(cam.parent_link()),
-            &self.body_poses,
+            body_poses,
             &self.body_edges,
             &self.link_bindings,
             &self.robot_render_model,
             &self.env,
-            &dyn_poses,
-            &cloth_states,
+            dyn_poses,
+            cloth_states,
+            dr_vis,
+            (tick as u64).wrapping_mul(7).wrapping_add(cam_salt),
         ))
     }
 
@@ -2300,6 +2805,30 @@ impl NanoSimSession {
             .name_to_idx
             .get("left_j5_roll")
             .map_or(0.0, |&i| self.q_meas[i]);
+        let right_grip_rad = self
+            .kin
+            .name_to_idx
+            .get("right_j6_gripper")
+            .map_or(0.0, |&i| self.q_meas[i]);
+        let right_roll_rad = self
+            .kin
+            .name_to_idx
+            .get("right_j5_roll")
+            .map_or(0.0, |&i| self.q_meas[i]);
+        let rw_rgb_mirrored = {
+            let wu = w as usize;
+            let hu = h as usize;
+            let mut out = vec![0u8; rw_rgb.len()];
+            for y in 0..hu {
+                let row = y * wu * 3;
+                for x in 0..wu {
+                    let src = row + (wu - 1 - x) * 3;
+                    let dst = row + x * 3;
+                    out[dst..dst + 3].copy_from_slice(&rw_rgb[src..src + 3]);
+                }
+            }
+            out
+        };
 
         let mut cubes_out = serde_json::Map::new();
         for &c in colors {
@@ -2356,6 +2885,10 @@ impl NanoSimSession {
             let wrist_feat = wrist_carry_features(&lw_rgb, w, h, c, grip_rad, roll_rad);
             let held_heuristic = heuristic_held_in_jaws(&wrist_feat)
                 || heuristic_held_in_jaw_cavity(&lw_rgb, w, h, c, grip_rad);
+            let right_wrist_feat =
+                wrist_carry_features(&rw_rgb_mirrored, w, h, c, right_grip_rad, right_roll_rad);
+            let right_held_heuristic = heuristic_held_in_jaws(&right_wrist_feat)
+                || heuristic_held_in_jaw_cavity(&rw_rgb_mirrored, w, h, c, right_grip_rad);
             cubes_out.insert(
                 c.name().to_owned(),
                 json!({
@@ -2366,7 +2899,9 @@ impl NanoSimSession {
                         "right_wrist": rw_obs,
                     },
                     "wrist_carry_features": wrist_feat,
+                    "right_wrist_carry_features": right_wrist_feat,
                     "held_in_left_wrist": held_heuristic,
+                    "held_in_right_wrist": right_held_heuristic,
                 }),
             );
         }
@@ -2456,10 +2991,16 @@ impl NanoSimSession {
             )));
         }
         let (grip_xyz, wrist_tf) = self.kin.left_grip_point(q)?;
+        let (right_grip_xyz, right_wrist_tf) = self
+            .kin
+            .right_grip_point_with_offset(q, crate::kinematics::RIGHT_GRIP_LOCAL_OFFSET)?;
         Ok(json!({
             "left_grip_xyz_base": grip_xyz,
             "left_wrist_pos_base": wrist_tf.pos,
             "left_wrist_rot_base": wrist_tf.rot,
+            "right_grip_xyz_base": right_grip_xyz,
+            "right_wrist_pos_base": right_wrist_tf.pos,
+            "right_wrist_rot_base": right_wrist_tf.rot,
             "head_camera_base": OnboardCameraId::Head.spec_json(&self.kin, q, self.cam_width, self.cam_height, DEFAULT_FOV_Y_DEG),
             "left_wrist_camera_base": OnboardCameraId::LeftWrist.spec_json(&self.kin, q, self.cam_width, self.cam_height, DEFAULT_FOV_Y_DEG),
             "right_wrist_camera_base": OnboardCameraId::RightWrist.spec_json(&self.kin, q, self.cam_width, self.cam_height, DEFAULT_FOV_Y_DEG),
@@ -2475,43 +3016,95 @@ impl NanoSimSession {
         encoders: Option<&[f64]>,
         jaw_close_yaw_base: Option<f64>,
     ) -> io::Result<Value> {
+        self.kinematics_ik_for_arm_json(
+            target_xyz,
+            mode,
+            cube_width_m,
+            encoders,
+            jaw_close_yaw_base,
+            "left",
+        )
+    }
+
+    pub fn kinematics_ik_for_arm_json(
+        &self,
+        target_xyz: [f64; 3],
+        mode: &str,
+        cube_width_m: Option<f64>,
+        encoders: Option<&[f64]>,
+        jaw_close_yaw_base: Option<f64>,
+        arm: &str,
+    ) -> io::Result<Value> {
+        let is_right = arm.eq_ignore_ascii_case("right");
         let seed = encoders.unwrap_or(&self.q_meas);
         if seed.len() != self.kin.names.len() {
             return Err(io::Error::other("Encoder vector length mismatch"));
         }
-        let grip_off = cube_width_m
-            .map(left_grip_offset_for_cube)
-            .unwrap_or(crate::kinematics::LEFT_GRIP_LOCAL_OFFSET);
-        let mut sol = match mode {
-            "supported" => self
+        let grip_off = if is_right {
+            cube_width_m
+                .map(right_grip_offset_for_cube)
+                .unwrap_or(crate::kinematics::RIGHT_GRIP_LOCAL_OFFSET)
+        } else {
+            cube_width_m
+                .map(left_grip_offset_for_cube)
+                .unwrap_or(crate::kinematics::LEFT_GRIP_LOCAL_OFFSET)
+        };
+        let mut sol = match (is_right, mode) {
+            (false, "supported") => self
                 .kin
                 .solve_supported_grasp_with_offset(target_xyz, grip_off, seed)?,
-            "nearby" | "hook_nearby" => self
+            (true, "supported") => self
+                .kin
+                .solve_right_supported_grasp_with_offset(target_xyz, grip_off, seed)?,
+            (false, "nearby" | "hook_nearby") => self
                 .kin
                 .solve_left_arm_ik_from_seed_with_offset(target_xyz, grip_off, true, seed)?,
-            "push" => self.kin.solve_left_arm_push(target_xyz, seed)?,
-            "free" => self
+            (true, "nearby" | "hook_nearby") => self
+                .kin
+                .solve_right_arm_ik_from_seed_with_offset(target_xyz, grip_off, true, seed)?,
+            (false, "push") => self.kin.solve_left_arm_push(target_xyz, seed)?,
+            (true, "push") => self.kin.solve_right_arm_push(target_xyz, seed)?,
+            (false, "free") => self
                 .kin
                 .solve_left_arm_ik_with_offset(target_xyz, grip_off, false, seed)?,
-            _ => self
+            (true, "free") => self
+                .kin
+                .solve_right_arm_ik_with_offset(target_xyz, grip_off, false, seed)?,
+            (false, _) => self
                 .kin
                 .solve_left_arm_ik_with_offset(target_xyz, grip_off, true, seed)?,
+            (true, _) => self
+                .kin
+                .solve_right_arm_ik_with_offset(target_xyz, grip_off, true, seed)?,
         };
         if let Some(close_yaw) = jaw_close_yaw_base.filter(|v| v.is_finite()) {
+            let j5_name = if is_right { "right_j5_roll" } else { "left_j5_roll" };
+            let arm_margin = |q: &[f64]| {
+                if is_right {
+                    self.kin.right_arm_self_collision_report(q).min_margin_m
+                } else {
+                    self.kin.left_arm_self_collision_report(q).min_margin_m
+                }
+            };
+            let solve_from_seed = |s: &[f64]| {
+                if is_right {
+                    self.kin
+                        .solve_right_arm_ik_from_seed_with_offset(target_xyz, grip_off, true, s)
+                } else {
+                    self.kin
+                        .solve_left_arm_ik_from_seed_with_offset(target_xyz, grip_off, true, s)
+                }
+            };
             if matches!(mode, "hook" | "hook_nearby") {
-                // Directed 2*pi jaw alignment: puts fixed `left_finger_a` on `-close_yaw` side
-                // (inside drawer handle pocket) and moving `left_finger_b` on `+close_yaw` side.
-                let aligned0 = self
-                    .kin
-                    .align_left_jaw_to_closing_yaw_base_directed(&sol, close_yaw);
-                if let Ok(re_sol) = self.kin.solve_left_arm_ik_from_seed_with_offset(
-                    target_xyz,
-                    grip_off,
-                    true,
-                    &aligned0,
-                ) {
-                    let margin = self.kin.left_arm_self_collision_report(&re_sol).min_margin_m;
-                    if margin >= -0.0035 {
+                let aligned0 = if is_right {
+                    self.kin
+                        .align_right_jaw_to_closing_yaw_base_directed(&sol, close_yaw)
+                } else {
+                    self.kin
+                        .align_left_jaw_to_closing_yaw_base_directed(&sol, close_yaw)
+                };
+                if let Ok(re_sol) = solve_from_seed(&aligned0) {
+                    if arm_margin(&re_sol) >= -0.0035 {
                         sol = re_sol;
                     } else {
                         sol = aligned0;
@@ -2520,9 +3113,15 @@ impl NanoSimSession {
                     sol = aligned0;
                 }
             } else if matches!(mode, "down" | "nearby") {
-                let aligned0 = self.kin.align_left_jaw_to_closing_yaw_base(&sol, close_yaw);
+                let aligned0 = if is_right {
+                    self.kin
+                        .align_right_jaw_to_closing_yaw_base(&sol, close_yaw)
+                } else {
+                    self.kin
+                        .align_left_jaw_to_closing_yaw_base(&sol, close_yaw)
+                };
                 let mut cands = vec![aligned0.clone()];
-                if let Some(&j5_idx) = self.kin.name_to_idx.get("left_j5_roll") {
+                if let Some(&j5_idx) = self.kin.name_to_idx.get(j5_name) {
                     let [j5_lo, j5_hi] = self.kin.limits[j5_idx];
                     for flip in [std::f64::consts::PI, -std::f64::consts::PI] {
                         let alt = aligned0[j5_idx] + flip;
@@ -2534,18 +3133,11 @@ impl NanoSimSession {
                     }
                 }
                 let mut best_aligned: Option<(f64, Vec<f64>)> = None;
-                let j5_idx_opt = self.kin.name_to_idx.get("left_j5_roll").copied();
+                let j5_idx_opt = self.kin.name_to_idx.get(j5_name).copied();
                 for cand in cands {
-                    if let Ok(re_sol) = self.kin.solve_left_arm_ik_from_seed_with_offset(
-                        target_xyz,
-                        grip_off,
-                        true,
-                        &cand,
-                    ) {
-                        let margin = self.kin.left_arm_self_collision_report(&re_sol).min_margin_m;
+                    if let Ok(re_sol) = solve_from_seed(&cand) {
+                        let margin = arm_margin(&re_sol);
                         if margin >= -0.0035 {
-                            // Prefer the wrist-roll branch with smallest |j5_roll| so jaws never
-                            // twist past ±130° into the hard stop during descent or curl.
                             let j5_abs = j5_idx_opt.map_or(0.0, |i| re_sol[i].abs());
                             let score = -j5_abs + margin.min(0.02) * 10.0;
                             if best_aligned.as_ref().is_none_or(|(bs, _)| score > *bs) {
@@ -2559,10 +3151,15 @@ impl NanoSimSession {
                 }
             }
         }
-        let rep = self.kin.left_arm_self_collision_report(&sol);
+        let rep = if is_right {
+            self.kin.right_arm_self_collision_report(&sol)
+        } else {
+            self.kin.left_arm_self_collision_report(&sol)
+        };
         if rep.min_margin_m < -0.004 {
+            let label = if is_right { "Right" } else { "Left" };
             return Err(io::Error::other(format!(
-                "Left arm IK rejected for local target [{:.3}, {:.3}, {:.3}]: {} would penetrate {} by {:.1} mm. Reposition the base so floor targets sit in base_link x=[0.29,0.36], y=[0.18,0.26] (or raise z >= 0.08 m for elbow-up reach).",
+                "{label} arm IK rejected for local target [{:.3}, {:.3}, {:.3}]: {} would penetrate {} by {:.1} mm.",
                 target_xyz[0],
                 target_xyz[1],
                 target_xyz[2],
@@ -2572,28 +3169,48 @@ impl NanoSimSession {
             )));
         }
         let eval_off = if mode == "push" {
-            [0.012, 0.003, -0.105]
+            if is_right {
+                [0.012, -0.003, -0.105]
+            } else {
+                [0.012, 0.003, -0.105]
+            }
         } else {
             grip_off
         };
-        let (achieved, _) = self.kin.left_grip_point_with_offset(&sol, eval_off)?;
+        let (achieved, _) = if is_right {
+            self.kin.right_grip_point_with_offset(&sol, eval_off)?
+        } else {
+            self.kin.left_grip_point_with_offset(&sol, eval_off)?
+        };
         let err = ((achieved[0] - target_xyz[0]).powi(2)
             + (achieved[1] - target_xyz[1]).powi(2)
             + (achieved[2] - target_xyz[2]).powi(2))
         .sqrt();
+        let joint_names = if is_right {
+            [
+                "right_j1_yaw",
+                "right_j2_pitch",
+                "right_j3_pitch",
+                "right_j4_pitch",
+                "right_j5_roll",
+            ]
+        } else {
+            [
+                "left_j1_yaw",
+                "left_j2_pitch",
+                "left_j3_pitch",
+                "left_j4_pitch",
+                "left_j5_roll",
+            ]
+        };
         let mut values = serde_json::Map::new();
-        for jn in [
-            "left_j1_yaw",
-            "left_j2_pitch",
-            "left_j3_pitch",
-            "left_j4_pitch",
-            "left_j5_roll",
-        ] {
+        for jn in joint_names {
             if let Some(&idx) = self.kin.name_to_idx.get(jn) {
                 values.insert(jn.to_owned(), json!(sol[idx]));
             }
         }
         Ok(json!({
+            "arm": if is_right { "right" } else { "left" },
             "mode": mode,
             "target_xyz_base": target_xyz,
             "achieved_xyz_base": achieved,
@@ -2783,6 +3400,7 @@ impl NanoSimSession {
         });
         let predicates = req["predicates"]
             .as_array()
+            .filter(|p| !p.is_empty())
             .ok_or_else(|| io::Error::other("Missing 'predicates' array"))?;
 
         let mut checks = Vec::new();
@@ -2910,6 +3528,64 @@ impl NanoSimSession {
                         _ => (false, format!("Dynamic object '{obj_name}' missing initial/final pose"), Value::Null),
                     }
                 }
+                "object_peak_moved_by" => {
+                    let obj_name = pred["object"].as_str().unwrap_or("");
+                    let min_dist = pred["min_distance_m"].as_f64().unwrap_or(0.18);
+                    let peak_dist = self
+                        .max_dyn_disp
+                        .get(obj_name)
+                        .copied()
+                        .or_else(|| {
+                            self.max_dyn_disp
+                                .iter()
+                                .find(|(k, _)| k.eq_ignore_ascii_case(obj_name))
+                                .map(|(_, &v)| v)
+                        })
+                        .unwrap_or(0.0);
+                    let ok = peak_dist >= min_dist;
+                    (
+                        ok,
+                        format!(
+                            "'{obj_name}' peak displacement={peak_dist:.3}m (req>={min_dist:.2})",
+                        ),
+                        json!({ "peak_distance_m": peak_dist }),
+                    )
+                }
+                "object_returned_near" => {
+                    let obj_name = pred["object"].as_str().unwrap_or("");
+                    let max_dist = pred["max_distance_m"].as_f64().unwrap_or(0.075);
+                    let init_pos = self.initial_dyn_positions.get(obj_name).copied().or_else(|| {
+                        self.initial_dyn_positions
+                            .iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case(obj_name))
+                            .map(|(_, v)| *v)
+                    });
+                    match (init_pos, self.object_live_pose(obj_name)) {
+                        (Some(p0), Some(p1)) => {
+                            let untouched = pred["untouched"] == true;
+                            let dist = if untouched {
+                                placement::displacement(p0, p1)
+                                    .max(self.max_spatial_disp.get(obj_name).copied().unwrap_or(0.0))
+                            } else {
+                                (p1[0] - p0[0]).hypot(p1[1] - p0[1])
+                            };
+                            let ok = placement::in_workspace(p1) && if untouched {
+                                // Positions are f32. Exclude the rounded 3 cm boundary.
+                                dist + (f32::EPSILON as f64) < max_dist
+                            } else {
+                                dist <= max_dist
+                            };
+                            (
+                                ok,
+                                format!(
+                                    "'{obj_name}' displacement={dist:.4}m (limit={max_dist:.4})",
+                                ),
+                                json!({ "initial_xyz": p0, "final_xyz": p1, "distance_m": dist }),
+                            )
+                        }
+                        _ => (false, format!("Dynamic object '{obj_name}' missing initial/final pose"), Value::Null),
+                    }
+                }
                 "object_on_surface" => {
                     let obj_name = pred["object"].as_str().unwrap_or("");
                     let surf_name = pred["surface"].as_str().unwrap_or("");
@@ -2928,7 +3604,21 @@ impl NanoSimSession {
                     match (self.object_live_pose(obj_name), surf) {
                         (Some(pos), Some(s)) => {
                             let live_s = self.live_surface_object(s);
-                            let on = Self::point_on_rotated_surface(pos, &live_s);
+                            let gap = pred["tier"].as_str().and_then(|tier| {
+                                let obj = self.env.objects.iter().find(|o| o.name == obj_name)?;
+                                if live_s.asset_id.as_deref() != Some("bookshelf") {
+                                    return None;
+                                }
+                                placement::shelf_gap(
+                                    tier, live_s.position_m, live_s.dimensions_m, live_s.yaw_deg,
+                                    pos, obj.dimensions_m[2],
+                                )
+                            });
+                            let on = if pred.get("tier").is_some() {
+                                gap.is_some_and(|g| g.abs() <= placement::SHELF_TOLERANCE_M)
+                            } else {
+                                Self::point_on_rotated_surface(pos, &live_s)
+                            };
                             let lifted = lift_m >= min_lift;
                             let ok = on && lifted;
                             (
@@ -2940,7 +3630,7 @@ impl NanoSimSession {
                                     pos[2],
                                     live_s.position_m[2] + live_s.dimensions_m[2]
                                 ),
-                                json!({ "xyz_m": pos, "on_surface": on, "peak_z_m": peak_z, "lift_m": lift_m }),
+                                json!({ "xyz_m": pos, "on_surface": on, "peak_z_m": peak_z, "lift_m": lift_m, "support_gap_m": gap }),
                             )
                         }
                         _ => (
@@ -3122,6 +3812,8 @@ impl NanoSimSession {
                     json!({
                         "xyz_m": pos,
                         "initial_xyz_m": init_pos,
+                        "peak_displacement_m": self.max_spatial_disp.get(name).copied().unwrap_or(0.0),
+                        "in_bounds": placement::in_workspace(pos) && !self.outside_workspace.contains(name),
                         "max_z_m": max_z,
                         "max_z_tick": max_z_tick,
                         "drop_tick": drop_tick,
@@ -3137,6 +3829,7 @@ impl NanoSimSession {
                     "name": o.name,
                     "position_m": o.position_m,
                     "dimensions_m": o.dimensions_m,
+                    "yaw_deg": o.yaw_deg,
                     "top_z_m": o.position_m[2] + o.dimensions_m[2],
                 }));
             }
@@ -3454,8 +4147,23 @@ fn dispatch_request(
             } else if new_env.is_some() {
                 sim.run_meta = SimRunMeta::default();
             }
-            match sim.reset_with_start(new_env, dyn_names, robot_start) {
-                Ok(()) => ok_json(json!({ "ok": true, "tick": sim.tick })),
+            let dr_cfg = if v["domain_rand"].is_object() {
+                let dr_v = &v["domain_rand"];
+                let enabled = dr_v["enabled"].as_bool().unwrap_or(true);
+                if enabled {
+                    let seed = dr_v["seed"]
+                        .as_u64()
+                        .or_else(|| v["seed"].as_u64())
+                        .unwrap_or(1);
+                    Some(DomainRandConfig::from_seed_and_request(seed, dr_v))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            match sim.reset_with_start_and_dr(new_env, dyn_names, robot_start, dr_cfg) {
+                Ok(()) => ok_json(json!({ "ok": true, "tick": sim.tick, "domain_rand": sim.domain_rand })),
                 Err(e) => err_json("500 Internal Server Error", e.to_string()),
             }
         }
@@ -3483,12 +4191,13 @@ fn dispatch_request(
                 arr[2].as_f64().unwrap_or(0.0),
             ];
             let mode = v["mode"].as_str().unwrap_or("down");
+            let arm = v["arm"].as_str().unwrap_or("left");
             let cube_w = v["cube_width_m"].as_f64();
             let jaw_close_yaw = v["jaw_close_yaw_base"].as_f64();
             let enc: Option<Vec<f64>> = v["encoders"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|x| x.as_f64()).collect());
-            match sim.kinematics_ik_json(target, mode, cube_w, enc.as_deref(), jaw_close_yaw) {
+            match sim.kinematics_ik_for_arm_json(target, mode, cube_w, enc.as_deref(), jaw_close_yaw, arm) {
                 Ok(res) => ok_json(res),
                 Err(e) => err_json("400 Bad Request", e.to_string()),
             }
@@ -3552,7 +4261,24 @@ fn dispatch_request(
                 "side" => SimViewWindow::SideProfile,
                 _ => SimViewWindow::Operator,
             };
-            match sim.start_video(Path::new(out_dir), fps, robot, view) {
+            let capture_onboard = v["capture_onboard_cameras"].as_bool().unwrap_or(false);
+            let parse_dims = |val: &Value, def: [u32; 2]| -> [u32; 2] {
+                val.as_array()
+                    .filter(|a| a.len() == 2)
+                    .map(|a| [a[0].as_u64().unwrap_or(def[0] as u64) as u32, a[1].as_u64().unwrap_or(def[1] as u64) as u32])
+                    .unwrap_or(def)
+            };
+            let head_dims = parse_dims(&v["head_dims"], [256, 192]);
+            let wrist_dims = parse_dims(&v["wrist_dims"], [128, 96]);
+            match sim.start_video_with_onboard(
+                Path::new(out_dir),
+                fps,
+                robot,
+                view,
+                capture_onboard,
+                head_dims,
+                wrist_dims,
+            ) {
                 Ok(res) => ok_json(res),
                 Err(e) => err_json("500 Internal Server Error", e.to_string()),
             }
@@ -3561,6 +4287,14 @@ fn dispatch_request(
             Ok(res) => ok_json(res),
             Err(e) => err_json("500 Internal Server Error", e.to_string()),
         },
+        ("POST", "/video/render_onboard") => {
+            let v: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
+            let threads = v["threads"].as_u64().unwrap_or(6) as usize;
+            match sim.render_deferred_onboard(threads) {
+                Ok(res) => ok_json(res),
+                Err(e) => err_json("500 Internal Server Error", e.to_string()),
+            }
+        }
         ("POST", "/debug/judge") => {
             let v: Value = match serde_json::from_slice(body) {
                 Ok(v) => v,
@@ -3858,6 +4592,16 @@ pub fn run_visual_approach_simulation(
     let dist_err = (final_dist - standoff_m).abs();
     let wheel_ok = eval["wheel_guard"]["ok"].as_bool().unwrap_or(false);
     let passed = dist_err <= 0.08 && sim.env_contacts.is_empty() && wheel_ok;
+    if req.robot_trace {
+        // Persist the judge's world observations only after the RGB controller stops.
+        crate::atomic_write_json(
+            &req.out_dir.join("approach-measurement.json"),
+            &json!({
+                "base_xyz":base_xyz, "cube_xyz":cube_xyz, "color":target_color.name(),
+                "wheel_guard":eval["wheel_guard"], "contacts":sim.env_contacts, "steps":sim.tick,
+            }),
+        )?;
+    }
 
     let result_json = json!({
         "kind": "visual-approach",
@@ -3933,6 +4677,168 @@ pub fn run_visual_approach_simulation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tidybot_judge_uses_the_requested_shelf_and_post_reset_distractor_pose() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let load = |id: &str| {
+            let path = root.join("tools/dora_skill_factory/scenarios").join(format!("{id}.json"));
+            let doc: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let scene = serde_json::from_value(doc["scene"].clone()).unwrap();
+            let urdf = root.join("data/adora_nano/adora_nano.urdf");
+            let sim = NanoSimSession::new(&urdf, scene, None, 320, 200).unwrap();
+            (sim, doc["judge_predicates"].clone())
+        };
+        let place = |sim: &mut NanoSimSession, name: &str, [x,y,z]: [f64; 3]| {
+            let id = sim.dynamic_body_by_name[name];
+            let xyz = &mut sim.body_poses[id].translation;
+            xyz.x = x as _;
+            xyz.y = y as _;
+            xyz.z = z as _;
+        };
+        let (mut sim, predicates) = load("tidybot_03_three_shelves");
+        let req = json!({"predicates":predicates});
+        assert!(sim.debug_judge_json(&json!({"predicates":[]})).is_err());
+        for (height, y, expected) in [
+            (0.355, 1.18, true), (0.0423, 1.18, false), (0.68, 1.18, false),
+            (0.355, 0.42, false), (0.42, 1.18, false),
+        ] {
+            for (name, x, z) in [
+                ("Red Apple", -0.84, 0.032), ("Yellow Wooden Block", 0.0, 0.027),
+                ("Blue Wrench", 0.73, 0.014), ("Green Hammer", 0.95, 0.019),
+            ] {
+                place(&mut sim, name, [x, y, height + z]);
+                sim.max_dyn_z.insert(name.to_owned(), 0.83);
+            }
+            let verdict = sim.debug_judge_json(&req).unwrap();
+            assert_eq!(verdict["passed"], expected, "{verdict}");
+        }
+        drop(sim);
+        let (mut sim, predicates) = load("tidybot_bimanual_plastic_drawer_open_place_close");
+        let pred = predicates.as_array().unwrap().iter()
+            .find(|p| p["name"] == "purple_pet_toy_untouched").unwrap();
+        let req = json!({"predicates":[pred]});
+        let name = "Purple Pet Toy";
+        let start = [-0.39, -0.38, 0.024];
+        sim.initial_dyn_positions.insert(name.to_owned(), start);
+        for (dx, z, expected) in [
+            (0.0, start[2], true), (0.029, start[2], true), (0.03, start[2], false),
+            (0.06, start[2], false), (0.0, -0.25, false),
+        ] {
+            place(&mut sim, name, [start[0] + dx, start[1], z]);
+            assert_eq!(sim.debug_judge_json(&req).unwrap()["passed"], expected, "{dx}, {z}");
+        }
+        sim.max_spatial_disp.insert(name.into(), 0.06);
+        place(&mut sim, name, start);
+        assert_eq!(sim.debug_judge_json(&req).unwrap()["passed"], false);
+    }
+
+    #[test]
+    fn fractional_video_cadence_never_accumulates_tick_error() {
+        for fps in 1..=30 {
+            let mut n = 0;
+            for tick in 0..=10 * TICKS_PER_SECOND {
+                if capture_due(tick, fps, n) {
+                    assert_eq!(tick, (n * TICKS_PER_SECOND).div_ceil(fps as usize));
+                    n += 1;
+                }
+            }
+            assert_eq!(n, 10 * fps as usize + 1);
+        }
+    }
+
+    #[test]
+    #[ignore = "runs the full Nexus physics and camera pipelines"]
+    fn seeded_reset_and_onboard_recording_are_repeatable() {
+        let urdf =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/adora_nano/adora_nano.urdf");
+        let mut env = default_demo_env(0);
+        let red = env.objects.iter_mut().find(|o| o.id == "red_cube").unwrap();
+        red.mass_kg = Some(0.1);
+        let mut sim = NanoSimSession::new(&urdf, env.clone(), None, 128, 96).unwrap();
+        let physical = |sim: &NanoSimSession| {
+            let red = sim.env.objects.iter().find(|o| o.id == "red_cube").unwrap();
+            (red.friction, red.mass_kg.unwrap())
+        };
+        let dr = DomainRandConfig::from_seed_and_request(42, &json!({}));
+        let original = physical(&sim);
+        sim.reset_with_start_and_dr(None, None, None, Some(dr.clone()))
+            .unwrap();
+        let randomized = physical(&sim);
+        assert_ne!(randomized, original);
+        for scene in [None, Some(env.clone())] {
+            sim.reset_with_start_and_dr(scene, None, None, Some(dr.clone()))
+                .unwrap();
+            assert_eq!(physical(&sim), randomized);
+        }
+        sim.reset(None, None).unwrap();
+        assert_eq!(physical(&sim), original);
+        env.objects
+            .iter_mut()
+            .find(|o| o.id == "red_cube")
+            .unwrap()
+            .mass_kg = Some(0.25);
+        sim.reset_with_start_and_dr(Some(env), None, None, Some(dr))
+            .unwrap();
+        sim.reset(None, None).unwrap();
+        assert_eq!(physical(&sim).1, 0.25);
+
+        let tmp = tempfile::tempdir().unwrap();
+        for fps in [30, 20, 25] {
+            let dir = tmp.path().join(fps.to_string());
+            let start = sim.tick;
+            sim.start_video_with_onboard(
+                &dir,
+                fps,
+                "Adora Nano",
+                SimViewWindow::Operator,
+                true,
+                [128, 96],
+                [80, 60],
+            )
+            .unwrap();
+            sim.step_ticks(100, [0.; 3]).unwrap();
+            let stop = sim.stop_video().unwrap();
+            let count = fps as usize + 1;
+            assert_eq!(stop["gpu_frames"], count);
+            assert_eq!(stop["onboard_frames"], count);
+            let raw = dir.join("onboard_raw");
+            std::fs::write(&raw, "temporary conflict").unwrap();
+            assert!(sim.render_deferred_onboard(2).is_err());
+            std::fs::remove_file(&raw).unwrap();
+            let render = sim.render_deferred_onboard(2).unwrap();
+            assert_eq!(render["frames"], count);
+            assert!(sim.last_deferred_onboard.is_none());
+            let load = |name: &str| -> Value {
+                serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap()
+            };
+            let rec = load("recording.json");
+            let gpu = load("gpu_frames.json");
+            assert_eq!(rec["samples"].as_array().unwrap().len(), count);
+            assert_eq!(gpu["frames"].as_array().unwrap().len(), count);
+            assert_eq!(rec["duration_s"], 1.0);
+            for i in 0..count {
+                let offset = (i * TICKS_PER_SECOND).div_ceil(fps as usize);
+                assert_eq!(rec["video_steps"][i], start + offset);
+                assert_eq!(gpu["frames"][i]["tick"], start + offset);
+                assert_eq!(rec["samples"][i]["timestamp_s"], offset as f64 / 100.);
+            }
+            for camera in rec["onboard_cameras"]["cameras"]
+                .as_object()
+                .unwrap()
+                .values()
+            {
+                let file = raw.join(camera["file"].as_str().unwrap());
+                let bytes =
+                    camera["width"].as_u64().unwrap() * camera["height"].as_u64().unwrap() * 3;
+                assert_eq!(std::fs::metadata(file).unwrap().len(), bytes * count as u64);
+            }
+            println!(
+                "Nexus capture at {fps} fps: {count} samples from {start} to {}",
+                sim.tick
+            );
+        }
+    }
 
     #[test]
     fn rotated_surface_containment_handles_yawed_table() {
@@ -4337,16 +5243,33 @@ mod tests {
         let mut pinch = HashMap::new();
         pinch.insert("left_j6_gripper".into(), 0.64);
         sim.act_joint(&pinch, 35, 12).expect("pinch handle");
+        println!(
+            "[drawer pinch] tick={} peak={:?} contacts={:?}",
+            sim.tick, sim.peak_tilt_forensics, sim.env_contacts
+        );
 
-        // Smooth closed-loop reverse pull (`0.265 m` along -X with yaw hold, matching `drive_distance`).
-        for _ in 0..16 {
-            if sim.odom_x_m <= -0.265 {
+        // Match exec_visual_open_drawer and drive_distance: project along the
+        // starting heading, correct yaw every 20 ticks, and brake near the target.
+        let (x0, y0, yaw0) = (sim.odom_x_m, sim.odom_y_m, sim.odom_yaw_rad);
+        let (sin, cos) = yaw0.sin_cos();
+        for _ in 0..90 {
+            let progress = (sim.odom_x_m - x0) * cos + (sim.odom_y_m - y0) * sin;
+            let remaining = 0.265 + progress;
+            if remaining <= 0.012 {
                 break;
             }
-            let yaw_corr = (-sim.odom_yaw_rad * 1.4).clamp(-0.25, 0.25);
-            sim.act_wheel(-0.11, yaw_corr, 40, false).expect("pull drawer step");
+            let speed = (remaining * 1.4).clamp(0.045, 0.072);
+            let yaw = yaw0 - sim.odom_yaw_rad;
+            let correction = (yaw.sin().atan2(yaw.cos()) * 1.5).clamp(-0.35, 0.35);
+            let steps = (remaining / speed / DT as f64).clamp(6., 20.) as usize;
+            sim.act_wheel(-speed, correction, steps, remaining < 0.06)
+                .expect("pull drawer step");
         }
-        sim.act_stop().expect("stop after pull");
+        println!(
+            "[drawer pull] tick={} peak={:?} contacts={:?}",
+            sim.tick, sim.peak_tilt_forensics, sim.env_contacts
+        );
+        sim.act_wheel(0.0, 0.0, 8, true).expect("stop after pull");
         let b_after = [sim.odom_x_m, sim.odom_y_m];
         let p_mid = sim.object_live_pose("Plastic Drawer Tray").expect("tray mid");
         println!(
@@ -4372,6 +5295,10 @@ mod tests {
             &sim.env.objects.iter().find(|o| o.name == "Plastic Drawer Tray").unwrap().clone(),
         );
         let total_contacts: usize = sim.env_contacts.values().sum();
+        println!(
+            "[drawer final] tick={} peak={:?}",
+            sim.tick, sim.peak_tilt_forensics
+        );
         println!(
             "[plastic_drawer test] rgb_handle=[{bx:.3},{by:.3}] tray p0={p0:?} -> p1={p1:?} pulled={pulled_m:.3}m contacts={:?} peak_tilt={:.2}deg",
             sim.env_contacts, sim.peak_tilt_deg

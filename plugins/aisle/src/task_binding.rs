@@ -194,9 +194,70 @@ fn disambiguated_task_labels(tasks: &[SavedTask]) -> Vec<String> {
         .collect()
 }
 
+/// SavedTask::default is an example. A new user document must start empty.
+fn blank_task(robot: Robot, scene: Option<Revision>, name: String) -> SavedTask {
+    SavedTask {
+        robot: robot.name().to_owned(),
+        scene,
+        name,
+        instruction: String::new(),
+        success_criteria: vec![],
+        ..SavedTask::default()
+    }
+}
+
+pub(super) fn scene_task_matches(task: &SavedTask, pin: &Revision, robot: Robot) -> bool {
+    task.scene.as_ref().is_some_and(|s| s.id == pin.id)
+        && (task.robot.eq_ignore_ascii_case(robot.name()) || task.robot.eq_ignore_ascii_case("Any"))
+}
+
+// Recompute this from the saved document and the displayed form. A refresh,
+// language switch or edit must not hide a pending change of scene revision.
+fn activation_hint(saved: &SavedTask, draft: &SavedTask, zh: bool) -> String {
+    let name = &draft.name;
+    let instruction = draft.instruction.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !saved.id.is_empty() && saved.scene != draft.scene {
+        if let (Some(old), Some(new)) = (&saved.scene, &draft.scene) {
+            let change = match (old.id == new.id, zh) {
+                (true, true) => format!("场景 v{} → v{}", old.revision, new.revision),
+                (true, false) => format!("scene v{} → v{}", old.revision, new.revision),
+                (false, true) => "更换绑定场景".into(),
+                (false, false) => "change bound scene".into(),
+            };
+            return if zh {
+                format!("将保存「{name}」的新修订，{change} · {instruction}")
+            } else {
+                format!("Save new revision of “{name}” · {change} · {instruction}")
+            };
+        }
+    }
+    if zh {
+        format!("将保存并绑定「{name}」 · {instruction}")
+    } else {
+        format!("Save and bind “{name}” · {instruction}")
+    }
+}
+
+fn task_library_options(saved: &[SavedTask], current: &SavedTask) -> (Vec<String>, usize) {
+    let mut labels = disambiguated_task_labels(saved);
+    // Append the current draft so saved item indices still address saved_tasks.
+    let index = saved.iter().position(|t| {
+        !current.id.is_empty() && t.id == current.id && t.revision == current.revision
+    }).unwrap_or_else(|| {
+        let index = labels.len();
+        labels.push(if current.id.is_empty() {
+            dorobot_studio_core::i18n::tr("New draft")
+        } else {
+            format!("{} · v{}", current.name, current.revision)
+        });
+        index
+    });
+    (labels, index)
+}
+
 impl TaskBinding {
     fn note(&self, cx: &mut Cx, m: &str) {
-        self.view.label(cx, ids!(result)).set_text(cx, m);
+        self.view.label(cx, ids!(result)).set_text(cx, &dorobot_studio_core::i18n::tr(m));
     }
 
     fn sanitize_filename(raw: &str, fallback: &str) -> String {
@@ -288,7 +349,9 @@ impl TaskBinding {
             .text_input(cx, ids!(bound_criteria))
             .set_text(cx, &task.success_criteria.join("\n"));
         self.current_task = task;
+        self.view.widget(cx, ids!(continue_controller)).set_visible(cx, false);
         self.sync_video_controls(cx);
+        self.sync_activate(cx);
     }
 
     /// Save, or Save As, the task in the form. The Save buttons and Cmd/Ctrl+S share this path.
@@ -434,27 +497,14 @@ impl TaskBinding {
 
     fn sync_task_library_dropdown(&self, cx: &mut Cx) {
         let dd = self.view.drop_down(cx, ids!(task_library));
-        if self.saved_tasks.is_empty() {
-            dd.set_labels(
-                cx,
-                vec![dorobot_studio_core::i18n::tr("No saved tasks")],
-            );
-            dd.set_selected_item(cx, 0);
-            dd.set_disabled(cx, true);
-        } else {
-            dd.set_labels(cx, disambiguated_task_labels(&self.saved_tasks));
-            let idx = self
-                .saved_tasks
-                .iter()
-                .position(|t| t.id == self.current_task.id)
-                .unwrap_or(0);
-            dd.set_selected_item(cx, idx);
-            dd.set_disabled(cx, false);
-        }
+        let (labels, index) = task_library_options(&self.saved_tasks, &self.current_task);
+        dd.set_disabled(cx, labels.len() <= 1);
+        dd.set_labels(cx, labels);
+        dd.set_selected_item(cx, index);
         dorobot_studio_core::ui::frame::set_button_enabled(
             cx,
             &self.view.widget(cx, ids!(delete_task)),
-            !self.current_task.id.is_empty() && self.current_task.revision > 0,
+            index < self.saved_tasks.len(),
         );
     }
 
@@ -493,8 +543,11 @@ impl TaskBinding {
             {
                 self.load_task_into_form(cx, initial_task);
             } else {
-                let mut draft = SavedTask::default();
-                draft.robot = robot_name.to_owned();
+                let mut draft = blank_task(
+                    self.robot.unwrap_or(Robot::Nano),
+                    None,
+                    p.unique_task_name(&dorobot_studio_core::i18n::tr("New task")),
+                );
                 if let Some(a) = &active {
                     draft.instruction = a.instruction.clone();
                     draft.success_criteria = a.success_criteria.clone();
@@ -506,13 +559,11 @@ impl TaskBinding {
         self.sync_task_library_dropdown(cx);
 
         let preferred = preferred
+            .or_else(|| (!self.loaded).then(|| self.current_task.scene.clone()).flatten())
             .or_else(|| {
-                self.scene.as_ref().and_then(|s| {
-                    self.saved
-                        .iter()
-                        .find(|latest| s.id == latest.id)
-                        .and_then(Scene::reference)
-                })
+                self.scene.as_ref()
+                    .filter(|scene| self.saved.iter().any(|s| s.id == scene.id))
+                    .and_then(Scene::reference)
             })
             .or_else(|| active.as_ref().and_then(|a| a.scene.reference()))
             .or_else(|| self.current_task.scene.clone())
@@ -558,10 +609,16 @@ impl TaskBinding {
         let s = p.scene_revision(pin).map_err(|e| e.to_string())?;
         self.assets = p.pinned_assets(&s).map_err(|e| e.to_string())?;
 
-        let library_index = self.saved.iter().position(|v| v.id == s.id).unwrap_or(0);
-        self.view
-            .drop_down(cx, ids!(library))
-            .set_selected_item(cx, library_index);
+        let library_index = self.saved.iter().position(|v| v.id == s.id)
+            .ok_or("Choose a saved scene")?;
+        let mut labels = disambiguated_scene_labels(&self.saved);
+        if self.saved[library_index].revision != s.revision {
+            labels[library_index] = format!("{} · v{}", s.name, s.revision);
+        }
+        let library = self.view.drop_down(cx, ids!(library));
+        library.set_labels(cx, labels);
+        library.set_selected_item(cx, library_index);
+        self.view.widget(cx, ids!(continue_controller)).set_visible(cx, false);
         dorobot_studio_core::ui::frame::set_button_enabled(
             cx,
             &self.view.widget(cx, ids!(earlier_scene)),
@@ -587,7 +644,9 @@ impl TaskBinding {
         {
             format!("{} · 版本 {} · {} 个实例", s.name, s.revision, s.instances.len())
         } else {
-            format!("{} · revision {} · {} instances", s.name, s.revision, s.instances.len())
+            let count = s.instances.len();
+            let unit = if count == 1 { "instance" } else { "instances" };
+            format!("{} · revision {} · {count} {unit}", s.name, s.revision)
         };
         self.view.label(cx, ids!(scene_label)).set_text(cx, &text);
     }
@@ -607,17 +666,6 @@ impl TaskBinding {
         );
     }
 
-    fn has_instruction(&self, cx: &mut Cx) -> bool {
-        !self
-            .view
-            .text_input(cx, ids!(bound_instruction))
-            .text()
-            .trim()
-            .is_empty()
-    }
-
-    /// "Use this task" needs an instruction, and the hint line names the next step. Runs with
-    /// every `sync` and when typing fills or empties the instruction box.
     fn sync_full_text_layout(&self, cx: &mut Cx) {
         let light = dorobot_studio_core::ui::frame::light_mode();
         for id in [
@@ -651,26 +699,27 @@ impl TaskBinding {
     }
 
     fn sync_activate(&self, cx: &mut Cx) {
-        // Any saved scene can bind ANY natural-language task — never tied to pick-and-place fields.
-        let has_instruction = self.has_instruction(cx);
+        let draft = self.collect_draft_from_form(cx);
+        let ready = draft.scene.is_some() && !draft.name.is_empty() && !draft.instruction.is_empty();
         dorobot_studio_core::ui::frame::set_button_enabled(
             cx,
             &self.view.widget(cx, ids!(activate)),
-            has_instruction,
+            ready,
         );
-        let zh = dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese;
-        let hint: &str = if !has_instruction {
-            if zh {
-                "请输入任务指令，保存并绑定后将自动同步到「仿真管理」与「自进化实验 (Auto-RSI)」。"
-            } else {
-                "Enter a task instruction — binding syncs automatically with Simulation & Skill Factory (Auto-RSI)."
-            }
-        } else if zh {
-            "场景已就绪。描述任意机器人任务并点击「使用此任务」，仿真与 Auto-RSI 技能工厂将自动共用此定义。"
+        let hint = if draft.scene.is_none() {
+            dorobot_studio_core::i18n::tr("Choose a saved scene")
+        } else if draft.name.is_empty() {
+            dorobot_studio_core::i18n::tr("Name the task before saving")
+        } else if draft.instruction.is_empty() {
+            dorobot_studio_core::i18n::tr("Enter a task instruction to bind this scene.")
         } else {
-            "Scene ready. Describe any task and click Use this task — Simulation and Auto-RSI share it automatically."
+            activation_hint(
+                &self.current_task,
+                &draft,
+                dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese,
+            )
         };
-        self.note(cx, hint);
+        self.note(cx, &hint);
     }
 
     fn collect_draft_from_form(&self, cx: &mut Cx) -> SavedTask {
@@ -736,39 +785,27 @@ impl TaskBindingRef {
                 .as_ref()
                 .map(|s| s.name.clone())
                 .unwrap_or_else(|| pin.id.clone());
-            let matching: Vec<SavedTask> = w
-                .saved_tasks
-                .iter()
-                .filter(|t| t.scene.as_ref().is_some_and(|s| s.id == pin.id))
-                .cloned()
-                .collect();
-            let active_for_scene = p
-                .active_saved_task_for(robot.name())
-                .filter(|t| t.scene.as_ref().is_some_and(|s| s.id == pin.id));
-            if let Some(chosen) = active_for_scene.or_else(|| matching.first().cloned()) {
-                let count = matching.len();
-                let name = chosen.name.clone();
+            let active_id = p.active_task_source_for(robot.name()).ok().flatten();
+            // Prefer this revision even when a task on an older version is still active.
+            let chosen = w.saved_tasks.iter()
+                .filter(|task| scene_task_matches(task, &pin, robot))
+                .min_by_key(|task| {
+                    (task.scene.as_ref() != Some(&pin), Some(&task.id) != active_id.as_ref())
+                })
+                .cloned();
+            if let Some(chosen) = chosen {
                 w.task_file_path = None;
                 w.pending_video_sync = Some((chosen.record_video, chosen.video_fps));
                 w.load_task_into_form(cx, chosen);
                 w.sync_task_library_dropdown(cx);
                 w.sync(cx);
-                let msg = if zh {
-                    format!("已加载场景「{scene_name}」的任务「{name}」（该场景共 {count} 个任务）")
-                } else {
-                    format!("Loaded task '{name}' for scene '{scene_name}' ({count} task(s) in this scene)")
-                };
-                w.note(cx, &msg);
             } else {
-                let mut draft = SavedTask::default();
                 let base_name = if zh {
                     format!("{scene_name} 任务")
                 } else {
                     format!("{scene_name} task")
                 };
-                draft.name = p.unique_task_name(&base_name);
-                draft.robot = robot.name().to_owned();
-                draft.scene = Some(pin);
+                let draft = blank_task(robot, Some(pin), p.unique_task_name(&base_name));
                 w.task_file_path = None;
                 w.pending_video_sync = Some((draft.record_video, draft.video_fps));
                 w.load_task_into_form(cx, draft);
@@ -800,15 +837,12 @@ impl TaskBindingRef {
                 .as_ref()
                 .map(|s| s.name.clone())
                 .unwrap_or_else(|| pin.id.clone());
-            let mut draft = SavedTask::default();
             let base_name = if zh {
                 format!("{scene_name} 任务")
             } else {
                 format!("{scene_name} task")
             };
-            draft.name = p.unique_task_name(&base_name);
-            draft.robot = robot.name().to_owned();
-            draft.scene = Some(pin);
+            let draft = blank_task(robot, Some(pin), p.unique_task_name(&base_name));
             w.task_file_path = None;
             w.pending_video_sync = Some((draft.record_video, draft.video_fps));
             w.load_task_into_form(cx, draft);
@@ -825,13 +859,11 @@ impl TaskBindingRef {
 
     pub fn set_instruction(&self, cx: &mut Cx, text: &str) {
         if let Some(w) = self.borrow_mut() {
-            let had = w.has_instruction(cx);
             w.view
                 .text_input(cx, ids!(bound_instruction))
                 .set_text(cx, text);
-            if w.scene.is_some() && had != w.has_instruction(cx) {
-                w.sync_activate(cx);
-            }
+            w.view.widget(cx, ids!(continue_controller)).set_visible(cx, false);
+            w.sync_activate(cx);
         }
     }
 
@@ -861,6 +893,10 @@ impl TaskBindingRef {
             return;
         };
         w.saved_tasks = saved_tasks;
+        if select_task_id.is_none() && w.current_task.id.is_empty() {
+            w.sync_task_library_dropdown(cx);
+            return;
+        }
         let preferred = select_task_id
             .and_then(|id| w.saved_tasks.iter().find(|t| t.id == id).cloned())
             .or_else(|| p.active_saved_task_for(robot.name()))
@@ -972,18 +1008,14 @@ impl Widget for TaskBinding {
                 }
             }
         }
-        let had_instruction = self.has_instruction(cx);
         let actions = cx.capture_actions(|cx| self.view.handle_event(cx, event, scope));
-        // Typing the first character, or deleting the last one, decides whether the task can be
-        // used. The hint is left alone otherwise, so a "Saved task…" note survives further typing.
-        if self.scene.is_some()
-            && self
-                .view
-                .text_input(cx, ids!(bound_instruction))
-                .changed(&actions)
-                .is_some()
-            && had_instruction != self.has_instruction(cx)
+        if [ids!(task_name) as &[LiveId], ids!(bound_instruction), ids!(bound_criteria)]
+            .iter()
+            .any(|id| self.view.text_input(cx, id).changed(&actions).is_some())
+            || self.view.button(cx, ids!(task_record_video)).clicked(&actions)
+            || self.view.button(cx, ids!(task_video_fps)).clicked(&actions)
         {
+            self.view.widget(cx, ids!(continue_controller)).set_visible(cx, false);
             self.sync_activate(cx);
         }
         let result = (|| -> Result<(), String> {
@@ -1016,10 +1048,11 @@ impl Widget for TaskBinding {
             }
             if click(ids!(new_task)) {
                 let p = project();
-                let mut draft = SavedTask::default();
-                draft.name = p.unique_task_name("New task");
-                draft.robot = self.robot.unwrap_or(Robot::Nano).name().to_owned();
-                draft.scene = self.scene.as_ref().and_then(Scene::reference);
+                let draft = blank_task(
+                    self.robot.unwrap_or(Robot::Nano),
+                    self.scene.as_ref().and_then(Scene::reference),
+                    p.unique_task_name(&dorobot_studio_core::i18n::tr("New task")),
+                );
                 self.task_file_path = None;
                 self.pending_video_sync = Some((draft.record_video, draft.video_fps));
                 self.load_task_into_form(cx, draft);
@@ -1057,8 +1090,11 @@ impl Widget for TaskBinding {
                             let _ = self.open(cx, &pin);
                         }
                     } else {
-                        let mut draft = SavedTask::default();
-                        draft.name = p.unique_task_name("New task");
+                        let draft = blank_task(
+                            self.robot.unwrap_or(Robot::Nano),
+                            self.scene.as_ref().and_then(Scene::reference),
+                            p.unique_task_name(&dorobot_studio_core::i18n::tr("New task")),
+                        );
                         self.load_task_into_form(cx, draft);
                     }
                     self.pending_video_sync =
@@ -1115,9 +1151,9 @@ impl Widget for TaskBinding {
                     .as_ref()
                     .and_then(Scene::reference)
                     .ok_or("Choose a saved scene")?;
-                let mut draft = self.collect_draft_from_form(cx);
+                let draft = self.collect_draft_from_form(cx);
                 if draft.name.is_empty() {
-                    draft.name = p.unique_task_name("Saved task");
+                    return Err("Name the task before saving".into());
                 }
                 if draft.instruction.is_empty() {
                     return Err("Enter a task instruction".into());
@@ -1169,7 +1205,7 @@ impl Widget for TaskBinding {
                 let msg = if dorobot_studio_core::i18n::language()
                     == dorobot_studio_core::i18n::Language::Chinese
                 {
-                    format!("任务 {} 已保存并绑定 · 点击「继续前往控制器」生成控制器", &sha[..10])
+                    format!("任务 {} 已保存并绑定 · 点击「前往任务策略」准备控制器", &sha[..10])
                 } else {
                     format!(
                         "Task {} saved & bound · continue to Controller to prepare it",
@@ -1203,7 +1239,45 @@ impl Widget for TaskBinding {
 
 #[cfg(test)]
 mod tests {
-    use super::{video_trace_switched, Robot};
+    use super::{blank_task, task_library_options, video_trace_switched, Revision, Robot, SavedTask};
+
+    #[test]
+    fn a_new_task_has_its_own_library_row_and_no_example_goal() {
+        let saved = SavedTask { id: "task-1".into(), revision: 2, ..Default::default() };
+        let pin = Revision { id: "scene-a".into(), revision: 7 };
+        let draft = blank_task(Robot::G1, Some(pin.clone()), "Reach".into());
+        assert!(draft.instruction.is_empty() && draft.success_criteria.is_empty());
+        assert!(draft.id.is_empty() && draft.revision == 0);
+        assert_eq!(draft.scene, Some(pin));
+        assert_eq!(draft.robot, "G1");
+        let tasks = [saved.clone()];
+        let (labels, index) = task_library_options(&tasks, &draft);
+        assert_eq!(index, 1);
+        assert_eq!(labels[index], dorobot_studio_core::i18n::tr("New draft"));
+        assert_eq!(task_library_options(&[], &draft).0, vec![labels[index].clone()]);
+        let (labels, index) = task_library_options(&tasks, &saved);
+        assert_eq!((labels.len(), index), (1, 0));
+    }
+
+    #[test]
+    fn activation_previews_the_edited_instruction_and_any_rebinding() {
+        let saved = SavedTask {
+            id: "task-1".into(),
+            name: "Reach".into(),
+            scene: Some(Revision { id: "scene-a".into(), revision: 3 }),
+            ..Default::default()
+        };
+        let mut draft = saved.clone();
+        draft.instruction = "Pick\nup".into();
+        assert_eq!(super::activation_hint(&saved, &draft, false), "Save and bind “Reach” · Pick up");
+        draft.scene.as_mut().unwrap().revision = 4;
+        for zh in [true, false] {
+            let hint = super::activation_hint(&saved, &draft, zh);
+            assert!(hint.contains("v3 → v4") && hint.contains("Pick up"));
+        }
+        draft.scene.as_mut().unwrap().id = "scene-b".into();
+        assert!(super::activation_hint(&saved, &draft, true).contains("更换绑定场景"));
+    }
 
     #[test]
     fn only_a_switch_flipped_for_the_same_robot_reaches_the_task_form() {

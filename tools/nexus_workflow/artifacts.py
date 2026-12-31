@@ -139,9 +139,10 @@ def export(take):
 
 
 def prepare(selected, stage):
+    # Give a dataset error even when the optional training stack is absent.
+    entries = sources(selected)
     from lerobot.datasets.dataset_tools import delete_episodes, merge_datasets
 
-    entries = sources(selected)
     expected_episodes = 0
     datasets = []
     for index, entry in enumerate(entries):

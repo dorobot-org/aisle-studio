@@ -487,6 +487,44 @@ mod tests {
             "发现串口：/dev/Record\n设备配置已加载。点击“继续”开始校准，随后按提示操作。");
     }
     #[test]
+    fn onboarding_and_trial_messages_round_trip_with_their_parameters() {
+        let mut entry = Entry::default();
+        for (source, expected) in [
+            (
+                "codex CLI not found locally. Install it, then click Check local account.",
+                "本机未找到 codex 命令行工具。请先安装，然后点击「检查本地账号」。",
+            ),
+            (
+                "Placed 0/1 cubes",
+                "已放置 0/1 个方块",
+            ),
+            (
+                "Configuration saved",
+                "已保存配置",
+            ),
+            ("Stopped", "已停止"),
+            ("Stopped by operator", "用户已停止运行"),
+            ("Worker failed. See Run/worker.log", "执行进程失败，请查看 Run/worker.log"),
+            ("No final measurement was recorded", "未记录最终测量值"),
+            (
+                "Repetition 2 of 2 · Seed 38 · Nexus3D Native (Nano)",
+                "第 2/2 次试验 · 种子 38 · Nexus3D 原生仿真（Nano）",
+            ),
+            (
+                "Failed · measured 0.0788 rad (err 0.0212 rad, 121 steps, Nexus)",
+                "未通过 · 实测 0.0788 rad（误差 0.0212 rad，121 步，Nexus）",
+            ),
+            (
+                "Simulation files checked · read-only · 0 motor commands sent\nPhysical device qualification pending",
+                "已检查仿真文件 · 只读 · 发送电机指令 0 条\n真机尚未通过资格验证",
+            ),
+        ] {
+            assert_eq!(entry.render(source, Language::Chinese).as_deref(), Some(expected));
+            assert_eq!(entry.render(expected, Language::English).as_deref(), Some(source));
+        }
+    }
+
+    #[test]
     fn catalog_parameters_are_complete_and_unambiguous() {
         fn slots(s: &str) -> Vec<String> {
             s.split('{')

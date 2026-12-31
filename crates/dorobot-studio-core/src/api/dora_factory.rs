@@ -594,6 +594,29 @@ fn studio_task_scenario_id(task_id: &str, fallback_title: &str) -> String {
     }
 }
 
+/// Capture the binding at the Task → RSI handoff. The unified catalog currently
+/// materializes Nano bindings only. Never substitute Nano for a different robot.
+pub fn active_studio_scenario_id(survey: &crate::survey::Survey, robot: &str) -> Option<String> {
+    if robot != "Nano" {
+        return None;
+    }
+    let bound = survey.active_bound_task_for(robot).ok()??;
+    let saved = survey.active_saved_task_for(robot);
+    Some(studio_task_identity(saved.as_ref(), &bound.scene.name).0)
+}
+
+fn studio_task_identity(
+    saved: Option<&crate::survey::task::SavedTask>,
+    scene: &str,
+) -> (String, String) {
+    let title = saved
+        .map(|task| task.name.as_str())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(scene);
+    let id = studio_task_scenario_id(saved.map_or("", |task| task.id.as_str()), title);
+    (id, title.to_owned())
+}
+
 fn build_studio_task_scenario_entry(
     user_dir: &Path,
     id: String,
@@ -686,23 +709,11 @@ pub fn list_unified_tasks_and_demos(
     // 1. Active Studio Task (from main Scene + Task binding)
     let active_saved = survey.active_saved_task_for("Nano");
     if let Ok(Some(bound)) = survey.active_bound_task_for("Nano") {
-        let task_id = active_saved
-            .as_ref()
-            .map(|t| t.id.as_str())
-            .unwrap_or("");
-        let title = active_saved
-            .as_ref()
-            .map(|t| t.name.clone())
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| bound.scene.name.clone());
-        let id = studio_task_scenario_id(task_id, &title);
+        let (id, title) = studio_task_identity(active_saved.as_ref(), &bound.scene.name);
         let bound_val = serde_json::to_value(&bound).unwrap_or(Value::Null);
         let env = dorobot_nexus_native::nexus_environment_from_bound_task_value(&bound_val);
-        let env_val = if !env.objects.is_empty() {
-            serde_json::to_value(&env).unwrap_or(Value::Null)
-        } else {
-            fallback_env.clone().unwrap_or_else(|| json!({"objects": []}))
-        };
+        // An intentionally empty bound scene must not inherit workspace objects.
+        let env_val = serde_json::to_value(&env).unwrap_or(Value::Null);
         let explicit_preds = if !bound.judge_predicates.is_empty() {
             bound.judge_predicates.clone()
         } else {
@@ -3218,6 +3229,29 @@ pub fn import_studio_scene_as_scenario(
     Ok((id, dest))
 }
 
+/// Share the same interpreter across the server and fold runner. An installed
+/// app must use its own runtime even when launched from a developer checkout.
+pub fn mujoco_python() -> PathBuf {
+    if let Some(path) = std::env::var_os("DOROBOT_MUJOCO_PYTHON").filter(|p| !p.is_empty()) {
+        return PathBuf::from(path);
+    }
+    if let Some(res) = crate::runtime::resources() {
+        return res.join("runtime/python/bin/python3");
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        for rel in [
+            "home/dorobot/dorobot-nexus/mujoco-stack/venv/bin/python",
+            "home/dorobot-nexus/mujoco-stack/venv/bin/python",
+        ] {
+            let candidate = PathBuf::from(&home).join(rel);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from("python3")
+}
+
 pub fn build_start_mujoco_arena_command(
     studio_root: &Path,
     arena_url: &str,
@@ -3228,51 +3262,20 @@ pub fn build_start_mujoco_arena_command(
         .trim_start_matches("http://")
         .trim_start_matches("https://")
         .trim_end_matches('/');
-    let home = std::env::var("HOME").unwrap_or_default();
-    let mut script_cands = vec![
-        studio_root.join("tools/mujoco_sim_server/mujoco_sim_server.py"),
-        PathBuf::from("tools/mujoco_sim_server/mujoco_sim_server.py"),
-    ];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
-            script_cands.push(
-                contents.join("Resources/studio/tools/mujoco_sim_server/mujoco_sim_server.py"),
-            );
+    let script = studio_root.join("tools/mujoco_sim_server/mujoco_sim_server.py");
+    let urdf = studio_root.join("data/adora_nano/adora_nano.urdf");
+    for file in [&script, &urdf] {
+        if !file.is_file() {
+            return Err(io::Error::other(format!(
+                "Missing simulator input {}",
+                file.display()
+            )));
         }
     }
-    let script = script_cands
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or_else(|| io::Error::other("Missing tools/mujoco_sim_server/mujoco_sim_server.py"))?;
-
-    let mut py_cands = Vec::new();
-    if let Ok(p) = std::env::var("DOROBOT_MUJOCO_PYTHON") {
-        py_cands.push(PathBuf::from(p));
-    }
-    py_cands.push(PathBuf::from(&home).join("home/dorobot/dorobot-nexus/mujoco-stack/venv/bin/python"));
-    py_cands.push(PathBuf::from(&home).join("home/dorobot-nexus/mujoco-stack/venv/bin/python"));
-    py_cands.push(PathBuf::from("python3"));
-    let py = py_cands
-        .into_iter()
-        .find(|p| p.to_string_lossy() == "python3" || p.is_file())
-        .unwrap_or_else(|| PathBuf::from("python3"));
-
-    let mut urdf_cands = vec![
-        studio_root.join("data/adora_nano/adora_nano.urdf"),
-        PathBuf::from("data/adora_nano/adora_nano.urdf"),
-    ];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
-            urdf_cands.push(contents.join("Resources/studio/data/adora_nano/adora_nano.urdf"));
-        }
-    }
-    let urdf = urdf_cands
-        .into_iter()
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| studio_root.join("data/adora_nano/adora_nano.urdf"));
-
+    let py = mujoco_python();
     let mut cmd = Command::new(py);
     cmd.current_dir(studio_root)
+        .arg("-B")
         .arg(script)
         .arg("--bind")
         .arg(bind)
@@ -3651,9 +3654,12 @@ mod tests {
             .unwrap();
         bound.robot_start = saved.robot_start;
         bound.timeout_s = saved.timeout_s;
+        assert_eq!(active_studio_scenario_id(&survey, "Nano"), None);
         survey.activate_task_from(&bound, &saved.id).unwrap();
 
         let catalog = list_unified_tasks_and_demos(tmp.path(), &aisle_root).unwrap();
+        assert_eq!(active_studio_scenario_id(&survey, "G1"), None);
+        assert_eq!(active_studio_scenario_id(&survey, "Nano"), Some(catalog[0].id.clone()));
         assert!(!catalog.is_empty());
         assert_eq!(catalog[0].source, ScenarioSource::ActiveStudioTask);
         assert_eq!(catalog[0].title, "Red cube to bench");

@@ -1,5 +1,25 @@
 # Qualify a controller and review the evidence
 
+## Current Studio workflow
+
+Choose a native Nexus skill in **Task** and prepare its controller. In **Evidence → Sign-off → Release sign-off**, select **Register current controller** and record the registration ID before running any cases. Studio freezes the controller, skill identity, robot model digest, any bound task and the case definitions. Keep the same skill selected while the cases run.
+
+1. Select **Run remaining cases**. A started case occupies its slot even if Studio closes. Restarting the run executes only unstarted cases.
+2. Select **Verify measurements**. The local gate requires verified success on every registered case and zero recorded command-limit violations. Missing observations cannot count as zero violations. **Inspect case evidence** shows the measured values.
+3. To compare a revision, select a measured case and choose **Test current controller on case**. Keep the robot, model, task targets and scene unchanged. Studio saves each comparison in `aisle/case-replays` and leaves the registration in `aisle/qualifications` intact.
+4. Configure a [reviewer identity](#reviewer-identity) to sign a decision. A handoff requires the approved controller. Its scope is **Local Nexus simulation only**.
+
+| Controller | Registered local cases | Measurements |
+| --- | --- | --- |
+| Nano or G1 joint inspection | Standard and compliant fixed-base fixtures | Joint trace, requested motion, limits and final error |
+| Nano visual approach | Bound scene or two seeded demonstration layouts | RGB servo commands, final distance, wheel tilt and contacts |
+| Nano table transfer | Bound scene or two seeded demonstration layouts | Finger contact and lift, detachment, stable table support, separation and collisions |
+| G1 standing inspection | Standing and impact, or the specified impact for a bound task | Shoulder tracking, foot loading, tilt, contact and recovery |
+
+These local cases do not establish the historical 50-layout Nano or 20-impact G1 release claims or qualify a physical device. Existing release registrations retain their original protocol, receipts and reviewer history. Use the corresponding archived runtime for new executions of those protocols. Dora packages use Dora Factory.
+
+## Historical Octos release workflow
+
 In **Task**, choose an installed Octos skill and prepare a controller. For Nano, use the three-cube reference living room and request transfer of all three colors to the coffee table. For G1, select a standing shoulder reach. The measured G1 example uses a 30° left waist turn in the saved living room. Both recorded controllers were authored by DeepSeek via Octos. The local controller runs each physics episode using the pinned Octos package. [Package setup](../spec-skills.md)
 
 1. Open **Evidence → Skill qualification → Register current controller**. Record the displayed registration digest in the review system before anyone runs the cohort. The public portion contains the physics and software identities, thresholds and salted case commitments. The openings are held in the local project.

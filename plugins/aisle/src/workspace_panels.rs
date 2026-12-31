@@ -48,7 +48,7 @@ impl Panel {
                     "另存任务文件…".into(),
                     "AI 生成当前任务策略".into(),
                     "离线生成基线策略".into(),
-                    "前往「自动学习与验收」".into(),
+                    "打开自进化实验".into(),
                 ]
             } else {
                 vec![
@@ -57,7 +57,7 @@ impl Panel {
                     "Save task file as…".into(),
                     "Synthesize with Agent".into(),
                     "Generate baseline".into(),
-                    "Open Learn & Verify".into(),
+                    "Open RSI Experiments".into(),
                 ]
             };
             let dd = self.root.drop_down(cx, ids!(task_menu));
@@ -182,7 +182,7 @@ impl Panel {
         let zh_now = lang_now == dorobot_studio_core::i18n::Language::Chinese;
         let mut detail = if w.plan.is_null() {
             if zh_now {
-                "请在上方描述任务或从「场景绑定」中选择任务，然后生成控制器。".into()
+                "请在上方描述任务或从「场景与任务」中选择任务，然后生成控制器。".into()
             } else {
                 "Describe a task or select one from Scene binding, then synthesize or generate a controller.".into()
             }
@@ -469,6 +469,7 @@ impl Panel {
             return;
         }
         if cameras {
+            use dorobot_studio_core::i18n::tr;
             let has_cal = robot_caps.supports_camera_calibration;
             for id in [ids!(calibration_path) as &[LiveId], ids!(browse_calibration), ids!(import_calibration)] {
                 self.root.widget(cx, id).set_visible(cx, has_cal);
@@ -482,37 +483,33 @@ impl Panel {
             self.root.button(cx, ids!(clear_calibration)).set_enabled(cx, !w.busy());
             let mut lines = Vec::new();
             if !has_cal {
-                lines.push(robot_caps.calibration_note.to_string());
+                lines.push(tr(robot_caps.calibration_note));
             } else {
                 let profile = if w.robot_calibration.is_null() {
                     &w.room_info["settings"]
                 } else {
                     &w.robot_calibration
                 };
-                lines.push(
-                    profile["calibration_source"]
-                        .as_str()
-                        .unwrap_or("URDF camera defaults")
-                        .to_owned(),
-                );
+                lines.push(tr(profile["calibration_source"].as_str().unwrap_or("URDF camera defaults")));
                 for &(name, label) in robot_caps.camera_mounts {
+                    let label = tr(label);
                     let check = &profile["camera_mount_checks"][name];
                     lines.push(match check["max_check_px"].as_f64() {
                         Some(error) => {
-                            format!("{label} · {error:.2} px max on {} check points", check["check_points"])
+                            tr(&format!("{label} · {error:.2} px max on {} check points", check["check_points"]))
                         }
                         // A surveyed camera is described by the survey, not by the defaults.
-                        None => capabilities::surveyed_camera_line(label, &profile["cameras"][name])
+                        None => capabilities::surveyed_camera_line(&label, &profile["cameras"][name])
                             .unwrap_or_else(|| match name {
                                 "head" => format!("{label} · 640×480 RGB-D · FOV 69° · head_tilt"),
                                 "left_wrist" => format!("{label} · 640×480 RGB · FOV 64° · left_wrist_cam"),
                                 "right_wrist" => format!("{label} · 640×480 RGB · FOV 64° · right_wrist_cam"),
-                                _ => format!("{label} · 640×480 RGB · URDF default mount"),
+                                _ => format!("{label} · 640×480 RGB · {}", tr("URDF default mount")),
                             }),
                     });
                 }
                 if w.robot_calibration.is_null() && profile["cameras"].is_object() {
-                    lines.push("Camera mounts loaded from the active workspace survey.".into());
+                    lines.push(tr("Camera mounts loaded from the active workspace survey."));
                 }
             }
             self.label(cx, ids!(calibration_detail), &lines.join("\n"));
@@ -597,28 +594,24 @@ impl Panel {
         self.root
             .widget(cx, ids!(project_survey))
             .set_visible(cx, self.survey_open);
-        let active_scene = if self.composer_open {
-            self.root
-                .scene_editor_pane(cx, ids!(composer))
-                .active_scene_info()
-        } else {
-            None
-        };
-        if let Some((ref rev, ref name)) = active_scene {
-            dorobot_studio_core::studio_state::set_active_editor_scene(Some(
+        let editor = self.root.scene_editor_pane(cx, ids!(composer));
+        let context = self.composer_open.then(|| editor.task_context()).flatten();
+        if self.composer_open {
+            let active = editor.active_scene_info().map(|(rev, name)| {
                 dorobot_studio_core::studio_state::ActiveSceneRef {
-                    id: rev.id.clone(),
+                    id: rev.id,
                     revision: rev.revision,
-                    name: name.clone(),
-                },
-            ));
+                    name,
+                }
+            });
+            dorobot_studio_core::studio_state::set_active_editor_scene(active);
         }
         let zh = dorobot_studio_core::i18n::language()
             == dorobot_studio_core::i18n::Language::Chinese;
-        let scene_task_count = if let Some((ref rev, _)) = active_scene {
+        let scene_task_count = if let Some(rev) = context.as_ref().and_then(|c| c.saved.as_ref()) {
             let now = std::time::Instant::now();
-            let cached = self.scene_task_count_cache.as_ref().and_then(|(id, r, n, t)| {
-                if id == &rev.id && *r == rev.revision && now.duration_since(*t).as_secs() < 3 {
+            let cached = self.scene_task_count_cache.as_ref().and_then(|(id, r, robot, n, t)| {
+                if id == &rev.id && *r == rev.revision && *robot == w.robot && now.duration_since(*t).as_secs() < 3 {
                     Some(*n)
                 } else {
                     None
@@ -635,17 +628,17 @@ impl Panel {
                     .map(|tasks| {
                         tasks
                             .iter()
-                            .filter(|t| t.scene.as_ref().is_some_and(|s| s.id == rev.id))
+                            .filter(|t| task_binding::scene_task_matches(t, rev, w.robot))
                             .count()
                     })
                     .unwrap_or(0);
-                self.scene_task_count_cache = Some((rev.id.clone(), rev.revision, n, now));
+                self.scene_task_count_cache = Some((rev.id.clone(), rev.revision, w.robot, n, now));
                 n
             }
         } else {
             0
         };
-        let can_bind = self.composer_open && active_scene.is_some();
+        let can_bind = context.is_some();
         if can_bind {
             if scene_task_count > 0 {
                 self.root.widget(cx, ids!(next_task)).set_visible(cx, true);
@@ -684,7 +677,8 @@ impl Panel {
             self.root
                 .widget(cx, ids!(create_bound_task))
                 .set_visible(cx, false);
-            self.root.widget(cx, ids!(next_task)).set_visible(cx, true);
+            // A pending mesh or proposal must be resolved before binding.
+            self.root.widget(cx, ids!(next_task)).set_visible(cx, !self.composer_open);
             self.root
                 .button(cx, ids!(next_task))
                 .set_text(cx, if zh { "打开任务" } else { "Open Task" });

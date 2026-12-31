@@ -1,6 +1,13 @@
 {
   "id": "tidybot_02_toys_table_box",
-  "title": "Princeton TidyBot Scenario 2: Rubik's Cubes (Place) vs Toys (Toss)",
+  "title": "Princeton TidyBot Scenario 2: Bimanual Rubik's Cubes (Place) vs Toys (Toss)",
+  "bimanual": true,
+  "bimanual_arm_map": {
+    "Red Rubiks Cube": "left",
+    "Blue Rubiks Cube": "right",
+    "Green Toy Car": "left",
+    "Yellow Toy Block": "right"
+  },
   "max_rounds": 4,
   "timeout_s": 1500,
   "robot_start": [

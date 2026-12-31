@@ -848,7 +848,7 @@ pub fn furniture_colliders(asset_id: &str, dims_m: [f64; 3]) -> Vec<NexusBoxColl
         }
         "bookshelf" => {
             // Canonical frame: open shelves face +Y, back panel along -Y.
-            let pt = (dx.min(dy) * 0.065).clamp(0.020, 0.036);
+            let pt = dorobot_types::placement::board_thickness(dx, dy);
             let inner_w = (dx - 2.0 * pt).max(0.10);
             let inner_d = (dy - pt).max(0.10);
             vec![
@@ -2466,7 +2466,7 @@ pub fn generate_procedural_mesh(
         }
         "bookshelf" => {
             // Canonical frame: open shelves face +Y, back panel along -Y.
-            let pt = (dx.min(dy) * 0.065).clamp(0.020, 0.036);
+            let pt = dorobot_types::placement::board_thickness(dx as f64, dy as f64) as f32;
             let inner_w = (dx - 2.0 * pt).max(0.10);
             let inner_d = (dy - pt).max(0.10);
             let back_col = shade(col, 0.76);

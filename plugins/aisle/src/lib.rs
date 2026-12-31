@@ -436,7 +436,7 @@ script_mod! {
     }
     mod.widgets.AisleTask=Page{
         sub_bar := RibbonBar{
-            task_menu := RibbonMenu{labels:["Task" "Open task file…" "Save task file as…" "Synthesize with Agent" "Generate baseline" "Open Learn & Verify"]}
+            task_menu := RibbonMenu{labels:["Task" "Open task file…" "Save task file as…" "Synthesize with Agent" "Generate baseline" "Open RSI Experiments"]}
             RibbonSep{}
             ModeBar{
                 select_scene := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/room.svg") text:"Scene binding"}
@@ -447,7 +447,7 @@ script_mod! {
             task_ribbon_actions := View{width:Fit height:Fit flow:Right spacing:3 align:Align{y:0.5}
                 task_ribbon_ai := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/edit-mode.svg") text:"AI Policy"}
                 task_ribbon_base := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/gear.svg") text:"Quick baseline"}
-                task_ribbon_rsi := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/loop.svg") text:"Auto-RSI"}
+                task_ribbon_rsi := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/loop.svg") text:"RSI Experiments"}
             }
             task_heading := InlineHeading{text:"Robot task"}
             next_run := RibbonPrimary{visible:true draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"Open Run"}
@@ -468,7 +468,7 @@ script_mod! {
                 skill_filter_spec := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"SPEC"}
                 skill_filter_baseline := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"Baselines"}
                 View{width:Fill height:1}
-                skill_evolve_rsi := mod.widgets.ux.PrimaryButton{height:28 min_height:28 text:"Evolve in Auto-RSI →"}
+                skill_evolve_rsi := mod.widgets.ux.PrimaryButton{height:28 min_height:28 text:"Open & Run Example →"}
             }
             Bar{skill_sources := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis}} skill_use := mod.widgets.ux.PrimaryButton{height:32 min_height:32 text:"Pin & Prepare"} skill_clear := mod.widgets.ux.ToolButton{height:32 min_height:32 text:"Use direct AISLE"} skill_refresh := mod.widgets.ux.ToolButton{height:32 min_height:32 text:"Refresh"}}
             skill_contract := Body{max_lines:4} skill_status := Body{max_lines:3}}
@@ -540,7 +540,7 @@ script_mod! {
                     }
                     Bar{spacing:6
                         open_skill_library := mod.widgets.ux.ToolButton{width:Fill height:30 min_height:30 text:"Choose skill…"}
-                        open_skill_factory := mod.widgets.ux.ToolButton{width:Fill height:30 min_height:30 text:"Auto-RSI Evolve →"}
+                        open_skill_factory := mod.widgets.ux.ToolButton{width:Fill height:30 min_height:30 text:"Learn & Verify →"}
                     }
                     controller_section := View{width:Fill height:Fit flow:Down spacing:5
                         Bar{spacing:5
@@ -656,7 +656,7 @@ script_mod! {
             device_title := Title{}
             device_info := Body{}
             device_endpoint := TextInput{width:Fill height:34 empty_text:"Network interface and DDS domain, e.g. en0@0"}
-            Bar{device_replay := mod.widgets.ux.PrimaryButton{text:"Replay through DDS"} device_listen := mod.widgets.ux.ToolButton{text:"Observe device"} device_stop := mod.widgets.ux.StopButton{text:"Stop"}}
+            Bar{device_replay := mod.widgets.ux.PrimaryButton{text:"Check simulation files"} device_listen := mod.widgets.ux.ToolButton{text:"Observe device"} device_stop := mod.widgets.ux.StopButton{text:"Stop"}}
             run_preflight_trial := FormButton{text:"Open Run"}
             device_result := Body{}
             device_folder := mod.widgets.ux.ToolButton{text:"Open preflight folder"}
@@ -674,6 +674,14 @@ script_mod! {
             scene_heading := InlineHeading{text:"Scene editor"}
             next_task := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/edit-mode.svg") text:"Open Task"}
             create_bound_task := RibbonPrimary{visible:false draw_icon.svg:crate_resource("self:resources/modeling/plus.svg") text:"Create task"}
+        }
+        scene_task_prompt := Card{visible:false width:Fill height:Fit padding:Inset{left:14 right:14 top:8 bottom:8} spacing:6
+            scene_task_summary := Body{max_lines:3}
+            Bar{
+                scene_task_save := mod.widgets.ux.PrimaryButton{text:"Save and create task"}
+                scene_task_saved := mod.widgets.ux.ToolButton{text:"Use saved version"}
+                scene_task_cancel := mod.widgets.ux.ToolButton{text:"Cancel"}
+            }
         }
         context_label := Section{visible:false}
         project_survey := SurveyPane{visible:false padding:Inset{left:16 right:16 top:10 bottom:10}}
@@ -708,7 +716,8 @@ script_mod! {
             }
             run_heading := InlineHeading{text:"Simulation Manager"}
             workers := RibbonBtn{draw_icon.svg:crate_resource("self:resources/modeling/globe.svg") text:"Remote worker"}
-            dora_open_evidence := RibbonBtn{visible:false draw_icon.svg:crate_resource("self:resources/modeling/export.svg") text:"Export & Sign-off →"}
+            dora_open_evidence := RibbonBtn{visible:false draw_icon.svg:crate_resource("self:resources/modeling/export.svg") text:"Replay →"}
+            dora_open_signoff := RibbonBtn{visible:false draw_icon.svg:crate_resource("self:resources/modeling/pulse.svg") text:"Sign-off →"}
         }
         context_label := Section{visible:false}
         PageBody{
@@ -806,7 +815,6 @@ script_mod! {
             switch_to_live_btn := RibbonPrimary{visible:false draw_icon.svg:crate_resource("self:resources/modeling/play.svg") text:"● Watch Live · ON AIR"}
             run_rerun_btn := mod.widgets.ux.PrimaryButton{visible:false height:28 min_height:28 padding:Inset{left:11 right:11 top:0 bottom:0} text:"▶ Re-run"}
             readiness := Bar{width:Fit check_robot := FormButton{height:30 min_height:30 text:"Review robot"} check_scene := FormButton{height:30 min_height:30 text:"Review scene"}}
-            open_evidence := RibbonBtn{visible:false draw_icon.svg:crate_resource("self:resources/modeling/export.svg") text:"Export & Sign-off →"}
         }
         run_replay_wrap := View{visible:false width:Fill height:Fill flow:Down spacing:8
             run_replay_top := View{width:Fill height:Fill flow:Right spacing:8
@@ -994,7 +1002,7 @@ script_mod! {
         }
         ev_catalog_bar := Card{visible:false width:Fill height:Fit padding:Inset{left:14 right:14 top:8 bottom:8} spacing:10 flow:Right align:Align{y:0.5}
             ev_back_history := mod.widgets.ux.ToolButton{height:28 min_height:28 text:"← Back to Run history"}
-            ev_catalog_hint := Section{width:Fill max_lines:2 text:"Browse multi-trial archives, 3D replays, and parameter variants from Run → Experiments."}
+            ev_catalog_hint := Section{width:Fill max_lines:2 text:"Browse multi-trial archives, 3D replays, and parameter variants from Run → Batch."}
         }
         qa_panel := ScrollYView{width:Fill height:Fill flow:Down spacing:10 visible:false
             qa_cohort_card := Card{width:Fill height:Fit spacing:7
@@ -1002,6 +1010,10 @@ script_mod! {
                 qa_scope := Body{}
                 Bar{Section{width:100 text:"Registration"} qa_selector := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["No registrations"]}}
                 qa_identity := Body{}
+                Bar{
+                    qa_status := Body{width:Fill height:Fit min_height:20}
+                    qa_prepare := mod.widgets.ux.ToolButton{visible:false text:"Back to Controller →"}
+                }
                 Bar{qa_register := mod.widgets.ux.ToolButton{text:"Register current controller"} qa_run := mod.widgets.ux.PrimaryButton{text:"Run remaining cases"} qa_verify := mod.widgets.ux.ToolButton{text:"Verify measurements"}}
             }
             qa_review_card := Card{width:Fill height:Fit spacing:7
@@ -1020,14 +1032,13 @@ script_mod! {
                 }
                 qa_failure_scroll := ScrollYView{width:Fill height:72 flow:Down qa_failures := Body{max_lines:180}}
                 qa_development := View{width:Fill height:Fit flow:Down spacing:3 visible:false
-                    Bar{qa_cases := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["Choose failed layout"]} qa_replay_case := mod.widgets.ux.ToolButton{text:"Test current controller on layout"}}
+                    Bar{qa_cases := AisleChoice{width:Fill draw_text +:{max_lines:1 text_overflow:Ellipsis} labels:["Choose case"]} qa_replay_case := mod.widgets.ux.ToolButton{text:"Test current controller on case"}}
                     qa_comparison := Body{visible:false}
                     qa_inspect_retry := mod.widgets.ux.ToolButton{text:"Inspect retry observations" visible:false}
                 }
                 Section{text:"Reviewer decision"} qa_decision := Body{}
                 Bar{Section{width:100 text:"Reviewer"} qa_reviewer := TextInput{width:Fill height:36 empty_text:"Trusted signer identity"} Section{width:62 text:"Reason"} qa_reason := TextInput{width:Fill height:36 empty_text:"Reason for this decision"}}
                 Bar{qa_approve := mod.widgets.ux.ToolButton{text:"Approve simulation"} qa_reject := mod.widgets.ux.ToolButton{text:"Reject simulation"} qa_export := mod.widgets.ux.ToolButton{text:"Export signed handoff"}}
-                qa_status := Body{}
             }
         }
         ev_catalog := TrialEvidence{visible:false}
@@ -1040,7 +1051,7 @@ script_mod! {
             device_title := Title{}
             device_info := Body{}
             device_endpoint := TextInput{width:Fill height:34 empty_text:"Network interface and DDS domain, e.g. en0@0"}
-            Bar{device_replay := mod.widgets.ux.PrimaryButton{text:"Replay through DDS"} device_listen := mod.widgets.ux.ToolButton{text:"Observe device"} device_stop := mod.widgets.ux.StopButton{text:"Stop"}}
+            Bar{device_replay := mod.widgets.ux.PrimaryButton{text:"Check simulation files"} device_listen := mod.widgets.ux.ToolButton{text:"Observe device"} device_stop := mod.widgets.ux.StopButton{text:"Stop"}}
             device_result := Body{}
             device_folder := mod.widgets.ux.ToolButton{text:"Open preflight folder"}
         }
@@ -1265,7 +1276,7 @@ struct Panel {
     prepared_run: bool,
     seen_prepared: Option<PathBuf>,
     pending_dora_job_finished: bool,
-    scene_task_count_cache: Option<(String, u64, usize, std::time::Instant)>,
+    scene_task_count_cache: Option<(String, u64, Robot, usize, std::time::Instant)>,
     ribbon_menu_lang_rev: u64,
     sim_engine: run_gpu::SimPhysicsEngine,
     skills:skills::Skills,
@@ -1481,7 +1492,8 @@ impl PluginPanel for Panel {
                     (ids!(review_robot_empty), Themed::Both),
                     (ids!(review_scene_empty), Themed::Both),
                     (ids!(diagnose_ev), Themed::Both),
-                    (ids!(open_evidence), Themed::Both),
+                    (ids!(dora_open_evidence), Themed::Both),
+                    (ids!(dora_open_signoff), Themed::Both),
                     (ids!(sim_control_bar), Themed::Bg),
                     (ids!(live_quad_aux_card), Themed::Bg),
                     (ids!(live_quad_curve_card), Themed::Bg),
@@ -1543,6 +1555,11 @@ impl PluginPanel for Panel {
                     (ids!(next_run), Themed::Both),
                     (ids!(next_task), Themed::Both),
                     (ids!(create_bound_task), Themed::Both),
+                    (ids!(scene_task_prompt), Themed::Bg),
+                    (ids!(scene_task_summary), Themed::Text),
+                    (ids!(scene_task_save), Themed::Both),
+                    (ids!(scene_task_saved), Themed::Both),
+                    (ids!(scene_task_cancel), Themed::Both),
                     (ids!(workers), Themed::Both),
                     (ids!(device_mode), Themed::Both),
                     (ids!(reference), Themed::Both),
@@ -1579,6 +1596,7 @@ impl PluginPanel for Panel {
                     (ids!(qa_cohort_card), Themed::Bg),
                     (ids!(qa_review_card), Themed::Bg),
                     (ids!(qa_register), Themed::Both),
+                    (ids!(qa_prepare), Themed::Both),
                     (ids!(qa_run), Themed::Both),
                     (ids!(qa_verify), Themed::Both),
                     (ids!(qa_replay_case), Themed::Both),
@@ -1600,7 +1618,7 @@ impl PluginPanel for Panel {
                     (ids!(ev_aux_card), Themed::Bg),
                     (ids!(ev_curve_box), Themed::Bg),
                     (ids!(ev_scrubber_card), Themed::Bg),
-                    (ids!(summary), Themed::Bg),
+                    (ids!(ev_quad_bottom.summary), Themed::Bg),
                     (ids!(ev_lbl_0), Themed::Text),
                     (ids!(ev_lbl_1), Themed::Text),
                     (ids!(ev_lbl_2), Themed::Text),
@@ -1742,13 +1760,23 @@ impl PluginPanel for Panel {
             if in_catalog {
                 let catalog = self.root.trial_evidence(cx, ids!(ev_catalog));
                 catalog.update(cx, w);
-                if let Some(dir) = context.control_bus.and_then(|b| {
-                    b.evidence
+                if let Some(bus) = context.control_bus {
+                    let request = bus
+                        .evidence
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .take_catalog_selection()
-                }) {
-                    catalog.select_dir(cx, &dir);
+                        .take_catalog_selection();
+                    if let Some(cursor) = catalog.sync_replay(cx, request) {
+                        bus.evidence
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .observe_catalog_replay(
+                                &cursor.dir,
+                                cursor.index,
+                                cursor.tick,
+                                cursor.camera.as_deref(),
+                            );
+                    }
                 }
                 return;
             }
@@ -1817,11 +1845,16 @@ impl PluginPanel for Panel {
                         self.root.text_input(cx, ids!(calibration_path)).set_text(cx, &text);
                         b.dispatch(Intent::Aisle(Action::ImportCalibration(path.clone())));
                         return true;
-                    } else if *id == DIALOG_ARCHIVE && self.page == "aisle_evidence" {
-                        self.root.text_input(cx, ids!(archive_path)).set_text(cx, &text);
-                        return true;
-                    } else if *id == DIALOG_BASELINE && self.page == "aisle_evidence" {
-                        self.root.text_input(cx, ids!(baseline_path)).set_text(cx, &text);
+                    } else if self.page == "aisle_evidence"
+                        && (*id == DIALOG_ARCHIVE || *id == DIALOG_BASELINE)
+                    {
+                        let field = if *id == DIALOG_ARCHIVE {
+                            ids!(archive_path)
+                        } else {
+                            ids!(baseline_path)
+                        };
+                        self.root.text_input(cx, field).set_text(cx, &text);
+                        b.dispatch(Intent::Aisle(Action::EvaluationInputsChanged));
                         return true;
                     } else if *id == DIALOG_DORA_IMPORT && self.page == "aisle_run" {
                         let zh = dorobot_studio_core::i18n::language()
@@ -2063,18 +2096,19 @@ impl PluginPanel for Panel {
             return true;
         }
         if self.page == "aisle_evidence" {
+            if [ids!(archive_path) as &[LiveId], ids!(baseline_path)]
+                .iter()
+                .any(|id| self.root.text_input(cx, id).changed(actions).is_some())
+            {
+                b.dispatch(Intent::Aisle(Action::EvaluationInputsChanged));
+                return true;
+            }
             for (btn, dialog, title) in [
                 (ids!(browse_archive) as &[LiveId], DIALOG_ARCHIVE, "Choose candidate evaluation archive"),
                 (ids!(browse_baseline), DIALOG_BASELINE, "Choose baseline evaluation archive"),
             ] {
                 if self.root.button(cx, btn).clicked(actions) {
-                    // Offer what Verify can read: the local evaluation reads a batch through its
-                    // batch.json; only the Python worker reads ZIP archives.
-                    let (kind, extension) = if std::env::var_os("DOROBOT_USE_PYTHON_WORKER").is_some() {
-                        ("Evaluation ZIP", "zip")
-                    } else {
-                        ("Experiment batch (batch.json)", "json")
-                    };
+                    let (kind, extension) = ("Experiment batch (batch.json)", "json");
                     cx.open_select_file_dialog(
                         FileDialog::new()
                             .set_id(dialog)
@@ -2205,11 +2239,19 @@ impl PluginPanel for Panel {
                 self.root.redraw(cx);
                 return true;
             }
-            match self
-                .root
-                .scene_task_browser(cx, ids!(scene_browser))
-                .action(actions)
-            {
+            let browser_action = self.root.scene_task_browser(cx, ids!(scene_browser)).action(actions);
+            // A real browser selection changes the default for the next draft.
+            // Switching tabs or polling background work must not change it.
+            if matches!(
+                &browser_action,
+                SceneTaskBrowserAction::SelectedScenario(_)
+                    | SceneTaskBrowserAction::SelectedLiveStage(_)
+                    | SceneTaskBrowserAction::SelectedFrozenSkill(_)
+                    | SceneTaskBrowserAction::SelectedHistoryRun { .. }
+            ) {
+                self.root.dora_factory_pane(cx, ids!(dora_factory_pane)).use_browser_for_new_drafts();
+            }
+            match browser_action {
                 SceneTaskBrowserAction::SelectedScenario(_sc_id)
                 | SceneTaskBrowserAction::SelectedLiveStage(_sc_id) => {
                     let is_mujoco_sc = self
@@ -2647,13 +2689,13 @@ impl PluginPanel for Panel {
                 self.root.redraw(cx);
                 return true;
             }
-            if let RunHistoryAction::Select(orig_idx) = self
-                .root
-                .run_history_list(cx, ids!(ev_history_list))
-                .action(actions)
-            {
-                b.dispatch(Intent::Aisle(Action::SelectTrial(orig_idx)));
-                return true;
+            match self.root.run_history_list(cx, ids!(ev_history_list)).action(actions) {
+                RunHistoryAction::Select(orig_idx) => {
+                    b.dispatch(Intent::Aisle(Action::SelectTrial(orig_idx)));
+                    return true;
+                }
+                RunHistoryAction::FilterChanged => return true,
+                RunHistoryAction::None => {}
             }
             if self.root.button(cx, ids!(ev_view_both)).clicked(actions) {
                 self.ev_view_mode = EvidenceViewMode::Both;

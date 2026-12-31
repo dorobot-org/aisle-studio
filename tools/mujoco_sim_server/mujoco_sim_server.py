@@ -33,6 +33,8 @@ import mujoco
 import numpy as np
 
 BASE_SPAWN_Z = 0.036
+# Keep the XML framebuffer and the public camera size limit in sync.
+MAX_CAMERA_WIDTH, MAX_CAMERA_HEIGHT = 1280, 800
 DEFAULT_EMPTY_SCENE = {"gravity_z": -9.81, "friction": 0.9, "objects": []}
 
 
@@ -451,7 +453,7 @@ class MuJoCoNanoSession:
     def __init__(self, urdf_path: str, initial_scene_path: str | None = None):
         self.urdf_path = os.path.abspath(urdf_path)
         self.fixed_links = parse_urdf_fixed_links(self.urdf_path)
-        self.sim_lock = threading.Lock()
+        self.sim_lock = threading.RLock()
         self.snap_lock = threading.Lock()
 
         self.env_id = 1
@@ -973,7 +975,7 @@ class MuJoCoNanoSession:
                 f'<mujoco model="aisle_mujoco">'
                 f'<size memory="128M"/>'
                 f'<option timestep="0.002" gravity="0 0 {grav_z:.3f}" solver="Newton" tolerance="1e-6" iterations="60" integrator="implicitfast"/>'
-                f'<visual><global offwidth="640" offheight="400"/>'
+                f'<visual><global offwidth="{MAX_CAMERA_WIDTH}" offheight="{MAX_CAMERA_HEIGHT}"/>'
                 f'<headlight ambient="0.38 0.40 0.44" diffuse="0.72 0.72 0.72" specular="0.2 0.2 0.2"/></visual>'
                 f"<worldbody>"
                 f"{''.join(body_xml_parts)}"
@@ -1341,7 +1343,7 @@ class MuJoCoNanoSession:
         byaw = float(self.d.qpos[self.jnt_qadr["base_hinge_yaw"]])
         return bx, by, byaw
 
-    def _publish_snapshot_locked(self):
+    def _publish_snapshot_locked(self, *, final_sample: bool = False):
         assert self.m is not None and self.d is not None
         link_poses = []
         for lname, bid, rel_p, rel_q in self.link_resolvers:
@@ -1459,7 +1461,11 @@ class MuJoCoNanoSession:
             self.snap_with_env = with_env
             self.health_bytes = health
 
-        if self.rec_active and (self.tick - self.rec_last_tick >= self.rec_stride or not self.rec_frames):
+        if self.rec_active and (
+            not self.rec_frames
+            or self.tick - self.rec_last_tick >= self.rec_stride
+            or (final_sample and self.tick > self.rec_last_tick)
+        ):
             self.rec_last_tick = self.tick
             self.rec_frames.append(
                 {
@@ -1500,8 +1506,8 @@ class MuJoCoNanoSession:
     def record_stop(self, out_dir: str | None = None) -> dict:
         with self.sim_lock:
             if self.rec_active:
-                self.rec_last_tick = -999
-                self._publish_snapshot_locked()
+                # A stop between stride boundaries still needs the last pose.
+                self._publish_snapshot_locked(final_sample=True)
             self.rec_active = False
             n_frames = len(self.rec_frames)
             if out_dir:
@@ -1957,8 +1963,8 @@ class MuJoCoNanoSession:
             return {"ok": True, "tick": self.tick}
 
     def _render_on_main_thread(self, name: str, w: int, h: int) -> bytes:
-        rw = min(max(64, int(w)), 1280)
-        rh = min(max(64, int(h)), 800)
+        rw = min(max(64, int(w)), MAX_CAMERA_WIDTH)
+        rh = min(max(64, int(h)), MAX_CAMERA_HEIGHT)
         with self.sim_lock:
             assert self.m is not None and self.d is not None
             cur_dims = getattr(self, "renderer_dims", None)

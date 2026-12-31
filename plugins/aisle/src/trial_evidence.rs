@@ -8,6 +8,7 @@ use dorobot_studio_core::{
         experiment_replay::{catalog, read, Entry, Replay},
         native_batch, trial_revision,
     },
+    i18n::{self, Language},
     runtime,
     ui::frame,
     widgets::video_player::VideoPlayerWidgetRefExt,
@@ -15,7 +16,9 @@ use dorobot_studio_core::{
 use dorobot_studio_plugin::*;
 use serde_json::{json, Value};
 use std::{
-    path::Path,
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -36,8 +39,8 @@ script_mod! {
                 Line{ev_camera := AisleChoice{width:160} ev_clock := Txt{}}
                 View{width:Fill height:Fill flow:Overlay
                     ev_empty := mod.widgets.ux.Card{visible:false width:Fill height:Fill padding:24 spacing:8 flow:Down align:Align{x:0.5 y:0.5} draw_bg +:{light:mod.widgets.ux.LIGHT border_radius:6.0}
-                        Label{width:Fit text:"No experiment trials yet" draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:15}}}
-                        Label{width:Fit max_lines:3 text:"Start a batch in Run → Experiments to replay recordings, compare trials, and derive variants."}
+                        ev_empty_title := Label{width:Fit draw_text +:{text_style:mod.widgets.ux.FONT_BOLD{font_size:15}}}
+                        ev_empty_hint := Label{width:Fit max_lines:3}
                     }
                     trial_replay := MetalReplayView{visible:false width:Fill height:Fill show_scrubber:false compact_cam_labels:true}
                     ev_image := VideoPlayer{width:Fill height:Fill}
@@ -90,6 +93,11 @@ pub struct TrialEvidence {
     #[rust]
     loaded: bool,
     #[rust]
+    language_rev: u64,
+    // Only UI-owned lists and empty states. Object names, variants, phases and events are data.
+    #[rust]
+    choice_sources: RefCell<HashMap<LiveId, Vec<String>>>,
+    #[rust]
     prepared: Option<(std::path::PathBuf, String)>,
     #[rust]
     options_open: bool,
@@ -106,6 +114,8 @@ pub struct TrialEvidence {
     #[rust]
     clip: Option<Replay>,
     #[rust]
+    last_cursor: Option<ArchiveCursor>,
+    #[rust]
     replay: ReplayCursor,
     #[rust]
     layout: Value,
@@ -114,6 +124,14 @@ pub struct TrialEvidence {
     #[rust]
     next_poll: Option<Instant>,
 }
+#[derive(Clone, PartialEq)]
+pub(super) struct ArchiveCursor {
+    pub dir: PathBuf,
+    pub index: usize,
+    pub tick: Option<u64>,
+    pub camera: Option<String>,
+}
+
 type Res<T> = Result<T, String>;
 fn msg(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -200,6 +218,12 @@ fn remove_runtime_feature(features: &mut Value, key: &str) -> Res<()> {
 fn file_or_null(path: &Path) -> Value {
     read(path).unwrap_or(Value::Null)
 }
+fn recorded_number(value: &Value) -> String {
+    value
+        .as_u64()
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "—".into())
+}
 fn pose_text(value: &Value) -> String {
     value
         .as_array()
@@ -221,6 +245,53 @@ fn channel(row: &Value, key: &str) -> &'static str {
         _ => "unavailable",
     }
 }
+
+fn camera_name(id: &str, has_gpu: bool, language: Language) -> String {
+    let label = match id {
+        "operator" if has_gpu => "Operator 3/4 (Metal 3D)",
+        "operator" => "Operator camera",
+        "topdown" => "Top-down (Metal 3D)",
+        "side" => "Side profile (Metal 3D)",
+        "head" if has_gpu => "Robot head (Metal 3D)",
+        "head" => "Head",
+        "left_wrist" => "Left wrist",
+        "right_wrist" => "Right wrist",
+        other => return other.to_string(),
+    };
+    i18n::text(language, label)
+}
+
+fn archive_name(entry: &Entry, language: Language) -> String {
+    format!(
+        "{}  ·  {}  ·  {}",
+        entry.notes["name"].as_str().unwrap_or(&entry.batch_name),
+        i18n::text(language, entry.row["status"].as_str().unwrap_or("unknown")),
+        entry.id().get(..8).unwrap_or("")
+    )
+}
+
+fn archive_verdict(entry: &Entry, language: Language) -> String {
+    let tr = |s: &str| i18n::text(language, s);
+    let r = &entry.row;
+    let steps = r["outcome"]["physics_ticks"]
+        .as_u64()
+        .map(|n| tr(&format!("{n} physics steps")))
+        .unwrap_or_else(|| tr("Awaiting measured result"));
+    // A controller without a bound task ran in the editor workspace.
+    let scene = r["scene"]["revision"]
+        .as_u64()
+        .map(|n| tr(&format!("scene v{n}")))
+        .unwrap_or_else(|| tr("Active workspace"));
+    format!(
+        "{}  /  {}\n{} {}\n{steps}  ·  {scene}\n{}",
+        entry.batch_name,
+        tr(r["status"].as_str().unwrap_or("")),
+        tr("Run"),
+        entry.id(),
+        tr(r["reason"].as_str().unwrap_or(""))
+    )
+}
+
 impl TrialEvidence {
     fn label(&self, cx: &mut Cx, id: &[LiveId], text: &str) {
         self.view.label(cx, id).set_text(cx, text);
@@ -236,8 +307,10 @@ impl TrialEvidence {
     }
     fn items(&self, cx: &mut Cx, id: &[LiveId], list: Vec<String>, index: usize) {
         let drop = self.view.drop_down(cx, id);
-        if list.is_empty() {
+        let disabled = list.is_empty();
+        let source = if disabled {
             let empty = match id.last().copied() {
+                Some(live_id!(ev_entries)) if !self.entries.is_empty() => "No matching trials",
                 Some(live_id!(ev_entries)) => "No experiment trials",
                 Some(live_id!(ev_revisions)) => "No note revisions",
                 Some(live_id!(ev_variants)) => "No saved variants",
@@ -247,15 +320,101 @@ impl TrialEvidence {
                 Some(live_id!(ev_events)) => "No agent events",
                 _ => "None available",
             };
-            drop.set_labels(cx, vec![empty.into()]);
-            drop.set_selected_item(cx, 0);
-            drop.set_disabled(cx, true);
+            vec![empty.into()]
         } else {
-            drop.set_labels(cx, list);
-            drop.set_selected_item(cx, index);
-            drop.set_disabled(cx, false);
-        }
+            list
+        };
+        let key = id[0];
+        let labels = if disabled || matches!(
+            key,
+            live_id!(ev_task_source) | live_id!(ev_logs) | live_id!(ev_capture) | live_id!(ev_revisions)
+        ) {
+            let labels = i18n::tr_list(&source);
+            self.choice_sources.borrow_mut().insert(key, source);
+            labels
+        } else {
+            self.choice_sources.borrow_mut().remove(&key);
+            source
+        };
+        drop.set_labels(cx, labels);
+        drop.set_selected_item(cx, if disabled { 0 } else { index });
+        drop.set_disabled(cx, disabled);
     }
+
+    fn entry_labels(&self) -> Vec<String> {
+        self.visible_entries
+            .iter()
+            .map(|&i| archive_name(&self.entries[i], i18n::language()))
+            .collect()
+    }
+
+    // Keep the replay cursor, selection and unsaved note/variant edits on a locale change.
+    fn refresh_language(&mut self, cx: &mut Cx) {
+        let revision = i18n::language_revision();
+        if self.language_rev == revision {
+            return;
+        }
+        self.language_rev = revision;
+        for (&id, source) in self.choice_sources.borrow().iter() {
+            self.view.drop_down(cx, &[id]).set_labels(cx, i18n::tr_list(source));
+        }
+        if !self.visible_entries.is_empty() {
+            self.view.drop_down(cx, ids!(ev_entries)).set_labels(cx, self.entry_labels());
+        }
+        if let Some(clip) = self.clip.as_ref().filter(|clip| !clip.cameras.is_empty()) {
+            let has_gpu = self.view.metal_replay_view(cx, ids!(trial_replay)).has_gpu_frames();
+            self.view.drop_down(cx, ids!(ev_camera)).set_labels(cx, Self::camera_labels(clip, has_gpu));
+        }
+        self.describe_trial(cx);
+        self.describe_channels(cx);
+    }
+
+    fn camera_labels(clip: &Replay, has_gpu: bool) -> Vec<String> {
+        clip.cameras
+            .iter()
+            .map(|id| camera_name(id, has_gpu, i18n::language()))
+            .collect()
+    }
+
+    fn describe_trial(&self, cx: &mut Cx) {
+        let Ok(e) = self.entry() else { return };
+        let r = &e.row;
+        self.label(
+            cx,
+            ids!(ev_identity),
+            &format!(
+                "{} · {} · Nexus · {}",
+                e.scene_name,
+                r["robot"].as_str().unwrap_or(""),
+                i18n::tr(&format!("seed {}", recorded_number(&r["seed"])))
+            ),
+        );
+        self.label(cx, ids!(ev_verdict), &archive_verdict(e, i18n::language()));
+    }
+
+    fn describe_channels(&self, cx: &mut Cx) {
+        let (Ok(e), Some(clip)) = (self.entry(), &self.clip) else { return };
+        let r = &e.row;
+        let gpu_frames = self.view.metal_replay_view(cx, ids!(trial_replay)).frame_count();
+        let (kind, count) = if gpu_frames > 0 {
+            ("Metal 3D", gpu_frames)
+        } else {
+            ("RGB", clip.camera_frames)
+        };
+        self.label(
+            cx,
+            ids!(ev_channels),
+            &format!(
+                "{kind} · {}   /   {} · {}   /   {} · {}",
+                i18n::tr(&format!("{count} frames")),
+                i18n::tr("Robot trace"),
+                i18n::tr(channel(r, "robot_trace")),
+                i18n::tr("Agent history"),
+                i18n::tr(channel(r, "agent_history"))
+            ),
+        );
+    }
+
     fn entry(&self) -> Res<&Entry> {
         self.current
             .and_then(|i| self.entries.get(i))
@@ -274,15 +433,7 @@ impl TrialEvidence {
                     .position(|&i| self.entries[i].key() == id)
             })
             .unwrap_or(0);
-        self.items(
-            cx,
-            ids!(ev_entries),
-            self.visible_entries
-                .iter()
-                .map(|&i| self.entries[i].label())
-                .collect(),
-            selected,
-        );
+        self.items(cx, ids!(ev_entries), self.entry_labels(), selected);
         self.select(cx, selected)
     }
     fn select(&mut self, cx: &mut Cx, index: usize) -> Res<()> {
@@ -324,7 +475,17 @@ impl TrialEvidence {
             ] {
                 self.label(cx, id, "");
             }
-            self.label(cx, ids!(ev_feedback), "No matching trials");
+            let (title, hint) = if self.entries.is_empty() {
+                (
+                    "No experiment trials yet",
+                    "Start a batch in Run → Batch to replay recordings, compare trials, and derive variants.",
+                )
+            } else {
+                ("No matching trials", "Change or clear the search text, then click Search.")
+            };
+            self.label(cx, ids!(ev_empty_title), title);
+            self.label(cx, ids!(ev_empty_hint), hint);
+            self.label(cx, ids!(ev_feedback), "");
             return Ok(());
         };
         for id in [ids!(ev_play) as &[LiveId], ids!(ev_back), ids!(ev_forward)] {
@@ -332,43 +493,27 @@ impl TrialEvidence {
         }
         let e = &self.entries[i];
         let r = &e.row;
-        self.label(
-            cx,
-            ids!(ev_identity),
-            &format!(
-                "{} · {} · {} · seed {}",
-                e.scene_name,
-                r["robot"].as_str().unwrap_or(""),
-                "Nexus",
-                r["seed"]
-            ),
-        );
-        self.label(
-            cx,
-            ids!(ev_verdict),
-            &format!(
-                "{}  /  {}\nRun {}\n{}  ·  {}\n{}",
-                e.batch_name,
-                r["status"].as_str().unwrap_or(""),
-                e.id(),
-                r["outcome"]["physics_ticks"]
-                    .as_u64()
-                    .map(|n| format!("{n} physics steps"))
-                    .unwrap_or_else(|| "Awaiting measured result".into()),
-                // A native batch of a controller with no bound task ran in the editor layout.
-                r["scene"]["revision"]
-                    .as_u64()
-                    .map(|n| format!("scene v{n}"))
-                    .unwrap_or_else(|| "Active workspace".into()),
-                r["reason"].as_str().unwrap_or("")
-            ),
-        );
+        self.describe_trial(cx);
+        self.label(cx, ids!(ev_channels), "");
         self.label(cx, ids!(ev_lineage), &self.comparison(e));
         dorobot_studio_core::ui::frame::set_button_enabled(
             cx,
             &self.view.widget(cx, ids!(ev_parent)),
             e.parent(&self.entries).is_some(),
         );
+        for id in [
+            ids!(ev_original) as &[LiveId],
+            ids!(ev_edited),
+            ids!(ev_save_variant),
+            ids!(ev_save_notes),
+            ids!(ev_edit_scene),
+        ] {
+            dorobot_studio_core::ui::frame::set_button_enabled(
+                cx,
+                &self.view.widget(cx, id),
+                !e.standalone,
+            );
+        }
         self.layout = file_or_null(&e.trial().join("sampled-layout.json"));
         for (id, key) in [
             (ids!(ev_name) as &[LiveId], "name"),
@@ -394,7 +539,14 @@ impl TrialEvidence {
             ids!(ev_variant_name),
             &format!("{} variant", e.notes["name"].as_str().unwrap_or("Trial")),
         );
-        self.set(cx, ids!(ev_seed), &r["seed"].to_string());
+        self.set(
+            cx,
+            ids!(ev_seed),
+            &r["seed"]
+                .as_u64()
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+        );
         let cfg = file_or_null(&e.batch.join("batch.json"))["configuration"].clone();
         let features = if cfg["parameters"].is_array() { cfg["parameters"].clone() } else { json!([]) };
         self.set(cx, ids!(ev_params), &features.to_string());
@@ -466,32 +618,14 @@ impl TrialEvidence {
             0,
         );
         self.position(cx);
+        let standalone = e.standalone;
         let clip = Replay::open(e).map_err(msg)?;
         let ev_replay = self.view.metal_replay_view(cx, ids!(trial_replay));
         if let Some(gpu_path) = &clip.gpu_frames_path {
             ev_replay.reload_gpu_frames(gpu_path);
         }
         let has_gpu = ev_replay.has_gpu_frames();
-        self.items(
-            cx,
-            ids!(ev_camera),
-            clip.cameras
-                .iter()
-                .map(|id| {
-                    match id.as_str() {
-                        "operator" => if has_gpu { "Operator 3/4 (Metal 3D)" } else { "Operator camera" },
-                        "topdown" => "Top-down (Metal 3D)",
-                        "side" => "Side profile (Metal 3D)",
-                        "head" => if has_gpu { "Robot head (Metal 3D)" } else { "Head" },
-                        "left_wrist" => "Left wrist",
-                        "right_wrist" => "Right wrist",
-                        other => other,
-                    }
-                    .to_string()
-                })
-                .collect(),
-            0,
-        );
+        self.items(cx, ids!(ev_camera), Self::camera_labels(&clip, has_gpu), 0);
         self.items(
             cx,
             ids!(ev_phase),
@@ -522,17 +656,6 @@ impl TrialEvidence {
                 .collect(),
             0,
         );
-        self.label(
-            cx,
-            ids!(ev_channels),
-            &format!(
-                "{} · {} frames   /   Robot trace · {}   /   Agent history · {}",
-                if has_gpu { "Metal 3D" } else { "RGB" },
-                if has_gpu { ev_replay.frame_count() } else { clip.camera_frames },
-                channel(r, "robot_trace"),
-                channel(r, "agent_history")
-            ),
-        );
         let artifacts = [
             ("gpu_frames.json", has_gpu),
             (
@@ -552,13 +675,22 @@ impl TrialEvidence {
         self.label(cx, ids!(ev_files), &artifacts);
         self.replay.reset(clip.steps.len().max(ev_replay.frame_count()));
         self.clip = Some(clip);
+        self.describe_channels(cx);
         self.history(cx);
         self.frame(cx)?;
-        self.label(cx, ids!(ev_feedback), "");
+        self.label(
+            cx,
+            ids!(ev_feedback),
+            if standalone {
+                "Standalone parent · read-only replay"
+            } else {
+                ""
+            },
+        );
         Ok(())
     }
     fn comparison(&self, e: &Entry) -> String {
-        let Some(id) = e.row["parent_run_id"].as_str() else {
+        let Some(id) = e.parent_id() else {
             return "Original execution".into();
         };
         let Some(p) = e.parent(&self.entries) else {
@@ -575,9 +707,27 @@ impl TrialEvidence {
             ),
             format!(
                 "Measured steps   {}  |  {}",
-                p.row["outcome"]["physics_ticks"], e.row["outcome"]["physics_ticks"]
+                recorded_number(&p.row["outcome"]["physics_ticks"]),
+                recorded_number(&e.row["outcome"]["physics_ticks"])
             ),
         ];
+        if e.row["seed"] != p.row["seed"] {
+            lines.push(format!(
+                "Seed {} → {}",
+                recorded_number(&p.row["seed"]),
+                recorded_number(&e.row["seed"])
+            ));
+        }
+        let p_result = file_or_null(&p.trial().join("result.json"));
+        let result = file_or_null(&e.trial().join("result.json"));
+        if let (Some((before, first)), Some((after, second))) = (
+            dorobot_studio_core::api::aisle::cube_counts(&p_result),
+            dorobot_studio_core::api::aisle::cube_counts(&result),
+        ) {
+            lines.push(format!(
+                "Cubes placed   {before}/{first}  |  {after}/{second}"
+            ));
+        }
         for item in current["scene"]["instances"]
             .as_array()
             .into_iter()
@@ -597,8 +747,6 @@ impl TrialEvidence {
                 }
             }
         }
-        let p_result = file_or_null(&p.trial().join("result.json"));
-        let result = file_or_null(&e.trial().join("result.json"));
         if let Some(cubes) = result["cubes"].as_object() {
             for (color, cube) in cubes {
                 if let (Some(old), Some(new)) = (
@@ -608,9 +756,6 @@ impl TrialEvidence {
                     lines.push(format!("{color} tabletop contact · {old} | {new} ticks"));
                 }
             }
-        }
-        if e.row["seed"] != p.row["seed"] {
-            lines.push(format!("Seed {} → {}", p.row["seed"], e.row["seed"]));
         }
         lines.join("\n")
     }
@@ -665,7 +810,7 @@ impl TrialEvidence {
             let c = &v["configuration"];
             lines.push(format!(
                 "Seed {} · parent {}",
-                c["seeds"][0],
+                recorded_number(&c["seeds"][0]),
                 v["parent"]["run_id"]
                     .as_str()
                     .unwrap_or("")
@@ -1097,6 +1242,7 @@ impl TrialEvidence {
         Ok(())
     }
     fn tick(&mut self, cx: &mut Cx) -> Res<()> {
+        self.refresh_language(cx);
         if !self.loaded {
             self.loaded = true;
             self.load(cx, None)?;
@@ -1174,11 +1320,67 @@ impl TrialEvidenceRef {
                 .map(Entry::key)
         };
         if let Some(id) = key {
+            s.set(cx, ids!(ev_search), "");
             if let Err(e) = s.load(cx, Some(&id)) {
                 s.label(cx, ids!(ev_feedback), &e);
             }
         }
     }
+    pub(super) fn sync_replay(
+        &self,
+        cx: &mut Cx,
+        request: Option<(PathBuf, Option<usize>, Option<&str>)>,
+    ) -> Option<ArchiveCursor> {
+        if let Some((dir, position, camera)) = request {
+            self.select_dir(cx, &dir);
+            let mut s = self.borrow_mut()?;
+            if s.entry().ok()?.trial() != dir {
+                return None;
+            }
+            if let Some(index) = position {
+                s.replay.pause();
+                s.replay.seek_index(index);
+                s.view.button(cx, ids!(ev_play)).set_text(cx, "Play");
+            }
+            if let Some(view) = camera {
+                if let Some(index) = s
+                    .clip
+                    .as_ref()?
+                    .cameras
+                    .iter()
+                    .position(|name| name == view)
+                {
+                    s.view
+                        .drop_down(cx, ids!(ev_camera))
+                        .set_selected_item(cx, index);
+                }
+            }
+            if let Err(error) = s.frame(cx) {
+                s.label(cx, ids!(ev_feedback), &error);
+                return None;
+            }
+        }
+        let mut s = self.borrow_mut()?;
+        let clip = s.clip.as_ref()?;
+        let index = s.replay.index;
+        let tick = clip.steps.get(index).copied().or_else(|| {
+            s.view
+                .metal_replay_view(cx, ids!(trial_replay))
+                .frame_step_at(index)
+        });
+        let cursor = ArchiveCursor {
+            dir: s.entry().ok()?.trial(),
+            index,
+            tick,
+            camera: clip.cameras.get(s.index(cx, ids!(ev_camera))).cloned(),
+        };
+        if tick.is_none() || s.last_cursor.as_ref() == Some(&cursor) {
+            return None;
+        }
+        s.last_cursor = Some(cursor.clone());
+        Some(cursor)
+    }
+
     pub fn update(&self, cx: &mut Cx, workbench: &Workbench) {
         if let Some(mut s) = self.borrow_mut() {
             s.prepared = workbench
@@ -1213,8 +1415,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn archive_labels_translate_status_and_measurements_but_preserve_authored_names() {
+        let entry = Entry {
+            batch: PathBuf::new(),
+            standalone: false,
+            batch_name: "Run".into(),
+            scene_name: "Scene".into(),
+            instruction: String::new(),
+            notes: json!({"name": "No cameras"}),
+            row: json!({
+                "run_id": "rep-0001", "status": "completed", "scene": {"revision": 2},
+                "outcome": {"physics_ticks": 121},
+                "reason": "Passed · measured +0.0983 rad (err -0.0017 rad, 121 steps, metal)"
+            }),
+        };
+        assert_eq!(archive_name(&entry, Language::English), entry.label());
+        assert_eq!(archive_name(&entry, Language::Chinese), "No cameras  ·  已完成  ·  rep-0001");
+        let verdict = archive_verdict(&entry, Language::Chinese);
+        assert!(verdict.starts_with("Run  /  已完成\n运行 rep-0001\n121 个物理步  ·  场景 v2\n已通过 · 实测"));
+        assert!(archive_verdict(&entry, Language::English).contains("121 physics steps  ·  scene v2"));
+        assert_eq!(camera_name("left_wrist", false, Language::Chinese), "左腕相机");
+        assert_eq!(camera_name("Run", false, Language::Chinese), "Run");
+    }
+
+    #[test]
+    fn lineage_distinguishes_an_absent_seed_or_clock_from_zero() {
+        assert_eq!(recorded_number(&Value::Null), "—");
+        assert_eq!(recorded_number(&json!(0)), "0");
+        assert_eq!(recorded_number(&json!(41)), "41");
+    }
+
+    #[test]
     fn runtime_features_are_edited_as_the_list_a_batch_stores() {
-        // What Run > Experiments stores for a batch: a list of feature definitions.
+        // What Run > Batch stores for a batch: a list of feature definitions.
         let mut features = json!([
             {"name": "light", "type": "number", "unit": "lux", "default": 0.5, "range": [0.2, 0.9], "binding": {"kind": "ambient"}}
         ]);

@@ -1435,20 +1435,28 @@ dependencies = [
 name = "dorobot-dora-factory"
 version = "0.1.0-rc.3"
 dependencies = [
+ "arrow-array 56.2.0",
+ "arrow-schema 56.2.0",
  "dora-node-api",
  "dora-pose-tree",
  "dora-pose-tree-wire",
  "dorobot-agent-bridge",
+ "dorobot-types",
  "libc",
+ "makepad-mp4-index",
+ "parquet",
  "png",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]
 name = "dorobot-nexus-native"
 version = "0.1.0-rc.3"
 dependencies = [
+ "dorobot-types",
  "gltf",
  "image",
  "khal",
@@ -1459,6 +1467,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "urdf-rs",
 ]
 

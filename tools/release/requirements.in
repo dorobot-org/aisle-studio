@@ -3,6 +3,7 @@ dimforge-nexus3d==0.2.1
 dora-rs==1.0.1
 grpcio==1.83.1
 jsonschema==4.26.0
+mujoco==3.11.0
 numpy==2.5.5
 opencv-python-headless==5.1.0.95
 pillow==13.0.0

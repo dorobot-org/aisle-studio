@@ -1,0 +1,33 @@
+{
+  "schema": "aisle.panel_lock_receipt/v1",
+  "judge_contract_version": "aisle.judge_contract/v1",
+  "training_episodes_checked": 150,
+  "training_seed_overlap": 0,
+  "cross_panel_seed_overlap": 0,
+  "panels": {
+    "dev_30": {
+      "file": "dev_30.json",
+      "kind": "dev_selection",
+      "sealed": false,
+      "episode_count": 30,
+      "entries_sha256": "524c8011f3743e6332c00238922eddfb84773a84780ea72ce3ae753a7437036c",
+      "file_sha256": "2033b3626809d1ac760a41a3af407ec9f819a36bf400b5ea8a4fb94d4342e913"
+    },
+    "holdout_60_sealed": {
+      "file": "holdout_60_sealed.json",
+      "kind": "sealed_holdout",
+      "sealed": true,
+      "episode_count": 60,
+      "entries_sha256": "7f8e0c52dbc9dfc56f6668b3e3674253276f70834a4c13360e2da47cd3d39596",
+      "file_sha256": "47beb19e550e8f5523f12c777e320b5b7a2f2236d55dce537f3c73dea62a3053"
+    },
+    "ood_18": {
+      "file": "ood_18.json",
+      "kind": "ood_stress",
+      "sealed": false,
+      "episode_count": 18,
+      "entries_sha256": "ae50ced4dbb5a64c569119e1bd14adc2597b2a065eabb79243d3eaeff7146213",
+      "file_sha256": "40830f998b50447a46270568a5297d362722df74684162cd9b078252559ed30d"
+    }
+  }
+}

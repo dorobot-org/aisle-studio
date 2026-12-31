@@ -30,11 +30,14 @@ pub struct CubeDet {
     pub base_xy: XY,
     pub world_xy_pose_tree: Option<XY>,
     pub held_in_left_wrist: bool,
+    pub held_in_right_wrist: bool,
     pub estimated_width_m: f64,
     pub principal_yaw_rad: f64,
     pub elongation: f64,
     pub wrist_principal_yaw_rad: Option<f64>,
     pub wrist_elongation: Option<f64>,
+    pub right_wrist_principal_yaw_rad: Option<f64>,
+    pub right_wrist_elongation: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +52,7 @@ pub struct PerceptionDet {
     pub odom: OdomSnapshot,
     pub cubes: Vec<CubeDet>,
     pub held_colors: Vec<String>,
+    pub held_right_colors: Vec<String>,
     pub table_edge: Option<TableEdgeDet>,
 }
 
@@ -59,6 +63,18 @@ impl PerceptionDet {
 
     pub fn held_in_left_wrist(&self, color: &str) -> bool {
         self.held_colors.iter().any(|c| c == color)
+    }
+
+    pub fn held_in_right_wrist(&self, color: &str) -> bool {
+        self.held_right_colors.iter().any(|c| c == color)
+    }
+
+    pub fn held_in_wrist(&self, color: &str, is_right: bool) -> bool {
+        if is_right {
+            self.held_in_right_wrist(color)
+        } else {
+            self.held_in_left_wrist(color)
+        }
     }
 }
 
@@ -146,11 +162,30 @@ fn perceive_rgb(
     let odom = parse_odom(&j);
     let mut cubes = Vec::new();
     let mut held_colors = Vec::new();
+    let mut held_right_colors = Vec::new();
     if let Some(entries) = j["cubes"].as_object() {
         for (cname, val) in entries {
+            // `Red Apple`, `Yellow Block`, and `Blue Wrench` are solid single-color objects that
+            // pass `held_in_*_wrist` cleanly (`roi > 0.15`); applying a loose `total_frac >= 0.0012`
+            // fallback to red/yellow near warm oak bookshelves can false-positive empty jaws after
+            // a transit drop and skip `try=2` recovery! Restrict the CUP-G `total_frac` fallback
+            // strictly to two-tone `green` tools (`Green Hammer` held steel-head-first in right
+            // wrist, where `r_total = 0.003..0.007` vs empty jaw `<= 0.00005`).
             let held = val["held_in_left_wrist"].as_bool().unwrap_or(false);
             if held {
                 held_colors.push(cname.clone());
+            }
+            let r_feat = val["right_wrist_carry_features"].as_array();
+            let r_total = r_feat.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0);
+            let r_q6 = r_feat.and_then(|a| a.get(8)).and_then(Value::as_f64).unwrap_or(-0.295);
+            let r_j5 = r_feat.and_then(|a| a.get(9)).and_then(Value::as_f64).unwrap_or(0.0);
+            let held_right = val["held_in_right_wrist"].as_bool().unwrap_or(false)
+                || (cname.eq_ignore_ascii_case("green")
+                    && r_q6 > -0.18
+                    && r_j5.abs() > 0.80
+                    && r_total >= 0.0025);
+            if held_right {
+                held_right_colors.push(cname.clone());
             }
             let wrist_obs = val["per_camera"]["left_wrist"]
                 .as_array()
@@ -161,8 +196,19 @@ fn perceive_rgb(
                         arr.iter().max_by_key(|o| o["area_px"].as_u64().unwrap_or(0))
                     }
                 });
+            let right_wrist_obs = val["per_camera"]["right_wrist"]
+                .as_array()
+                .and_then(|arr| {
+                    if arr.len() == 1 {
+                        arr.first()
+                    } else {
+                        arr.iter().max_by_key(|o| o["area_px"].as_u64().unwrap_or(0))
+                    }
+                });
             let wrist_pca_yaw = wrist_obs.and_then(|w| w["principal_yaw_rad"].as_f64());
             let wrist_elong = wrist_obs.and_then(|w| w["elongation"].as_f64());
+            let right_wrist_pca_yaw = right_wrist_obs.and_then(|w| w["principal_yaw_rad"].as_f64());
+            let right_wrist_elong = right_wrist_obs.and_then(|w| w["elongation"].as_f64());
             if let Some(f) = val.get("fused").filter(|x| !x.is_null()) {
                 if let (Some(x), Some(y)) = (
                     f["base_xy_m"][0].as_f64(),
@@ -180,14 +226,17 @@ fn perceive_rgb(
                         base_xy: [x, y],
                         world_xy_pose_tree,
                         held_in_left_wrist: held,
+                        held_in_right_wrist: held_right,
                         estimated_width_m: f["estimated_width_m"].as_f64().unwrap_or(0.044),
                         principal_yaw_rad: f["principal_yaw_rad"].as_f64().unwrap_or(0.0),
                         elongation: f["elongation"].as_f64().unwrap_or(1.0),
                         wrist_principal_yaw_rad: wrist_pca_yaw,
                         wrist_elongation: wrist_elong,
+                        right_wrist_principal_yaw_rad: right_wrist_pca_yaw,
+                        right_wrist_elongation: right_wrist_elong,
                     });
                 }
-            } else if let Some(w) = wrist_obs {
+            } else if let Some(w) = wrist_obs.or(right_wrist_obs) {
                 if let (Some(x), Some(y)) = (
                     w["base_xy_m"][0].as_f64(),
                     w["base_xy_m"][1].as_f64(),
@@ -197,11 +246,14 @@ fn perceive_rgb(
                         base_xy: [x, y],
                         world_xy_pose_tree: None,
                         held_in_left_wrist: held,
+                        held_in_right_wrist: held_right,
                         estimated_width_m: w["estimated_width_m"].as_f64().unwrap_or(0.044),
                         principal_yaw_rad: w["principal_yaw_rad"].as_f64().unwrap_or(0.0),
                         elongation: w["elongation"].as_f64().unwrap_or(1.0),
                         wrist_principal_yaw_rad: wrist_pca_yaw,
                         wrist_elongation: wrist_elong,
+                        right_wrist_principal_yaw_rad: right_wrist_pca_yaw,
+                        right_wrist_elongation: right_wrist_elong,
                     });
                 }
             }
@@ -218,6 +270,7 @@ fn perceive_rgb(
         odom,
         cubes,
         held_colors,
+        held_right_colors,
         table_edge,
     })
 }
@@ -414,18 +467,19 @@ fn point_clear_of_obstacles(p: XY, obstacles: &[L2Obstacle], margin_m: f64) -> b
     true
 }
 
-fn pick_approach_staging(
+pub(crate) fn pick_approach_staging_for_arm(
     robot_xy: XY,
     target_xy: XY,
     obstacles: &[L2Obstacle],
     standoff: f64,
+    is_right: bool,
 ) -> (XY, f64) {
-    const ARM_Y: f64 = 0.182;
+    let arm_y: f64 = if is_right { -0.182 } else { 0.182 };
     let stage_for_yaw = |yaw_deg: f64| -> XY {
         let (s, cs) = yaw_deg.to_radians().sin_cos();
         [
-            target_xy[0] - standoff * cs + ARM_Y * s,
-            target_xy[1] - standoff * s - ARM_Y * cs,
+            target_xy[0] - standoff * cs + arm_y * s,
+            target_xy[1] - standoff * s - arm_y * cs,
         ]
     };
     let mut cardinals: [(f64, XY, f64); 4] = [0.0, 90.0, 180.0, -90.0].map(|y| {
@@ -522,29 +576,40 @@ pub fn scan_for_color(
 }
 
 pub fn confirm_held(c: &mut impl L2ServiceClient, color: &str, obj_h: f64) -> Result<bool, String> {
+    confirm_held_for_arm(c, color, obj_h, false)
+}
+
+pub fn confirm_held_for_arm(
+    c: &mut impl L2ServiceClient,
+    color: &str,
+    obj_h: f64,
+    is_right: bool,
+) -> Result<bool, String> {
     let det = perceive_rgb(c, &[color], obj_h, &[], false)?;
     check_stability(&det.odom)?;
-    if det.held_in_left_wrist(color) {
+    if det.held_in_wrist(color, is_right) {
         return Ok(true);
     }
     let _ = c.call_manip("step", json!({ "steps": 10 }))?;
     let det2 = perceive_rgb(c, &[color], obj_h, &[], false)?;
     check_stability(&det2.odom)?;
-    Ok(det2.held_in_left_wrist(color))
+    Ok(det2.held_in_wrist(color, is_right))
 }
 
-fn in_sweet_grasp_zone(b: XY) -> bool {
+fn in_sweet_grasp_zone_for_arm(b: XY, is_right: bool) -> bool {
     // Ground-truth IK-verified 100% self-collision-free across descent_w=0.056..0.068,
     // z_world=19.5..24.5 mm (soft_cloth / thin tools / cubes), hover z=0.10..0.14 m, and all jaw yaws.
-    (0.328..=0.354).contains(&b[0]) && (0.188..=0.228).contains(&b[1])
+    let y_mirror = if is_right { -b[1] } else { b[1] };
+    (0.328..=0.354).contains(&b[0]) && (0.188..=0.228).contains(&y_mirror)
 }
 
-fn visual_servo_to_grasp_zone(
+fn visual_servo_to_grasp_zone_for_arm(
     c: &mut impl L2ServiceClient,
     color: &str,
     obj_h: f64,
     mut ref_world: XY,
     goal_xy: XY,
+    is_right: bool,
 ) -> Result<(XY, XY), String> {
     let _ = c.call_manip("head_look", json!({ "pan_rad": 0.0, "tilt_rad": 0.60, "steps": 25 }))?;
     let goal_r = goal_xy[0].hypot(goal_xy[1]);
@@ -564,11 +629,12 @@ fn visual_servo_to_grasp_zone(
         }
         prev_b = Some(b);
 
-        let centered = (0.330..=0.348).contains(&b[0]) && (0.194..=0.222).contains(&b[1]);
+        let y_m = if is_right { -b[1] } else { b[1] };
+        let centered = (0.330..=0.348).contains(&b[0]) && (0.194..=0.222).contains(&y_m);
         if centered {
             return Ok((b, w));
         }
-        if in_sweet_grasp_zone(b) && (iter >= 4 || stagnant >= 1) {
+        if in_sweet_grasp_zone_for_arm(b, is_right) && (iter >= 4 || stagnant >= 1) {
             return Ok((b, w));
         }
 
@@ -624,7 +690,7 @@ fn visual_servo_to_grasp_zone(
             continue;
         }
 
-        if in_sweet_grasp_zone(b) {
+        if in_sweet_grasp_zone_for_arm(b, is_right) {
             return Ok((b, w));
         }
 
@@ -648,7 +714,7 @@ fn visual_servo_to_grasp_zone(
     }
 
     let (b, w, _) = scan_for_color(c, color, obj_h, Some(ref_world))?;
-    if in_sweet_grasp_zone(b) {
+    if in_sweet_grasp_zone_for_arm(b, is_right) {
         Ok((b, w))
     } else {
         Err(format!(
@@ -670,7 +736,16 @@ pub fn exec_visual_servo_grasp(
     obj_w: f64,
     obj_h: f64,
 ) -> Result<(), String> {
-    exec_visual_servo_grasp_with_policy(c, obstacles, color, search_hint_xy, obj_w, obj_h, None)
+    exec_visual_servo_grasp_with_policy_arm(
+        c,
+        obstacles,
+        color,
+        search_hint_xy,
+        obj_w,
+        obj_h,
+        None,
+        "left",
+    )
 }
 
 pub fn exec_visual_servo_grasp_with_policy(
@@ -682,9 +757,37 @@ pub fn exec_visual_servo_grasp_with_policy(
     obj_h: f64,
     grasp_policy: Option<&Value>,
 ) -> Result<(), String> {
+    exec_visual_servo_grasp_with_policy_arm(
+        c,
+        obstacles,
+        color,
+        search_hint_xy,
+        obj_w,
+        obj_h,
+        grasp_policy,
+        "left",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn exec_visual_servo_grasp_with_policy_arm(
+    c: &mut impl L2ServiceClient,
+    obstacles: &[L2Obstacle],
+    color: &str,
+    search_hint_xy: XY,
+    obj_w: f64,
+    obj_h: f64,
+    grasp_policy: Option<&Value>,
+    arm: &str,
+) -> Result<(), String> {
+    let is_right = arm.eq_ignore_ascii_case("right");
+    let arm_str = if is_right { "right" } else { "left" };
+    let y_sign = if is_right { -1.0 } else { 1.0 };
+
     let _ = c.call_manip("nav_posture", json!({ "steps": 55 }))?;
     let (cur_p, _) = sense_pose(c)?;
-    let (staging, staging_yaw) = pick_approach_staging(cur_p, search_hint_xy, obstacles, 0.50);
+    let (staging, staging_yaw) =
+        pick_approach_staging_for_arm(cur_p, search_hint_xy, obstacles, 0.50, is_right);
     let mut stage_obs: Vec<L2Obstacle> = obstacles.to_vec();
     let cube_idx = stage_obs.len();
     stage_obs.push(L2Obstacle {
@@ -709,7 +812,7 @@ pub fn exec_visual_servo_grasp_with_policy(
         exec_safe_nav_corridor(c, &stage_obs, staging, 0.315, 0.24)?;
     }
     exec_face_heading(c, staging_yaw, 0.60)?;
-    let _ = c.call_manip("observe_posture", json!({ "steps": 55 }))?;
+    let _ = c.call_manip("observe_posture", json!({ "steps": 55, "arm": arm_str }))?;
     let _ = c.call_manip("head_look", json!({ "pan_rad": 0.0, "tilt_rad": 0.60, "steps": 25 }))?;
 
     let (_, mut ref_w, _) = scan_for_color(c, color, obj_h, Some(search_hint_xy))
@@ -718,11 +821,11 @@ pub fn exec_visual_servo_grasp_with_policy(
 
     for attempt in 0..3 {
         if attempt > 0 {
-            let _ = c.call_manip("open_gripper", json!({ "val": -0.295 }))?;
+            let _ = c.call_manip("open_gripper", json!({ "val": -0.295, "arm": arm_str }))?;
             let _ = c.call_manip("home_posture", json!({ "steps": 55 }))?;
             let _ = c.call_manip("nav_posture", json!({ "steps": 55 }))?;
             let _ = c.call_nav("drive_distance", json!({ "distance_m": -0.18, "speed_m_s": 0.11 }));
-            let _ = c.call_manip("observe_posture", json!({ "steps": 55 }))?;
+            let _ = c.call_manip("observe_posture", json!({ "steps": 55, "arm": arm_str }))?;
             let _ = c.call_manip("head_look", json!({ "pan_rad": 0.0, "tilt_rad": 0.60, "steps": 28 }))?;
             if let Ok((_, w2, _)) = scan_for_color(c, color, obj_h, Some(ref_w))
                 .or_else(|_| scan_for_color(c, color, obj_h, None))
@@ -730,33 +833,52 @@ pub fn exec_visual_servo_grasp_with_policy(
                 ref_w = w2;
                 let (cur_retry, _) = sense_pose(c)?;
                 if dist2(cur_retry, ref_w) > 0.62 || dist2(cur_retry, ref_w) < 0.36 {
-                    let (st2, yaw2) = pick_approach_staging(cur_retry, ref_w, obstacles, 0.50);
+                    let (st2, yaw2) =
+                        pick_approach_staging_for_arm(cur_retry, ref_w, obstacles, 0.50, is_right);
                     let _ = exec_safe_nav_corridor(c, obstacles, st2, 0.31, 0.24);
                     let _ = exec_face_heading(c, yaw2, 0.60);
-                    let _ = c.call_manip("observe_posture", json!({ "steps": 55 }))?;
+                    let _ = c.call_manip("observe_posture", json!({ "steps": 55, "arm": arm_str }))?;
                     let _ = c.call_manip("head_look", json!({ "pan_rad": 0.0, "tilt_rad": 0.60, "steps": 28 }))?;
                 }
             }
         }
         let goal = if attempt == 0 {
-            [0.338, 0.206]
+            [0.338, y_sign * 0.206]
         } else {
-            [0.340, 0.208]
+            [0.340, y_sign * 0.208]
         };
-        let (aligned, w) = visual_servo_to_grasp_zone(c, color, obj_h, ref_w, goal)?;
+        let (aligned, w) =
+            visual_servo_to_grasp_zone_for_arm(c, color, obj_h, ref_w, goal, is_right)?;
         ref_w = w;
+        // Optional controlled recovery-trajectory nudge for Sim2Real training diversity:
+        // briefly shifts base by +-1.5..2.5 cm and lets closed-loop visual servo recover cleanly.
+        if attempt == 0 {
+            if let Some(jitter) = grasp_policy
+                .and_then(|p| p.get("recovery_jitter_m"))
+                .and_then(|v| v.as_f64())
+                .filter(|j| j.is_finite() && j.abs() >= 0.005)
+            {
+                let d = jitter.clamp(-0.025, 0.025);
+                let _ = c.call_nav(
+                    "drive_distance",
+                    json!({ "distance_m": -d.abs(), "speed_m_s": 0.075 }),
+                );
+                let _ = visual_servo_to_grasp_zone_for_arm(c, color, obj_h, ref_w, goal, is_right)?;
+            }
+        }
         let _ = c.call_manip("step", json!({ "steps": 10 }))?;
         let (mut target, w_fresh, _) = scan_for_color(c, color, obj_h, Some(ref_w))?;
         ref_w = w_fresh;
-        if !in_sweet_grasp_zone(target) || dist2(target, aligned) > 0.008 {
-            let (b2, w2) = visual_servo_to_grasp_zone(c, color, obj_h, ref_w, goal)?;
+        if !in_sweet_grasp_zone_for_arm(target, is_right) || dist2(target, aligned) > 0.008 {
+            let (b2, w2) =
+                visual_servo_to_grasp_zone_for_arm(c, color, obj_h, ref_w, goal, is_right)?;
             target = b2;
             ref_w = w2;
         }
         // Pure onboard eye-in-hand nadir PCA: skip symmetric cubes/spheres (`obj_w >= 0.041 &&
         // |obj_w - obj_h| <= 0.002`, e.g. Rubik's cubes/blocks/apples whose multi-color tiles split
         // blobs) while giving wide/elongated props (`Cap`, `Gloves`, `Shoe`, `Sock`, `Car`, tools,
-        // `Plush Dog`) true `90°` nadir top-down `left_wrist` short-axis jaw alignment!
+        // `Plush Dog`) true `90°` nadir top-down wrist short-axis jaw alignment!
         let symmetric_cube_or_sphere = obj_w >= 0.041 && (obj_w - obj_h).abs() <= 0.0005;
         let allow_nadir_pca = grasp_policy
             .and_then(|p| p.get("use_nadir_pca"))
@@ -775,6 +897,7 @@ pub fn exec_visual_servo_grasp_with_policy(
                         json!({
                             "target_xyz": [target[0], target[1], 0.14],
                             "mode": "down",
+                            "arm": arm_str,
                             "cube_width_m": 0.068,
                             "steps": 45,
                             "settle_steps": 6,
@@ -788,15 +911,20 @@ pub fn exec_visual_servo_grasp_with_policy(
                     .ok()
                     .and_then(|det| {
                         det.cube(color).and_then(|cd| {
+                            let (wpca_yaw, wpca_elong) = if is_right {
+                                (cd.right_wrist_principal_yaw_rad, cd.right_wrist_elongation)
+                            } else {
+                                (cd.wrist_principal_yaw_rad, cd.wrist_elongation)
+                            };
                             let (yaw, elong) = if hov_ok {
-                                match (cd.wrist_principal_yaw_rad, cd.wrist_elongation) {
+                                match (wpca_yaw, wpca_elong) {
                                     (Some(wy), Some(we)) => (wy, we),
                                     _ => (cd.principal_yaw_rad, cd.elongation),
                                 }
                             } else {
                                 (cd.principal_yaw_rad, cd.elongation)
                             };
-                            let min_elong = if hov_ok && cd.wrist_elongation.is_some() {
+                            let min_elong = if hov_ok && wpca_elong.is_some() {
                                 1.32
                             } else {
                                 1.45
@@ -821,6 +949,7 @@ pub fn exec_visual_servo_grasp_with_policy(
             "target_xy": target,
             "object_width_m": obj_w,
             "object_height_m": obj_h,
+            "arm": arm_str,
         });
         if let Some(yaw_rad) = jaw_close_yaw_base {
             grasp_args["jaw_close_yaw_base"] = json!(yaw_rad);
@@ -832,12 +961,12 @@ pub fn exec_visual_servo_grasp_with_policy(
         if let Err(e) = grasp_res {
             last_err = e;
         }
-        if confirm_held(c, color, obj_h)? {
+        if confirm_held_for_arm(c, color, obj_h, is_right)? {
             return Ok(());
         }
     }
     Err(format!(
-        "skill_visual_grasp({color}) did not hold object after retry: {last_err}"
+        "skill_visual_grasp({color}, arm={arm_str}) did not hold object after retry: {last_err}"
     ))
 }
 
@@ -878,7 +1007,8 @@ fn scan_receptacle_rim(
     Ok(None)
 }
 
-fn dock_to_receptacle(
+#[allow(clippy::too_many_arguments)]
+fn dock_to_receptacle_arm(
     c: &mut impl L2ServiceClient,
     obstacles: &[L2Obstacle],
     color: &str,
@@ -886,6 +1016,7 @@ fn dock_to_receptacle(
     slot_offset_m: f64,
     obj_height_m: f64,
     nav_clearance_override: Option<f64>,
+    is_right: bool,
 ) -> Result<f64, String> {
     let target_standoff = if rec.height_m >= 0.415 {
         rec.dock_standoff_m.clamp(0.375, 0.440)
@@ -894,18 +1025,27 @@ fn dock_to_receptacle(
     };
     let min_safe_gap = if rec.height_m >= 0.415 { 0.372 } else { 0.345 };
     let retreat_thresh = if rec.height_m >= 0.415 { 0.362 } else { 0.335 };
-    let stage_xy = rec.base_dock_xy(0.58, slot_offset_m);
+    let rec_lc = rec.name.to_ascii_lowercase();
+    // On narrow bookshelves (width <= 0.58 m, side walls at ±0.24 m), clamp lateral `slot_offset_m`
+    // to ±0.075 m so two items stay 15 cm apart while maintaining >= 12 cm margin from both side
+    // panels even under DR yaw/odometry jitter.
+    let slot_offset_m = if rec_lc.contains("shelf") && rec.size_xy[0].max(rec.size_xy[1]) <= 0.58 {
+        slot_offset_m.clamp(-0.075, 0.075)
+    } else {
+        slot_offset_m
+    };
+    let stage_xy = rec.base_dock_xy_for_arm(0.58, slot_offset_m, is_right);
     let nav_clr = nav_clearance_override.unwrap_or(0.31).clamp(0.26, 0.42);
     // Gentle smooth carry speed & angular rate for thin compressible soft cloth (`<= 26 mm`)
     // prevents centrifugal/jerk slip during large in-place turns.
-    let carry_speed = if obj_height_m <= 0.026 { 0.115 } else { 0.145 };
-    let turn_rate = if obj_height_m <= 0.026 { 0.28 } else { 0.40 };
+    let carry_speed = if obj_height_m <= 0.026 { 0.115 } else { 0.140 };
+    let turn_rate = if obj_height_m <= 0.026 { 0.28 } else { 0.34 };
     exec_safe_nav_corridor(c, obstacles, stage_xy, nav_clr, carry_speed)?;
     exec_face_heading(c, rec.approach_yaw_deg, turn_rate)?;
 
     let (p0, _) = sense_pose(c)?;
     let l = rec.left();
-    let desired_dock = rec.base_dock_xy(target_standoff, slot_offset_m);
+    let desired_dock = rec.base_dock_xy_for_arm(target_standoff, slot_offset_m, is_right);
     let lat_err = (desired_dock[0] - p0[0]) * l[0] + (desired_dock[1] - p0[1]) * l[1];
     let strafe_spd = if obj_height_m <= 0.026 { 0.08 } else { 0.12 };
     if lat_err.abs() > 0.036 {
@@ -917,7 +1057,10 @@ fn dock_to_receptacle(
     }
 
     let mut plane: Option<(f64, f64, XY, XY)> = None;
+    let mut rim_scanned = false;
     let mut detected_height = rec.height_m;
+    let rec_lc = rec.name.to_ascii_lowercase();
+    let skip_rim_scan = rec_lc.contains("drawer") || rec_lc.contains("shelf");
 
     for _ in 0..7 {
         let (p, yaw) = sense_pose(c)?;
@@ -929,15 +1072,16 @@ fn dock_to_receptacle(
             )?;
             continue;
         }
-        if plane.is_none() {
+        if plane.is_none() && !rim_scanned && !skip_rim_scan {
+            rim_scanned = true;
             if let Some((edge, origin, obs_yaw)) = scan_receptacle_rim(c, color, rec)? {
                 let ang = edge.normal[1].atan2(edge.normal[0]).to_degrees();
                 let normal_yaw = wrap_deg(obs_yaw + ang);
                 let (ns, nc) = normal_yaw.to_radians().sin_cos();
-                detected_height = clamp(edge.height_m, rec.height_m - 0.04, rec.height_m + 0.04);
+                detected_height = clamp(edge.height_m, rec.height_m - 0.012, rec.height_m + 0.025);
                 plane = Some((edge.distance_m, detected_height, origin, [nc, ns]));
                 if ang.abs() > 3.0 {
-                    exec_face_heading(c, normal_yaw, turn_rate.min(0.38))?;
+                    exec_face_heading(c, normal_yaw, turn_rate.min(0.34))?;
                     continue;
                 }
             }
@@ -956,7 +1100,7 @@ fn dock_to_receptacle(
             exec_face_heading(c, rec.approach_yaw_deg, turn_rate.min(0.36))?;
             continue;
         }
-        if (target_standoff - 0.018..=target_standoff + 0.024).contains(&gap)
+        if (target_standoff - 0.018..=target_standoff + 0.015).contains(&gap)
             && expected >= min_safe_gap
         {
             return Ok(detected_height);
@@ -1039,12 +1183,47 @@ pub fn exec_visual_dock_and_place_with_policy(
     obj_height_m: f64,
     release_policy: Option<&Value>,
 ) -> Result<bool, String> {
+    exec_visual_dock_and_place_with_policy_arm(
+        c,
+        obstacles,
+        color,
+        rec,
+        slot_offset_m,
+        cube_width_m,
+        obj_height_m,
+        release_policy,
+        "left",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn exec_visual_dock_and_place_with_policy_arm(
+    c: &mut impl L2ServiceClient,
+    obstacles: &[L2Obstacle],
+    color: &str,
+    rec: &L2ReceptacleSpec,
+    slot_offset_m: f64,
+    cube_width_m: f64,
+    obj_height_m: f64,
+    release_policy: Option<&Value>,
+    arm: &str,
+) -> Result<bool, String> {
+    let is_right = arm.eq_ignore_ascii_case("right");
+    let arm_str = if is_right { "right" } else { "left" };
     let nav_clr = release_policy
         .and_then(|p| p.get("nav_clearance_m"))
         .and_then(|v| v.as_f64());
-    let surface_h =
-        dock_to_receptacle(c, obstacles, color, rec, slot_offset_m, obj_height_m, nav_clr)?;
-    if !confirm_held(c, color, obj_height_m)? {
+    let surface_h = dock_to_receptacle_arm(
+        c,
+        obstacles,
+        color,
+        rec,
+        slot_offset_m,
+        obj_height_m,
+        nav_clr,
+        is_right,
+    )?;
+    if !confirm_held_for_arm(c, color, obj_height_m, is_right)? {
         let _ = safe_retreat_from_receptacle(c, rec.approach_yaw_deg);
         return Ok(false);
     }
@@ -1052,8 +1231,10 @@ pub fn exec_visual_dock_and_place_with_policy(
     let mut place_args = json!({
         "surface_z_m": surface_h,
         "reach_x_m": rec.reach_x_m,
-        "reach_y_m": 0.16,
+        "reach_y_m": if is_right { -0.16 } else { 0.16 },
         "cube_width_m": cube_width_m,
+        "obj_height_m": obj_height_m,
+        "arm": arm_str,
     });
     if let Some(rp) = release_policy {
         place_args["release_policy"] = rp.clone();
@@ -1074,7 +1255,7 @@ pub fn exec_visual_dock_and_toss(
     cube_width_m: f64,
     obj_height_m: f64,
 ) -> Result<bool, String> {
-    exec_visual_dock_and_toss_with_policy(
+    exec_visual_dock_and_toss_with_policy_arm(
         c,
         obstacles,
         color,
@@ -1083,6 +1264,7 @@ pub fn exec_visual_dock_and_toss(
         cube_width_m,
         obj_height_m,
         None,
+        "left",
     )
 }
 
@@ -1097,19 +1279,52 @@ pub fn exec_visual_dock_and_toss_with_policy(
     obj_height_m: f64,
     release_policy: Option<&Value>,
 ) -> Result<bool, String> {
-    let nav_clr = release_policy
-        .and_then(|p| p.get("nav_clearance_m"))
-        .and_then(|v| v.as_f64());
-    let surface_h = dock_to_receptacle(
+    exec_visual_dock_and_toss_with_policy_arm(
         c,
         obstacles,
         color,
         rec,
-        slot_offset_m - 0.045,
+        slot_offset_m,
+        cube_width_m,
+        obj_height_m,
+        release_policy,
+        "left",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn exec_visual_dock_and_toss_with_policy_arm(
+    c: &mut impl L2ServiceClient,
+    obstacles: &[L2Obstacle],
+    color: &str,
+    rec: &L2ReceptacleSpec,
+    slot_offset_m: f64,
+    cube_width_m: f64,
+    obj_height_m: f64,
+    release_policy: Option<&Value>,
+    arm: &str,
+) -> Result<bool, String> {
+    let is_right = arm.eq_ignore_ascii_case("right");
+    let arm_str = if is_right { "right" } else { "left" };
+    let nav_clr = release_policy
+        .and_then(|p| p.get("nav_clearance_m"))
+        .and_then(|v| v.as_f64());
+    let toss_slot = if is_right {
+        slot_offset_m + 0.045
+    } else {
+        slot_offset_m - 0.045
+    };
+    let surface_h = dock_to_receptacle_arm(
+        c,
+        obstacles,
+        color,
+        rec,
+        toss_slot,
         obj_height_m,
         nav_clr,
+        is_right,
     )?;
-    if !confirm_held(c, color, obj_height_m)? {
+    if !confirm_held_for_arm(c, color, obj_height_m, is_right)? {
         let _ = safe_retreat_from_receptacle(c, rec.approach_yaw_deg);
         return Ok(false);
     }
@@ -1117,8 +1332,10 @@ pub fn exec_visual_dock_and_toss_with_policy(
     let mut toss_args = json!({
         "surface_z_m": surface_h,
         "reach_x_m": (rec.reach_x_m + 0.020).min(0.490),
-        "reach_y_m": 0.16,
+        "reach_y_m": if is_right { -0.16 } else { 0.16 },
         "cube_width_m": cube_width_m,
+        "obj_height_m": obj_height_m,
+        "arm": arm_str,
     });
     if let Some(rp) = release_policy {
         toss_args["release_policy"] = rp.clone();
@@ -1222,25 +1439,28 @@ pub fn exec_visual_align_and_push(
 // L2 Skill 5B: `visual_open_drawer` (`tidybot.manip.visual_open_drawer`)
 // ============================================================================
 
-fn scan_for_elevated_color(
+fn scan_for_elevated_color_arm(
     c: &mut impl L2ServiceClient,
     color: &str,
     center_z_world_m: f64,
     reference_world: Option<XY>,
+    is_right: bool,
 ) -> Result<(XY, XY, f64), String> {
-    // `vision::detect_objects_in_camera` projects onto `plane_z_base = obj_h * 0.5 - 0.036`.
-    // Adding +14 mm compensates for top-lit visible face centroid on a 36 mm tall pull bar.
-    let proj_h = ((center_z_world_m + 0.014) * 2.0).clamp(0.16, 1.10);
+    // `vision::detect_objects_in_camera` projects onto `plane_z_world = proj_h * 0.5`.
+    // Use the exact handle-bar center height (`center_z_world_m`) so monocular ray projection
+    // matches true CAD handle X to ±5 mm without under-estimating distance.
+    let proj_h = ((center_z_world_m - 0.002) * 2.0).clamp(0.16, 1.10);
     if let Some(hit) = perceive_floor_color(c, color, proj_h, reference_world)? {
         return Ok(hit);
     }
+    let p_sign = if is_right { -1.0 } else { 1.0 };
     for (pan, tilt) in [
-        (0.28_f64, 0.36_f64),
+        (p_sign * 0.28_f64, 0.36_f64),
         (0.0, 0.36),
-        (0.22, 0.44),
+        (p_sign * 0.22, 0.44),
         (0.0, 0.48),
-        (0.36, 0.28),
-        (-0.22, 0.36),
+        (p_sign * 0.36, 0.28),
+        (-p_sign * 0.22, 0.36),
         (0.0, 0.24),
     ] {
         let _ = c.call_manip("head_look", json!({ "pan_rad": pan, "tilt_rad": tilt, "steps": 24 }))?;
@@ -1254,7 +1474,7 @@ fn scan_for_elevated_color(
 }
 
 /// Visually locates a closed lightweight plastic drawer's colored pull handle via onboard RGB,
-/// aligns the base & left gripper over the bar pocket, pinches the handle bar cleanly with zero
+/// aligns the base & active gripper over the bar pocket, pinches the handle bar cleanly with zero
 /// cabinet contact, pulls the tray smoothly open along `-approach_yaw`, and verifies the real
 /// opening distance via post-pull onboard RGB detection.
 #[allow(clippy::too_many_arguments)]
@@ -1267,10 +1487,42 @@ pub fn exec_visual_open_drawer(
     approach_yaw_deg: f64,
     pull_distance_m: f64,
 ) -> Result<(XY, f64), String> {
+    let (_init_w, after_w, pulled) = exec_visual_open_drawer_arm(
+        c,
+        obstacles,
+        handle_color,
+        handle_hint_xy,
+        handle_z_m,
+        approach_yaw_deg,
+        pull_distance_m,
+        "left",
+    )?;
+    Ok((after_w, pulled))
+}
+
+/// Bimanual-capable version of `exec_visual_open_drawer` returning `(init_handle_world_xy,
+/// opened_handle_world_xy, pulled_m)` so a subsequent `exec_visual_close_drawer_arm` knows the
+/// exact onboard-RGB-measured closed handle pose without ground truth.
+#[allow(clippy::too_many_arguments)]
+pub fn exec_visual_open_drawer_arm(
+    c: &mut impl L2ServiceClient,
+    obstacles: &[L2Obstacle],
+    handle_color: &str,
+    handle_hint_xy: XY,
+    handle_z_m: f64,
+    approach_yaw_deg: f64,
+    pull_distance_m: f64,
+    arm: &str,
+) -> Result<(XY, XY, f64), String> {
     const GRIP_HANDLE_OPEN_RAD: f64 = 0.06; // ~54 mm opening: clears 24 mm bar AND stays 34 mm clear of tray front wall
     const GRIP_HANDLE_PINCH_RAD: f64 = 0.64; // firm compliant pinch on 24 mm handle bar
-    const TARGET_BX: f64 = 0.355;
-    const TARGET_BY: f64 = 0.175;
+    const TARGET_BX: f64 = 0.372;
+
+    let is_right = arm.eq_ignore_ascii_case("right");
+    let arm_str = if is_right { "right" } else { "left" };
+    let y_sign = if is_right { -1.0 } else { 1.0 };
+    let target_by: f64 = y_sign * 0.175;
+    let head_pan: f64 = y_sign * 0.28;
 
     let (s, cs) = approach_yaw_deg.to_radians().sin_cos();
     let fwd = [cs, s];
@@ -1279,93 +1531,117 @@ pub fn exec_visual_open_drawer(
 
     let _ = c.call_manip("nav_posture", json!({ "steps": 55 }))?;
     let stage_xy = [
-        handle_hint_xy[0] - fwd[0] * 0.60 - left[0] * TARGET_BY,
-        handle_hint_xy[1] - fwd[1] * 0.60 - left[1] * TARGET_BY,
+        handle_hint_xy[0] - fwd[0] * 0.60 - left[0] * target_by,
+        handle_hint_xy[1] - fwd[1] * 0.60 - left[1] * target_by,
     ];
     exec_safe_nav_corridor(c, obstacles, stage_xy, 0.30, 0.22)?;
     exec_face_heading(c, approach_yaw_deg, 0.55)?;
-    let _ = c.call_manip("observe_posture", json!({ "steps": 55 }))?;
-    let _ = c.call_manip("head_look", json!({ "pan_rad": 0.28, "tilt_rad": 0.36, "steps": 24 }))?;
+    let _ = c.call_manip("observe_posture", json!({ "steps": 55, "arm": arm_str }))?;
+    let _ = c.call_manip("head_look", json!({ "pan_rad": head_pan, "tilt_rad": 0.36, "steps": 24 }))?;
 
     let (_, w_init, _) =
-        scan_for_elevated_color(c, handle_color, handle_z_m, Some(handle_hint_xy))
-            .or_else(|_| scan_for_elevated_color(c, handle_color, handle_z_m, None))?;
+        scan_for_elevated_color_arm(c, handle_color, handle_z_m, Some(handle_hint_xy), is_right)
+            .or_else(|_| scan_for_elevated_color_arm(c, handle_color, handle_z_m, None, is_right))?;
     let mut ref_w = w_init;
     let mut last_w = w_init;
 
     for attempt in 0..2 {
-        // Closed-loop onboard RGB alignment so handle bar lands at base [0.355, 0.175]
-        // (base front bumper remains ~21 cm clear of cabinet and ~14 cm clear of handle).
-        let mut handle_b = [TARGET_BX, TARGET_BY];
-        for _ in 0..7 {
-            let (b, w, yaw) = scan_for_elevated_color(c, handle_color, handle_z_m, Some(ref_w))
-                .or_else(|_| scan_for_elevated_color(c, handle_color, handle_z_m, None))?;
+        // Closed-loop onboard RGB alignment so handle bar lands inside the arm's IK sweet spot
+        // ([0.331..0.385, ±0.147..±0.203]) without unnecessary 90°-turn micro-strafes.
+        let mut handle_b = [TARGET_BX, target_by];
+        for _ in 0..4 {
+            let (b, w, yaw) =
+                scan_for_elevated_color_arm(c, handle_color, handle_z_m, Some(ref_w), is_right)
+                    .or_else(|_| {
+                        scan_for_elevated_color_arm(c, handle_color, handle_z_m, None, is_right)
+                    })?;
             ref_w = w;
             handle_b = b;
-            if wrap_deg(approach_yaw_deg - yaw).abs() > 2.5 {
-                exec_face_heading(c, approach_yaw_deg, 0.45)?;
+            if wrap_deg(approach_yaw_deg - yaw).abs() > 3.0 {
+                exec_face_heading(c, approach_yaw_deg, 0.55)?;
                 continue;
             }
             let dx = b[0] - TARGET_BX;
-            let dy = b[1] - TARGET_BY;
-            if (TARGET_BX - 0.014..=TARGET_BX + 0.016).contains(&b[0])
-                && (TARGET_BY - 0.016..=TARGET_BY + 0.016).contains(&b[1])
+            let dy = b[1] - target_by;
+            if (TARGET_BX - 0.018..=TARGET_BX + 0.028).contains(&b[0])
+                && (target_by - 0.028..=target_by + 0.028).contains(&b[1])
             {
                 break;
             }
-            if dy.abs() > 0.010 {
+            if dy.abs() > 0.024 {
                 let _ = c.call_nav(
                     "strafe_distance",
-                    json!({ "distance_m": clamp(dy * 0.92, -0.18, 0.18), "speed_m_s": 0.075 }),
+                    json!({ "distance_m": clamp(dy * 0.92, -0.18, 0.18), "speed_m_s": 0.14 }),
                 )?;
             }
-            if dx.abs() > 0.010 {
+            if dx.abs() > 0.020 {
                 let _ = c.call_nav(
                     "drive_distance",
-                    json!({ "distance_m": clamp(dx * 0.92, -0.18, 0.24), "speed_m_s": 0.085 }),
+                    json!({ "distance_m": clamp(dx * 0.92, -0.18, 0.24), "speed_m_s": 0.11 }),
                 )?;
             }
         }
         // Final fresh onboard RGB measurement right before descent.
         let _ = c.call_manip("step", json!({ "steps": 8 }))?;
         if let Ok((b_fresh, w_fresh, _)) =
-            scan_for_elevated_color(c, handle_color, handle_z_m, Some(ref_w))
+            scan_for_elevated_color_arm(c, handle_color, handle_z_m, Some(ref_w), is_right)
         {
             handle_b = b_fresh;
             ref_w = w_fresh;
         }
 
-        // Plant right arm behind base as counterweight (matching `grasp_floor_object`) for <1° tilt.
+        // Plant opposite arm behind base as counterweight (matching `grasp_floor_object`) for <1° tilt.
+        let cw_vals = if is_right {
+            json!({
+                "left_j1_yaw": -2.55,
+                "left_j2_pitch": 1.80,
+                "left_j3_pitch": -1.55,
+                "left_j4_pitch": -0.40,
+                "left_j5_roll": 0.0,
+                "left_j6_gripper": 0.40,
+                "right_j6_gripper": GRIP_HANDLE_OPEN_RAD,
+            })
+        } else {
+            json!({
+                "right_j1_yaw": -2.55,
+                "right_j2_pitch": 1.80,
+                "right_j3_pitch": -1.55,
+                "right_j4_pitch": -0.40,
+                "right_j5_roll": 0.0,
+                "right_j6_gripper": 0.40,
+                "left_j6_gripper": GRIP_HANDLE_OPEN_RAD,
+            })
+        };
         let _ = c.call_manip(
             "set_joints",
             json!({
-                "values": {
-                    "right_j1_yaw": -2.55,
-                    "right_j2_pitch": 1.80,
-                    "right_j3_pitch": -1.55,
-                    "right_j4_pitch": -0.40,
-                    "right_j5_roll": 0.0,
-                    "right_j6_gripper": 0.40,
-                    "left_j6_gripper": GRIP_HANDLE_OPEN_RAD,
-                },
+                "values": cw_vals,
                 "steps": 60,
                 "settle_steps": 8,
             }),
         )?;
 
-        let bx = handle_b[0].clamp(0.320, 0.405);
-        let by = handle_b[1].clamp(0.135, 0.215);
+        // Shift hook target 14 mm toward `-X` so `left_wrist_cam` stays >2.5 cm clear of the
+        // `Plastic Drawer Cabinet` top lip even under ±1.5 cm RGB depth noise, while fixed
+        // `finger_a` (+27 mm along `+X` when open) still drops squarely inside the 68 mm pocket.
+        let bx = (handle_b[0] - 0.014).clamp(0.330, 0.405);
+        let by = if is_right {
+            handle_b[1].clamp(-0.215, -0.135)
+        } else {
+            handle_b[1].clamp(0.135, 0.215)
+        };
         let handle_z_base = (handle_z_m - 0.034).clamp(0.10, 0.44);
         let hover_z_base = (handle_z_base + 0.085).min(0.52);
 
         // First stage back clear of cabinet roof with directed `hook` orientation (`jaw = PI`):
-        // fixed rigid `left_finger_a` sits on the `+X` side (inside the handle pocket) while
-        // moving `left_finger_b` opens freely along `-X` into empty room air!
+        // fixed rigid `finger_a` sits on the `+X` side (inside the handle pocket) while
+        // moving `finger_b` opens freely along `-X` into empty room air!
         let _ = c.call_manip(
             "move_arm_ik",
             json!({
                 "target_xyz": [0.24, by, (handle_z_base + 0.14).min(0.54)],
                 "mode": "hook",
+                "arm": arm_str,
                 "cube_width_m": 0.024,
                 "jaw_close_yaw_base": std::f64::consts::PI,
                 "steps": 50,
@@ -1380,6 +1656,7 @@ pub fn exec_visual_open_drawer(
             json!({
                 "target_xyz": [bx, by, hover_z_base],
                 "mode": "hook_nearby",
+                "arm": arm_str,
                 "cube_width_m": 0.024,
                 "jaw_close_yaw_base": std::f64::consts::PI,
                 "steps": 45,
@@ -1389,16 +1666,17 @@ pub fn exec_visual_open_drawer(
         )?;
         if !hov["ok"].as_bool().unwrap_or(false) {
             return Err(format!(
-                "exec_visual_open_drawer pre-hook IK failed at [{bx:.3},{by:.3},{hover_z_base:.3}]: {hov}"
+                "exec_visual_open_drawer pre-hook IK failed (arm={arm_str}) at [{bx:.3},{by:.3},{hover_z_base:.3}]: {hov}"
             ));
         }
 
-        // Descend straight down so fixed `left_finger_a` hooks into the 6.8 cm pocket behind the bar.
+        // Descend straight down so fixed `finger_a` hooks into the 6.8 cm pocket behind the bar.
         let desc = c.call_manip(
             "move_arm_ik",
             json!({
                 "target_xyz": [bx, by, handle_z_base],
                 "mode": "hook_nearby",
+                "arm": arm_str,
                 "cube_width_m": 0.024,
                 "jaw_close_yaw_base": std::f64::consts::PI,
                 "steps": 45,
@@ -1408,21 +1686,22 @@ pub fn exec_visual_open_drawer(
         )?;
         if !desc["ok"].as_bool().unwrap_or(false) {
             return Err(format!(
-                "exec_visual_open_drawer descend IK failed at [{bx:.3},{by:.3},{handle_z_base:.3}]: {desc}"
+                "exec_visual_open_drawer descend IK failed (arm={arm_str}) at [{bx:.3},{by:.3},{handle_z_base:.3}]: {desc}"
             ));
         }
 
         // Pinch the handle bar firmly and pull straight backward along `-fwd`.
-        let _ = c.call_manip("close_gripper", json!({ "val": GRIP_HANDLE_PINCH_RAD }))?;
+        let _ = c.call_manip("close_gripper", json!({ "val": GRIP_HANDLE_PINCH_RAD, "arm": arm_str }))?;
         let _ = c.call_manip("step", json!({ "steps": 10 }))?;
 
         let pulled_so_far = ((w_init[0] - ref_w[0]) * fwd[0] + (w_init[1] - ref_w[1]) * fwd[1]).max(0.0);
-        let remaining = (target_pull - pulled_so_far).clamp(0.08, 0.28);
-        // Add +35 mm slack take-up between fixed `left_finger_a` inside the pocket and the bar back face.
+        let remaining = (target_pull - pulled_so_far).clamp(0.06, 0.23);
+        // Keep pull stroke <= 0.225 m so the 0.10 kg low-friction tray coasts to ~0.22-0.24 m
+        // without cantilevered tipping out of the cabinet.
         let pull_cmd = if attempt == 0 {
-            (target_pull + 0.035).clamp(0.18, 0.31)
+            (target_pull + 0.005).clamp(0.18, 0.225)
         } else {
-            (remaining + 0.035).clamp(0.09, 0.26)
+            (remaining + 0.008).clamp(0.06, 0.18)
         };
         let _ = c.call_nav(
             "drive_distance",
@@ -1431,13 +1710,14 @@ pub fn exec_visual_open_drawer(
         let _ = sense_pose(c)?;
 
         // Release bar cleanly, lift straight up clear of the handle, and back up.
-        let _ = c.call_manip("open_gripper", json!({ "val": GRIP_HANDLE_OPEN_RAD }))?;
+        let _ = c.call_manip("open_gripper", json!({ "val": GRIP_HANDLE_OPEN_RAD, "arm": arm_str }))?;
         let _ = c.call_manip("step", json!({ "steps": 10 }))?;
         let _ = c.call_manip(
             "move_arm_ik",
             json!({
                 "target_xyz": [bx, by, (handle_z_base + 0.11).min(0.54)],
                 "mode": "hook_nearby",
+                "arm": arm_str,
                 "cube_width_m": 0.024,
                 "jaw_close_yaw_base": std::f64::consts::PI,
                 "steps": 45,
@@ -1446,17 +1726,19 @@ pub fn exec_visual_open_drawer(
             }),
         )?;
         let _ = c.call_nav("drive_distance", json!({ "distance_m": -0.18, "speed_m_s": 0.11 }))?;
-        let _ = c.call_manip("observe_posture", json!({ "steps": 55 }))?;
-        let _ = c.call_manip("head_look", json!({ "pan_rad": 0.28, "tilt_rad": 0.36, "steps": 24 }))?;
+        let _ = c.call_manip("observe_posture", json!({ "steps": 55, "arm": arm_str }))?;
+        let _ = c.call_manip("head_look", json!({ "pan_rad": head_pan, "tilt_rad": 0.36, "steps": 24 }))?;
 
         // Re-detect the handle via live onboard RGB to verify true physical pull displacement!
-        if let Ok((_, w_after, _)) = scan_for_elevated_color(c, handle_color, handle_z_m, None) {
+        if let Ok((_, w_after, _)) =
+            scan_for_elevated_color_arm(c, handle_color, handle_z_m, None, is_right)
+        {
             last_w = w_after;
             ref_w = w_after;
             let pulled = (w_init[0] - w_after[0]) * fwd[0] + (w_init[1] - w_after[1]) * fwd[1];
             if pulled >= target_pull * 0.72 {
                 let _ = c.call_manip("nav_posture", json!({ "steps": 55 }))?;
-                return Ok((w_after, pulled));
+                return Ok((w_init, w_after, pulled));
             }
         }
     }
@@ -1464,10 +1746,281 @@ pub fn exec_visual_open_drawer(
     let _ = c.call_manip("nav_posture", json!({ "steps": 55 }))?;
     let pulled = (w_init[0] - last_w[0]) * fwd[0] + (w_init[1] - last_w[1]) * fwd[1];
     if pulled >= 0.12 {
-        Ok((last_w, pulled))
+        Ok((w_init, last_w, pulled))
     } else {
         Err(format!(
-            "exec_visual_open_drawer({handle_color}) only opened drawer by {pulled:.3}m (target {target_pull:.3}m)"
+            "exec_visual_open_drawer({handle_color}, arm={arm_str}) only opened drawer by {pulled:.3}m (target {target_pull:.3}m)"
+        ))
+    }
+}
+
+// ============================================================================
+// L2 Skill 5C: `visual_close_drawer` (`tidybot.manip.visual_close_drawer`)
+// ============================================================================
+
+/// Visually locates an open lightweight plastic drawer's colored pull handle via onboard RGB,
+/// hooks & pinches the bar cleanly with the requested arm (`left` or `right`), pushes the tray
+/// smoothly flush closed along `+approach_yaw` with zero cabinet contact, and verifies the real
+/// closed position via post-push onboard RGB detection.
+#[allow(clippy::too_many_arguments)]
+pub fn exec_visual_close_drawer_arm(
+    c: &mut impl L2ServiceClient,
+    obstacles: &[L2Obstacle],
+    handle_color: &str,
+    open_handle_hint_xy: XY,
+    closed_handle_hint_xy: XY,
+    handle_z_m: f64,
+    approach_yaw_deg: f64,
+    push_distance_m: f64,
+    arm: &str,
+) -> Result<(XY, f64), String> {
+    const GRIP_HANDLE_OPEN_RAD: f64 = 0.06;
+    const GRIP_HANDLE_PINCH_RAD: f64 = 0.64;
+    const TARGET_BX: f64 = 0.368;
+
+    let is_right = arm.eq_ignore_ascii_case("right");
+    let arm_str = if is_right { "right" } else { "left" };
+    let y_sign = if is_right { -1.0 } else { 1.0 };
+    let target_by: f64 = y_sign * 0.175;
+    let head_pan: f64 = y_sign * 0.28;
+
+    let (s, cs) = approach_yaw_deg.to_radians().sin_cos();
+    let fwd = [cs, s];
+    let left = [-s, cs];
+
+    let _ = c.call_manip("nav_posture", json!({ "steps": 55 }))?;
+    let stage_xy = [
+        open_handle_hint_xy[0] - fwd[0] * 0.56 - left[0] * target_by,
+        open_handle_hint_xy[1] - fwd[1] * 0.56 - left[1] * target_by,
+    ];
+    exec_safe_nav_corridor(c, obstacles, stage_xy, 0.30, 0.22)?;
+    exec_face_heading(c, approach_yaw_deg, 0.55)?;
+    let _ = c.call_manip("observe_posture", json!({ "steps": 55, "arm": arm_str }))?;
+    let _ = c.call_manip("head_look", json!({ "pan_rad": head_pan, "tilt_rad": 0.36, "steps": 24 }))?;
+
+    let (_, w_start, _) =
+        scan_for_elevated_color_arm(c, handle_color, handle_z_m, Some(open_handle_hint_xy), is_right)
+            .or_else(|_| scan_for_elevated_color_arm(c, handle_color, handle_z_m, None, is_right))?;
+    let mut ref_w = w_start;
+    let mut last_w = w_start;
+
+    for attempt in 0..2 {
+        let remaining_before =
+            ((closed_handle_hint_xy[0] - ref_w[0]) * fwd[0] + (closed_handle_hint_xy[1] - ref_w[1]) * fwd[1])
+                .max(0.0);
+        if remaining_before <= 0.045 {
+            let _ = c.call_manip("nav_posture", json!({ "steps": 55 }))?;
+            let pushed = ((ref_w[0] - w_start[0]) * fwd[0] + (ref_w[1] - w_start[1]) * fwd[1]).max(0.0);
+            return Ok((ref_w, pushed));
+        }
+
+        // Closed-loop onboard RGB alignment so the OPEN handle bar lands inside the arm's IK
+        // sweet spot ([0.331..0.385, ±0.147..±0.203]) without excessive micro-strafe turns.
+        let mut handle_b = [TARGET_BX, target_by];
+        for _ in 0..4 {
+            let (b, w, yaw) =
+                scan_for_elevated_color_arm(c, handle_color, handle_z_m, Some(ref_w), is_right)
+                    .or_else(|_| {
+                        scan_for_elevated_color_arm(c, handle_color, handle_z_m, None, is_right)
+                    })?;
+            ref_w = w;
+            handle_b = b;
+            if wrap_deg(approach_yaw_deg - yaw).abs() > 3.0 {
+                exec_face_heading(c, approach_yaw_deg, 0.55)?;
+                continue;
+            }
+            let dx = b[0] - TARGET_BX;
+            let dy = b[1] - target_by;
+            if (TARGET_BX - 0.018..=TARGET_BX + 0.028).contains(&b[0])
+                && (target_by - 0.028..=target_by + 0.028).contains(&b[1])
+            {
+                break;
+            }
+            if dy.abs() > 0.024 {
+                let _ = c.call_nav(
+                    "strafe_distance",
+                    json!({ "distance_m": clamp(dy * 0.92, -0.18, 0.18), "speed_m_s": 0.14 }),
+                )?;
+            }
+            if dx.abs() > 0.020 {
+                let _ = c.call_nav(
+                    "drive_distance",
+                    json!({ "distance_m": clamp(dx * 0.92, -0.18, 0.24), "speed_m_s": 0.11 }),
+                )?;
+            }
+        }
+        let _ = c.call_manip("step", json!({ "steps": 8 }))?;
+        if let Ok((b_fresh, w_fresh, _)) =
+            scan_for_elevated_color_arm(c, handle_color, handle_z_m, Some(ref_w), is_right)
+        {
+            handle_b = b_fresh;
+            ref_w = w_fresh;
+        }
+
+        // Plant opposite arm behind base as counterweight for <1° tilt.
+        let cw_vals = if is_right {
+            json!({
+                "left_j1_yaw": -2.55,
+                "left_j2_pitch": 1.80,
+                "left_j3_pitch": -1.55,
+                "left_j4_pitch": -0.40,
+                "left_j5_roll": 0.0,
+                "left_j6_gripper": 0.40,
+                "right_j6_gripper": GRIP_HANDLE_OPEN_RAD,
+            })
+        } else {
+            json!({
+                "right_j1_yaw": -2.55,
+                "right_j2_pitch": 1.80,
+                "right_j3_pitch": -1.55,
+                "right_j4_pitch": -0.40,
+                "right_j5_roll": 0.0,
+                "right_j6_gripper": 0.40,
+                "left_j6_gripper": GRIP_HANDLE_OPEN_RAD,
+            })
+        };
+        let _ = c.call_manip(
+            "set_joints",
+            json!({
+                "values": cw_vals,
+                "steps": 60,
+                "settle_steps": 8,
+            }),
+        )?;
+
+        // Shift hook target 14 mm toward `-X` so `left_wrist_cam` stays >2.5 cm clear of the
+        // `Plastic Drawer Cabinet` top lip even under ±1.5 cm RGB depth noise, while fixed
+        // `finger_a` (+27 mm along `+X` when open) still drops squarely inside the 68 mm pocket.
+        let bx = (handle_b[0] - 0.014).clamp(0.330, 0.405);
+        let by = if is_right {
+            handle_b[1].clamp(-0.215, -0.135)
+        } else {
+            handle_b[1].clamp(0.135, 0.215)
+        };
+        let handle_z_base = (handle_z_m - 0.034).clamp(0.10, 0.44);
+        let hover_z_base = (handle_z_base + 0.085).min(0.52);
+
+        let _ = c.call_manip(
+            "move_arm_ik",
+            json!({
+                "target_xyz": [0.24, by, (handle_z_base + 0.14).min(0.54)],
+                "mode": "hook",
+                "arm": arm_str,
+                "cube_width_m": 0.024,
+                "jaw_close_yaw_base": std::f64::consts::PI,
+                "steps": 50,
+                "settle_steps": 6,
+                "gripper": GRIP_HANDLE_OPEN_RAD,
+            }),
+        )?;
+
+        let hov = c.call_manip(
+            "move_arm_ik",
+            json!({
+                "target_xyz": [bx, by, hover_z_base],
+                "mode": "hook_nearby",
+                "arm": arm_str,
+                "cube_width_m": 0.024,
+                "jaw_close_yaw_base": std::f64::consts::PI,
+                "steps": 45,
+                "settle_steps": 6,
+                "gripper": GRIP_HANDLE_OPEN_RAD,
+            }),
+        )?;
+        if !hov["ok"].as_bool().unwrap_or(false) {
+            return Err(format!(
+                "exec_visual_close_drawer pre-hook IK failed (arm={arm_str}) at [{bx:.3},{by:.3},{hover_z_base:.3}]: {hov}"
+            ));
+        }
+
+        let desc = c.call_manip(
+            "move_arm_ik",
+            json!({
+                "target_xyz": [bx, by, handle_z_base],
+                "mode": "hook_nearby",
+                "arm": arm_str,
+                "cube_width_m": 0.024,
+                "jaw_close_yaw_base": std::f64::consts::PI,
+                "steps": 45,
+                "settle_steps": 8,
+                "gripper": GRIP_HANDLE_OPEN_RAD,
+            }),
+        )?;
+        if !desc["ok"].as_bool().unwrap_or(false) {
+            return Err(format!(
+                "exec_visual_close_drawer descend IK failed (arm={arm_str}) at [{bx:.3},{by:.3},{handle_z_base:.3}]: {desc}"
+            ));
+        }
+
+        // Pinch handle bar cleanly and drive gently FORWARD along `+fwd` to slide drawer shut!
+        let _ = c.call_manip("close_gripper", json!({ "val": GRIP_HANDLE_PINCH_RAD, "arm": arm_str }))?;
+        let _ = c.call_manip("step", json!({ "steps": 10 }))?;
+
+        let rem_now =
+            ((closed_handle_hint_xy[0] - ref_w[0]) * fwd[0] + (closed_handle_hint_xy[1] - ref_w[1]) * fwd[1])
+                .max(0.0);
+        // Stop ~24 mm short of the cabinet hard stop so the drawer seats well inside `<= 0.075 m`
+        // flush tolerance while fixed `finger_a` (inside the handle pocket) stays strictly clear
+        // of the static `Plastic Drawer Cabinet` front face & top lip.
+        let push_cmd = if attempt == 0 {
+            let est = if rem_now > 0.04 { rem_now } else { push_distance_m };
+            (est - 0.024).clamp(0.05, 0.28)
+        } else {
+            (rem_now - 0.020).clamp(0.04, 0.22)
+        };
+        let _ = c.call_nav(
+            "drive_distance",
+            json!({ "distance_m": push_cmd, "speed_m_s": 0.068 }),
+        )?;
+        let _ = sense_pose(c)?;
+
+        // Release bar cleanly, lift straight up clear of the cabinet, and back up.
+        let _ = c.call_manip("open_gripper", json!({ "val": GRIP_HANDLE_OPEN_RAD, "arm": arm_str }))?;
+        let _ = c.call_manip("step", json!({ "steps": 10 }))?;
+        let _ = c.call_manip(
+            "move_arm_ik",
+            json!({
+                "target_xyz": [bx, by, (handle_z_base + 0.11).min(0.54)],
+                "mode": "hook_nearby",
+                "arm": arm_str,
+                "cube_width_m": 0.024,
+                "jaw_close_yaw_base": std::f64::consts::PI,
+                "steps": 45,
+                "settle_steps": 8,
+                "gripper": GRIP_HANDLE_OPEN_RAD,
+            }),
+        )?;
+        let _ = c.call_nav("drive_distance", json!({ "distance_m": -0.20, "speed_m_s": 0.11 }))?;
+        let _ = c.call_manip("observe_posture", json!({ "steps": 55, "arm": arm_str }))?;
+        let _ = c.call_manip("head_look", json!({ "pan_rad": head_pan, "tilt_rad": 0.36, "steps": 24 }))?;
+
+        // Re-detect the handle via live onboard RGB to verify it returned flush closed!
+        if let Ok((_, w_after, _)) =
+            scan_for_elevated_color_arm(c, handle_color, handle_z_m, None, is_right)
+        {
+            last_w = w_after;
+            ref_w = w_after;
+            let rem_after = ((closed_handle_hint_xy[0] - w_after[0]) * fwd[0]
+                + (closed_handle_hint_xy[1] - w_after[1]) * fwd[1])
+                .max(0.0);
+            if rem_after <= 0.060 {
+                let _ = c.call_manip("nav_posture", json!({ "steps": 55 }))?;
+                let pushed = ((w_after[0] - w_start[0]) * fwd[0] + (w_after[1] - w_start[1]) * fwd[1]).max(0.0);
+                return Ok((w_after, pushed));
+            }
+        }
+    }
+
+    let _ = c.call_manip("nav_posture", json!({ "steps": 55 }))?;
+    let pushed = ((last_w[0] - w_start[0]) * fwd[0] + (last_w[1] - w_start[1]) * fwd[1]).max(0.0);
+    let rem_final = ((closed_handle_hint_xy[0] - last_w[0]) * fwd[0]
+        + (closed_handle_hint_xy[1] - last_w[1]) * fwd[1])
+        .max(0.0);
+    if rem_final <= 0.085 || pushed >= 0.14 {
+        Ok((last_w, pushed))
+    } else {
+        Err(format!(
+            "exec_visual_close_drawer({handle_color}, arm={arm_str}) left drawer {rem_final:.3}m open (pushed {pushed:.3}m)"
         ))
     }
 }

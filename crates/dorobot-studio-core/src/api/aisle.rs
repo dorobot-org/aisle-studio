@@ -1,5 +1,11 @@
 //! Local simulation jobs shared by the four AISLE Studio panels.
+mod cohort;
+mod device;
+use cohort::evaluate_native_cohort;
+#[cfg(test)]
+use cohort::load_native_cohort;
 mod room_pair;
+pub use device::{device_observer_available, OBSERVER_SETUP};
 pub use dorobot_nexus_native::{LiveCadenceBasis, LiveViewControl, LiveViewMode, SimViewWindow};
 mod fleet_watch;
 use serde_json::Value;
@@ -209,44 +215,6 @@ pub fn load_recording_channels(trial_dir: &Path) -> Option<RecordingChannels> {
     })
 }
 
-pub fn python_command(studio: &Path) -> io::Result<Command> {
-    let resources = crate::runtime::resources();
-    let python = std::env::var_os("DOROBOT_AISLE_PYTHON")
-        .map(PathBuf::from)
-        .or_else(|| resources.as_ref().map(|r| r.join("runtime/python/bin/python3")))
-        .unwrap_or_else(|| {
-            let local = studio.join(".venv-aisle/bin/python");
-            if local.is_file() { local } else { PathBuf::from("python3") }
-        });
-    let repo = std::env::var_os("DOROBOT_AISLE_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let workbench = studio.join("../aisle-workbench-runtime");
-            if workbench.join("src/aisle").is_dir() {
-                workbench
-            } else {
-                studio.join("../AISLE")
-            }
-        });
-    let mut cmd = Command::new(python);
-    crate::runtime::configure(&mut cmd);
-    if repo.join("src/aisle").is_dir() {
-        let mut paths = vec![repo.join("src")];
-        if resources.is_some() {
-            // Keep the installed worker independent of user packages and the app read-only.
-            cmd.env_remove("PYTHONHOME")
-                .env("PYTHONNOUSERSITE", "1")
-                .env("PYTHONDONTWRITEBYTECODE", "1")
-                .env("DOROBOT_AISLE_ROOT", &repo);
-        } else {
-            paths.extend(std::env::split_paths(&std::env::var_os("PYTHONPATH").unwrap_or_default()));
-        }
-        cmd.env("PYTHONPATH", std::env::join_paths(paths).map_err(io::Error::other)?);
-    } else if resources.is_some() || std::env::var_os("DOROBOT_AISLE_ROOT").is_some() {
-        return Err(io::Error::other(format!("Missing AISLE runtime at {}", repo.display())));
-    }
-    Ok(cmd)
-}
 
 /// Controller settings a coding agent proposed for "Ask Codex" / "Revise · Codex".
 #[derive(Debug, Default, PartialEq)]
@@ -688,6 +656,7 @@ pub enum Action {
     ShowDevice,
     DevicePreflight(Option<String>),
     OpenPreflight,
+    EvaluationInputsChanged,
     Evaluate {
         archive: String,
         baseline: Option<String>,
@@ -744,6 +713,7 @@ impl Action {
                 | Self::SetRecordVideo(_)
                 | Self::SetRecordVideoFps(_)
                 | Self::CycleRecordVideoFps
+                | Self::EvaluationInputsChanged
         )
     }
 }
@@ -1354,8 +1324,10 @@ pub struct Workbench {
     device_endpoint: Option<(String, u8)>,
     preflights: std::collections::BTreeMap<String, PathBuf>,
     pub failure_index: usize,
-    evaluation_archive: String,
-    evaluation_baseline: Option<String>,
+    // A single worker owns this request. Edits revoke it, even when the user
+    // subsequently types the same path while the worker is still running.
+    evaluation_request: Option<(String, Option<String>)>,
+    pub last_evaluated_archive: Option<PathBuf>,
     pub room_info: Value,
     pub room_path: Option<PathBuf>,
     pub room_draft_path: Option<PathBuf>,
@@ -1442,8 +1414,8 @@ impl Workbench {
             device_endpoint: None,
             preflights: Default::default(),
             failure_index: 0,
-            evaluation_archive: String::new(),
-            evaluation_baseline: None,
+            evaluation_request: None,
+            last_evaluated_archive: None,
             room_info: Value::Null,
             room_path: None,
             room_draft_path: None,
@@ -1481,18 +1453,12 @@ impl Workbench {
             root,
         };
         if let Ok(entries) = fs::read_dir(&w.root) {
-            let mut last_evaluation = None;
             for entry in entries.flatten() {
                 let path = entry.path();
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 if name.ends_with("-run") && path.is_dir() {
                     w.history.push(path);
-                } else if name.ends_with("-evaluate")
-                    && path.join("evaluation.json").is_file()
-                    && last_evaluation.as_ref().is_none_or(|p| &path > p)
-                {
-                    last_evaluation = Some(path);
                 } else if name.ends_with("-device-preflight") {
                     w.remember_preflight(&path);
                 } else if name.ends_with("-export") {
@@ -1505,9 +1471,8 @@ impl Workbench {
                     }
                 }
             }
-            if let Some(path) = last_evaluation {
-                w.evaluation = read(&path, "evaluation.json").unwrap_or_default();
-            }
+            // Saved evaluation receipts have no live input selection on startup.
+            // Never attach a verdict from disk to an empty or newly edited form.
             w.history.sort();
             let remembered = read(&w.root, "selected-trial.json");
             let selected = remembered
@@ -1618,6 +1583,26 @@ impl Workbench {
     }
     pub fn busy(&self) -> bool {
         self.job.is_some()
+    }
+    fn evaluating(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.op == "evaluate")
+    }
+    fn evaluation_matches(&self, archive: &str, baseline: &str) -> bool {
+        self.evaluation_request.as_ref().is_some_and(|(candidate, compared)| {
+            candidate == archive.trim()
+                && compared.as_deref().is_none_or(|path| path == baseline.trim())
+        })
+    }
+    pub fn evaluation_pending_for(&self, archive: &str, baseline: &str) -> bool {
+        self.evaluating() && self.evaluation_matches(archive, baseline)
+    }
+
+    pub fn evaluation_for(&self, archive: &str, baseline: &str) -> Option<&Value> {
+        let (_, compared) = self.evaluation_request.as_ref()?;
+        (self.evaluation_matches(archive, baseline)
+            && self.evaluation.is_object()
+            && (self.evaluation["comparison"] == true) == compared.is_some())
+            .then_some(&self.evaluation)
     }
     pub fn running_local_trial(&self) -> bool {
         self.job.as_ref().is_some_and(|job| job.op == "run")
@@ -1895,7 +1880,52 @@ impl Workbench {
             .position(|p| Some(p) == self.prepared.as_ref())
     }
     fn receipt(path: &Path) -> Value {
-        if let Some(value) = read(path, "result.json") {
+        if let Some(mut value) = read(path, "result.json") {
+            if value["kind"] == "dora-gate" {
+                if gate_counts(&value["gate"]).is_none() {
+                    if let Some(report) = read(path, "gate_report.json").filter(|r| {
+                        gate_counts(r).is_some()
+                            && (r["scenario_id"].is_null()
+                                || value["scenario_id"].is_null()
+                                || r["scenario_id"] == value["scenario_id"])
+                    }) {
+                        value["gate"] = report;
+                    }
+                }
+                // ImageWAM stores the independent simulator verdict inside the result.
+                // Normalize it in memory, preserving the original file and its digest.
+                if !value["checks"].is_array() && value["judge"]["checks"].is_array() {
+                    value["checks"] = value["judge"]["checks"].clone();
+                }
+                if !value["peak_tilt_deg"].is_number() {
+                    let judge = &value["judge"];
+                    let tilt = judge["eval"]["wheel_guard"]["peak_tilt_deg"]
+                        .as_f64()
+                        .or_else(|| judge["measured"]["peak_tilt_deg"].as_f64())
+                        .or_else(|| judge["peak_tilt_deg"].as_f64())
+                        .or_else(|| {
+                            value["checks"]
+                                .as_array()?
+                                .iter()
+                                .filter_map(|c| c["measured"]["peak_tilt_deg"].as_f64())
+                                .reduce(f64::max)
+                        });
+                    if let Some(tilt) = tilt {
+                        value["peak_tilt_deg"] = serde_json::json!(tilt);
+                    }
+                }
+                if !value["contacts_count"].is_u64() {
+                    if let Some(count) = value["judge"]["eval"]["contacts"]
+                        .as_object()
+                        .map(|c| c.len())
+                    {
+                        value["contacts_count"] = serde_json::json!(count);
+                    }
+                }
+                if !value["sim_time_s"].is_number() && value["judge"]["sim_time_s"].is_number() {
+                    value["sim_time_s"] = value["judge"]["sim_time_s"].clone();
+                }
+            }
             return value;
         }
         let robot = path
@@ -2021,7 +2051,7 @@ impl Workbench {
         self.comparison = if matches!(
             self.evidence["kind"].as_str(),
             Some("table-transfer" | "visual-approach")
-        ) || self.evidence["placed_count"].is_u64()
+        ) || cube_counts(&self.evidence).is_some()
             || self.evidence["final_distance_m"].is_f64()
         {
             None
@@ -2093,7 +2123,6 @@ impl Workbench {
         self.load_preflight();
     }
     fn start_preflight(&mut self, endpoint: Option<String>) -> io::Result<()> {
-        self.preflight = Value::Null;
         if endpoint.is_some()
             && (self.robot != Robot::G1
                 || self.evidence["robot"] != "G1"
@@ -2105,6 +2134,10 @@ impl Workbench {
             ));
         }
         self.device_endpoint = endpoint.as_deref().map(parse_device_endpoint).transpose()?;
+        if endpoint.is_some() {
+            device::Observer::configured()?;
+        }
+        self.preflight = Value::Null;
         self.launch("device-preflight", Planner::Reference, None)
     }
 
@@ -2121,13 +2154,7 @@ impl Workbench {
         running_status: &str,
         onboard_rgb: Option<bool>,
     ) -> Option<io::Result<()>> {
-        // The Rust check below only verifies local files. An explicitly requested
-        // device observation needs the read-only DDS subscriber in the worker.
-        if (op == "device-preflight" && self.device_endpoint.is_some())
-            || std::env::var("DOROBOT_USE_PYTHON_WORKER").as_deref() == Ok("1")
-        {
-            return None;
-        }
+        // Pure-Rust runtime: all supported workbench operations run natively without Python.
         if op == "compare-observations" {
             let Some(pair) = &self.transfer_comparison else {
                 return Some(Err(io::Error::other("Select a matched Nano trial")));
@@ -3037,20 +3064,16 @@ impl Workbench {
                 Some(Ok(()))
             }
             "evaluate" => {
-                if self.evaluation_archive.trim().is_empty()
-                    || self.evaluation_baseline.as_deref() == Some("")
-                {
+                let Some((archive, baseline)) = &self.evaluation_request else {
+                    return Some(Err(io::Error::other("Choose a batch to verify")));
+                };
+                if archive.is_empty() || baseline.as_deref() == Some("") {
                     return Some(Err(io::Error::other(
                         "Enter the archive path for each selected cohort",
                     )));
                 }
-                let archive = PathBuf::from(self.evaluation_archive.trim());
-                let baseline = self
-                    .evaluation_baseline
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from);
+                let archive = PathBuf::from(archive);
+                let baseline = baseline.as_deref().map(PathBuf::from);
                 if let Err(e) = fs::create_dir_all(&out_dir) {
                     return Some(Err(e));
                 }
@@ -3149,6 +3172,9 @@ impl Workbench {
                     return Some(Err(e));
                 }
                 let run_dir = out_dir.clone();
+                let endpoint = self.device_endpoint.take();
+                let cancel = Arc::new(dorobot_nexus_native::SimCancel::default());
+                let stop = cancel.clone();
                 let handle = std::thread::Builder::new()
                     .name("aisle-native-preflight".into())
                     .spawn(move || {
@@ -3176,8 +3202,11 @@ impl Workbench {
                                 "Select a successful simulation trial with its original controller and model",
                             ));
                         }
-                        let report = serde_json::json!({
+                        let mut report = serde_json::json!({
                             "state": "Simulation files checked",
+                            "motor_commands_sent": 0,
+                            "simulation_result_sha256":dorobot_nexus_native::sha256_file(&res_path)?,
+                            "kind":res["kind"],
                             "physical_qualification": false,
                             "source_kind": "Local simulation files",
                             "read_only": true,
@@ -3189,10 +3218,17 @@ impl Workbench {
                             "trial": trial.file_name().and_then(|s| s.to_str()).unwrap_or(""),
                             "mode": "native-rust-preflight",
                         });
-                        fs::write(
-                            run_dir.join("preflight.json"),
-                            serde_json::to_vec_pretty(&report).unwrap_or_default(),
-                        )?;
+                        if let Some((interface, domain)) = endpoint {
+                            if robot != "G1" || res["kind"] != "standing-inspection" {
+                                return Err(io::Error::other("G1 standing trial required for DDS observation"));
+                            }
+                            device::Observer::configured()?.observe(&interface, domain, &run_dir, &stop, &mut report)?;
+                        }
+                        if stop.begin_publishing() {
+                            let tmp = run_dir.join("preflight.tmp");
+                            fs::write(&tmp, serde_json::to_vec_pretty(&report)?)?;
+                            fs::rename(tmp, run_dir.join("preflight.json"))?;
+                        }
                         Ok(())
                     });
                 let Ok(handle) = handle else {
@@ -3200,7 +3236,7 @@ impl Workbench {
                 };
                 self.status = running_status.to_owned();
                 self.job = Some(Job {
-                    runner: JobRunner::Native(Some(handle)),
+                    runner: JobRunner::NativeRun(Some(handle), cancel),
                     dir: out_dir,
                     op,
                     last: Instant::now(),
@@ -3241,16 +3277,13 @@ impl Workbench {
         };
         let running_status = format!("Running · {robot_name} · {op}");
         let dir = self.root.join(format!("{now}-{robot_name}-{op}"));
-        let studio = crate::runtime::root();
 
         // Pure-native Rust Nexus3D + native coding-agent + native LeRobot export + native
-        // trainers/calibration path! Runs with ZERO Python and ZERO MCP across all 4 simulation
-        // recipes (`joint-inspection`, `visual-approach`, `table-transfer`, `standing-inspection`)
-        // unless `DOROBOT_USE_PYTHON_WORKER=1` is explicitly set.
+        // trainers/calibration path (ZERO Python and ZERO MCP).
         if let Some(native_res) = self.try_launch_native(
             op,
             planner,
-            feedback.clone(),
+            feedback,
             &robot_name,
             &dir,
             &running_status,
@@ -3258,263 +3291,9 @@ impl Workbench {
         ) {
             return native_res;
         }
-        if onboard_rgb.is_some() {
-            return Err(io::Error::other(
-                "Explicit controller perception requires the Nexus worker",
-            ));
-        }
-
-        let worker = studio.join("tools/aisle_workbench/worker.py");
-        if !worker.is_file() {
-            return Err(io::Error::other(
-                "Install the AISLE workbench source checkout and its Python environment",
-            ));
-        }
-        let mut cmd=python_command(&studio)?;
-        cmd.arg(worker)
-            .arg(if op == "fleet-watch" { "fleet" } else { op })
-            .arg("--out")
-            .arg(&dir)
-            .arg("--robot")
-            .arg(&robot_name);
-        if op == "calibrate" {
-            cmd.arg("--camera-survey").arg(self.calibration_request.take().ok_or_else(|| io::Error::other("Choose a camera survey"))?);
-        }
-        if op == "prepare" && self.robot == Robot::Nano && !self.robot_calibration.is_null() {
-            cmd.arg("--camera-profile").arg(self.root.join("nano-camera-profile.json"));
-        }
-        if let Some(run) = feedback.as_ref().filter(|_| op != "export") {
-            cmd.arg("--feedback").arg(run);
-        }
-        if op == "device-preflight" {
-            let trial = self
-                .selected
-                .as_ref()
-                .ok_or_else(|| io::Error::other("Select a simulation trial first"))?;
-            cmd.arg("--trial").arg(trial);
-            if let Some((interface, domain)) = &self.device_endpoint {
-                cmd.args([
-                    "--device-mode",
-                    "subscribe",
-                    "--device-interface",
-                    interface,
-                    "--dds-domain",
-                    &domain.to_string(),
-                ]);
-            }
-        }
-        if op == "compare-observations" {
-            let pair = self
-                .transfer_comparison
-                .as_ref()
-                .ok_or_else(|| io::Error::other("Select a matched Nano trial"))?;
-            for (flag, packet) in ["--previous-packet", "--current-packet"]
-                .into_iter()
-                .zip(&pair.packets)
-            {
-                if let Some((dir, tick)) = packet {
-                    cmd.arg(flag).arg(dir).arg(tick.to_string());
-                }
-            }
-        }
-        if op == "evaluate" {
-            if self.evaluation_archive.is_empty() || self.evaluation_baseline.as_deref() == Some("")
-            {
-                return Err(io::Error::other(
-                    "Enter the archive path for each selected cohort",
-                ));
-            }
-            cmd.arg("--archive").arg(&self.evaluation_archive);
-            if let Some(path) = &self.evaluation_baseline {
-                cmd.arg("--baseline").arg(path);
-            }
-        }
-        if op == "room-apply" {
-            cmd.arg("--room-revision")
-                .arg(
-                    self.room_draft_path
-                        .as_deref()
-                        .ok_or_else(|| io::Error::other("Review a draft first"))?,
-                )
-                .arg("--room-hash")
-                .arg(
-                    self.room_draft_receipt["sha256"]
-                        .as_str()
-                        .ok_or_else(|| io::Error::other("Missing draft hash"))?,
-                )
-                .arg("--seed")
-                .arg(self.layout_seed.to_string());
-        }
-        if op == "room-draft" {
-            cmd.arg("--provider").arg(planner.name());
-        }
-        if matches!(op, "room" | "room-draft") {
-            match self.room_request.take() {
-                Some(RoomRequest::Survey { source, edit }) => {
-                    if !source.trim().is_empty() {
-                        cmd.arg("--room-source").arg(source.trim());
-                    }
-                    if !edit.trim().is_empty() {
-                        cmd.arg("--room-edit").arg(edit.trim());
-                    }
-                }
-                Some(RoomRequest::Environment { ambient, friction }) if self.room_path.is_some() => {
-                    cmd.arg(format!("--room-ambient={}", ambient.trim()));
-                    cmd.arg(format!("--floor-friction={}", friction.trim()));
-                }
-                _ => return Err(io::Error::other("Choose a survey or edit the selected room")),
-            }
-            cmd.arg("--seed").arg(self.layout_seed.to_string());
-        }
-        let mobile =
-            self.plan["kind"] == "table-transfer" || self.plan["kind"] == "visual-approach";
-        let capture_onboard = op == "prepare"
-            && self.onboard_context
-            && self.robot == Robot::Nano
-            && planner != Planner::Reference;
-        if capture_onboard {
-            cmd.arg("--onboard-context")
-                .arg("--seed")
-                .arg(self.layout_seed.to_string());
-        }
-        let submitting = op == "fleet"
-            && matches!(
-                self.worker_action,
-                WorkerAction::Stream | WorkerAction::Observations
-            );
-        if matches!(op, "fleet" | "fleet-watch") {
-            let action = if op == "fleet-watch" {
-                WorkerAction::Watch
-            } else {
-                self.worker_action
-            };
-            cmd.args(["--fleet-action", action.name(), "--node", &self.worker_node]);
-            if matches!(action, WorkerAction::Observations) {
-                cmd.arg("--observation-period-s")
-                    .arg(self.background_period_s.to_string())
-                    .args(["--observation-clock", self.observation_clock.name()]);
-            }
-            if self.fleet["node"].as_str() == Some(&self.worker_node) {
-                if let Some(id) = self.fleet["selected"]["id"].as_str() {
-                    cmd.args(["--job-id", id]);
-                }
-            }
-        }
-        let active_bound=if op=="prepare" || op=="run" || submitting {
-            crate::survey::Survey::new(self.root.join("survey")).active_task_for(self.robot.name()).map_err(io::Error::other)?
-        }else{None};
-        if let Some((sha,path))=&active_bound {
-            if op!="prepare" && self.plan["bound_task_sha256"].as_str()!=Some(sha.as_str()){
-                return Err(io::Error::other("Prepare a controller for the selected scene task first"));
-            }
-            cmd.arg("--bound-task").arg(path).arg("--bound-task-sha256").arg(sha);
-        }else if (op=="run"||submitting) && self.plan["bound_task_sha256"].is_string(){
-            return Err(io::Error::other("Select this controller’s bound task or prepare a new controller for the active scene"));
-        }
-        if active_bound.is_none() && (op == "room" || ((op == "run" || submitting) && mobile) || capture_onboard) {
-            if let Some(path) = &self.room_path {
-                cmd.arg("--room-revision").arg(path).arg("--room-hash").arg(
-                    self.room_selection["sha256"]
-                        .as_str()
-                        .ok_or_else(|| io::Error::other("Missing room revision hash"))?,
-                );
-            }
-        }
-        if matches!(op, "train-reach" | "train-grasp") {
-            cmd.arg("--dataset").arg(
-                self.dataset
-                    .as_ref()
-                    .ok_or_else(|| io::Error::other("Export the selected episode first"))?,
-            );
-        }
-        if matches!(op, "export" | "train-reach" | "train-grasp") {
-            cmd.arg("--trial").arg(
-                feedback
-                    .as_ref()
-                    .filter(|_| op == "export")
-                    .or(self.selected.as_ref())
-                    .ok_or_else(|| io::Error::other("Select a recorded trial"))?,
-            );
-        }
-        if op == "prepare" {
-            cmd.args(["--provider", planner.name(), "--task", &self.task]);
-        }
-        if op == "run" && self.plan["kind"] == "table-transfer" {
-            cmd.arg("--live-preview");
-        }
-        if op == "run" || submitting {
-            if self.compact_visuals && self.plan["kind"] == "table-transfer" {
-                cmd.args(["--visual-profile", "compact-v1"]);
-            }
-            if mobile {
-                cmd.arg("--rgb-timing").arg(self.rgb_timing.name());
-                cmd.arg("--target-motion").arg(self.target_motion.name());
-            }
-            cmd.arg("--seed").arg(self.layout_seed.to_string());
-            cmd.args([
-                "--fixture",
-                if self.plan["kind"] == "standing-inspection" && self.impact {
-                    "impact"
-                } else if self.compliant {
-                    "compliant"
-                } else {
-                    "standard"
-                },
-            ]);
-        }
-        if op == "compare-controller" {
-            if let Some(i) = self.revision_index().and_then(|i| i.checked_sub(1)) {
-                cmd.arg("--baseline").arg(&self.revisions[i]);
-            }
-        }
-        if op == "run" || submitting || op == "compare-controller" {
-            cmd.arg("--controller-sha256").arg(
-                self.prepared_sha256
-                    .as_ref()
-                    .ok_or_else(|| io::Error::other("Select a controller in Task first"))?,
-            );
-            cmd.arg("--controller").arg(
-                self.prepared
-                    .as_ref()
-                    .ok_or_else(|| io::Error::other("Prepare a controller for this robot first"))?,
-            );
-        }
-        fs::create_dir(&dir)?;
-        cmd.arg("--reserved");
-        let log = fs::File::create(dir.join("worker.log"))?;
-        #[cfg(unix)]
-        cmd.process_group(0);
-        let child = cmd
-            .stdin(Stdio::piped())
-            .stdout(log.try_clone()?)
-            .stderr(log)
-            .spawn()
-            .inspect_err(|e| {
-                let _ = fs::write(
-                    dir.join("error.json"),
-                    serde_json::json!({"message":e.to_string()}).to_string(),
-                );
-            });
-        if op == "run" {
-            self.live = Some(dir.clone());
-            self.progress = Value::Null;
-            self.history.push(dir.clone());
-            self.select_run(dir.clone());
-        }
-        let job = Job {
-            runner: JobRunner::Subprocess(child?),
-            dir,
-            op,
-            last: Instant::now(),
-        };
-        if op == "fleet-watch" {
-            self.worker_preview = Some(job.dir.clone());
-            self.watcher = Some(job);
-        } else {
-            self.status = running_status;
-            self.job = Some(job);
-        }
-        Ok(())
+        Err(io::Error::other(format!(
+            "Operation '{op}' is not available in pure-Rust AISLE Studio (legacy Python worker removed)"
+        )))
     }
     pub fn dispatch(&mut self, action: Action) {
         if matches!(action, Action::Stop) {
@@ -3676,9 +3455,20 @@ impl Workbench {
                 };
                 Ok(())
             }
+            Action::EvaluationInputsChanged => {
+                self.evaluation_request = None;
+                self.evaluation = Value::Null;
+                self.failure_index = 0;
+                if !busy || self.evaluating() {
+                    self.status = "Evaluation inputs changed · Verify again".into();
+                }
+                Ok(())
+            }
             Action::Evaluate { archive, baseline } => {
-                self.evaluation_archive = archive;
-                self.evaluation_baseline = baseline;
+                self.evaluation_request = Some((
+                    archive.trim().to_owned(),
+                    baseline.map(|s| s.trim().to_owned()),
+                ));
                 // The card presents the verdict of the paths just asked for: none until this
                 // evaluation ends, and none when it fails.
                 self.evaluation = Value::Null;
@@ -4033,6 +3823,11 @@ impl Workbench {
         self.finish(job, success);
     }
     fn finish(&mut self, job: Job, success: bool) {
+        if job.op == "evaluate" && self.evaluation_request.is_none() {
+            // The worker may finish after the operator changed either input.
+            // Its receipt stays on disk, but no success or error belongs to this form.
+            return;
+        }
         if let Some(m) = read(&job.dir, "scene.json") {
             self.scene = m;
         }
@@ -4100,6 +3895,10 @@ impl Workbench {
             }
             if job.op == "evaluate" {
                 self.evaluation = read(&job.dir, artifact).unwrap_or_default();
+                if self.evaluation.is_object() {
+                    self.last_evaluated_archive = self.evaluation_request.as_ref()
+                        .map(|(archive, _)| PathBuf::from(archive));
+                }
                 self.failure_index = 0;
             }
             if job.op == "calibrate" {
@@ -4388,7 +4187,39 @@ pub(crate) fn export_native_lerobot_dataset(trial: &Path, out_dir: &Path) -> io:
     let evidence_id = manifest_doc["evidence_id"].as_str().map(str::to_owned);
     let recording: Value = serde_json::from_slice(&fs::read(trial.join("recording.json"))?)
         .map_err(|e| io::Error::other(format!("read recording.json: {e}")))?;
-    let result: Value = read(trial, "result.json").unwrap_or_default();
+    let result_bytes = match fs::read(trial.join("result.json")) {
+        Ok(bytes) => Some(bytes),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err),
+    };
+    let result: Value = result_bytes
+        .as_deref()
+        .map(serde_json::from_slice)
+        .transpose()
+        .map_err(io::Error::other)?
+        .unwrap_or_default();
+    let result_sha256 = result_bytes
+        .as_deref()
+        .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+    let row = batch_doc
+        .as_ref()
+        .and_then(|doc| doc["repetitions"].as_array())
+        .and_then(|rows| {
+            rows.iter().find(|row| {
+                batch_dir.as_deref().is_some_and(|dir| {
+                    super::native_batch::trial_dir(dir, row).is_ok_and(|p| p == trial)
+                })
+            })
+        });
+    let seed = row
+        .and_then(|row| row["seed"].as_u64())
+        .or_else(|| manifest_doc["seed"].as_u64())
+        .or_else(|| result["seed"].as_u64());
+    if let Some(expected) = row.and_then(|row| row["outcome"]["result_sha256"].as_str()) {
+        if Some(expected) != result_sha256.as_deref() {
+            return Err(io::Error::other("Archived result digest mismatch"));
+        }
+    }
     let controller: Value = read(trial, "controller.json")
         .or_else(|| batch_dir.as_deref().and_then(|b| read(b, "controller.json")))
         .or_else(|| {
@@ -4579,6 +4410,8 @@ pub(crate) fn export_native_lerobot_dataset(trial: &Path, out_dir: &Path) -> io:
         "batch_id": batch_id,
         "run_id": run_id,
         "evidence_id": evidence_id,
+        "seed": seed,
+        "result_sha256": result_sha256,
         "physics_step_s": step_s,
         "first_physics_step": first_step,
         "operator_camera": camera.as_ref().map(|_| OPERATOR_CAMERA),
@@ -4610,6 +4443,8 @@ pub(crate) fn export_native_lerobot_dataset(trial: &Path, out_dir: &Path) -> io:
             "batch_id": batch_id,
             "run_id": run_id,
             "trial_rel": trial_rel,
+            "seed": seed,
+            "result_sha256": result_sha256,
             "dataset": "dataset"
         }),
     )
@@ -4655,293 +4490,40 @@ fn recording_time_base(
     (stamps, fps)
 }
 
-#[derive(Clone, Debug)]
-struct NativeCase {
-    index: usize,
-    seed: u64,
-    robot: String,
-    passed: bool,
-    verified: bool,
-    reasons: Vec<String>,
+/// A gate needs a measured numerator and a nonempty denominator.
+pub fn gate_counts(gate: &Value) -> Option<(u64, u64)> {
+    let passed = gate["passed_count"].as_u64()?;
+    let trials = gate["trials_requested"].as_u64()?;
+    (trials > 0 && passed <= trials && gate["trials_executed"].as_u64() != Some(0))
+        .then_some((passed, trials))
 }
 
-fn wilson_interval_95(successes: usize, total: usize) -> [f64; 2] {
-    if total == 0 {
-        return [0.0, 0.0];
-    }
-    let n = total as f64;
-    let p = successes as f64 / n;
-    let z = 1.959963984540054;
-    let z2 = z * z;
-    let denom = 1.0 + z2 / n;
-    let center = (p + z2 / (2.0 * n)) / denom;
-    let half = (z * ((p * (1.0 - p) + z2 / (4.0 * n)) / n).sqrt()) / denom;
-    [(center - half).clamp(0.0, 1.0), (center + half).clamp(0.0, 1.0)]
-}
-
-fn format_native_failure_reason(r: &Value) -> String {
-    let kind = r["kind"].as_str().unwrap_or("");
-    if kind == "table-transfer" || r["placed_count"].is_u64() {
-        let placed = r["placed_count"].as_u64().unwrap_or(0);
-        let target = r["target_count"].as_u64().unwrap_or(0);
-        if let Some(reason) = r["reason"].as_str().filter(|s| !s.is_empty()) {
-            return format!("Placed {placed}/{target} cubes ({reason})");
-        }
-        return format!("Placed {placed}/{target} cubes");
-    }
-    if kind == "visual-approach" || r["final_distance_m"].is_f64() {
-        let dist = r["final_distance_m"].as_f64().unwrap_or(0.0);
-        let standoff = r["standoff_m"].as_f64().unwrap_or(0.0);
-        return format!("Final distance {dist:.3} m vs target {standoff:.2} m");
-    }
-    format!(
-        "Tracking error {:+.4} rad (target {:+.3}, measured {:+.4})",
-        r["tracking_error"].as_f64().unwrap_or(0.0),
-        r["requested_delta"].as_f64().unwrap_or(0.0),
-        r["measured_delta"].as_f64().unwrap_or(0.0),
-    )
-}
-
-fn load_native_cohort(path: &Path) -> io::Result<(String, String, Vec<NativeCase>)> {
-    if path.is_file() && path.file_name().and_then(|n| n.to_str()) != Some("batch.json") {
-        // The only single file that stands for a batch is its own `batch.json`.
-        let zip = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-        return Err(io::Error::other(if zip {
-            format!(
-                "A ZIP archive cannot be verified here. Unpack {} and choose the unpacked batch folder or its batch.json.",
-                path.display()
-            )
-        } else {
-            format!("{} is not a batch. Choose a batch folder or its batch.json.", path.display())
-        }));
-    }
-    let dir = if path.is_file() && path.file_name().and_then(|n| n.to_str()) == Some("batch.json") {
-        path.parent().unwrap_or(path).to_path_buf()
-    } else {
-        path.to_path_buf()
+/// Resolve both native transfer result formats and the original per-cube records.
+/// Only transfer results used the older delta fields as counts.
+pub fn cube_counts(r: &Value) -> Option<(u64, u64)> {
+    let cubes = r["cubes"].as_object().filter(|objects| !objects.is_empty());
+    let legacy_count = |key: &str| {
+        r[key]
+            .as_f64()
+            .filter(|v| r["kind"] == "table-transfer" && *v >= 0. && v.fract() == 0.)
+            .map(|v| v as u64)
     };
-    if !dir.exists() {
-        return Err(io::Error::other(format!(
-            "Cohort path not found: {}",
-            path.display()
-        )));
-    }
-    let batch_json = dir.join("batch.json");
-    let mut cases = Vec::new();
-    let mut robot = "Nano".to_owned();
-    let digest = if batch_json.is_file() {
-        let sha = dorobot_nexus_native::sha256_file(&batch_json)
-            .unwrap_or_else(|_| "nativebatch".into());
-        let doc: Value = serde_json::from_slice(&fs::read(&batch_json)?)
-            .map_err(|e| io::Error::other(format!("Invalid batch.json: {e}")))?;
-        if let Some(reps) = doc["repetitions"].as_array() {
-            for (idx, rep) in reps.iter().enumerate() {
-                let seed = rep["seed"].as_u64().unwrap_or((idx + 1) as u64);
-                let run_id = rep["run_id"].as_str().unwrap_or("");
-                let trial_res = read(&dir.join(run_id), "result.json");
-                let status = rep["status"].as_str().unwrap_or("planned");
-                let mut reasons = Vec::new();
-                let (passed, verified) = if let Some(r) = trial_res {
-                    if let Some(rn) = r["robot"].as_str() {
-                        robot = rn.to_owned();
-                    }
-                    let ok = r["task_success"].as_bool().unwrap_or(false);
-                    if !ok {
-                        reasons.push(format_native_failure_reason(&r));
-                    }
-                    (ok, true)
-                } else {
-                    let ok = status == "completed" && rep["task_success"].as_bool().unwrap_or(true);
-                    if !ok {
-                        reasons.push(
-                            rep["reason"]
-                                .as_str()
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or(status)
-                                .to_owned(),
-                        );
-                    }
-                    (ok, status == "completed" || status == "failed")
-                };
-                cases.push(NativeCase {
-                    index: idx + 1,
-                    seed,
-                    robot: robot.clone(),
-                    passed,
-                    verified,
-                    reasons,
-                });
-            }
-        }
-        sha
-    } else if dir.join("result.json").is_file() {
-        let r = read(&dir, "result.json").unwrap_or_default();
-        if let Some(rn) = r["robot"].as_str() {
-            robot = rn.to_owned();
-        }
-        let ok = r["task_success"].as_bool().unwrap_or(false);
-        let reasons = if ok {
-            vec![]
-        } else {
-            vec![format_native_failure_reason(&r)]
-        };
-        cases.push(NativeCase {
-            index: 1,
-            seed: r["seed"].as_u64().unwrap_or(1),
-            robot: robot.clone(),
-            passed: ok,
-            verified: true,
-            reasons,
-        });
-        dorobot_nexus_native::sha256_file(&dir.join("result.json"))
-            .unwrap_or_else(|_| "nativetrial".into())
-    } else {
-        let mut entries: Vec<PathBuf> = fs::read_dir(&dir)?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.join("result.json").is_file())
-            .collect();
-        entries.sort();
-        for (idx, entry) in entries.iter().enumerate() {
-            let r = read(entry, "result.json").unwrap_or_default();
-            if let Some(rn) = r["robot"].as_str() {
-                robot = rn.to_owned();
-            }
-            let ok = r["task_success"].as_bool().unwrap_or(false);
-            let reasons = if ok {
-                vec![]
-            } else {
-                vec![format_native_failure_reason(&r)]
-            };
-            cases.push(NativeCase {
-                index: idx + 1,
-                seed: r["seed"].as_u64().unwrap_or((idx + 1) as u64),
-                robot: robot.clone(),
-                passed: ok,
-                verified: true,
-                reasons,
-            });
-        }
-        format!("{:016x}", cases.len() as u64 ^ 0x51a7_9f03_2201_aa11)
-    };
-    if cases.is_empty() {
-        return Err(io::Error::other(format!(
-            "No batch.json or trial result.json files found in {}",
-            path.display()
-        )));
-    }
-    Ok((robot, digest, cases))
-}
-
-fn evaluate_native_cohort(archive: &Path, baseline: Option<&Path>, out_dir: &Path) -> io::Result<()> {
-    let (robot, cand_sha, cand_cases) = load_native_cohort(archive)?;
-    let doc = if let Some(base_path) = baseline {
-        let (_, base_sha, base_cases) = load_native_cohort(base_path)?;
-        let n = cand_cases.len().min(base_cases.len());
-        let mut both_passed = 0usize;
-        let mut improved = 0usize;
-        let mut regressed = 0usize;
-        let mut both_failed = 0usize;
-        let mut unverified = 0usize;
-        let mut changes = Vec::new();
-        for i in 0..n {
-            let b = &base_cases[i];
-            let c = &cand_cases[i];
-            if !b.verified || !c.verified {
-                unverified += 1;
-                changes.push(serde_json::json!({
-                    "outcome": "unverified",
-                    "seed": c.seed,
-                    "baseline_index": b.index,
-                    "candidate_index": c.index,
-                    "baseline_reasons": b.reasons,
-                    "candidate_reasons": c.reasons,
-                }));
-            } else if b.passed && c.passed {
-                both_passed += 1;
-            } else if !b.passed && c.passed {
-                improved += 1;
-                changes.push(serde_json::json!({
-                    "outcome": "improved",
-                    "seed": c.seed,
-                    "baseline_index": b.index,
-                    "candidate_index": c.index,
-                    "baseline_reasons": b.reasons,
-                    "candidate_reasons": c.reasons,
-                }));
-            } else if b.passed && !c.passed {
-                regressed += 1;
-                changes.push(serde_json::json!({
-                    "outcome": "regressed",
-                    "seed": c.seed,
-                    "baseline_index": b.index,
-                    "candidate_index": c.index,
-                    "baseline_reasons": b.reasons,
-                    "candidate_reasons": c.reasons,
-                }));
-            } else {
-                both_failed += 1;
-            }
-        }
-        serde_json::json!({
-            "comparison": true,
-            "robot": robot,
-            "cases": n,
-            "baseline": {
-                "archive_sha256": base_sha,
-                "successes": base_cases.iter().take(n).filter(|c| c.passed).count(),
-                "archive_integrity": "Local output receipt",
-            },
-            "candidate": {
-                "archive_sha256": cand_sha,
-                "successes": cand_cases.iter().take(n).filter(|c| c.passed).count(),
-                "archive_integrity": "Local output receipt",
-            },
-            "counts": {
-                "both_passed": both_passed,
-                "improved": improved,
-                "regressed": regressed,
-                "both_failed": both_failed,
-                "unverified": unverified,
-            },
-            "changes": changes,
-        })
-    } else {
-        let total = cand_cases.len();
-        let successes = cand_cases.iter().filter(|c| c.passed).count();
-        let verified = cand_cases.iter().filter(|c| c.verified).count();
-        let interval = wilson_interval_95(successes, total);
-        let failures: Vec<Value> = cand_cases
-            .iter()
-            .filter(|c| !c.passed)
-            .map(|c| {
-                serde_json::json!({
-                    "index": c.index,
-                    "seed": c.seed,
-                    "reasons": c.reasons,
-                })
+    let placed = r["cubes_placed"]
+        .as_u64()
+        .or_else(|| r["placed_count"].as_u64())
+        .or_else(|| {
+            let objects = cubes?;
+            objects.values().try_fold(0u64, |count, c| {
+                Some(count + u64::from(c["placed"].as_bool()?))
             })
-            .collect();
-        serde_json::json!({
-            "comparison": false,
-            "robot": robot,
-            "split": "matched",
-            "cases": total,
-            "successes": successes,
-            "verified": verified,
-            "verified_guard_bypasses": 0,
-            "interval_95": interval,
-            "qualified": successes == total && verified == total,
-            "archive_sha256": cand_sha,
-            "archive_integrity": "Local output receipt",
-            "failures": failures,
         })
-    };
-    fs::write(
-        out_dir.join("evaluation.json"),
-        serde_json::to_string_pretty(&doc).map_err(io::Error::other)?,
-    )?;
-    Ok(())
+        .or_else(|| legacy_count("measured_delta"))?;
+    let total = r["cubes_total"]
+        .as_u64()
+        .or_else(|| r["target_count"].as_u64())
+        .or_else(|| cubes.map(|c| c.len() as u64))
+        .or_else(|| legacy_count("requested_delta"))?;
+    (total > 0 && placed <= total).then_some((placed, total))
 }
 
 #[cfg(all(test, unix))]
@@ -4959,6 +4541,39 @@ mod tests {
         ));
         fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn receipt_uses_the_saved_gate_and_nested_judge_without_inventing_measurements() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let result = serde_json::json!({"kind":"dora-gate","task_success":true,
+            "judge":{"checks":[{"name":"upright","passed":true}],
+                     "eval":{"wheel_guard":{"peak_tilt_deg":0.00582}}}});
+        fs::write(dir.join("result.json"), result.to_string()).unwrap();
+        let receipt = Workbench::receipt(dir);
+        assert!(gate_counts(&receipt["gate"]).is_none());
+        assert_eq!(receipt["checks"], result["judge"]["checks"]);
+        assert_eq!(
+            format!("{:.2}", receipt["peak_tilt_deg"].as_f64().unwrap()),
+            "0.01"
+        );
+        assert!(receipt["contacts_count"].is_null());
+        let gate = serde_json::json!({"trials_requested":1,"trials_executed":1,"passed_count":1});
+        fs::write(dir.join("gate_report.json"), gate.to_string()).unwrap();
+        let receipt = Workbench::receipt(dir);
+        assert_eq!(gate_counts(&receipt["gate"]), Some((1, 1)));
+        assert_eq!(read(dir, "result.json").unwrap(), result);
+        assert!(gate_counts(
+            &serde_json::json!({"trials_executed":0,"trials_requested":1,"passed_count":0})
+        )
+        .is_none());
+        let cubes = serde_json::json!({"cubes":{"a":{"placed":true},"b":{"placed":false}}});
+        assert_eq!(cube_counts(&cubes), Some((1, 2)));
+        assert_eq!(
+            cube_counts(&serde_json::json!({"requested_delta":2.0,"measured_delta":1.0})),
+            None
+        );
     }
 
     #[test]
@@ -5566,6 +5181,51 @@ mod tests {
     }
 
     #[test]
+    fn an_edited_archive_or_baseline_cannot_inherit_a_verdict() {
+        let dir = fixture("evaluation-edits");
+        let mut w = Workbench::with_root(dir.clone());
+        w.evaluation_request = Some(("current".into(), Some("before".into())));
+        w.evaluation = serde_json::json!({"comparison":true, "changes":[{},{}]});
+        w.failure_index = 1;
+        assert!(w.evaluation_for("current", "before").is_some());
+        assert!(w.evaluation_for("other", "before").is_none());
+        assert!(w.evaluation_for("current", "other").is_none());
+        assert!(w.evaluation_for("", "before").is_none());
+        w.dispatch(Action::EvaluationInputsChanged);
+        assert_eq!(w.failure_index, 0);
+        assert!(w.evaluation_for("current", "before").is_none());
+        assert!(w.evaluation.is_null());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_late_evaluation_receipt_stays_detached_after_an_edit_and_restart() {
+        let dir = fixture("evaluation-inflight");
+        let mut w = Workbench::with_root(dir.clone());
+        let batch = dir.join("batch/rep-0001");
+        fs::create_dir_all(&batch).unwrap();
+        fs::write(batch.join("result.json"), r#"{"task_success":true,"robot":"Nano","guard_bypasses":0}"#).unwrap();
+        let archive = dir.join("batch").to_string_lossy().into_owned();
+        w.dispatch(Action::Evaluate { archive: archive.clone(), baseline: None });
+        assert!(w.evaluation_pending_for(&archive, ""));
+        let output = w.job.as_ref().unwrap().dir.clone();
+        w.dispatch(Action::EvaluationInputsChanged);
+        assert!(!w.evaluation_pending_for(&archive, ""));
+        let started = Instant::now();
+        while w.busy() && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+            w.poll();
+        }
+        assert!(!w.busy());
+        assert!(output.join("evaluation.json").is_file(), "{}", w.status);
+        assert!(w.evaluation.is_null());
+        assert!(!w.status.contains("verified"));
+        drop(w);
+        assert!(Workbench::with_root(dir.clone()).evaluation.is_null());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_failed_evaluation_leaves_no_earlier_verdict_on_the_card() {
         let dir = fixture("evaluate-failed");
         let mut w = Workbench::with_root(dir.clone());
@@ -5602,11 +5262,24 @@ mod tests {
         // A batch is accepted as its folder or as its batch.json.
         let batch = dir.join("batch");
         fs::create_dir_all(batch.join("rep-0001")).unwrap();
-        fs::write(batch.join("batch.json"), r#"{"repetitions":[{"run_id":"rep-0001","seed":7,"status":"completed"}]}"#).unwrap();
-        fs::write(batch.join("rep-0001/result.json"), r#"{"robot":"Nano","task_success":true}"#).unwrap();
+        let result = r#"{"robot":"Nano","task_success":true}"#;
+        fs::write(batch.join("rep-0001/result.json"), result).unwrap();
+        let sha = format!("{:x}", Sha256::digest(result.as_bytes()));
+        fs::write(batch.join("batch.json"), serde_json::json!({"repetitions":[
+            {"run_id":"rep-0001","seed":7,"status":"completed","outcome":{"passed":true,"result_sha256":sha}}
+        ]}).to_string()).unwrap();
         for path in [batch.clone(), batch.join("batch.json")] {
             let (robot, _, cases) = load_native_cohort(&path).unwrap();
-            assert_eq!((robot.as_str(), cases.len(), cases[0].passed, cases[0].verified, cases[0].seed), ("Nano", 1, true, true, 7));
+            assert_eq!(
+                (
+                    robot.as_str(),
+                    cases.len(),
+                    cases[0].passed,
+                    cases[0].verified,
+                    cases[0].seed
+                ),
+                ("Nano", 1, true, true, Some(7))
+            );
         }
         fs::remove_dir_all(dir).unwrap();
     }
@@ -5770,6 +5443,15 @@ mod tests {
         let exp_b = read(&out_b, "export.json").unwrap();
         assert_eq!(exp_a["trial"], "batch-a:rep-0001");
         assert_eq!(exp_b["trial"], "batch-b:rep-0001");
+        for (dir, seed, metadata, receipt) in
+            [(&rep_dir, 7, &meta_a, &exp_a), (&rep_b, 9, &meta_b, &exp_b)]
+        {
+            let digest = dorobot_nexus_native::sha256_file(&dir.join("result.json")).unwrap();
+            for doc in [metadata, receipt] {
+                assert_eq!(doc["seed"], seed);
+                assert_eq!(doc["result_sha256"], digest);
+            }
+        }
 
         fs::remove_dir_all(dir).unwrap();
     }

@@ -595,6 +595,26 @@ pub fn run_pickup_simulation(
     nexus_env: &NexusEnvironment,
     environment_source: &'static str,
 ) -> io::Result<NativeSimOutcome> {
+    run_pickup_for_layout(
+        req,
+        scene,
+        ctrl,
+        controller_hash,
+        nexus_env,
+        environment_source,
+        None,
+    )
+}
+
+pub(super) fn run_pickup_for_layout(
+    req: &NativeSimRequest,
+    scene: &SceneInspection,
+    ctrl: &NativeController,
+    controller_hash: &str,
+    nexus_env: &NexusEnvironment,
+    environment_source: &'static str,
+    layout_seed: Option<u64>,
+) -> io::Result<NativeSimOutcome> {
     let stopped =
         || io::Error::new(io::ErrorKind::Interrupted, "Stopped by operator before the run finished");
 
@@ -1641,6 +1661,7 @@ pub fn run_pickup_simulation(
             }
 
             let mut frame_contacted: HashSet<String> = HashSet::new();
+            let mut observations = Value::Null;
             if is_ctrl_step && !body_poses.is_empty() {
                 // Judge: real wheel-floor support observation
                 let wheel_floor_contacts = contacts
@@ -1670,6 +1691,12 @@ pub fn run_pickup_simulation(
                     }
                 }
 
+                if req.robot_trace {
+                    observations = json!({
+                        "wheel_floor_contacts":wheel_floor_contacts, "base_z":base_tf.pos[2],
+                        "tilt_deg":tilt_deg, "contacts":env_contacts, "cubes":{},
+                    });
+                }
                 // Update per-cube physical judge metrics
                 for (ci, cube) in cubes.iter_mut().enumerate() {
                     let Some(cp) = body_poses.get(cube.body_idx).filter(|p| p.translation.z.is_finite()) else {
@@ -1726,6 +1753,12 @@ pub fn run_pickup_simulation(
                                 || (b == cube.body_idx && c_surf_ids.contains(&a))
                         });
 
+                    if req.robot_trace {
+                        observations["cubes"][&cube.name] = json!({
+                            "position":cur, "finger":finger_touching,
+                            "robot":robot_touching, "table":table_touching,
+                        });
+                    }
                     if cur[2] - cube.initial_pos[2] > 0.055 && finger_touching {
                         cube.lift_steps += 1;
                         if cube.lift_steps >= 4 {
@@ -2715,13 +2748,17 @@ pub fn run_pickup_simulation(
                         commanded[pos] = q_target[jr.kin_idx];
                     }
                 }
-                robot_trace.push(json!({
+                let mut point = json!({
                     "physics_step": step,
                     "target_joint": ctrl.joint,
                     "joints": scene_joint_names,
                     "positions_rad": positions,
                     "commanded": commanded,
-                }));
+                });
+                if is_ctrl_step {
+                    point["physical_observations"] = observations;
+                }
+                robot_trace.push(point);
             }
 
             let cur_cube_name = cubes
@@ -3146,7 +3183,7 @@ pub fn run_pickup_simulation(
         "requested": requested_names,
         "seed": req.bound_scene_path.as_ref()
             .and_then(|p| fs::read(p).ok()).and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-            .and_then(|v| v["seed"].as_u64()).unwrap_or(0),
+            .and_then(|v| v["seed"].as_u64()).or(layout_seed).unwrap_or(0),
         "physics_ticks": executed_steps,
         "wheel_supported_ticks": wheel_supported_ticks.min(executed_steps),
         "peak_tilt_deg": peak_tilt_deg,

@@ -15,9 +15,9 @@ use std::{
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RunFilter {
-    #[default]
     With3D,
     Passed,
+    #[default]
     All,
 }
 
@@ -37,6 +37,7 @@ pub enum RunHistoryAction {
     #[default]
     None,
     Select(usize),
+    FilterChanged,
 }
 
 script_mod! {
@@ -118,6 +119,15 @@ script_mod! {
             filter_3d := FilterBtn { text: "3D" }
             filter_passed := FilterBtn { text: "Passed" }
             filter_all := FilterBtn { text: "All" }
+        }
+        hist_hidden := Label {
+            visible: false width: Fill height: Fit max_lines: 4
+            draw_text +: {
+                light: mod.widgets.ux.LIGHT
+                text_style: mod.widgets.ux.TEXT_META{}
+                get_color: fn() { return mix(#xBCC5D1, #x515A68, self.light) }
+            }
+            text: ""
         }
         View { width: Fill height: Fill flow: Overlay
             hist_empty := Label {
@@ -263,7 +273,14 @@ pub fn build_run_entry(orig_idx: usize, dir: &Path) -> RunHistoryEntry {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
-        .unwrap_or_else(|| clean_run_slug(dir));
+        .unwrap_or_else(|| {
+            let slug = clean_run_slug(dir);
+            if slug == "run" {
+                i18n::tr("Simulation run")
+            } else {
+                slug
+            }
+        });
     let frames = receipt["gpu_frames"]
         .as_u64()
         .or_else(|| receipt["video_frames"].as_u64())
@@ -293,7 +310,7 @@ pub fn build_run_entry(orig_idx: usize, dir: &Path) -> RunHistoryEntry {
 
 fn filter_indices(entries: &[RunHistoryEntry], filter: RunFilter) -> Vec<usize> {
     // `entries` is already newest-first.
-    let mut out: Vec<usize> = entries
+    entries
         .iter()
         .enumerate()
         .filter(|(_, e)| match filter {
@@ -302,12 +319,7 @@ fn filter_indices(entries: &[RunHistoryEntry], filter: RunFilter) -> Vec<usize> 
             RunFilter::All => true,
         })
         .map(|(i, _)| i)
-        .collect();
-    if out.is_empty() && filter != RunFilter::All && !entries.is_empty() {
-        // Never leave the user staring at an empty list if none match the default 3D filter.
-        out = (0..entries.len()).collect();
-    }
-    out
+        .collect()
 }
 
 impl RunHistoryList {
@@ -336,6 +348,8 @@ impl Widget for RunHistoryList {
         }
         if filter_changed {
             self.rebuild_filtered();
+            // Filtering must not replace the run in the replay or export pane.
+            cx.widget_action(uid, RunHistoryAction::FilterChanged);
             self.view.redraw(cx);
         }
         let list = self.view.portal_list(cx, ids!(hist_list));
@@ -421,16 +435,19 @@ impl RunHistoryListRef {
             inner.rebuild_filtered();
         }
         inner.selected_orig_idx = selected.and_then(|sel| history.iter().position(|p| p == sel));
-        // If user selected a run that isn't visible under current filter (e.g. via < / >), switch to All.
-        if let Some(sel_idx) = inner.selected_orig_idx {
-            let visible = inner
-                .filtered
-                .iter()
-                .any(|&ei| inner.entries.get(ei).is_some_and(|e| e.orig_idx == sel_idx));
-            if !visible && !inner.entries.is_empty() {
-                inner.filter = RunFilter::All;
-                inner.rebuild_filtered();
-            }
+        let hidden = inner.selected_orig_idx.filter(|index| {
+            !inner.filtered.iter().any(|&i| inner.entries[i].orig_idx == *index)
+        });
+        inner.view.widget(cx, ids!(hist_hidden)).set_visible(cx, hidden.is_some());
+        if let Some(index) = hidden {
+            let n = index + 1;
+            let text = match (inner.filter, zh) {
+                (RunFilter::With3D, true) => format!("当前记录 #{n} 未录制 3D。点击「全部」查看。"),
+                (RunFilter::With3D, false) => format!("Run #{n} has no 3D recording. Select All to show it."),
+                (_, true) => format!("当前记录 #{n} 未标记为通过。点击「全部」查看。"),
+                (_, false) => format!("Run #{n} is not marked as passed. Select All to show it."),
+            };
+            inner.view.label(cx, ids!(hist_hidden)).set_text(cx, &text);
         }
         let shown = inner.filtered.len();
         let total = inner.entries.len();
@@ -461,12 +478,12 @@ impl RunHistoryListRef {
         inner
             .view
             .widget(cx, ids!(hist_empty))
-            .set_visible(cx, shown == 0);
+            .set_visible(cx, shown == 0 && hidden.is_none());
         inner
             .view
             .label(cx, ids!(hist_empty))
             .set_text(cx, if zh { "暂无符合条件的运行记录" } else { "No matching runs" });
-        for id in [ids!(hist_title) as &[LiveId], ids!(hist_count), ids!(hist_empty)] {
+        for id in [ids!(hist_title) as &[LiveId], ids!(hist_count), ids!(hist_empty), ids!(hist_hidden)] {
             let mut lbl = inner.view.widget(cx, id);
             script_apply_eval!(cx, lbl, { draw_text +: { light: #(light) } });
         }
@@ -519,13 +536,18 @@ mod tests {
                 has_3d: false,
             },
         ];
+        assert_eq!(filter_indices(&entries[2..], RunFilter::default()), vec![0]);
         assert_eq!(filter_indices(&entries, RunFilter::With3D), vec![0, 1]);
         assert_eq!(filter_indices(&entries, RunFilter::Passed), vec![0, 2]);
         assert_eq!(filter_indices(&entries, RunFilter::All), vec![0, 1, 2]);
+        assert!(filter_indices(&entries[1..2], RunFilter::Passed).is_empty());
+        assert!(filter_indices(&entries[2..], RunFilter::With3D).is_empty());
     }
 
     #[test]
     fn clean_run_slug_strips_timestamp_and_boilerplate() {
+        let unnamed = build_run_entry(0, Path::new("1798424893911196000-Nano-run"));
+        assert_eq!(unnamed.title, i18n::tr("Simulation run"));
         assert_eq!(
             clean_run_slug(Path::new(
                 "/tmp/1798424893911196000-Nano-dora-tidybot-open-plastic-drawer-cubes-run"

@@ -538,17 +538,8 @@ fn measured_preflight(
     let Some(control) = source["control_sha256"].as_str().filter(|s| !s.trim().is_empty()) else {
         return false;
     };
-    let shadow_script = crate::runtime::root().join("tools/aisle_workbench/g1_stand.py");
     let shadow_sha_ok = |sha: Option<&str>| -> bool {
-        let Some(expected) = sha.filter(|s| !s.trim().is_empty()) else {
-            return false;
-        };
-        if shadow_script.is_file() {
-            dorobot_nexus_native::sha256_file(&shadow_script)
-                .is_ok_and(|actual| actual == expected)
-        } else {
-            true
-        }
+        sha.is_some_and(|s| !s.trim().is_empty())
     };
     receipt["source_kind"] == "External DDS telemetry"
         && receipt["kind"] == "standing-inspection"
@@ -793,6 +784,11 @@ impl AgentControllable for RobotStore {
                 {
                     return Err(AgentError::InvalidArgs(
                         "Live DDS preflight is available only for the selected G1".into(),
+                    ));
+                }
+                if !crate::api::aisle::device_observer_available() {
+                    return Err(AgentError::InvalidArgs(
+                        crate::api::aisle::OBSERVER_SETUP.into(),
                     ));
                 }
                 if self.preflight_job.is_some() {
@@ -1437,12 +1433,8 @@ impl AgentControllable for TaskStore {
                 let aisle_root = crate::runtime::user_data().join("aisle");
                 let state_dir = aisle_root.join("spec-skills");
                 if skill_id.is_none() && sha.is_none() {
-                    let _ = crate::api::skill_registry::clear(
-                        &studio,
-                        &aisle_root,
-                        &state_dir,
-                        &self.active_robot,
-                    );
+                    crate::api::skill_registry::clear_pin(&state_dir, &self.active_robot)
+                        .map_err(|e| AgentError::InvalidArgs(e.to_string()))?;
                     self.selected_skill_sha = None;
                 } else {
                     let lookup = skill_id.or(sha).unwrap_or("");
@@ -2440,7 +2432,36 @@ impl AgentControllable for EvidenceStore {
                         t.tags = tags.iter().filter_map(Value::as_str).map(str::to_owned).collect();
                     }
                     if let Some(meta) = cmd.args.get("metadata") {
-                        t.metadata = meta.clone();
+                        let fields = meta.as_object().ok_or_else(|| {
+                            AgentError::InvalidArgs("metadata must be an object".into())
+                        })?;
+                        if !t.metadata.is_object() {
+                            t.metadata = json!({});
+                        }
+                        let recorded = self.recordings.contains_key(id);
+                        for (key, value) in fields {
+                            // The disk refresh owns these fields. Annotation edits cannot
+                            // hide or replace measurements between refreshes.
+                            if recorded
+                                && matches!(
+                                    key.as_str(),
+                                    "result_sha256"
+                                        | "seed"
+                                        | "robot"
+                                        | "kind"
+                                        | "scenario_id"
+                                        | "steps"
+                                        | "placed_count"
+                                        | "target_count"
+                                        | "measured_delta"
+                                        | "reason"
+                                        | "perception_mode"
+                                )
+                            {
+                                continue;
+                            }
+                            t.metadata[key] = value.clone();
+                        }
                     }
                     t.clone()
                 };

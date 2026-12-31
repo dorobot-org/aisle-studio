@@ -84,6 +84,50 @@ pub(crate) fn replay_step_ms(timeline_len: usize, duration_s: Option<f64>, video
     }
 }
 
+fn approach_summary(result: &serde_json::Value) -> String {
+    let mut distances = vec![format!(
+        "{} cube",
+        result["color"].as_str().unwrap_or("Target")
+    )];
+    if let Some(v) = result["standoff_m"].as_f64() {
+        distances.push(format!("requested {v:.3} m"));
+    }
+    if let Some(v) = result["final_distance_m"].as_f64() {
+        distances.push(format!("final distance {v:.3} m"));
+    }
+    let mut detail = distances.join(" · ");
+    let mut counts = Vec::new();
+    let total = result["physics_ticks"]
+        .as_u64()
+        .or_else(|| result["steps"].as_u64());
+    if let Some((supported, n)) = result["wheel_supported_ticks"].as_u64().zip(total) {
+        counts.push(format!("Wheel support {supported}/{n} physics steps"));
+    } else {
+        if let Some(steps) = total {
+            counts.push(format!("{steps} physics steps"));
+        }
+        // The legacy wheel guard increments on contact probes, which may
+        // sample several times in one physics step or skip steps entirely.
+        if let Some(supported) = result["wheel_guard"]["supported_ticks"].as_u64() {
+            counts.push(format!("Wheel support observed in {supported} samples"));
+        }
+    }
+    if let Some(contact) = result["obstacle_contact_ticks"].as_u64() {
+        counts.push(format!("{contact} obstacle-contact steps"));
+    } else if let Some(contacts) = result["contacts"].as_object() {
+        if contacts.is_empty() {
+            counts.push("No obstacle contacts recorded".into());
+        } else {
+            counts.push(format!("Obstacles contacted {}", contacts.len()));
+        }
+    }
+    if !counts.is_empty() {
+        detail.push('\n');
+        detail.push_str(&counts.join(" · "));
+    }
+    detail
+}
+
 impl Panel {
     pub(crate) fn sync_evidence(
         &mut self,
@@ -205,40 +249,26 @@ impl Panel {
         let dora_gate = w.evidence["kind"].as_str() == Some("dora-gate");
         let lang = dorobot_studio_core::i18n::language();
         let zh_ev = lang == dorobot_studio_core::i18n::Language::Chinese;
-        let dora_verdict: Option<String> = if dora_gate {
-            let passed = w.evidence["task_success"]
+        let dora_verdict = dora_gate.then(|| {
+            let gate = &w.evidence["gate"];
+            let verdict = gate["gate_passed"]
                 .as_bool()
-                .or_else(|| w.evidence["passed"].as_bool())
-                .unwrap_or(false);
-            let gp = w.evidence["gate"]["passed_count"].as_u64();
-            let gt = w.evidence["gate"]["trials_requested"].as_u64();
-            Some(match (gp, gt) {
-                (Some(p), Some(n)) if n > 0 => {
-                    if zh_ev {
-                        if passed {
-                            format!("验收通过 · {p}/{n}")
-                        } else {
-                            format!("未通过 · {p}/{n}")
-                        }
-                    } else if passed {
-                        format!("Verified · {p}/{n}")
-                    } else {
-                        format!("Failed · {p}/{n}")
-                    }
-                }
-                _ => {
-                    if zh_ev {
-                        if passed { "验收通过".into() } else { "未通过".into() }
-                    } else if passed {
-                        "Verified".into()
-                    } else {
-                        "Failed".into()
-                    }
-                }
-            })
-        } else {
-            None
-        };
+                .or_else(|| w.evidence["task_success"].as_bool())
+                .or_else(|| w.evidence["passed"].as_bool());
+            let label = match (verdict, zh_ev) {
+                (Some(true), true) => "验收通过",
+                (Some(false), true) => "未通过",
+                (None, true) => "未评分",
+                (Some(true), false) => "Verified",
+                (Some(false), false) => "Failed",
+                (None, false) => "Unscored",
+            };
+            if let Some((p, n)) = dorobot_studio_core::api::aisle::gate_counts(gate) {
+                format!("{label} · {p}/{n}")
+            } else {
+                label.to_owned()
+            }
+        });
         let verdict = match w.evidence["task_success"].as_bool() {
             Some(true) => "Passed",
             Some(false) => "Failed",
@@ -308,37 +338,80 @@ impl Panel {
         let text = if dora_gate {
             let mut lines = Vec::new();
             let g = &w.evidence["gate"];
-            let gp = g["passed_count"].as_u64().unwrap_or(0);
-            let gt = g["trials_requested"].as_u64().unwrap_or(1).max(1);
-            let rate = g["pass_rate"].as_f64().unwrap_or(0.0) * 100.0;
-            let ratio = g["gate_ratio"].as_f64().unwrap_or(0.8) * 100.0;
-            let perturb_cm = g["perturb_xy_m"].as_f64().unwrap_or(0.0) * 100.0;
-            let agent = w.evidence["outer_agent"].as_str().unwrap_or("dora");
-            let sim_s = w.evidence["sim_time_s"].as_f64().unwrap_or(0.0);
-            let tilt = w.evidence["peak_tilt_deg"].as_f64().unwrap_or(0.0);
-            let contacts = w.evidence["contacts_count"].as_u64().unwrap_or(0);
-            lines.push(if zh_ev {
-                format!(
-                    "多轮扰动测试：{gp}/{gt} 通过（{rate:.0}% · 门槛 ≥ {ratio:.0}% · 随机偏差 ±{perturb_cm:.1} cm）· 离线本地运行（{agent} 提炼）"
-                )
+            if let Some((gp, gt)) = dorobot_studio_core::api::aisle::gate_counts(g) {
+                let rate = g["pass_rate"].as_f64().unwrap_or(gp as f64 / gt as f64) * 100.;
+                let mut counts = if zh_ev {
+                    format!("{gp}/{gt} 通过（{rate:.0}%）")
+                } else {
+                    format!("{gp}/{gt} passed ({rate:.0}%)")
+                };
+                if let Some(ratio) = g["gate_ratio"].as_f64() {
+                    counts.push_str(&format!(
+                        " · {} ≥ {:.0}%",
+                        if zh_ev { "门槛" } else { "required" },
+                        ratio * 100.
+                    ));
+                }
+                if let Some(m) = g["perturb_xy_m"].as_f64() {
+                    counts.push_str(&format!(" · ±{:.1} cm", m * 100.));
+                }
+                if let Some(agent) = w.evidence["outer_agent"].as_str() {
+                    counts.push_str(&format!(" · {agent}"));
+                }
+                lines.push(counts);
+            } else if let Some(err) = w.evidence["judge_error"]
+                .as_str()
+                .or_else(|| w.evidence["judge"]["error"].as_str())
+            {
+                lines.push(format!(
+                    "{} · {err}",
+                    if zh_ev {
+                        "评分不可用"
+                    } else {
+                        "Judge unavailable"
+                    }
+                ));
             } else {
-                format!(
-                    "Perturbation test: {gp}/{gt} passed ({rate:.0}% · req ≥ {ratio:.0}% · ±{perturb_cm:.1} cm) · offline local policy ({agent})"
-                )
-            });
-            lines.push(if zh_ev {
-                format!(
-                    "安全与表现：障碍碰撞 {contacts} 次 · 机身最大晃动 {tilt:.2}° · 仿真时长 {sim_s:.1} 秒"
-                )
-            } else {
-                format!(
-                    "Safety & performance: {contacts} contacts · peak tilt {tilt:.2}° · {sim_s:.1}s sim"
-                )
-            });
+                lines.push(
+                    if zh_ev {
+                        "缺少验收统计数据"
+                    } else {
+                        "Gate counts unavailable"
+                    }
+                    .to_owned(),
+                );
+            }
+            let mut metrics = Vec::new();
+            if let Some(n) = w.evidence["contacts_count"].as_u64() {
+                metrics.push(if zh_ev {
+                    format!("障碍碰撞 {n} 次")
+                } else {
+                    format!("{n} contacts")
+                });
+            }
+            if let Some(tilt) = w.evidence["peak_tilt_deg"].as_f64() {
+                metrics.push(if zh_ev {
+                    format!("机身最大晃动 {tilt:.2}°")
+                } else {
+                    format!("Peak tilt {tilt:.2}°")
+                });
+            }
+            if let Some(sec) = w.evidence["sim_time_s"].as_f64() {
+                metrics.push(if zh_ev {
+                    format!("仿真时长 {sec:.1} 秒")
+                } else {
+                    format!("{sec:.1}s sim")
+                });
+            }
+            if !metrics.is_empty() {
+                lines.push(metrics.join(" · "));
+            }
             let mut failed_checks = Vec::new();
             let mut passed_checks = Vec::new();
             for chk in w.evidence["checks"].as_array().into_iter().flatten() {
-                let ok = chk["passed"].as_bool().unwrap_or(false);
+                let Some(ok) = chk["passed"].as_bool() else {
+                    continue;
+                };
                 let name = chk["name"].as_str().unwrap_or("check");
                 let detail = chk["detail"].as_str().unwrap_or("");
                 let row = dorobot_studio_core::api::skill_registry::humanize_judge_check(
@@ -589,23 +662,21 @@ impl Panel {
             }
             lines.join("\n")
         } else if mobile {
-            let mut detail = format!(
-                "{} cube · requested {:.3} m · final distance {:.3} m\nWheel support {}/{} physics steps · {} obstacle-contact steps",
-                w.evidence["color"].as_str().unwrap_or(""),
-                w.evidence["standoff_m"].as_f64().unwrap_or_default(),
-                w.evidence["final_distance_m"].as_f64().unwrap_or_default(),
-                w.evidence["wheel_supported_ticks"],
-                w.evidence["physics_ticks"],
-                w.evidence["obstacle_contact_ticks"]
-            );
+            let mut detail = approach_summary(&w.evidence);
             let motion = &w.evidence["target_motion"];
             if let Some(displacement) = motion["displacement_y_m"].as_f64() {
                 detail.push_str(&format!(
-                    "\nCube travel {:+.1} cm along Y · localized in {}/{} moving exposures",
-                    displacement * 100.,
-                    motion["localized_moving_exposures"],
-                    motion["moving_exposures"]
+                    "\nCube travel {:+.1} cm along Y",
+                    displacement * 100.
                 ));
+                if let Some((localized, total)) = motion["localized_moving_exposures"]
+                    .as_u64()
+                    .zip(motion["moving_exposures"].as_u64())
+                {
+                    detail.push_str(&format!(
+                        " · localized in {localized}/{total} moving exposures"
+                    ));
+                }
                 if let Some(error) = motion["max_moving_error_m"].as_f64() {
                     detail.push_str(&format!(" · worst error {:.1} mm", error * 1000.));
                 }
@@ -725,19 +796,17 @@ impl Panel {
                 ));
             }
             summary
-        } else if w.evidence["kind"] == "table-transfer" || w.evidence["placed_count"].is_u64() {
-            let placed = w.evidence["placed_count"]
-                .as_u64()
-                .unwrap_or_else(|| w.evidence["measured_delta"].as_f64().unwrap_or(0.0).round().max(0.0) as u64);
-            let target = w.evidence["target_count"]
-                .as_u64()
-                .unwrap_or_else(|| w.evidence["requested_delta"].as_f64().unwrap_or(0.0).round().max(0.0) as u64);
+        } else if let Some((placed, target)) =
+            dorobot_studio_core::api::aisle::cube_counts(&w.evidence)
+        {
             let steps = w.evidence["steps"].as_u64().unwrap_or(0);
             if dorobot_studio_core::i18n::language() == dorobot_studio_core::i18n::Language::Chinese {
                 format!("桌面放稳 {placed}/{target} 个方块 · {steps} 物理步")
             } else {
                 format!("Placed {placed}/{target} cubes · {steps} physics steps")
             }
+        } else if w.evidence["kind"] == "table-transfer" {
+            "Placement counts unavailable".to_owned()
         } else if let Some(angle) = w.evidence["measured_delta"].as_f64() {
             let lang = dorobot_studio_core::i18n::language();
             let req = w.evidence["requested_delta"].as_f64().unwrap_or_default();
@@ -1522,31 +1591,16 @@ impl Panel {
     }
 
     fn sync_evidence_evaluation(&mut self, cx: &mut Cx, w: &Workbench) {
-        let result = &w.evaluation;
+        use dorobot_studio_core::i18n::{language, tr, Language};
+        let zh = language() == Language::Chinese;
+        let archive = self.root.text_input(cx, ids!(archive_path)).text();
+        let baseline = self.root.text_input(cx, ids!(baseline_path)).text();
+        let has_archive = !archive.trim().is_empty();
+        let has_baseline = !baseline.trim().is_empty();
+        let result = w.evaluation_for(&archive, &baseline).unwrap_or(&serde_json::Value::Null);
         let comparing = result["comparison"] == true;
         let g1 = result["profile"] == "g1-standing-reach-v1" || result["robot"] == "G1";
-        let robot_lbl = result["robot"].as_str().unwrap_or("");
-        self.label(
-            cx,
-            ids!(context_label),
-            if !robot_lbl.is_empty() {
-                "Nexus simulation   /   Batch evaluation"
-            } else {
-                "Nexus simulation   /   Batch evaluation"
-            },
-        );
-        let has_archive = !self
-            .root
-            .text_input(cx, ids!(archive_path))
-            .text()
-            .trim()
-            .is_empty();
-        let has_baseline = !self
-            .root
-            .text_input(cx, ids!(baseline_path))
-            .text()
-            .trim()
-            .is_empty();
+        self.label(cx, ids!(context_label), &tr("Nexus simulation   /   Batch evaluation"));
         self.root
             .button(cx, ids!(verify_archive))
             .set_enabled(cx, !w.busy() && has_archive);
@@ -1580,6 +1634,34 @@ impl Panel {
         self.root
             .button(cx, ids!(later_failure))
             .set_enabled(cx, w.failure_index + 1 < count);
+        if result.is_null() {
+            let title = if !has_archive {
+                "No evaluation selected"
+            } else if w.evaluation_pending_for(&archive, &baseline) {
+                "Verifying evaluation…"
+            } else {
+                "Verification required"
+            };
+            let mut hint = tr(if has_archive {
+                "Verify this batch or choose a baseline to compare."
+            } else {
+                "Choose a batch folder or its batch.json."
+            });
+            if let Some(previous) = w.last_evaluated_archive.as_deref() {
+                let folder = if previous.file_name().is_some_and(|s| s == "batch.json") {
+                    previous.parent().unwrap_or(previous)
+                } else {
+                    previous
+                };
+                if let Some(name) = folder.file_name() {
+                    hint.push_str(&format!("\n{} · {}", tr("Last evaluated batch"), name.to_string_lossy()));
+                }
+            }
+            self.label(cx, ids!(cohort_verdict), &tr(title));
+            self.label(cx, ids!(cohort_detail), &hint);
+            self.label(cx, ids!(failure_detail), "");
+            return;
+        }
         if comparing {
             let counts = &result["counts"];
             let archive_id = |side: &str| {
@@ -1588,53 +1670,77 @@ impl Panel {
                     .and_then(|s| s.get(..8))
                     .unwrap_or("?")
             };
-            let mut detail = format!(
-                "Baseline {} · {} of {} passed\nCandidate {} · {} of {} passed\nBoth passed {} · gained {} · lost {} · both failed {} · unverified {}",
-                archive_id("baseline"),
-                result["baseline"]["successes"],
-                result["cases"],
-                archive_id("candidate"),
-                result["candidate"]["successes"],
-                result["cases"],
-                counts["both_passed"],
-                counts["improved"],
-                counts["regressed"],
-                counts["both_failed"],
-                counts["unverified"]
-            );
+            let side_summary = |key: &str, name: &str| {
+                let passed = &result[key]["successes"];
+                let total = result[key].get("cases").unwrap_or(&result["cases"]);
+                let id = archive_id(key);
+                if zh {
+                    format!("{} {id} · 通过 {passed}/{total}", tr(name))
+                } else {
+                    format!("{name} {id} · {passed} of {total} passed")
+                }
+            };
+            let mut lines = vec![
+                side_summary("baseline", "Baseline"),
+                side_summary("candidate", "Candidate"),
+                tr(&format!(
+                    "Both passed {} · gained {} · lost {} · both failed {} · unverified {}",
+                    counts["both_passed"], counts["improved"], counts["regressed"],
+                    counts["both_failed"], counts["unverified"]
+                )),
+            ];
+            let unmatched = result["unmatched"].as_u64().unwrap_or(0);
+            if unmatched != 0 {
+                lines.push(tr(&format!(
+                    "{} baseline only · {} candidate only · {} ambiguous",
+                    counts["baseline_only"], counts["candidate_only"], counts["ambiguous"]
+                )));
+            }
             let receipts = [
                 result["baseline"]["archive_integrity"].as_str(),
                 result["candidate"]["archive_integrity"].as_str(),
             ];
             if receipts.contains(&Some("Local output receipt")) {
-                detail.push_str("\nIncludes a locally supplied camera archive receipt.");
+                lines.push(tr("Includes a locally supplied camera archive receipt."));
             } else if receipts == [Some("Published Studio output digest"); 2] {
-                detail.push_str("\nBoth camera archives match published digests.");
+                lines.push(tr("Both camera archives match published digests."));
             }
-            self.label(cx, ids!(cohort_verdict), "Matched cohort comparison");
-            self.label(cx, ids!(cohort_detail), &detail);
+            let title = if unmatched > 0 {
+                "Cohort comparison with unmatched trials"
+            } else if counts["unverified"].as_u64().unwrap_or(0) > 0 {
+                "Cohort comparison with unverified trials"
+            } else {
+                "Matched cohort comparison"
+            };
+            self.label(cx, ids!(cohort_verdict), &tr(title));
+            self.label(cx, ids!(cohort_detail), &lines.join("\n"));
             let selected = failures.and_then(|v| v.get(w.failure_index));
             let detail = selected
                 .map(|row| {
                     let identity = if g1 {
                         let recipe = &row["recipe"];
-                        format!(
+                        tr(&format!(
                             "impact {} kg at {} m/s · offset {} m",
                             recipe["mass_kg"], recipe["speed_m_s"], recipe["lateral_m"]
-                        )
+                        ))
                     } else {
-                        format!("seed {}", row["seed"])
+                        row["seed"].as_u64().map(|s| tr(&format!("seed {s}"))).unwrap_or_else(|| tr("seed unavailable"))
                     };
                     let verdict = match row["outcome"].as_str() {
                         Some("improved") => "Candidate gained this case",
                         Some("regressed") => "Candidate lost this case",
+                        Some("baseline_only") => "Only in the baseline",
+                        Some("candidate_only") => "Only in the candidate",
+                        Some("ambiguous") => "Ambiguous trial identity",
                         _ => "Incomplete evidence",
                     };
+                    let index = |key: &str| row[key].as_u64().map(|n|n.to_string()).unwrap_or_else(|| "—".into());
                     let mut lines = vec![format!(
-                        "{verdict} · {} of {count}\nBaseline case {} · candidate case {} · {identity}",
-                        w.failure_index + 1,
-                        row["baseline_index"],
-                        row["candidate_index"]
+                        "{} · {}\n{} · {identity}",
+                        tr(verdict),
+                        tr(&format!("Case {} of {count}", w.failure_index + 1)),
+                        tr(&format!("Baseline case {} · candidate case {}",
+                            index("baseline_index"), index("candidate_index"))),
                     )];
                     for (key, label) in [
                         ("baseline_reasons", "Baseline"),
@@ -1642,86 +1748,71 @@ impl Panel {
                     ] {
                         if let Some(reasons) = row[key].as_array() {
                             for reason in reasons.iter().filter_map(|v| v.as_str()) {
-                                lines.push(format!("{label} · {reason}"));
+                                lines.push(format!("{} · {}", tr(label), tr(reason)));
                             }
                         }
                     }
                     lines.join("\n")
                 })
-                .unwrap_or_else(|| "All paired cases have matching verified outcomes.".into());
+                .unwrap_or_else(|| tr("All paired cases have matching verified outcomes."));
             self.label(cx, ids!(failure_detail), &detail);
             return;
         }
-        let (title, mut detail) = if result["cases"].is_number() {
-            let title = if result["split"] == "development" {
-                "Development results"
-            } else if result["split"] == "matched" {
-                "Matched evaluation"
-            } else if result["qualified"] == true {
-                "Qualified"
-            } else {
-                "Qualification failed"
-            };
-            (
-                title,
-                if g1 {
-                    format!(
-                        "{} of {} passed · {} verified traces\n{} measured guard bypasses{}",
-                        result["successes"],
-                        result["cases"],
-                        result["verified"],
-                        result["verified_guard_bypasses"],
-                        result["requirement"]
-                            .as_u64()
-                            .map(|n| format!(" · {n} required"))
-                            .unwrap_or_default()
-                    )
-                } else {
-                    format!(
-                        "{} of {} passed · 95% Wilson interval {:.1}–{:.1}%\n{} verified trials · {} measured guard bypasses{}",
-                        result["successes"],
-                        result["cases"],
-                        result["interval_95"][0].as_f64().unwrap_or(0.) * 100.,
-                        result["interval_95"][1].as_f64().unwrap_or(0.) * 100.,
-                        result["verified"],
-                        result["verified_guard_bypasses"],
-                        result["requirement"]
-                            .as_u64()
-                            .map(|n| format!(" · {n} required"))
-                            .unwrap_or_default()
-                    )
-                },
-            )
+        let title = if result["split"] == "development" {
+            "Development results"
+        } else if result["split"] == "matched" {
+            "Matched evaluation"
+        } else if result["qualified"] == true {
+            "Qualified"
         } else {
-            ("No evaluation selected", String::new())
+            "Qualification failed"
         };
+        let mut detail = tr(&format!("{} of {} passed", result["successes"], result["cases"]));
+        let unit = if g1 { "trace" } else { "trial" };
+        let plural = if result["verified"] == 1 { "" } else { "s" };
+        let verified = tr(&format!("{} verified {unit}{plural}", result["verified"]));
+        if g1 {
+            detail.push_str(&format!(" · {verified}\n"));
+        } else {
+            let interval = tr(&format!(
+                "95% Wilson interval {:.1}–{:.1}%",
+                result["interval_95"][0].as_f64().unwrap_or(0.) * 100.,
+                result["interval_95"][1].as_f64().unwrap_or(0.) * 100.,
+            ));
+            detail.push_str(&format!(" · {interval}\n{verified} · "));
+        }
+        let guard_label = match result["verified_guard_bypasses"].as_u64() {
+            Some(1) => tr("1 measured guard bypass"),
+            Some(n) => tr(&format!("{n} measured guard bypasses")),
+            None => tr("Guard bypass count unavailable"),
+        };
+        detail.push_str(&guard_label);
+        if let Some(n) = result["requirement"].as_u64() {
+            detail.push_str(&format!(" · {}", tr(&format!("{n} required"))));
+        }
         if let (Some(count), Some(receipt)) = (
             result["release_exposures"].as_u64(),
             result["archive_integrity"].as_str(),
         ) {
-            detail.push_str(&format!("\n{count} camera packets · {receipt}"));
+            detail.push_str(&format!("\n{} · {}", tr(&format!("{count} camera packets")), tr(receipt)));
         }
-        self.label(cx, ids!(cohort_verdict), title);
+        self.label(cx, ids!(cohort_verdict), &tr(title));
         self.label(cx, ids!(cohort_detail), &detail);
         let failure = failures
             .and_then(|v| v.get(w.failure_index))
             .map(|row| {
-                let reasons = row["reasons"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| v.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                format!(
-                    "Failure {} of {count} · case {}{}\n{reasons}",
-                    w.failure_index + 1,
-                    row["index"],
-                    row["seed"]
-                        .as_u64()
-                        .map(|s| format!(" · seed {s}"))
-                        .unwrap_or_default()
-                )
+                let mut heading = tr(&format!(
+                    "Failure {} of {count} · case {}",
+                    w.failure_index + 1, row["index"],
+                ));
+                if let Some(seed) = row["seed"].as_u64() {
+                    heading.push_str(&format!(" · {}", tr(&format!("seed {seed}"))));
+                }
+                for reason in row["reasons"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+                    heading.push('\n');
+                    heading.push_str(&tr(reason));
+                }
+                heading
             })
             .unwrap_or_default();
         self.label(cx, ids!(failure_detail), &failure);
@@ -1731,6 +1822,26 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::{replay_step_ms, sample_for_frame};
+
+    #[test]
+    fn approach_separates_contact_samples_from_physics_steps() {
+        let mut result = serde_json::json!({"color":"red","steps":457,"wheel_guard":{"supported_ticks":67},"contacts":{}});
+        let detail = super::approach_summary(&result);
+        assert!(detail.contains("457 physics steps"));
+        assert!(detail.contains("67 samples"));
+        assert!(detail.contains("No obstacle contacts recorded"));
+        assert!(!detail.contains("67/457") && !detail.contains("null"));
+        result["wheel_supported_ticks"] = serde_json::json!(452);
+        result["obstacle_contact_ticks"] = serde_json::json!(3);
+        let detail = super::approach_summary(&result);
+        assert!(detail.contains("452/457 physics steps"));
+        assert!(detail.contains("3 obstacle-contact steps"));
+        assert!(!detail.contains("samples"));
+        assert_eq!(
+            super::approach_summary(&serde_json::json!({})),
+            "Target cube"
+        );
+    }
 
     #[test]
     fn standing_warmup_never_shows_future_measurements() {

@@ -1,5 +1,6 @@
 use dorobot_studio_core::{
     api::{aisle::Workbench, native_batch},
+    i18n::{self, Language},
     runtime,
     survey::task::BoundTask,
 };
@@ -115,13 +116,23 @@ pub struct ExperimentPane {
     #[rust]
     loaded: bool,
     #[rust]
+    language_rev: u64,
+    #[rust]
     controller: Option<PathBuf>,
     #[rust]
     controller_sha: String,
     #[rust]
     task: Option<BoundTask>,
     #[rust]
+    bound_name: Option<String>,
+    #[rust]
+    binding_error: Option<String>,
+    #[rust]
+    binding_changed: bool,
+    #[rust]
     config: Value,
+    #[rust]
+    uses_default_name: bool,
     #[rust]
     publish_saved: bool,
     #[rust]
@@ -134,6 +145,8 @@ pub struct ExperimentPane {
     batch: Option<PathBuf>,
     #[rust]
     job: Value,
+    #[rust]
+    retry_error: Option<String>,
     #[rust]
     selected: usize,
     #[rust]
@@ -149,14 +162,14 @@ pub struct ExperimentPane {
     #[rust]
     compliant: bool,
 }
+const BINDING_CHANGED: &str =
+    "The controller belongs to a different task binding. Prepare it again in Task → Controller.";
+
 fn root() -> PathBuf {
     runtime::user_data().join("aisle")
 }
 fn json_file(p: &Path) -> io::Result<Value> {
     serde_json::from_slice(&fs::read(p)?).map_err(io::Error::other)
-}
-fn names(values: &[&str]) -> Vec<String> {
-    values.iter().map(|s| s.to_string()).collect()
 }
 fn placement_labels(placements: &Value) -> Vec<String> {
     let mut values = Vec::new();
@@ -234,27 +247,11 @@ impl ExperimentPane {
         if let Err(error) = self.load_workers(cx) {
             self.note(cx, &error);
         }
-        self.config = json!({"name":"Experiment batch","repeat_count":4,"base_seed":42,"seed_mode":"sequence","parameters":[],"recording":{"robot_trace":false,"agent_history":false},"overrides":{},"record_cameras":true});
-        for (id, labels) in [
-            (
-                ids!(exp_seed_mode) as &[LiveId],
-                names(&["Sequential seeds", "Explicit seed list", "Identical inputs"]),
-            ),
-            (ids!(exp_type), names(&TYPES)),
-            (
-                ids!(exp_binding),
-                names(&[
-                    "Pair spacing",
-                    "Object position",
-                    "Object yaw",
-                    "Object friction",
-                    "Ambient light",
-                ]),
-            ),
-            (ids!(exp_axis), names(&["X", "Y", "Z"])),
-        ] {
-            self.view.drop_down(cx, id).set_labels(cx, labels);
-        }
+        self.uses_default_name = true;
+        self.config = json!({"name":i18n::tr("Experiment batch"),"repeat_count":4,"base_seed":42,"seed_mode":"sequence","parameters":[],"recording":{"robot_trace":false,"agent_history":false},"overrides":{},"record_cameras":true});
+        self.language_rev = i18n::language_revision();
+        self.option_labels(cx);
+        self.view.label(cx, ids!(exp_summary)).set_text(cx, &i18n::tr("No batch selected"));
         self.form(cx);
         if let Err(e) = self.archives(cx) {
             self.note(cx, &e.to_string());
@@ -266,6 +263,61 @@ impl ExperimentPane {
             }
         }
     }
+    fn option_labels(&self, cx: &mut Cx) {
+        for (id, labels) in [
+            (
+                ids!(exp_seed_mode) as &[LiveId],
+                i18n::tr_list(&["Sequential seeds", "Explicit seed list", "Identical inputs"]),
+            ),
+            (ids!(exp_type), i18n::tr_list(&TYPES)),
+            (
+                ids!(exp_binding),
+                i18n::tr_list(&[
+                    "Pair spacing",
+                    "Object position",
+                    "Object yaw",
+                    "Object friction",
+                    "Ambient light",
+                ]),
+            ),
+            (ids!(exp_axis), i18n::tr_list(&["X", "Y", "Z"])),
+        ] {
+            let choice = self.view.drop_down(cx, id);
+            let index = choice.selected_item();
+            choice.set_labels(cx, labels);
+            choice.set_selected_item(cx, index);
+        }
+    }
+
+    /// Relabel display values only. Re-loading the configuration would discard
+    /// unsaved edits and reset the user's current seed mode and feature.
+    fn refresh_language(&mut self, cx: &mut Cx) {
+        let revision = i18n::language_revision();
+        if self.language_rev == revision {
+            return;
+        }
+        self.language_rev = revision;
+        if self.uses_default_name {
+            let name = i18n::tr("Experiment batch");
+            self.set(cx, ids!(exp_name), &name);
+            self.config["name"] = name.into();
+        }
+        self.option_labels(cx);
+        self.scopes(cx);
+        self.feature_names(cx);
+        self.show_worker_choice(cx);
+        if self.configs.is_empty() {
+            self.view.drop_down(cx, ids!(exp_configs))
+                .set_labels(cx, vec![i18n::tr("No saved configurations")]);
+        }
+        if self.batches.is_empty() {
+            self.view.drop_down(cx, ids!(exp_batches))
+                .set_labels(cx, vec![i18n::tr("No batches yet")]);
+        }
+        self.rows(cx);
+        self.preview_labels(cx);
+    }
+
     fn resume_unfinished(&mut self, folder: &Path) -> Result<(), String> {
         if native_batch::recover_interrupted(folder)? {
             return Ok(());
@@ -305,6 +357,7 @@ impl ExperimentPane {
         };
         if let Some(config) = config {
             self.close_preview(cx);
+            self.uses_default_name = false;
             self.config = config;
             self.last_input = None;
             self.form(cx);
@@ -350,18 +403,46 @@ impl ExperimentPane {
         self.robot_name = w.robot.name().to_owned();
         self.compliant = w.compliant;
         self.initialize(cx);
+        self.refresh_language(cx);
+        // A new task binding can invalidate the current controller without
+        // changing the selected revision. Match RunStore's readiness check.
+        let binding_changed = w.prepared.is_some() && bus.is_some_and(|bus| {
+            let task = bus.task.lock().unwrap_or_else(|e| e.into_inner());
+            task.active_robot != w.robot.name()
+                || task.bound_task_sha.as_deref() != w.plan["bound_task_sha256"].as_str()
+        });
+        if self.binding_changed != binding_changed {
+            self.binding_changed = binding_changed;
+            self.close_preview(cx);
+            self.note(cx, "");
+        }
         if self.controller != w.prepared
             || self.controller_sha != w.prepared_digest().unwrap_or_default()
         {
             self.close_preview(cx);
             self.controller = w.prepared.clone();
             self.controller_sha = w.prepared_digest().unwrap_or_default().to_string();
-            self.task = self
-                .controller
-                .as_ref()
-                .and_then(|p| bound_task_source(p).ok().flatten())
-                .and_then(|p| fs::read(p).ok())
-                .and_then(|d| serde_json::from_slice(&d).ok());
+            let binding = self.controller.as_deref().map_or(Ok(None), |controller| {
+                bound_task_source(controller)?.map(|path| {
+                    let data = fs::read(path).map_err(|e| e.to_string())?;
+                    serde_json::from_slice::<BoundTask>(&data).map_err(|e| e.to_string())
+                }).transpose()
+            });
+            self.binding_error = binding.as_ref().err().cloned();
+            self.task = binding.ok().flatten();
+            // A library name belongs here only while its binding is the one
+            // pinned into this controller. Older controllers use the pinned instruction.
+            self.bound_name = self.task.as_ref().and_then(|task| {
+                let survey = dorobot_studio_core::survey::Survey::new(root().join("survey"));
+                let sha = w.plan["bound_task_sha256"].as_str()?;
+                let (active, _) = survey.active_task_for(&task.robot).ok()??;
+                if active != sha {
+                    return None;
+                }
+                let id = survey.active_task_source_for(&task.robot).ok()??;
+                let saved = survey.latest_saved_task(&id).ok()??;
+                Some(saved.name).filter(|name| !name.trim().is_empty())
+            });
             if let Some(config) = self.config.as_object_mut() {
                 config.remove("active_start_areas");
                 config.remove("active_scene_rules");
@@ -394,6 +475,7 @@ impl ExperimentPane {
                     v["controller_sha256"].as_str() == Some(self.controller_sha.as_str())
                 })
             {
+                self.uses_default_name = false;
                 self.config = cfg;
                 self.form(cx);
                 self.view
@@ -418,56 +500,51 @@ impl ExperimentPane {
         } else {
             None
         };
-        let text = if let Some(err) = &batch_err {
-            err.clone()
+        let issue = batch_err.as_ref().or(self.binding_error.as_ref());
+        let zh = i18n::language() == Language::Chinese;
+        let worker = match self.worker_alias() {
+            "local" if zh => "本机",
+            alias => alias,
+        };
+        let digest = self.controller_sha.get(..10).unwrap_or("");
+        let controller = if zh {
+            format!("控制器 {digest} · {worker}")
+        } else {
+            format!("Controller {digest} · {worker}")
+        };
+        let text = if self.binding_changed {
+            i18n::tr(BINDING_CHANGED)
+        } else if let Some(err) = issue {
+            i18n::tr(err)
         } else if let Some(t) = &self.task {
-            let ctrl = self
-                .controller
-                .as_ref()
-                .and_then(|p| json_file(p).ok())
-                .unwrap_or_default();
-            let target = if matches!(
-                ctrl["kind"].as_str(),
-                Some("table-transfer" | "visual-approach")
-            ) {
-                String::new()
+            let count = t.scene.instances.len();
+            let name = self.bound_name.as_deref().unwrap_or(&t.instruction);
+            let scene = &t.scene.name;
+            let version = t.scene.revision;
+            let robot = &t.robot;
+            if zh {
+                format!("{name}   /   {scene} v{version} · {count} 个物体   /   {robot}   /   {controller}")
             } else {
-                match (ctrl["joint"].as_str(), ctrl["delta_rad"].as_f64()) {
-                    (Some(joint), Some(delta)) => format!("{joint} ({delta:+.2} rad)   /   "),
-                    _ => String::new(),
-                }
-            };
-            format!(
-                "{} · scene v{}   /   {}   /   {target}{}   /   controller {}   /   {}",
-                t.scene.name,
-                t.scene.revision,
-                t.robot,
-                t.instruction,
-                self.controller_sha.get(..10).unwrap_or(""),
-                self.worker_alias()
-            )
-        } else if let Some(ctrl_path) = &self.controller {
-            let ctrl = json_file(ctrl_path).unwrap_or_default();
+                let unit = if count == 1 { "object" } else { "objects" };
+                format!("{name}   /   {scene} v{version} · {count} {unit}   /   {robot}   /   {controller}")
+            }
+        } else if self.controller.is_some() {
+            let ctrl = &w.plan;
             let robot = ctrl["robot"].as_str().unwrap_or(self.robot_name.as_str());
             let target = match ctrl["kind"].as_str() {
-                Some("table-transfer") => "Table transfer".to_owned(),
-                Some("visual-approach") => "Visual approach".to_owned(),
-                _ => {
-                    let joint = ctrl["joint"].as_str().unwrap_or("left_j2_pitch");
-                    let delta = ctrl["delta_rad"].as_f64().unwrap_or(0.1);
-                    format!("{joint} ({delta:+.2} rad)")
-                }
+                Some("table-transfer") => i18n::tr("Table transfer"),
+                Some("visual-approach") => i18n::tr("Visual approach"),
+                _ => match (ctrl["joint"].as_str(), ctrl["delta_rad"].as_f64()) {
+                    (Some(joint), Some(delta)) => format!("{joint} ({delta:+.2} rad)"),
+                    _ => ctrl["task"].as_str().unwrap_or_default().to_owned(),
+                },
             };
-            format!(
-                "Active workspace   /   {robot}   /   {target}   /   controller {}   /   {}",
-                self.controller_sha.get(..10).unwrap_or(""),
-                self.worker_alias()
-            )
+            let scene = i18n::tr("No bound scene");
+            format!("{scene}   /   {robot} · {target}   /   {controller}")
         } else {
-            "Prepare a controller in Task first".into()
+            i18n::tr("Prepare a controller in Task first")
         };
-        let has_runnable =
-            (self.task.is_some() || self.controller.is_some()) && batch_err.is_none();
+        let has_runnable = self.controller.is_some() && issue.is_none() && !self.binding_changed;
         self.view.label(cx, ids!(exp_context)).set_text(cx, &text);
         dorobot_studio_core::ui::frame::set_button_enabled(
             cx,
@@ -627,12 +704,18 @@ impl ExperimentPane {
             .parse::<usize>()
             .unwrap_or(0)
             .min(10000);
-        self.view.drop_down(cx, ids!(exp_scope)).set_labels(
+        let scope = self.view.drop_down(cx, ids!(exp_scope));
+        let index = scope.selected_item();
+        let zh = i18n::language() == Language::Chinese;
+        scope.set_labels(
             cx,
-            std::iter::once("Batch defaults".into())
-                .chain((1..=count).map(|i| format!("Repetition {i}")))
+            std::iter::once(i18n::tr("Batch defaults"))
+                .chain((1..=count).map(|i| {
+                    if zh { format!("第 {i} 次") } else { format!("Repetition {i}") }
+                }))
                 .collect(),
         );
+        scope.set_selected_item(cx, if index <= count { index } else { 0 });
     }
     fn channels(&self, cx: &mut Cx) {
         let i = self.sel(cx, ids!(exp_scope)).to_string();
@@ -658,7 +741,7 @@ impl ExperimentPane {
         );
     }
     fn feature_names(&self, cx: &mut Cx) {
-        let items = std::iter::once("New feature".to_string())
+        let items: Vec<String> = std::iter::once(i18n::tr("New feature"))
             .chain(
                 self.config["parameters"]
                     .as_array()
@@ -667,9 +750,11 @@ impl ExperimentPane {
                     .filter_map(|v| v["name"].as_str().map(String::from)),
             )
             .collect();
-        self.view
-            .drop_down(cx, ids!(exp_features))
-            .set_labels(cx, items);
+        let features = self.view.drop_down(cx, ids!(exp_features));
+        let index = features.selected_item();
+        let valid = index < items.len();
+        features.set_labels(cx, items);
+        features.set_selected_item(cx, if valid { index } else { 0 });
     }
     fn config_input(&self, cx: &Cx) -> Result<Value, String> {
         let mut cfg = self.config.clone();
@@ -725,7 +810,7 @@ impl ExperimentPane {
             .collect();
         let configs_dd = self.view.drop_down(cx, ids!(exp_configs));
         if self.configs.is_empty() {
-            configs_dd.set_labels(cx, vec!["No saved configurations".into()]);
+            configs_dd.set_labels(cx, vec![i18n::tr("No saved configurations")]);
             configs_dd.set_selected_item(cx, 0);
             configs_dd.set_disabled(cx, true);
         } else {
@@ -737,7 +822,7 @@ impl ExperimentPane {
                         json_file(p)
                             .ok()
                             .and_then(|v| v["name"].as_str().map(String::from))
-                            .unwrap_or_else(|| "Unavailable configuration".into())
+                            .unwrap_or_else(|| i18n::tr("Unavailable configuration"))
                     })
                     .collect(),
             );
@@ -755,7 +840,7 @@ impl ExperimentPane {
         });
         let batches_dd = self.view.drop_down(cx, ids!(exp_batches));
         if self.batches.is_empty() {
-            batches_dd.set_labels(cx, vec!["No batches yet".into()]);
+            batches_dd.set_labels(cx, vec![i18n::tr("No batches yet")]);
             batches_dd.set_selected_item(cx, 0);
             batches_dd.set_disabled(cx, true);
         } else {
@@ -773,7 +858,7 @@ impl ExperimentPane {
                                     v["created"].as_str().unwrap_or("").get(..19).unwrap_or("")
                                 )
                             })
-                            .unwrap_or_else(|| "Unavailable batch".into())
+                            .unwrap_or_else(|| i18n::tr("Unavailable batch"))
                     })
                     .collect(),
             );
@@ -806,11 +891,12 @@ impl ExperimentPane {
         }
     }
     fn can_retry(&self) -> bool {
-        match self.job["repetitions"][self.selected]["status"].as_str() {
-            Some("failed" | "cancelled" | "stopped") => true,
-            Some("completed" | "skipped") => !self.use_native(),
-            _ => false,
-        }
+        self.use_native()
+            && self.retry_error.is_none()
+            && matches!(
+                self.job["repetitions"][self.selected]["status"].as_str(),
+                Some("failed" | "cancelled" | "stopped")
+            )
     }
 
     fn rows(&mut self, cx: &mut Cx) {
@@ -822,6 +908,8 @@ impl ExperimentPane {
             .widget(cx, ids!(exp_rows))
             .set_visible(cx, rows.is_empty());
         if rows.is_empty() {
+            self.view.label(cx, ids!(exp_summary)).set_text(cx, &i18n::tr("No batch selected"));
+            self.view.label(cx, ids!(exp_detail)).set_text(cx, "");
             self.view
                 .label(cx, ids!(exp_rows))
                 .set_text(cx, "Start a batch to see its repetitions.");
@@ -830,6 +918,20 @@ impl ExperimentPane {
         self.selected = self.selected.min(rows.len().saturating_sub(1));
         let Some(selected) = rows.get(self.selected) else {
             return;
+        };
+        self.retry_error = if matches!(
+            selected["status"].as_str(),
+            Some("failed" | "cancelled" | "stopped")
+        ) {
+            if !self.use_native() {
+                Some("Select the local Nexus worker to retry".into())
+            } else {
+                self.batch.as_ref().and_then(|batch| {
+                    native_batch::validate_retry(&root(), batch, &self.job, selected).err()
+                })
+            }
+        } else {
+            None
         };
         let s = |r: &Value, key: &str| {
             if r["recording"][key] == true {
@@ -845,6 +947,7 @@ impl ExperimentPane {
         let summary = match (zh, retries) {
             (true, 0) => format!("{initial} 次试验"),
             (true, _) => format!("{initial} 次试验，{retries} 次重试"),
+            (false, 0) if initial == 1 => "1 repetition".into(),
             (false, 0) => format!("{initial} repetitions"),
             (false, 1) => format!("{initial} repetitions + 1 retry"),
             (false, _) => format!("{initial} repetitions + {retries} retries"),
@@ -893,18 +996,20 @@ impl ExperimentPane {
                 }
             })
             .unwrap_or_default();
-        self.view.label(cx, ids!(exp_detail)).set_text(
-            cx,
-            &format!(
-                "Trial {} · {} · {}{retry}\n{sampled}\n{}",
-                selected["run_id"].as_str().unwrap_or(""),
-                selected["status"].as_str().unwrap_or(""),
-                self.job["configuration"]["worker"]
-                    .as_str()
-                    .unwrap_or("local"),
-                selected["reason"].as_str().unwrap_or("")
-            ),
-        );
+        let run = selected["run_id"].as_str().unwrap_or("");
+        let status = i18n::tr(selected["status"].as_str().unwrap_or(""));
+        let worker = self.job["configuration"]["worker"].as_str().unwrap_or("local");
+        let worker = if zh && worker == "local" { "本机" } else { worker };
+        let reason = self.retry_error.as_deref()
+            .unwrap_or_else(|| selected["reason"].as_str().unwrap_or(""));
+        let mut lines = vec![format!("{} {run} · {status} · {worker}{retry}", i18n::tr("Trial"))];
+        if !sampled.is_empty() {
+            lines.push(sampled);
+        }
+        if !reason.is_empty() {
+            lines.push(i18n::tr(reason));
+        }
+        self.view.label(cx, ids!(exp_detail)).set_text(cx, &lines.join("\n"));
         let active = matches!(selected["status"].as_str(), Some("planned" | "running"));
         self.view
             .button(cx, ids!(exp_cancel))
@@ -1059,6 +1164,7 @@ impl ExperimentPane {
             }
             self.config["worker_id"] = self.workers.identity.clone().into();
         }
+        self.uses_default_name = false;
         let mut cfg = self.config.clone();
         if let Some(task) = &self.task {
             cfg["scene"] = json!({"id":task.scene.id,"revision":task.scene.revision});
@@ -1094,53 +1200,28 @@ impl ExperimentPane {
         Ok(p)
     }
     pub(super) fn use_native(&self) -> bool {
-        std::env::var_os("DOROBOT_USE_PYTHON_WORKER").is_none() && self.worker_alias() == "local"
-    }
-    fn command(&self) -> Result<Command, String> {
-        let repo = runtime::root();
-        let mut cmd =
-            dorobot_studio_core::api::aisle::python_command(&repo).map_err(|e| e.to_string())?;
-        cmd.arg(repo.join("tools/aisle_workbench/experiment_job.py"))
-            .stdin(Stdio::null());
-        Ok(cmd)
-    }
-    fn output(&self, cmd: &mut Command) -> Result<String, String> {
-        let p = cmd.output().map_err(|e| e.to_string())?;
-        if !p.status.success() {
-            let msg = String::from_utf8_lossy(&p.stderr);
-            return Err(msg
-                .lines()
-                .last()
-                .unwrap_or("Experiment command failed")
-                .into());
-        }
-        Ok(String::from_utf8_lossy(&p.stdout).trim().into())
+        self.worker_alias() == "local"
     }
     fn supervise(&mut self, folder: &Path) -> Result<(), String> {
         if self.use_native() {
             return native_batch::supervise(&root(), folder);
         }
-        let log = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(folder.join("supervisor.log"))
-            .map_err(|e| e.to_string())?;
-        self.children.push(
-            self.command()?
-                .arg("run")
-                .arg(folder)
-                .stdout(log.try_clone().map_err(|e| e.to_string())?)
-                .stderr(log)
-                .spawn()
-                .map_err(|e| e.to_string())?,
-        );
-        Ok(())
+        Err("Remote Python batch workers have been removed; select the local pure-Rust worker.".into())
     }
     fn actions(&mut self, cx: &mut Cx, a: &Actions) -> Result<(), String> {
         macro_rules! clicked {
             ($id:expr) => {
                 self.view.button(cx, $id).clicked(a)
             };
+        }
+        if self.view.text_input(cx, ids!(exp_name)).changed(a).is_some() {
+            self.uses_default_name = false;
+        }
+        if self.binding_changed && (clicked!(ids!(exp_preview))
+            || clicked!(ids!(exp_preview_prev)) || clicked!(ids!(exp_preview_next))
+            || clicked!(ids!(exp_start)))
+        {
+            return Err(BINDING_CHANGED.into());
         }
         if let Some(i) = self.view.drop_down(cx, ids!(exp_worker)).selected(a) {
             if let Some(alias) = self.workers.aliases.get(i) {
@@ -1338,6 +1419,7 @@ impl ExperimentPane {
             if cfg["controller_sha256"].as_str() != Some(&self.controller_sha) {
                 return Err("Select the controller pinned by this configuration in Task".into());
             }
+            self.uses_default_name = false;
             self.config = cfg;
             self.form(cx);
             self.note(cx, "Configuration opened");
@@ -1357,27 +1439,17 @@ impl ExperimentPane {
                 .as_ref()
                 .ok_or("Prepare a controller in Task first")?
                 .clone();
-            if self.use_native() {
-                let cfg = json_file(&config).map_err(|e| e.to_string())?;
-                let folder = native_batch::create(&root(), &controller, &cfg, self.compliant)?;
-                self.batch = Some(folder.clone());
-                self.selected = 0;
-                self.job = Value::Null;
-                self.archives(cx).map_err(|e| e.to_string())?;
-                self.supervise(&folder)?;
-                self.note(cx, "Native batch started");
-                return Ok(());
+            if !self.use_native() {
+                return Err("Remote Python batch workers have been removed; select the local pure-Rust worker.".into());
             }
-            let mut command = self.command()?;
-            command
-                .arg("create")
-                .arg(root().join("experiments"))
-                .arg(config)
-                .arg(controller)
-                .arg("--controller-sha256")
-                .arg(&self.controller_sha);
-            self.workers.start = Some(worker::background(command));
-            self.note(cx, "Preparing batch");
+            let cfg = json_file(&config).map_err(|e| e.to_string())?;
+            let folder = native_batch::create(&root(), &controller, &cfg, self.compliant)?;
+            self.batch = Some(folder.clone());
+            self.selected = 0;
+            self.job = Value::Null;
+            self.archives(cx).map_err(|e| e.to_string())?;
+            self.supervise(&folder)?;
+            self.note(cx, "Native batch started");
             return Ok(());
         }
         let row_list = self.view.portal_list(cx, ids!(exp_row_list));
@@ -1408,82 +1480,33 @@ impl ExperimentPane {
                 .as_str()
                 .ok_or("Select a trial")?
                 .to_owned();
-            if self.use_native() {
-                let selected = native_batch::request(&root(), &folder, &id, retry)?;
-                self.poll(cx);
-                if let Some(i) = self.job["repetitions"]
-                    .as_array()
-                    .and_then(|rows| rows.iter().position(|r| r["run_id"] == selected))
-                {
-                    self.selected = i;
-                    self.rows(cx);
-                }
-            } else {
-                self.output(
-                    self.command()?
-                        .arg(if retry { "retry" } else { "cancel" })
-                        .arg(&folder)
-                        .arg(&id),
-                )?;
-                self.supervise(&folder)?;
+            if !self.use_native() {
+                return Err("Remote Python batch workers have been removed; select the local pure-Rust worker.".into());
             }
-            if self.use_native() {
-                // The selected row already displays the current status and reason.
-                self.note(cx, "");
-            } else {
-                self.note(
-                    cx,
-                    if retry {
-                        "Retry requested"
-                    } else {
-                        "Cancellation requested"
-                    },
-                );
+            let selected = native_batch::request(&root(), &folder, &id, retry)?;
+            self.poll(cx);
+            if let Some(i) = self.job["repetitions"]
+                .as_array()
+                .and_then(|rows| rows.iter().position(|r| r["run_id"] == selected))
+            {
+                self.selected = i;
+                self.rows(cx);
             }
+            // The selected row already displays the current status and reason.
+            self.note(cx, "");
         }
         Ok(())
     }
 }
 impl ExperimentPaneRef {
-    pub fn update_with_scenario(
+    pub fn update(
         &self,
         cx: &mut Cx,
         w: &Workbench,
-        selected: Option<&dorobot_studio_core::api::dora_factory::DoraScenarioSummary>,
         bus: Option<&dorobot_studio_core::studio_state::StudioControlBus>,
     ) {
         if let Some(mut p) = self.borrow_mut() {
             p.context(cx, w, bus);
-            if let Some(sc) = selected {
-                let zh = dorobot_studio_core::i18n::language()
-                    == dorobot_studio_core::i18n::Language::Chinese;
-                let friendly = dorobot_studio_core::api::skill_registry::friendly_scenario_title(
-                    &sc.id,
-                    &sc.title,
-                    zh,
-                );
-                let cur_ctx = p.view.label(cx, ids!(exp_context)).text();
-                let banner = if sc.source
-                    == dorobot_studio_core::api::dora_factory::ScenarioSource::ActiveStudioTask
-                {
-                    if zh {
-                        format!("当前场景任务：{friendly}   ·   {cur_ctx}")
-                    } else {
-                        format!("Selected: {friendly}   ·   {cur_ctx}")
-                    }
-                } else if zh {
-                    format!(
-                        "关联场景：{friendly}（{} 物体）  ·  本地批量控制器：{cur_ctx}  ·  提示：扰动门禁进化请使用「自进化实验」",
-                        sc.object_count
-                    )
-                } else {
-                    format!(
-                        "Scenario: {friendly} ({} objs)  ·  Local batch controller: {cur_ctx}  ·  Tip: use RSI Experiments for Dora Gate perturbations",
-                        sc.object_count
-                    )
-                };
-                p.view.label(cx, ids!(exp_context)).set_text(cx, &banner);
-            }
         }
     }
 }

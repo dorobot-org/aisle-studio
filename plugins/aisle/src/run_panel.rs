@@ -183,11 +183,23 @@ impl Panel {
                 .root
                 .scene_task_browser(cx, ids!(scene_browser))
                 .arena_url(cx);
-            self.prepared_run = false;
             match dora_act {
+                dorobot_studio_core::studio_state::PendingDoraAction::OpenTaskExperiment {
+                    scenario_id,
+                } => {
+                    self.dora_factory_open = true;
+                    self.experiment_open = false;
+                    self.root
+                        .scene_task_browser(cx, ids!(scene_browser))
+                        .refresh_catalog(cx, scenario_id.as_deref());
+                    self.root
+                        .dora_factory_pane(cx, ids!(dora_factory_pane))
+                        .open_for_task(scenario_id);
+                }
                 dorobot_studio_core::studio_state::PendingDoraAction::RerunLiveSkill {
                     scenario_id,
                 } => {
+                    self.prepared_run = false;
                     self.dora_factory_open = false;
                     self.experiment_open = false;
                     self.run_live_mode = true;
@@ -219,6 +231,7 @@ impl Panel {
                 dorobot_studio_core::studio_state::PendingDoraAction::LaunchRsiExperiment {
                     spec,
                 } => {
+                    self.prepared_run = false;
                     self.dora_factory_open = true;
                     self.experiment_open = false;
                     self.root
@@ -411,7 +424,7 @@ impl Panel {
 
         self.root
             .button(cx, ids!(local_run))
-            .set_text(cx, if zh_nav { "仿真管理" } else { "Sim Manager" });
+            .set_text(cx, &dorobot_studio_core::i18n::tr(device_panel::SIM_MANAGER));
         self.root
             .button(cx, ids!(dora_mode))
             .set_text(cx, if zh_nav { "自进化实验" } else { "RSI Experiments" });
@@ -426,20 +439,28 @@ impl Panel {
             controls::sync_ribbon_btn(cx, &self.root.widget(cx, id), selected, light_nav);
         }
         self.root.widget(cx, ids!(workers)).set_visible(cx, normal);
-        self.root.widget(cx, ids!(dora_open_evidence)).set_visible(
-            cx,
-            !w.workers_open && (self.dora_factory_open || self.experiment_open || w.selected.is_some()),
-        );
-        self.root.button(cx, ids!(dora_open_evidence)).set_text(
-            cx,
-            if zh_nav { "导出与签核 →" } else { "Export & Sign-off →" },
-        );
-        controls::sync_ribbon_btn(
-            cx,
-            &self.root.widget(cx, ids!(dora_open_evidence)),
-            false,
-            light_nav,
-        );
+        // Both shortcuts always have a specific Evidence destination. Export
+        // remains a separate, explicit action in the selected trial's replay.
+        let trial_label = if w.dataset.is_some() {
+            if zh_nav { "数据集 →" } else { "Dataset →" }
+        } else if w.evidence["recording"] == true {
+            if zh_nav { "导出 →" } else { "Export →" }
+        } else if zh_nav {
+            "回放 →"
+        } else {
+            "Replay →"
+        };
+        let signoff = if zh_nav { "签核 →" } else { "Sign-off →" };
+        for (id, label, visible) in [
+            (ids!(dora_open_evidence) as &[LiveId], trial_label, w.selected.is_some()),
+            (ids!(dora_open_signoff), signoff, true),
+        ] {
+            let button = self.root.widget(cx, id);
+            button.set_visible(cx, !w.workers_open && visible);
+            self.root.button(cx, id).set_text(cx, label);
+            controls::sync_ribbon_btn(cx, &button, false, light_nav);
+            frame::set_button_enabled(cx, &button, visible && !w.busy());
+        }
         self.root.button(cx, ids!(workers)).set_text(
             cx,
             if w.workers_open {
@@ -480,10 +501,10 @@ impl Panel {
             return;
         }
         if self.experiment_open {
-            self.label(cx, ids!(context_label), "AISLE · Nexus   /   Experiments");
+            self.label(cx, ids!(context_label), if zh_nav { "批量实验" } else { "Batch" });
             self.root
                 .experiment_pane(cx, ids!(experiment_pane))
-                .update_with_scenario(cx, w, selected_sc.as_ref(), bus);
+                .update(cx, w, bus);
             return;
         }
         if w.workers_open && !self.workers_loaded {
@@ -1119,9 +1140,9 @@ impl Panel {
                         }
                     }
                     Some(_) => if zh {
-                        "存在草稿技能 · 点上方「自动学习与验收 →」完善与复测".into()
+                        "草稿技能 · 前往「运行 → 自进化实验」完善与复测".into()
                     } else {
-                        "Draft skill · Click Learn & Verify → above to refine".into()
+                        "Draft skill · Open Run → RSI Experiments to refine and retest".into()
                     },
                     None => if zh {
                         "尚未训练 · 点上方「✦ 自动学习此任务 →」自动编排验收".into()
@@ -1661,15 +1682,6 @@ impl Panel {
 
         frame::set_button_enabled(cx, &self.root.widget(cx, ids!(stop_run)), can_stop);
 
-        let has_any_selected = w.selected.is_some();
-        // `Export & Sign-off →` now lives consistently in the top ribbon (`dora_open_evidence`)
-        // so `sim_control_bar` gives maximum width to the selected Scene+Task title and actions.
-        self.root.widget(cx, ids!(open_evidence)).set_visible(cx, false);
-        frame::set_button_enabled(
-            cx,
-            &self.root.widget(cx, ids!(dora_open_evidence)),
-            has_any_selected && !w.busy(),
-        );
     }
 
     fn sync_run_replay_stage(
@@ -1690,7 +1702,6 @@ impl Panel {
         // otherwise keep the top bar focused on the single primary CTA: "▶ 重新仿真".
         self.root.widget(cx, ids!(switch_to_live_btn)).set_visible(cx, on_air);
         self.root.widget(cx, ids!(run_rerun_btn)).set_visible(cx, true);
-        self.root.widget(cx, ids!(open_evidence)).set_visible(cx, false);
         self.root.widget(cx, ids!(run_replay_wrap)).set_visible(cx, true);
 
         self.label(
@@ -1732,13 +1743,6 @@ impl Panel {
                 light,
             );
         }
-        self.root.button(cx, ids!(open_evidence)).set_text(
-            cx,
-            if zh { "导出与签核 →" } else { "Export & Sign-off →" },
-        );
-        controls::sync_ribbon_btn(cx, &self.root.widget(cx, ids!(open_evidence)), false, light);
-        frame::set_button_enabled(cx, &self.root.widget(cx, ids!(open_evidence)), !w.busy());
-
         let selected_dir = w.selected.as_deref();
         let (chip_tone, chip_text, breadcrumb, report_title, report_body) =
             if let Some((sc, tk, run)) = selected_dir.and_then(|d| self.project_tree.find_run(d)) {

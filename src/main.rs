@@ -17,7 +17,7 @@ use dorobot_agent_bridge::{
     PreviewStatus, ProviderProbe, QuestionOption, RuntimeKind, SafetyTier, ToolRunStatus,
 };
 use dorobot_plugin_aisle::{
-    scene_editor::SceneEditorPaneWidgetRefExt, task_binding::TaskBindingWidgetRefExt,
+    scene_editor::{SceneEditorPaneWidgetRefExt, SceneTaskContext}, task_binding::TaskBindingWidgetRefExt,
     trial_evidence::TrialEvidenceWidgetRefExt, AislePlugin, DoraFactoryPaneWidgetRefExt,
 };
 use dorobot_studio_core::{
@@ -610,6 +610,12 @@ fn localize_shell_status(lang: Language, raw: &str) -> String {
     if raw == "Ready" {
         return "就绪".to_owned();
     }
+    // Try whole messages first. Splitting a catalog entry such as
+    // "Evaluation inputs changed · Verify again" loses its translation.
+    let message = i18n::text(lang, raw);
+    if message != raw {
+        return message;
+    }
     let parts: Vec<&str> = raw.split(" · ").collect();
     if parts.len() >= 2 {
         let translated: Vec<String> = parts
@@ -628,7 +634,7 @@ fn localize_shell_status(lang: Language, raw: &str) -> String {
             .collect();
         return translated.join(" · ");
     }
-    i18n::text(lang, raw)
+    message
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -637,6 +643,12 @@ enum TaskView {
     Controller,
     Scene,
     Skills,
+}
+
+#[derive(Clone, Copy)]
+enum SceneTaskRoute {
+    New,
+    Open,
 }
 
 #[derive(Script, ScriptHook)]
@@ -681,6 +693,8 @@ struct App {
     bound_digest: Option<String>,
     #[rust]
     last_synced_editor_scene: Option<(String, u64)>,
+    #[rust]
+    pending_scene_task: Option<(SceneTaskRoute, SceneTaskContext)>,
     #[rust(1280.0)]
     window_width: f64,
     #[rust(800.0)]
@@ -921,9 +935,6 @@ impl App {
             "aisle_task.project_task.scene_label",
             "aisle_task.project_task.selection",
             "aisle_task.project_task.result",
-            "aisle_task.project_task.task_name",
-            "aisle_task.project_task.bound_instruction",
-            "aisle_task.project_task.bound_criteria",
             "aisle_task.project_task.task_record_video",
             "aisle_task.project_task.task_video_fps",
             "aisle_task.skill_contract",
@@ -951,12 +962,19 @@ impl App {
             "aisle_evidence.ev_menu",
             "aisle_scene.next_task",
             "aisle_scene.create_bound_task",
+            "aisle_scene.scene_task_prompt",
+            "aisle_scene.scene_task_summary",
+            "aisle_scene.scene_task_save",
+            "aisle_scene.scene_task_saved",
+            "aisle_scene.scene_task_cancel",
+            "aisle_run.dora_open_evidence",
+            "aisle_run.dora_open_signoff",
             "aisle_run.run_context_label",
             "aisle_run.run_report_title",
             "aisle_run.run_report_detail",
             "aisle_run.experiment_pane.exp_context",
             "aisle_run.experiment_pane.exp_detail",
-            "aisle_run.experiment_pane.exp_worker_info",
+            "aisle_run.experiment_pane.exp_summary",
             "aisle_run.experiment_pane.exp_preview_values",
             "aisle_evidence.ev_catalog.ev_identity",
             "aisle_evidence.ev_catalog.ev_event_detail",
@@ -1221,6 +1239,88 @@ impl App {
             }
         }
         self.task_view = view;
+    }
+
+    fn request_scene_task(&mut self, cx: &mut Cx, route: SceneTaskRoute) {
+        let editor = self.ui.scene_editor_pane(cx, ids!(aisle_scene.composer));
+        let Some(context) = editor.task_context() else {
+            return;
+        };
+        self.pending_scene_task = Some((route, context.clone()));
+        if !context.needs_save {
+            self.finish_scene_task(cx, false);
+        }
+    }
+
+    fn finish_scene_task(&mut self, cx: &mut Cx, save: bool) {
+        let Some((route, context)) = self.pending_scene_task.take() else {
+            return;
+        };
+        let editor = self.ui.scene_editor_pane(cx, ids!(aisle_scene.composer));
+        let Some(pin) = editor.resolve_task_scene(cx, &context, save) else {
+            return;
+        };
+        self.last_synced_editor_scene = Some((pin.id.clone(), pin.revision));
+        // The save can change the active revision just before Scene stops syncing.
+        let active = editor.active_scene_info().map(|(revision, name)| {
+            dorobot_studio_core::studio_state::ActiveSceneRef {
+                id: revision.id,
+                revision: revision.revision,
+                name,
+            }
+        });
+        dorobot_studio_core::studio_state::set_active_editor_scene(active);
+        self.navigate("aisle_task");
+        self.select_task_view(cx, TaskView::Scene);
+        self.sync(cx);
+        let form = self.ui.task_binding(cx, ids!(aisle_task.project_task));
+        let robot = self.bound_robot.unwrap_or(Robot::Nano);
+        match route {
+            SceneTaskRoute::New => form.new_task_for_scene(cx, pin, robot),
+            SceneTaskRoute::Open => form.open_for_scene(cx, pin, robot),
+        }
+    }
+
+    fn sync_scene_task_prompt(&mut self, cx: &mut Cx, in_editor: bool) {
+        let prompt = self.ui.widget(cx, ids!(aisle_scene.scene_task_prompt));
+        if self.pending_scene_task.is_some() {
+            let current = self.ui.scene_editor_pane(cx, ids!(aisle_scene.composer)).task_context();
+            if !in_editor || self.pending_scene_task.as_ref().map(|(_, info)| info) != current.as_ref() {
+                self.pending_scene_task = None;
+            }
+        }
+        prompt.set_visible(cx, self.pending_scene_task.is_some());
+        let Some((route, context)) = &self.pending_scene_task else {
+            return;
+        };
+        let zh = self.language == Language::Chinese;
+        let count = context.edited_count;
+        let saved = context.saved_count;
+        let objects = |n| if n == 1 { "1 object".to_owned() } else { format!("{n} objects") };
+        let description = match (&context.saved, zh) {
+            (Some(pin), true) => format!("场景有未保存的修改。当前有 {count} 个物体，上次保存的 v{} 有 {saved} 个物体。", pin.revision),
+            (Some(pin), false) => format!("Unsaved changes · Now {}   /   Saved v{} · {}", objects(count), pin.revision, objects(saved)),
+            (None, true) => format!("场景有 {count} 个物体。请先保存到项目，再创建任务。"),
+            (None, false) => format!("New scene · {}. Save to the project before creating a task.", objects(count)),
+        };
+        prompt.label(cx, ids!(scene_task_summary)).set_text(cx, &description);
+        let action = match (route, zh) {
+            (SceneTaskRoute::New, true) => "保存后建任务",
+            (SceneTaskRoute::New, false) => "Save and create task",
+            (SceneTaskRoute::Open, true) => "保存后打开任务",
+            (SceneTaskRoute::Open, false) => "Save and open task",
+        };
+        prompt.button(cx, ids!(scene_task_save)).set_text(cx, action);
+        prompt.widget(cx, ids!(scene_task_saved)).set_visible(cx, context.saved.is_some());
+        if let Some(pin) = &context.saved {
+            let label = if zh {
+                format!("使用上次保存的 v{}", pin.revision)
+            } else {
+                format!("Use saved v{}", pin.revision)
+            };
+            prompt.button(cx, ids!(scene_task_saved)).set_text(cx, &label);
+        }
+        prompt.button(cx, ids!(scene_task_cancel)).set_text(cx, if zh { "取消" } else { "Cancel" });
     }
 
     fn navigate(&mut self, page: &str) {
@@ -6257,6 +6357,7 @@ impl App {
             && !self.onboarding_open
             && self.pages.selected() == Some("aisle_scene")
             && composer.visible();
+        self.sync_scene_task_prompt(cx, composer_chrome);
         let modeling = composer_chrome
             && self.ui.scene_editor_pane(cx, ids!(aisle_scene.composer)).expanded();
         self.ui
@@ -6307,7 +6408,9 @@ impl App {
                         })
                     })
                     .unwrap_or_else(|| i18n::text(self.language, "Active workspace"));
-                let ctrl_ctx = if w.prepared.is_some() {
+                let ctrl_ctx = if w.prepared.is_some()
+                    && w.plan["bound_task_sha256"].as_str() == self.bound_digest.as_deref()
+                {
                     i18n::text(self.language, "Controller ready")
                 } else {
                     i18n::text(self.language, "Controller not ready")
@@ -6664,6 +6767,8 @@ impl App {
                         "aisle_robot.cameras_mode",
                         "aisle_robot.hardware_mode",
                         "aisle_robot.device_title",
+                        "aisle_robot.device_info",
+                        "aisle_evidence.device_info",
                         "aisle_robot.device_replay",
                         "aisle_robot.device_result",
                         "aisle_robot.device_listen",
@@ -6682,6 +6787,11 @@ impl App {
                         "tabs.plugin_tab_aisle_run",
                         "tabs.plugin_tab_aisle_evidence",
                         "aisle_scene.create_bound_task",
+            "aisle_scene.scene_task_prompt",
+            "aisle_scene.scene_task_summary",
+            "aisle_scene.scene_task_save",
+            "aisle_scene.scene_task_saved",
+            "aisle_scene.scene_task_cancel",
                         "aisle_task.binding_status",
                         "aisle_task.binding_stale",
                         "aisle_task.author_hint",
@@ -6729,7 +6839,16 @@ impl App {
                         "aisle_run.pause_run",
                         "aisle_run.restart_run",
                         "aisle_run.stop_run",
-                        "aisle_run.open_evidence",
+                        "aisle_run.dora_open_evidence",
+                        "aisle_run.dora_open_signoff",
+                        "aisle_evidence.ev_ribbon_export",
+                        "aisle_evidence.ev_history_list.hist_title",
+                        "aisle_evidence.ev_history_list.hist_count",
+                        "aisle_evidence.ev_history_list.hist_hidden",
+                        "aisle_evidence.ev_history_list.hist_empty",
+                        "aisle_evidence.ev_history_list.filter_all",
+                        "aisle_evidence.ev_history_list.filter_3d",
+                        "aisle_evidence.ev_history_list.filter_passed",
                         "aisle_run.experiment_mode",
                         "aisle_run.experiment_pane.exp_configs",
                         "aisle_run.experiment_pane.exp_load",
@@ -6784,6 +6903,11 @@ impl App {
             "aisle_evidence.ev_menu",
             "aisle_scene.next_task",
             "aisle_scene.create_bound_task",
+            "aisle_scene.scene_task_prompt",
+            "aisle_scene.scene_task_summary",
+            "aisle_scene.scene_task_save",
+            "aisle_scene.scene_task_saved",
+            "aisle_scene.scene_task_cancel",
             "aisle_run.run_context_label",
             "aisle_run.run_report_title",
             "aisle_run.run_report_detail",
@@ -7113,6 +7237,7 @@ impl App {
                         "aisle_evidence.qa_scope",
                         "aisle_evidence.qa_identity",
                         "aisle_evidence.qa_register",
+                        "aisle_evidence.qa_prepare",
                         "aisle_evidence.qa_run",
                         "aisle_evidence.qa_verify",
                         "aisle_evidence.qa_result",
@@ -7209,6 +7334,7 @@ impl App {
                         "aisle_evidence.ev_catalog.ev_event_detail",
                         "aisle_evidence.ev_catalog.ev_feedback",
                         "aisle_evidence.verdict",
+                        "aisle_evidence.detail",
                         "aisle_evidence.export",
                         "aisle_evidence.replay",
                         "aisle_evidence.trial_mode",
@@ -8036,15 +8162,11 @@ impl MatchEvent for App {
             dorobot_studio_core::studio_state::request_run_sub_mode("prepared");
             self.navigate("aisle_run");
         } else if self.ui.button(cx, ids!(aisle_run.dora_open_evidence)).clicked(actions) {
-            self.backend.dispatch(Intent::Aisle(AisleAction::RefreshHistory {
-                select_newest: true,
-            }));
             self.navigate("aisle_evidence");
-        } else if self.ui.button(cx, ids!(aisle_run.open_evidence)).clicked(actions) {
-            self.backend.dispatch(Intent::Aisle(AisleAction::RefreshHistory {
-                select_newest: false,
-            }));
+            self.pages.select_sub_mode("trial_mode", &mut self.backend);
+        } else if self.ui.button(cx, ids!(aisle_run.dora_open_signoff)).clicked(actions) {
             self.navigate("aisle_evidence");
+            self.pages.select_sub_mode("qa_signoff_mode", &mut self.backend);
         } else if self.ui.button(cx, ids!(aisle_evidence.ev_catalog.ev_edit_scene)).clicked(actions) {
             if let Some(name) = self
                 .ui
@@ -8124,7 +8246,19 @@ impl MatchEvent for App {
             self.ui
                 .drop_down(cx, ids!(aisle_task.task_menu))
                 .set_selected_item(cx, 0);
-            dorobot_studio_core::studio_state::request_run_sub_mode("dora_factory");
+            let survey = dorobot_studio_core::survey::Survey::new(
+                dorobot_studio_core::runtime::user_data().join("aisle/survey"),
+            );
+            let scenario_id = self.backend.aisle().and_then(|w| {
+                dorobot_studio_core::api::dora_factory::active_studio_scenario_id(
+                    &survey, w.robot.name(),
+                )
+            });
+            dorobot_studio_core::studio_state::request_dora_action(
+                dorobot_studio_core::studio_state::PendingDoraAction::OpenTaskExperiment {
+                    scenario_id,
+                },
+            );
             self.navigate("aisle_run");
         } else if self.ui.button(cx, ids!(aisle_task.open_skill_library)).clicked(actions) {
             self.select_task_view(cx, TaskView::Skills);
@@ -8135,60 +8269,35 @@ impl MatchEvent for App {
             self.ui
                 .task_binding(cx, ids!(aisle_task.project_task))
                 .browse(cx, None, self.bound_robot.unwrap_or(Robot::Nano));
-        } else if self.ui.button(cx, ids!(aisle_run.prepare_run)).clicked(actions) {
+        } else if self.ui.button(cx, ids!(aisle_run.prepare_run)).clicked(actions)
+            || self.ui.button(cx, ids!(aisle_evidence.qa_prepare)).clicked(actions)
+        {
             self.select_task_view(cx, TaskView::Controller);
             self.navigate("aisle_task");
+        } else if self.ui.button(cx, ids!(aisle_scene.scene_task_cancel)).clicked(actions) {
+            self.pending_scene_task = None;
+        } else if self.ui.button(cx, ids!(aisle_scene.scene_task_save)).clicked(actions) {
+            self.finish_scene_task(cx, true);
+        } else if self.ui.button(cx, ids!(aisle_scene.scene_task_saved)).clicked(actions) {
+            self.finish_scene_task(cx, false);
+        } else if self.ui.button(cx, ids!(aisle_scene.create_bound_task)).clicked(actions) {
+            self.request_scene_task(cx, SceneTaskRoute::New);
         } else if self.ui.button(cx, ids!(aisle_scene.next_task)).clicked(actions) {
-            let robot = self.bound_robot.unwrap_or(Robot::Nano);
-            if let Some((pin, _)) = self
-                .ui
-                .scene_editor_pane(cx, ids!(aisle_scene.composer))
-                .active_scene_info()
-            {
-                self.last_synced_editor_scene = Some((pin.id.clone(), pin.revision));
-                self.navigate("aisle_task");
-                self.select_task_view(cx, TaskView::Scene);
-                self.sync(cx);
-                self.ui
-                    .task_binding(cx, ids!(aisle_task.project_task))
-                    .open_for_scene(cx, pin, robot);
+            if self.ui.widget(cx, ids!(aisle_scene.composer)).visible() {
+                self.request_scene_task(cx, SceneTaskRoute::Open);
             } else {
                 self.navigate("aisle_task");
                 self.select_task_view(cx, TaskView::Scene);
                 self.sync(cx);
                 self.ui
                     .task_binding(cx, ids!(aisle_task.project_task))
-                    .browse(cx, None, robot);
+                    .browse(cx, None, self.bound_robot.unwrap_or(Robot::Nano));
             }
         } else if self.ui.button(cx, ids!(aisle_task.project_task.continue_controller)).clicked(actions) {
             self.select_task_view(cx, TaskView::Controller);
         } else if self.ui.button(cx, ids!(aisle_evidence.prepare_evidence)).clicked(actions) {
             let ready = self.backend.aisle().is_some_and(|w| w.prepared.is_some());
             self.navigate(if ready { "aisle_run" } else { "aisle_task" });
-        } else if self
-            .ui
-            .button(cx, ids!(aisle_scene.create_bound_task))
-            .clicked(actions)
-        {
-            if let Some(pin) = self
-                .ui
-                .scene_editor_pane(cx, ids!(aisle_scene.composer))
-                .active_scene_info()
-                .map(|(r, _)| r)
-                .or_else(|| {
-                    self.ui
-                        .scene_editor_pane(cx, ids!(aisle_scene.composer))
-                        .task_scene()
-                })
-            {
-                self.last_synced_editor_scene = Some((pin.id.clone(), pin.revision));
-                self.navigate("aisle_task");
-                self.select_task_view(cx, TaskView::Scene);
-                self.sync(cx);
-                self.ui
-                    .task_binding(cx, ids!(aisle_task.project_task))
-                    .new_task_for_scene(cx, pin, self.bound_robot.unwrap_or(Robot::Nano));
-            }
         } else if self
             .ui
             .button(cx, ids!(aisle_task.select_scene))
@@ -8554,11 +8663,11 @@ impl App {
                                 (ids!(aisle_task.project_task.expand_text_btn), "展开任务全文（全宽编辑） / 返回 3D 预览", "Toggle full-width task text editor / 3D preview", TooltipPosition::Left),
                                 (ids!(aisle_task.project_task.task_record_video), "开关本次任务的证据 3D 轨迹录制", "Toggle Evidence 3D trace recording for this task", TooltipPosition::Top),
                                 (ids!(aisle_task.project_task.task_video_fps), "切换证据轨迹录制帧率（10 / 20 / 30 fps）", "Cycle Evidence trace FPS (10 / 20 / 30 fps)", TooltipPosition::Top),
-                                (ids!(aisle_task.project_task.activate), "激活此任务并自动同步到「仿真管理」与「自进化实验」", "Activate task and sync to Sim Manager & RSI Experiments", TooltipPosition::Top),
+                                (ids!(aisle_task.project_task.activate), "保存并绑定此场景任务，再前往「任务策略」准备控制器", "Save and bind this task, then prepare a controller in Task → Controller", TooltipPosition::Top),
                             ]);
                         } else if self.task_view == TaskView::Controller {
                             candidates.extend([
-                                (ids!(aisle_task.edit_binding_btn) as &[LiveId], "返回「场景绑定」修改绑定场景、目标与判据", "Return to Scene binding to edit scene or criteria", TooltipPosition::Bottom),
+                                (ids!(aisle_task.edit_binding_btn) as &[LiveId], "返回「场景与任务」修改绑定场景、目标与判据", "Return to Scene binding to edit scene or criteria", TooltipPosition::Bottom),
                                 (ids!(aisle_task.task_open_file_btn), "打开本地任务文件…", "Open task file…", TooltipPosition::Bottom),
                                 (ids!(aisle_task.task_save_file_btn), "将当前任务另存为 JSON 文件…", "Save task as…", TooltipPosition::Bottom),
                                 (ids!(aisle_task.expand_instruction_btn), "展开任务全文（全宽阅读/编辑） / 返回 3D 预览", "Toggle full-width task text editor / 3D preview", TooltipPosition::Bottom),
@@ -8567,7 +8676,7 @@ impl App {
                                 (ids!(aisle_task.codex), "让已连接的智能体根据任务指令生成控制器代码", "Synthesize controller with connected Agent", TooltipPosition::Right),
                                 (ids!(aisle_task.reference), "离线快速生成确定性基线控制器（无需 LLM）", "Generate deterministic baseline controller offline", TooltipPosition::Right),
                                 (ids!(aisle_task.open_skill_library), "浏览内置已验证示例项目（如 TidyBot 客厅整理、多障碍绕行等）", "Browse verified example projects (TidyBot, Slalom, etc.)", TooltipPosition::Top),
-                                (ids!(aisle_task.open_skill_factory), "前往「运行 → 自动学习与验收」，让 AI 学会当前任务并通过多轮扰动测试", "Open Run -> Learn & Verify to train & perturbation-test this task", TooltipPosition::Top),
+                                (ids!(aisle_task.open_skill_factory), "前往「运行 → 自进化实验」设置 Nano 任务的学习与验收", "Open Run → RSI Experiments to configure training and verification for a Nano task", TooltipPosition::Top),
                             ]);
                         } else if self.task_view == TaskView::Skills {
                             candidates.extend([
@@ -8594,7 +8703,7 @@ impl App {
                             (ids!(aisle_run.scene_browser.stb_arena_cfg_btn), "展开或隐藏物理引擎连接地址配置", "Show/hide arena URL setting", TooltipPosition::Top),
                             // Live Simulation transport & Per-Scene Run Strip
                             (ids!(aisle_run.run_live_skill_btn), "在实时 3D 物理引擎中直接运行当前选中任务的已冻结 Dora 技能", "Run selected scenario's frozen Dora skill live in the 3D arena", TooltipPosition::Bottom),
-                            (ids!(aisle_run.goto_learn_btn), "保持当前场景与任务上下文，切到「自动学习与验收」训练或复测技能", "Switch to Learn & Verify for this exact Scene+Task", TooltipPosition::Bottom),
+                            (ids!(aisle_run.goto_learn_btn), "保持当前场景与任务上下文，切到「自进化实验」训练或复测技能", "Open Run → RSI Experiments for this scene and task", TooltipPosition::Bottom),
                             (ids!(aisle_run.stop_live_skill_btn), "停止当前正在运行的实时技能进程", "Stop active live skill run", TooltipPosition::Bottom),
                             (ids!(aisle_run.scene_runs_live_pill), "切回当前场景的实时 3D 视口", "Switch back to Live 3D viewport for this scenario", TooltipPosition::Bottom),
                             (ids!(aisle_run.switch_to_live_btn), "当前有实时仿真正在运行，点击立刻观看实时 3D 画面", "Simulation is live ON AIR — click to watch 3D stream", TooltipPosition::Bottom),
@@ -8606,9 +8715,9 @@ impl App {
                             (ids!(aisle_run.pause_run), "暂停 / 继续当前物理仿真", "Pause or resume simulation", TooltipPosition::Bottom),
                             (ids!(aisle_run.restart_run), "重置场景并从头重新仿真", "Restart simulation from tick 0", TooltipPosition::Bottom),
                             (ids!(aisle_run.stop_run), "立即停止当前仿真进程", "Stop active simulation", TooltipPosition::Bottom),
-                            (ids!(aisle_run.open_evidence), "前往「5 证据」进行曲线对比、导出数据集、批量档案或上机签核", "Open Evidence for curve metrics, dataset export, batch archives, and sign-off", TooltipPosition::Bottom),
                             (ids!(aisle_run.workers), "切换到远程计算节点（SSH Worker）执行仿真", "Switch between local and remote SSH worker", TooltipPosition::Bottom),
-                            (ids!(aisle_run.dora_open_evidence), "前往「5 证据」页查看历史回放、曲线与验收结论", "Open Evidence to review replays & verdicts", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_open_evidence), "打开当前运行的回放，有采样记录时可导出数据集", "Open this run in Replay to review it or export a recorded dataset", TooltipPosition::Bottom),
+                            (ids!(aisle_run.dora_open_signoff), "打开「证据 → 发布签核」检查当前控制器", "Open Evidence → Release sign-off for the current controller", TooltipPosition::Bottom),
                             (ids!(aisle_run.live_cadence_basis), "切换实时画面刷新策略：按帧率 (FPS) 或按物理步长", "Switch live render cadence: by FPS or by physics steps", TooltipPosition::Top),
                             (ids!(aisle_run.live_cadence_rate), "切换实时画面刷新频率", "Cycle live refresh rate", TooltipPosition::Top),
                             (ids!(aisle_run.run_record_video), "开关证据 3D 轨迹录制", "Toggle Evidence 3D trace recording", TooltipPosition::Top),
@@ -8636,7 +8745,7 @@ impl App {
                         candidates.extend([
                             (ids!(aisle_evidence.trial_mode) as &[LiveId], "查看本次运行曲线指标、导出数据集或浏览批量实验档案", "Inspect curves, export datasets, or browse batch archives", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.qa_mode), "高级功能：真机发布签核、多布局批量评估与真机硬件预检", "Advanced: formal release sign-off, batch evaluation, and hardware preflight", TooltipPosition::Bottom),
-                            (ids!(aisle_evidence.ev_mode), "浏览「4 运行 → 批量实验」产生的多轮实验档案与参数变体", "Browse multi-trial archives and parameter variants from Run → Experiments", TooltipPosition::Bottom),
+                            (ids!(aisle_evidence.ev_mode), "浏览「4 运行 → 批量实验」产生的多轮实验档案与参数变体", "Browse multi-trial archives and parameter variants from Run → Batch", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.qa_signoff_mode), "注册正式验收测试集并由审批人签署真机发布许可", "Register formal held-out test suites and sign off release handoff", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.evaluation_mode), "导入并校验批量仿真包（batch.json），支持与基线对比", "Verify and compare candidate batch evaluation archives (batch.json)", TooltipPosition::Bottom),
                             (ids!(aisle_evidence.device_mode), "通过 DDS 遥测接口对真机进行只读硬件预检（不发送运动指令）", "Run read-only DDS telemetry preflight against hardware (zero motor commands)", TooltipPosition::Bottom),
@@ -8705,6 +8814,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_status_uses_whole_evaluation_messages_and_composed_job_labels() {
+        for (source, rendered) in [
+            ("Evaluation inputs changed · Verify again", "评估输入已更改，请重新验证"),
+            ("Evaluation verified · Nano", "评估核验完成 · Nano"),
+            ("Completed · Nano · calibrate", "已完成 · Nano · 相机标定"),
+        ] {
+            assert_eq!(localize_shell_status(Language::Chinese, source), rendered);
+            assert_eq!(localize_shell_status(Language::English, source), source);
+        }
+    }
 
     #[test]
     fn format_recent_conversation_keeps_follow_up_context_and_filters_noise() {

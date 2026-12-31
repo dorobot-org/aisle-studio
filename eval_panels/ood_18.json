@@ -1,0 +1,190 @@
+{
+  "schema": "aisle.eval_panel/v1",
+  "panel_id": "ood_18",
+  "kind": "ood_stress",
+  "sealed": false,
+  "judge_contract_version": "aisle.judge_contract/v1",
+  "entries": [
+    {
+      "index": 0,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 3000001,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 0.75,
+      "ood_distractor": true
+    },
+    {
+      "index": 1,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 3000002,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 0.85,
+      "ood_distractor": true
+    },
+    {
+      "index": 2,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 3000003,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 0.92,
+      "ood_distractor": true
+    },
+    {
+      "index": 3,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 3000004,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 1.08,
+      "ood_distractor": true
+    },
+    {
+      "index": 4,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 3000005,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 1.16,
+      "ood_distractor": true
+    },
+    {
+      "index": 5,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 3000006,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 1.25,
+      "ood_distractor": true
+    },
+    {
+      "index": 6,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 3000101,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 0.75,
+      "ood_distractor": true
+    },
+    {
+      "index": 7,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 3000102,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 0.85,
+      "ood_distractor": true
+    },
+    {
+      "index": 8,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 3000103,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 0.92,
+      "ood_distractor": true
+    },
+    {
+      "index": 9,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 3000104,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 1.08,
+      "ood_distractor": true
+    },
+    {
+      "index": 10,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 3000105,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 1.16,
+      "ood_distractor": true
+    },
+    {
+      "index": 11,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 3000106,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 1.25,
+      "ood_distractor": true
+    },
+    {
+      "index": 12,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 3000201,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 0.75,
+      "ood_distractor": true
+    },
+    {
+      "index": 13,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 3000202,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 0.85,
+      "ood_distractor": true
+    },
+    {
+      "index": 14,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 3000203,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 0.92,
+      "ood_distractor": true
+    },
+    {
+      "index": 15,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 3000204,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 1.08,
+      "ood_distractor": true
+    },
+    {
+      "index": 16,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 3000205,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 1.16,
+      "ood_distractor": true
+    },
+    {
+      "index": 17,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 3000206,
+      "domain_rand": true,
+      "perturb_xy_m": 0.0825,
+      "perturb_yaw_deg": 18.0,
+      "ood_friction_scale": 1.25,
+      "ood_distractor": true
+    }
+  ],
+  "entries_sha256": "ae50ced4dbb5a64c569119e1bd14adc2597b2a065eabb79243d3eaeff7146213"
+}

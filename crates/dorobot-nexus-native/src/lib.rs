@@ -2117,6 +2117,15 @@ pub(crate) async fn read_synced_poses(
 /// Runs a real closed-loop multibody simulation directly in `nexus3d` (Metal GPU or CPU),
 /// recording live joint angles, tracking error, operator preview frames, and full AISLE evidence.
 pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutcome> {
+    run_native_simulation_for_layout(req, None)
+}
+
+/// Carry the seed used by the caller to prepare this layout. Unbound batches
+/// and qualification demos have no bound task file from which to recover it.
+pub fn run_native_simulation_for_layout(
+    req: &NativeSimRequest,
+    layout_seed: Option<u64>,
+) -> io::Result<NativeSimOutcome> {
     // A Sneak peek asked for before this run existed (picking Sneak view or another window, or
     // pressing Sneak peek, while idle) has no moment in this run to show. Left pending it would
     // fire on the first step and stand in for the end-of-run frame, pinning the viewport to the
@@ -2181,13 +2190,14 @@ pub fn run_native_simulation(req: &NativeSimRequest) -> io::Result<NativeSimOutc
         &serde_json::to_value(&nexus_env)?,
     )?;
     if ctrl.kind == "table-transfer" && req.robot.eq_ignore_ascii_case("Nano") {
-        return pickup::run_pickup_simulation(
+        return pickup::run_pickup_for_layout(
             req,
             &scene,
             &ctrl,
             &controller_hash,
             &nexus_env,
             environment_source,
+            layout_seed,
         );
     }
     if ctrl.kind == "visual-approach" && req.robot.eq_ignore_ascii_case("Nano") {

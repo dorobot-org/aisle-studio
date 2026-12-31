@@ -1,0 +1,252 @@
+# ADR 0004: ImageWAM Closed-Loop Evaluation, Verifier Calibration, and Recursive Self-Improvement (RSI) Governance
+
+- **Status:** Approved — Phase 0/1 In Progress (Approved by user on 2026-12-29: Hierarchical Hybrid Stage-1 + `ms001` incremental `step=3500` check + Gates G1/G2/G3 locked)
+- **Date:** 2026-12-29
+- **Baseline:**
+  - AISLE Studio Rust branch `fix/aisle-review-20261228` (`1a883d7`, 33/33 tests passing, pure-Rust simulation & merge)
+  - Stage-1 Dataset: `adora_nano_bimanual_tidybot_150` (`150` pure-Rust PASS episodes = `50 × 3` scenarios, `979,660` frames, `99.54%` active, `2.3 GB`, SHA-256 `606/606` verified on `bms-910b-01` and `bms-910b-02`)
+  - Active Stage-1 Training Run: `adora_nano_150ep_16npu_20261230` — 16× Ascend 910B1 (2 nodes × 8 NPUs, 200G RoCE HCCL, DeepSpeed ZeRO-2 `bf16`, `global_batch=256`, `max_steps=18045`, `save_every=500`, `eval_every=500`). Live verified at `step=75/18045`: `loss 2.6381 → 0.7562` (`loss_action 2.3935 → 0.6038`, `loss_video 0.2446 → 0.1524`), steady-state `5.9 s/step`, HBM `~31.9 / 65.5 GB` per NPU, ETA `~29.5 h` (`~5.9 h/epoch`).
+- **Related:**
+  - [ADR 0001 — Unified Studio shell & workflow consolidation](0001-unified-studio-shell-and-workflow-consolidation.md)
+  - [ADR 0002 — Unified design system & bilingual i18n](0002-unified-design-system-and-bilingual-i18n.md)
+  - [ADR 0003 — Guided workflow, agent panel & dynamic control](0003-guided-workflow-agent-panel-and-dynamic-control.md)
+  - [DoRobot WAM Training Architecture Plan](../../../docs/dorobot_wam_training_architecture_plan.html)
+  - External RSI Engineering Reference: `OminiX-MLX` (`p-h3-image-mlx/training/typography/adr/0001-qwen-image-21-direct-slide-poster-generation.md`, `qwen21-typography-online-rl-audit-20261110`, `qwen3-asr-mlx/finetune/RESULTS.md`, `latest_image_results/pureq4_omni_proofs_v2/step3_omni_render_scores.json`)
+
+---
+
+## 1. Context
+
+Stage-1 supervised fine-tuning (SFT) of **ImageWAM-FLUX.2-4B** on 150 pure-Rust Adora Nano bimanual episodes is now running on dual-node 16× Ascend 910B1 (`~36` checkpoints will be saved at `step=500, 1000, ..., 18045`). However, **completing an SFT run does not produce a verified, self-improving embodied policy**. Auditing both our current codebase and the multi-month RSI track record in `OminiX-MLX` exposes two critical technical gaps and six methodological hazards that must be governed *before* building the closed-loop evaluation and Stage-2 RSI pipeline.
+
+### 1.1 Two Codebase Contracts Caught During Pre-Design Audit
+
+1. **Action-Space Mismatch in Existing `imagewam_rollout.rs` (`native14` vs. Aloha-AgileX Retargeting):**
+   - Existing `crates/dorobot-dora-factory/src/bin/imagewam_rollout.rs` assumes upstream RoboTwin checkpoints trained in Aloha-AgileX 14-DoF space and retargets them onto Adora Nano's dual arms.
+   - Our Stage-1 dataset (`adora_nano_bimanual_tidybot_150/meta/info.json`) records **Adora Nano's native 14-DoF upper-body joint space** directly:
+     ```text
+     [left_j1_yaw, left_j2_pitch, left_j3_pitch, left_j4_pitch, left_j5_roll, left_j6_gripper,
+      right_j1_yaw, right_j2_pitch, right_j3_pitch, right_j4_pitch, right_j5_roll, right_j6_gripper,
+      head_pan_joint, head_tilt_joint]
+     ```
+   - Running a newly trained `ImageWAM-FLUX.2-4B-AdoraNano` checkpoint through the Aloha retargeter would silently corrupt every joint command. Closed-loop evaluation MUST add an explicit `--action-space native14` direct passthrough contract.
+
+2. **Upper-Body Manipulation (`14-DoF`) vs. Mobile Base Locomotion (`3-DoF action.base_vel`):**
+   - All 150 Parquets store both `observation.state` / `action` (`14-DoF` arms + head) **and** `observation.base_odom` / `action.base_vel` (`3-DoF` `vx, vy, omega`).
+   - Stage-1 (`action_dim=14`, `proprio_dim=14`) trains the **14-DoF upper-body manipulation policy** only, intentionally matching the System-2 / System-1 architectural decoupling (outer loop navigates and schedules sub-tasks; inner WAM executes dexterous contact-rich manipulation).
+   - **Open Stage-1 Diagnostic Risk:** Because full TidyBot episodes contain both base-transit frames (`action.base_vel != 0`) and stationary manipulation windows (`action.base_vel == 0`), Stage-1 checkpoints must be evaluated explicitly in **Hierarchical Hybrid Mode (Outer Nav + Inner `native14` WAM)**, and if mixed transit frames degrade stationary manipulation responsiveness, Stage-2 will run a matched controlled A/B comparing:
+     - **Arm H-Clean:** `14-DoF` WAM trained strictly on manipulation-window frames + sub-task prompts, paired with outer navigation;
+     - **Arm W-17:** `17-DoF` whole-body WAM (`action` concatenated with `action.base_vel`, zero data re-collection required).
+
+### 1.2 Six Empirical RSI Lessons Imported from `OminiX-MLX`
+
+| # | Empirical Finding in `OminiX-MLX` | Failure Mode If Ignored in AISLE Studio | Governing Rule in ADR 0004 |
+|---|---|---|---|
+| **L1** | **Verifier / Reward Hacking** (`online-rl-audit`: stock OCR scalar failed 4/7 strict contracts; H100 VLM judge had 16 false passes & 106 false failures / 297 pages) | Loose simulator PASS checks let WAM policies game terminal distance (e.g., flinging a cube, leaving drawer ajar, clipping furniture) and poison DPO/selection | Calibrate physical judge contracts + mandatory **False-Positive Audit (< 2% FP)** before admitting any automated reward into Stage-2 RSI |
+| **L2** | **Naive Self-Distillation Stalls** (`qwen3-asr RESULTS.md`: 98% self-pseudo-labels neutral; synthetic-only speech failed to beat base; `adr/0001`: 128-update SFT degraded base design 0–21) | Re-training WAM on its own easy PASS trajectories adds zero new signal and overfits visual priors | Stage-2 RSI uses **Same-Seed Counterfactual Failure Pairs** (`rejected` = real WAM failure; `chosen` = pure-Rust / recovery trajectory from the **exact same seed & initial physics state**) for preference DPO |
+| **L3** | **Frozen-Weight Test-Time Compute Wins Early** (`adr/0001`: routed denoising guidance cleared sealed holdout `+15.63 pp` `38/96 → 53/96` before any weight update qualified; later `bon16_4rm` boosted both online quality & DPO pairs) | Blindly cranking SFT epochs destroys FLUX.2 visual generalization when inference-time routing/filtering could unlock immediate gains | Benchmark **Frozen-Weight Test-Time Compute** (`flow_steps`, `exec_horizon`, `Best-of-K` kinematic/collision-filtered chunk selection) on Dev *before* launching Stage-2 retraining |
+| **L4** | **Sealed Holdout + Dual-Panel Anti-Forgetting + Model Soup** (`adr/0001` held 48 briefs sealed across >100 runs and kept `base retained` on failures; `latest_image_results` gated every ckpt on `oldpanel_compare` + `sanity16_openworld` + `soup102c`) | Picking checkpoints by training loss or peeking at test seeds creates illusory gains; fixing one task breaks the other two | Partition **3 disjoint seed panels** (Dev 30 / Sealed Holdout 60 / OOD Stress 18); require **zero-regression floor** across all 3 scenarios; use **Checkpoint Soup** (convex weight interpolation) before extra training |
+| **L5** | **Self-Critique Can Degrade Performance** (`pureq4_omni_proofs_v2/step3_omni_render_scores.json`: `proof2/3` edits surged, but `proof4` `self_critique_edit_loop` dropped `pr: -2.53 → -10.5` on `en_draft_1`) | Adding PAT-27B outer-loop "reflect & replan" blindly may trigger cascading recovery errors | Any System-2 PAT-27B self-critique / replan loop MUST pass matched-seed A/B against deterministic sub-task sequencing with state-anchor rollback |
+| **L6** | **Zero-Idle Compute + Append-Only Experiment Ledger** (`AGENTS.md` + `adr/0001` 1,607-line ledger with `verified-fit.json` / `decision.json` / `render-audit.json`) | Waiting 30 hours for SFT to finish before writing eval tooling wastes compute and hides early overfitting | Build & preflight the pure-Rust evaluation suite *now* while 910B1 trains; score checkpoints incrementally (`step=1500, 3500, ...`) and log every run in ADR 0004's ledger |
+
+---
+
+## 2. Decision
+
+We adopt a **five-pillar governed RSI architecture** for training, evaluating, promoting, and iteratively improving **ImageWAM** policies inside **AISLE Studio**.
+
+### Pillar 1: Calibrated Physical Verifier Contract (Anti-Reward-Hacking)
+
+Every closed-loop rollout in AISLE Studio is scored by the independent Rust simulator Judge (`nano_sim_server` / `dora_skill_factory`) under **strict, non-negotiable binary PASS + granular sub-goal telemetry**:
+
+1. **Global Hard Safety Invariants (Mandatory for PASS on ALL scenarios):**
+   - `static_furniture_contacts == 0` (zero contact impulse against cabinets, tables, boxes, or shelf dividers/walls)
+   - `max_wheel_guard_tilt_deg < 5.0`
+   - `all_target_objects_in_bounds == true` (no NaN pose, no tunneling below floor `z < -0.05 m`, no workspace ejection)
+   - `settle_window_ok == true` (end-state criteria hold continuously over the final `0.5 s` / `10` control ticks after motion ceases)
+2. **Scenario-Specific End-State & Stage Telemetry (Sub-Goal Credit Logged Separately from Binary PASS):**
+   - **Sc1 (`tidybot_bimanual_plastic_drawer_open_place_close`):**
+     - `S1_opened`: `Plastic Drawer Tray` pulled open `>= 0.18 m`
+     - `S2_red_in_tray`: `Red Wooden Cube` settled inside tray interior
+     - `S3_blue_in_tray`: `Blue Wooden Cube` settled inside tray interior
+     - `S4_closed`: `Plastic Drawer Tray` pushed flush closed `<= 0.075 m` from initial pose
+     - `S5_distractor_untouched`: `Purple Pet Toy` displacement `< 0.03 m`
+   - **Sc2 (`tidybot_02_toys_table_box`):**
+     - `S1_red_rubiks_table` & `S2_blue_rubiks_table`: both Rubik's cubes settled on `Coffee Table` top surface (`z ≈ 0.44 m`)
+     - `S3_green_car_box` & `S4_yellow_block_box`: both toys settled inside `Plastic Storage Box`
+   - **Sc3 (`tidybot_03_three_shelves`):**
+     - `S1_apple_left`: `Red Apple` settled on `Left Shelf` middle tier (`z ≈ 0.355 m`)
+     - `S2_block_mid`: `Yellow Wooden Block` settled on `Middle Shelf` middle tier
+     - `S3_wrench_right` & `S4_hammer_right`: `Blue Wrench` & `Green Hammer` both settled on `Right Shelf` middle tier without cross-slot collision
+3. **Mandatory Verifier False-Positive Audit (Before Stage-2 Admission):**
+   - Before any automated Judge verdict is used to mine DPO pairs or promote a checkpoint, we audit **100% of borderline PASSes** (margin within 10% of any threshold) plus **≥ 10% random PASSes** via native AISLE Studio 2×2 3D Evidence Replay inspection.
+   - **Calibration Gate:** Verified False-Positive Rate (FPR) MUST be **`< 2.0%`**. Any discovered judge loophole triggers a version bump (`judge_contract_v1 → v2`) and re-scoring of archived receipts before proceeding.
+
+---
+
+### Pillar 2: Three Cryptographically Disjoint Evaluation Panels
+
+All 150 training seeds in `adora_nano_bimanual_tidybot_150/meta/episodes.jsonl` are random 64-bit integers (`> 4.6 × 10^15`). We allocate three **deterministic, provably disjoint** seed namespaces (zero overlap verified programmatically against `episodes.jsonl` at manifest creation and every preflight):
+
+| Panel | Purpose | Episodes | Seed Namespace (`domain_rand=true`) | Access & Sealing Policy |
+|---|---|---:|---|---|
+| **Panel A — Dev Selection** | Checkpoint selection (`step=1500..18045`), Test-Time Compute tuning, Stage-2 A/B ablations, Checkpoint Soup | **30** (`10 × 3`) | Sc1: `1000001..1000010`<br>Sc2: `1000101..1000110`<br>Sc3: `1000201..1000210` | Open during development; paired seed-for-seed across all arms |
+| **Panel B — Sealed Final Holdout** | Unbiased promotion proof prior to freezing a release skill or starting Sim2Real transfer | **60** (`20 × 3`) | Sc1: `2000001..2000020`<br>Sc2: `2000101..2000120`<br>Sc3: `2000201..2000220` | **SEALED (`holdout_sealed.json` + SHA-256).** Strictly unopened until a candidate passes ALL Dev + OOD promotion gates |
+| **Panel C — OOD & Anti-Forgetting Stress** (`sanity16_openworld` analog) | Detect overfitting, memorization, or catastrophic forgetting across physical & visual shifts | **18** (`6 × 3`) | Sc1: `3000001..3000006`<br>Sc2: `3000101..3000106`<br>Sc3: `3000201..3000206` | Run alongside Panel A on every promoted candidate; perturbs spawn radius (`1.5×`), lighting/albedo jitter, friction (`±25%`), and 1 unseen distractor object |
+| **Mining Pool — Stage-2 Failure Harvesting** | Rollouts used to harvest real WAM failures & counterfactual Rust repairs for Stage-2 DPO/SFT | Unlimited | `4000000+` | Training-only seeds; strictly disjoint from Panels A, B, and C |
+
+**Baseline Calibration Requirement (Phase 0):** Before evaluating any WAM checkpoint, run the verified pure-Rust reference controller (`dora_skill_factory`) across **Panel A (30)** and **Panel C (18)** to establish:
+1. Solvability ceiling (expected `≥ 93%` / `≥ 28/30` on Panel A),
+2. Reference sub-goal completion times and safety margin baselines,
+3. Confirmation that zero Panel A seeds are physically unsolvable due to spawn collision.
+
+---
+
+### Pillar 3: Quantitative Promotion Gates, Honest Rejection & Model Soup
+
+Training loss (`loss_action`, `loss_video`) is **diagnostic only** and NEVER authorizes checkpoint promotion. Every candidate is evaluated on matched seeds with paired family-bootstrap 95% confidence intervals (1,000 resamples).
+
+| Gate Level | Trigger | Promotion Criteria (ALL Required) | On Failure |
+|---|---|---|---|
+| **Gate G1 — Stage-1 SFT Qualification (Dev Panel A + OOD Panel C)** | Evaluate `step ∈ {1500, 3500, 7000, 11000, 15000, 18045}` on Panel A (`30` ep) | 1. Aggregate Panel A binary PASS **`≥ 40%`** (`≥ 12/30`) AND mean sub-goal completion **`≥ 65%`**;<br>2. Every scenario (`Sc1/Sc2/Sc3`) achieves **`≥ 2/10` PASS** (no single-task collapse);<br>3. Zero safety violations on all PASS episodes (`contacts == 0`, `tilt < 5°`);<br>4. OOD Panel C binary PASS **`≥ 22%`** (`≥ 4/18`);<br>5. FP Audit verified **`< 2.0%`**. | Do **NOT** unseal Panel B. Diagnose root cause via sub-goal breakdown (e.g., transit-frame contamination vs. `action_dim=14` horizon vs. wrist-cam framing) and launch targeted Stage-2 matched A/B. |
+| **Gate G2 — Stage-2 RSI / DPO / Test-Time Compute Promotion (Dev Panel A + OOD Panel C)** | Any new arm (Test-Time Filter, Manipulation-Window SFT, 17-DoF Whole-Body, Counterfactual DPO, or Model Soup) | 1. Aggregate Panel A PASS improves **`≥ +10.0 pp`** (`≥ +3/30`) over current incumbent (or matches PASS with **`≥ 25%` lower latency / fewer failure spikes**);<br>2. **Per-scenario non-regression:** no individual scenario drops more than `5 pp` below incumbent;<br>3. **Anti-forgetting floor:** Panel C OOD PASS does not regress below incumbent (`Δ ≥ 0`);<br>4. **Inference budget:** closed-loop control rate stays practical (`≤ 1.5 s` per 16-step chunk on target hardware, or documented trade-off). | **Retain incumbent (`Status: incumbent retained`)**; log full negative evidence in ADR ledger; never rationalize a regression. |
+| **Gate G3 — Sealed Final Holdout Release (Panel B, `60` ep)** | Unsealed ONCE for a candidate that clears Gate G1/G2 | 1. Panel B aggregate PASS **`≥ 70%`** (`≥ 42/60`) (or **`≥ +10.0 pp`** over prior released incumbent with 95% paired bootstrap lower bound `> 0`);<br>2. Every scenario **`≥ 60%`** (`≥ 12/20`);<br>3. Hard safety compliance **`100%`** on PASS episodes and zero catastrophic collisions/flips across all 60 runs. | Keep prior incumbent frozen; rotate to fresh holdout seeds (`2100000+`) if Panel B was consumed without promotion. |
+
+**Checkpoint / Model Soup Protocol:** Whenever two checkpoints from the same training lineage (or two Stage-2 specialized arms) show complementary strengths across Sc1/Sc2/Sc3 (e.g., `ckpt-A` wins Sc1 while `ckpt-B` wins Sc3), evaluate 3 convex blends `α ∈ {0.25, 0.50, 0.75}` (`θ_soup = α·θ_A + (1−α)·θ_B`) on Panel A + Panel C **before** spending additional 910B1 training hours.
+
+---
+
+### Pillar 4: Staged RSI Execution Architecture (Hybrid First → Counterfactual DPO → Guarded System 2)
+
+```mermaid
+flowchart LR
+    S1["Stage-1 SFT Checkpoints<br/>(16x 910B1, step 500..18045)"] --> EV["Pure-Rust Closed-Loop Eval<br/>(imagewam_rollout --action-space native14)"]
+    EV --> PA["Panel A (Dev 30) + Panel C (OOD 18)<br/>+ 2x2 3D Evidence Replay + FP Audit"]
+    PA --> TTC["Stage-2A: Frozen Test-Time Compute<br/>(ODE steps, exec_horizon, Best-of-4 Safety Filter)"]
+    TTC --> MINE["Stage-2B: Failure Mining (Seeds 4000000+)<br/>Real WAM Failure (rejected) + Same-Seed Rust Fix (chosen)"]
+    MINE --> AB["Stage-2C: Matched Controlled A/B on 910B1<br/>(Counterfactual DPO / Manip-Window / 17-DoF / Model Soup)"]
+    AB --> GATE{"Clears Gate G2<br/>(Dev + OOD + Zero Regression)?"}
+    GATE -- "No (Retain Incumbent)" --> PA
+    GATE -- "Yes" --> PB["Unseal Panel B (Holdout 60)<br/>Gate G3 Release Decision"]
+```
+
+1. **Stage-1 Evaluation Mode — Hierarchical Hybrid (`--hybrid-nav --action-space native14`):**
+   - Outer loop uses deterministic pure-Rust navigation (`drive_to_xy_closed_loop`, `turn_to_yaw_closed_loop`) to position Adora Nano at each task station (drawer cabinet, object pickup zone, coffee table, storage box, 3-section shelf) and passes the active sub-task prompt.
+   - Inner loop runs **ImageWAM-FLUX.2-4B (`native14`)** closed-loop at 20 Hz (`exec_horizon=8` default, swept over `{4, 8, 12}` on Panel A; `flow_steps` swept over `{5, 10}`), streaming `cam_high` (320×240), `cam_left_wrist` (240×180), `cam_right_wrist` (240×180), and 14-DoF proprio directly to the policy endpoint and applying returned 14-DoF joint targets directly without Aloha retargeting.
+2. **Stage-2A — Frozen-Weight Test-Time Compute (Zero Retraining):**
+   - Evaluate **Best-of-K (`K=4`) Chunk Filtering**: sample `K` candidate 16-step action chunks from the frozen WAM (different ODE noise seeds) and select the chunk maximizing a calibrated **kinematic & safety verifier** (joint-limit margin, velocity smoothness, zero predicted self/furniture collision via lightweight forward-kinematics check). Measure exact PASS gain vs. latency cost on Panel A.
+3. **Stage-2B — Same-Seed Counterfactual Failure Harvesting (`Seeds 4000000+`):**
+   - Run the incumbent WAM across mining seeds `4000000+`.
+   - For every failed episode (`judge_passed == false`), log the failure mode (`S1..S5` divergence tick, contact object, drop cause) as `rejected`, and immediately execute the verified pure-Rust controller on the **exact same seed and initial physics state** to produce the matched `chosen` trajectory.
+   - Keep **100% separation** between mining seeds (`4000000+`) and evaluation panels (`1000000+`, `2000000+`, `3000000+`).
+4. **Stage-2C — Matched Controlled Training Arms (On 16× Ascend 910B1):**
+   - Every Stage-2 training run locks identical base initialization, optimizer schedule, seed, and compute budget across control and treatment arms. Candidate hypotheses prioritized by Stage-1 failure diagnostics:
+     - **H1 (Manipulation-Window Focus):** Filter out base-transit frames (`‖base_vel‖ > 0.02`) + per-subtask prompts vs. full-episode SFT;
+     - **H2 (Counterfactual Preference DPO / Failure-Weighted SFT):** Train on `(chosen, rejected)` same-seed failure pairs mixed with Stage-1 replay (anti-forgetting mix `50/50`);
+     - **H3 (17-DoF Whole-Body vs. 14-DoF Hybrid):** Append `observation.base_odom` + `action.base_vel` (already stored in all 150 Parquets) to test end-to-end mobile manipulation without outer navigation.
+5. **Stage-2D — Guarded System-2 Self-Critique (PAT-27B):**
+   - Deferred until Stage-1/2 inner-loop WAM clears Gate G1.
+   - Any PAT-27B outer-loop failure inspection & replan prompt modification MUST be A/B tested on matched Panel A seeds against deterministic sub-task sequencing, with a **state-anchor rollback guard** so self-critique cannot worsen an already progressing trajectory (`OminiX-MLX` `proof4` lesson).
+
+---
+
+### Pillar 5: Zero-Idle Compute Topology & Structured Experiment Ledger
+
+1. **Inference & Rollout Topology (Zero Disruption to Live 16-NPU Training):**
+   - While `adora_nano_150ep_16npu_20261230` occupies all 16 Ascend 910B1 NPUs (~29.5 h), we build and preflight the Rust eval harness and manifests locally on Mac (`0` NPU impact).
+   - **Option I-1 (Incremental Checkpoint Eval during Training — Optional):** Pull lightweight safetensors/pt checkpoint (`step=1500, 3500, ...`, `~9 GB` LoRA/DiT weights) over LAN to `ms001` (`M3 Ultra 512 GB`) and serve `ImageWAM-FLUX.2-4B` over existing OASP WebSocket (`ws://127.0.0.1:8001/v1/oasp/ws`) so Mac rollout workers can score `step=1500 / 3500 / 7000` *while 910B1 keeps training uninterrupted*!
+   - **Option I-2 (High-Throughput Post-Training Eval on 910B1):** Once 910B1 reaches target epoch or pauses, serve 8–16 parallel `imagewam_ckpt_serve.py` NPU workers across `bms-910b-01` & `bms-910b-02` to evaluate 6 checkpoints × 48 episodes (`288` rollouts) in under 20 minutes.
+2. **Structured Audit Receipts (Machine-Readable + Reproducible):**
+   - Every evaluation batch writes to `aisle-studio/eval_runs/<run_id>/`:
+     - `manifest_lock.json` (checkpoint SHA-256, panel SHA-256, git commit, `action_space`, `flow_steps`, `exec_horizon`, `judge_contract_version`)
+     - `episodes/<scenario>_seed<seed>/result.json` + native 3D Evidence Replay (`gpu_frames.json`, `imagewam_trace.json`) viewable in AISLE Studio's 2×2 Evidence player
+     - `decision.json` (aggregate PASS, per-scenario PASS, sub-goal breakdown, safety counts, latency percentiles, paired bootstrap 95% CI vs. incumbent, binary gate verdict)
+     - `fp_audit.json` (human/replay verification of sampled PASS episodes)
+   - Every completed milestone appends a concise dated entry to **Section 5 (Implementation Progress & Decision Log)** below.
+
+---
+
+## 3. Implementation Plan (Sequenced Milestones — Starts After Approval)
+
+| Phase | Deliverable | Where | Dependencies |
+|---|---|---|---|
+| **Phase 0: Panel Lock & Rust Ceiling** | Generate & SHA-256-seal `eval_panels/{dev_30, holdout_60_sealed, ood_18}.json`; assert `0` overlap with `adora_nano_bimanual_tidybot_150`; run pure-Rust baseline on Panel A (30) & Panel C (18) to verify solvability ceiling & judge contract v1 | `aisle-studio-fixes` (Pure Rust) | None (can run immediately while 910B1 trains) |
+| **Phase 1: Native-14 Closed-Loop Harness** | Add `--action-space native14`, `--hybrid-nav`, sub-goal telemetry (`S1..S5`), and batch runner (`imagewam_eval_suite`) to `dorobot-dora-factory`; add lightweight `imagewam_ckpt_serve.py` (OASP/HTTP server loading `action_dit` + `flux2-4b` + `dataset_stats.json` unnormalization) | `aisle-studio-fixes` + `ImageWAM` (`ms001` / `910b-01`) | Phase 0 + 1 unit parity check verifying server unnormalized output matches training Parquet action within `1e-4` |
+| **Phase 2: Stage-1 Checkpoint Sweep & Test-Time Compute** | Score `step ∈ {1500, 3500, 7000, 11000, 15000, 18045}` on Panel A (`30`) + Panel C (`18`), run FP audit, test Checkpoint Soup & `Best-of-4` kinematic filter | `ms001` / `910b-01` + Mac workers | Stage-1 checkpoints reaching `step=1500+` |
+| **Phase 3: Stage-2 Counterfactual RSI** | Mine failures on `4000000+`, pair same-seed Rust recoveries, run matched controlled A/B on 16× 910B1 (H1/H2/H3), evaluate on Panel A+C; unseal Panel B (`60`) ONLY upon Gate G2 pass | `910b-01/02` + `aisle-studio-fixes` | Phase 2 diagnostics |
+| **Phase 4: Guarded System-2 (PAT-27B) & Sim2Real Readiness** | Matched-seed A/B of PAT-27B failure critique with state-anchor rollback; freeze winning skill package for Adora Nano real-robot qualification | `ms001` + `aisle-studio-fixes` | Gate G3 pass |
+
+---
+
+## 4. Consequences, Risks & Open Decisions for Sign-Off
+
+### Consequences
+- **Positive:** Prevents silent Aloha-retargeting corruption, blocks reward-hacking / overfitting / catastrophic forgetting via sealed panels + OOD stress + FP audits, and turns 16× 910B1 compute into a disciplined, reproducible RSI loop.
+- **Trade-off:** Adds ~2–3 hours of upfront Phase 0/1 harness engineering (which runs completely in parallel with the live 29.5 h 910B1 training run, so wall-clock cost is effectively zero) and explicitly accepts rejecting checkpoints (`incumbent retained`) when they fail quantitative gates.
+
+### Open Decisions Requiring User Sign-Off Before Execution
+1. **Stage-1 Evaluation Mode:** Confirm **Hierarchical Hybrid (`Outer Rust Nav + Inner 14-DoF ImageWAM`)** as the primary Stage-1 closed-loop protocol, with **17-DoF Whole-Body** (`+action.base_vel`) queued as a Stage-2 controlled A/B if needed. *(Recommended: Yes)*
+2. **Incremental Eval Target:** During the live ~29.5 h 910B1 training run, pull intermediate checkpoints (`step=1500, 3500, ...`) to **`ms001`** to evaluate Panel A in parallel without interrupting 910B1 training, OR wait until Epoch 1 (`step=3609`, ~5.9 h) / full run finishes and evaluate directly on 910B1? *(Recommended: Start Phase 0/1 harness now + pull `step=3500` to `ms001` for early health check so we detect any data/horizon issue 24 hours early!)*
+3. **Promotion Thresholds:** Confirm Gate G1 (`≥ 40%` Dev PASS to qualify Stage-1 baseline), Gate G2 (`≥ +10 pp` Dev gain, `≤ 5 pp` per-scenario regression, `≥ 0` OOD delta), and Gate G3 (`≥ 70%` on 60-episode Sealed Holdout). *(Recommended: Accept as drafted)*
+
+---
+
+## 5. Implementation Progress & Decision Log (Append-Only Ledger)
+
+### 2026-12-29 — Stage-1 SFT Launched on Dual-Node 16× Ascend 910B1 (`adora_nano_150ep_16npu_20261230`)
+- **Dataset:** `adora_nano_bimanual_tidybot_150` (`150` pure-Rust PASS episodes, `979,660` total frames, `923,866` active train / `51,295` active val, SHA-256 `606/606` verified on `bms-910b-01` & `bms-910b-02`).
+- **Ascend 910B1 Adaptations Verified:** `torch_npu.contrib.transfer_to_npu`, `trainer.py` `multiprocessing_context="spawn"` + `pin_memory=False` (`data=0.012 s/batch`, zero worker SIGSEGV), `accelerate_zero2_npu.yaml` (`mixed_precision: null`), `--deepspeed_multinode_launcher standard` (`world_size=16`, 200G RoCE HCCL, rank spread `< 2 ms`).
+- **Early Convergence Telemetry (`step=5 → 75 / 18045`, still in LR warmup):**
+  - `step=5`: `loss=2.6381` (`action=2.3935`, `video=0.2446`), `lr=6.65e-7`
+  - `step=60`: `loss=1.0254` (`action=0.8804`, `video=0.1450`), `lr=6.76e-6`
+  - `step=75`: `loss=0.7562` (`action=0.6038`, `video=0.1524`), `lr=8.42e-6`
+  - Steady-state speed: `5.9 s/step`, HBM `31.8–32.1 / 65.5 GB` across all 16/16 NPUs.
+- **Next Action:** Awaiting user approval of ADR 0004 before executing Phase 0 (sealing evaluation panels & verifying pure-Rust baseline ceiling).
+
+### 2026-12-29 — ADR 0004 Approved; Phase 0 Panels Locked, Phase 1 Harness & Parity Verified, 910B1 `step=500` Eval/Save Passed
+- **Phase 0 Panel Lock Receipt (`eval_panels/panel_lock_receipt.json`, `training_episodes_checked=150`, `training_seed_overlap=0`, `cross_panel_seed_overlap=0`):**
+  - `dev_30.json` (`30` ep, `sealed=false`): `entries_sha256 = 524c8011f3743e6332c00238922eddfb84773a84780ea72ce3ae753a7437036c`
+  - `holdout_60_sealed.json` (`60` ep, `sealed=true`): `entries_sha256 = 7f8e0c52dbc9dfc56f6668b3e3674253276f70834a4c13360e2da47cd3d39596` (hard-refusal verified: `rc=2` without `--unseal-holdout-approved`)
+  - `ood_18.json` (`18` ep, `sealed=false`): `entries_sha256 = ae50ced4dbb5a64c569119e1bd14adc2597b2a065eabb79243d3eaeff7146213`
+- **Phase 1A Pure-Rust Harness (`dorobot-dora-factory` `38 passed, 0 failed`):**
+  - Added `eval_panel.rs`, `--action-space native14` + `--best-of-k` kinematic safety filter + `0.5 s` settle judge contract in `imagewam_client.rs` / `imagewam_rollout.rs`, batch gate runner `imagewam_eval_suite.rs`, and `--lock-eval-panels` / `--eval-panel` / `--eval-shard` in `dora_skill_factory.rs`. Release binaries compiled and mirrored to `aisle-studio`.
+- **Phase 1B Inference Server & Numerical Parity (`tools/imagewam_eval/imagewam_ckpt_serve.py`, deployed to `bms-910b-01` & `bms-910b-02`):**
+  - Parity self-test caught missing `DEFAULT_PROMPT` wrapper (`"A video recorded from a robot's point of view executing the following instruction: {task}"`), fixed immediately. Verified: `max_state_roundtrip_err = 2.22e-16`, `max_action_roundtrip_err = 2.22e-16`, `linear_normalizer_diff = 4.77e-07`, `compact_288x256` RGB quadrant check OK, `qwen3_cache_hits = 3/3`.
+- **910B1 `step=500/18045` First Validation Eval & Checkpoint Save Verified (Zero NPU/CUDA-Op Errors):**
+  - Train: `loss=0.1628` (`loss_action=0.0431`, `loss_video=0.1197`, `lr=5.55e-05`)
+  - Held-out Val (`samples=16`): **`val_loss=0.2177`**, **`infer_psnr=21.99 dB`**, **`infer_ssim=0.8744`**, **`action_l2=0.0445`**, **`action_l1=0.1014`**
+  - Artifacts verified on `bms-910b-01`: `checkpoints/weights/step_000500.pt` (`16 GB`), `checkpoints/state/step_000500` (all 8 rank states + scheduler/sampler), `eval/step_000500_rank_000..007.mp4`.
+- **Phase 0 Pure-Rust Baseline Ceiling (`eval_runs/phase0_rust_{dev_30,ood_18}`):** Running cleanly across 4 dedicated local `nano_sim_server` workers (early 4/30 Sc1 episodes: `2/4` PASS 5/5, 2 failures logged with exact sub-goal diagnostics `#0: red_cube_in_drawer`, `#3: drawer_opened_peak`). Final ceiling table will be appended on completion.
+
+### 2026-12-29 (15:31) — 910B1 `step=3000` Milestone & Phase 0 Pure-Rust `dev_30` Baseline Completed
+- **910B1 Dual-Node 16× NPU Validation Curve (`step=500 → 3000 / 18045`, ~83% of Epoch 1, steady `6.0 s/step`, 14 TB free disk):**
+  | Step | Train Loss (`action` / `video`) | Val Loss | `infer_psnr` (dB) | `infer_ssim` | `action_l2` | `action_l1` |
+  |---:|---|---:|---:|---:|---:|---:|
+  | 500 | `0.1628` (`0.0431` / `0.1197`) | `0.2177` | `21.99` | `0.8744` | `0.0445` | `0.1014` |
+  | 1000 | — | `0.1138` | `28.16` | `0.9447` | `0.0062` | `0.0432` |
+  | 1500 | — | `0.1582` | `28.64` | `0.9371` | `0.0030` | `0.0315` |
+  | 2000 | — | `0.1428` | `28.05` | `0.9374` | `0.0041` | `0.0314` |
+  | 2500 | — | `0.1111` | `27.62` | `0.9403` | `0.0070` | `0.0317` |
+  | 3000 | `0.1115` (`0.0092` / `0.1023`) | `0.1461` | **`29.31`** | **`0.9479`** | `0.0126` | `0.0322` |
+  - 6 weights saved (`step_000500.pt` .. `step_003000.pt`, 16 GB each = 92 GB total); HBM flat at `31.8–32.1 / 65.5 GB` on all 16/16 NPUs.
+  - Note for Stage-2: observed occasional caught/retried `tolerance_s=0.0001` warnings in `spawn` DataLoader workers (non-fatal; training unaffected) — verify `tolerance_s` persistence across worker pickling before Stage-2.
+- **Phase 0 Pure-Rust Single-Shot Hard-DR Baseline (`eval_runs/phase0_rust_dev_30/decision.json`, FINAL `30/30`):**
+  - **Aggregate:** **`8/30` (`26.7%`)** binary PASS · **`55.0%`** mean sub-goal completion · `0` safety violations inside PASS · `0` borderline PASSes (Judge Contract v1 verified clean).
+  - `tidybot_bimanual_plastic_drawer_open_place_close`: `4/10` (`40.0%`), sub-goals `80.0%`, safety violations `2/10`, median wall `1388 s`.
+  - `tidybot_02_toys_table_box`: `2/10` (`20.0%`), sub-goals `50.0%`, safety violations `4/10`, median wall `1704 s`.
+  - `tidybot_03_three_shelves`: `2/10` (`20.0%`), sub-goals `35.0%`, safety violations `3/10`, median wall `1613 s`.
+  - **Key Finding:** Quantitatively confirms that hard-coded pure-Rust L2 skills struggle under unseen single-shot hard DR (`26.7%` Dev, `2/12` so far on `ood_18` with 6 episodes remaining), establishing a high-signal benchmark ceiling for learned ImageWAM policies. `step_003500.pt` (~50 min away) is queued for early Stage-1 closed-loop health check on `ms001`.
+
+### 2026-12-29 (16:35) — 910B1 `step=3500` New Record Action Precision (`action_l1=0.0202`); Native MLX 4B Server Compiled on `ms001`
+- **`step=3500/18045` Held-Out Validation (`samples=16`, ~97% Epoch 1, training continuing cleanly past `step=3520`):**
+  - `val_loss=0.1449` · `infer_psnr=28.95 dB` · `infer_ssim=0.9379` · **`action_l2=0.0028` (new low)** · **`action_l1=0.0202` (new low, 5× better than `step=500`)**
+  - Exported deduplicated `imagewam_flux2_4b_step3500.safetensors` (`16 GB` → **`8.5 GiB`**, `269` tensors, `140` duplicate block refs stripped) + `3/3` FNV-1a keyed Qwen3-4B prompt caches (`5.7 MB`) + `dataset_stats.json`.
+- **Pure-Rust Apple Silicon MLX 4B Inference (`ms001:/Users/Shared/src/OminiX-MLX-imagewam/imagewam-mlx`):**
+  - Generalized `flux2_wam.rs` to auto-detect `FLUX.2-4B` (`5` double + `20` single, `attn_dim=3072`, `n_heads=24`, `a_dim=1024`) vs `9B` (`8D+24S, 4096, 32`) directly from safetensors shapes, added `--flux2-model-id` to `imagewam_serve.rs`, compiled release `imagewam-serve` cleanly in `8.83 s`.
+  - Metadata + `3/3` prompt caches landed on `ms001:/Users/Shared/models/ImageWAM-FLUX.2-4B-AdoraNano-step3500/`; `8.5 GiB` safetensors streaming in background (~35 min ETA).
+- **Phase 0 `ood_18` (FINAL `18/18`, `eval_runs/phase0_rust_ood_18/decision.json`):**
+  - **Aggregate:** **`2/18` (`11.1%`)** binary PASS · **`45.6%`** mean sub-goal completion · `0` safety violations inside PASS · `0` borderline PASSes.
+  - `tidybot_bimanual_plastic_drawer_open_place_close`: `2/6` (`33.3%`), sub-goals `70.0%`, safety violations `2/6`, median wall `1436 s`.
+  - `tidybot_02_toys_table_box`: `0/6` (`0.0%`), sub-goals `25.0%`, safety violations `5/6`, median wall `1153 s`.
+  - `tidybot_03_three_shelves`: `0/6` (`0.0%`), sub-goals `41.7%`, safety violations `2/6`, median wall `2172 s`.
+  - **Phase 0 Complete:** Both locked pure-Rust single-shot ceilings are now permanently archived (`dev_30 = 26.7%`, `ood_18 = 11.1%`) with `0` judge safety leaks across all `48` runs.

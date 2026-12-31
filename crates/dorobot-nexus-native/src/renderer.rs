@@ -9,7 +9,98 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use serde::{Deserialize, Serialize};
+
 use crate::{is_floor_support_object, NexusEnvObject, NexusEnvironment, SimViewWindow};
+
+/// Deterministic visual domain randomization settings for bridging Sim2Real gaps in onboard RGB
+/// training trajectories (lighting direction/intensity/color temperature, floor & furniture tint,
+/// mild object brightness shift, gamma, and camera sensor noise).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DomainRandVisual {
+    pub enabled: bool,
+    pub seed: u64,
+    pub key_light_scale: f32,
+    pub fill_light_scale: f32,
+    pub ambient_scale: f32,
+    pub key_yaw_offset_deg: f32,
+    pub color_temp_rgb: [f32; 3],
+    pub floor_tint_rgb: [f32; 3],
+    pub furniture_tint_rgb: [f32; 3],
+    pub backdrop_tint_rgb: [f32; 3],
+    pub object_value_scale: f32,
+    pub gamma: f32,
+    pub noise_std: f32,
+}
+
+impl Default for DomainRandVisual {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            seed: 0,
+            key_light_scale: 1.0,
+            fill_light_scale: 1.0,
+            ambient_scale: 1.0,
+            key_yaw_offset_deg: 0.0,
+            color_temp_rgb: [1.0, 1.0, 1.0],
+            floor_tint_rgb: [1.0, 1.0, 1.0],
+            furniture_tint_rgb: [1.0, 1.0, 1.0],
+            backdrop_tint_rgb: [1.0, 1.0, 1.0],
+            object_value_scale: 1.0,
+            gamma: 1.0,
+            noise_std: 0.0,
+        }
+    }
+}
+
+impl DomainRandVisual {
+    pub fn from_seed(seed: u64) -> Self {
+        let mut s = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut next_u01 = || -> f32 {
+            s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            ((z >> 40) as f32) / ((1u64 << 24) as f32)
+        };
+        let mut range = |lo: f32, hi: f32| lo + (hi - lo) * next_u01();
+        let warmth = range(-0.055, 0.055);
+        // Keep floor/furniture/backdrop tints as realistic brightness + warm/cool white-balance
+        // shifts rather than independent RGB channel swings so dark slate walls/floors never turn
+        // into neon-saturated `TargetColor::Blue` inside wrist-camera carry checks.
+        let floor_luma = range(0.80, 1.24);
+        let floor_wb = range(-0.04, 0.04);
+        let furn_luma = range(0.86, 1.15);
+        let furn_wb = range(-0.04, 0.04);
+        let bg_luma = range(0.76, 1.32);
+        let bg_wb = range(-0.04, 0.04);
+        Self {
+            enabled: true,
+            seed,
+            key_light_scale: range(0.80, 1.24),
+            fill_light_scale: range(0.75, 1.28),
+            ambient_scale: range(0.78, 1.24),
+            key_yaw_offset_deg: range(-28.0, 28.0),
+            color_temp_rgb: [1.0 + warmth, 1.0 + warmth * 0.2, 1.0 - warmth],
+            floor_tint_rgb: [floor_luma + floor_wb, floor_luma, floor_luma - floor_wb],
+            furniture_tint_rgb: [furn_luma + furn_wb, furn_luma, furn_luma - furn_wb],
+            backdrop_tint_rgb: [bg_luma + bg_wb, bg_luma, bg_luma - bg_wb],
+            object_value_scale: range(0.90, 1.10),
+            gamma: range(0.92, 1.08),
+            noise_std: range(1.0, 4.5),
+        }
+    }
+}
+
+#[inline]
+fn tint_rgb(base: [u8; 3], scale: [f32; 3]) -> [u8; 3] {
+    [
+        (base[0] as f32 * scale[0]).clamp(0.0, 255.0) as u8,
+        (base[1] as f32 * scale[1]).clamp(0.0, 255.0) as u8,
+        (base[2] as f32 * scale[2]).clamp(0.0, 255.0) as u8,
+    ]
+}
 
 pub const FRAME_WIDTH: u32 = 640;
 pub const FRAME_HEIGHT: u32 = 400;
@@ -29,6 +120,8 @@ struct LocalTri {
 #[derive(Clone, Debug)]
 struct LinkMesh {
     tris: Vec<LocalTri>,
+    bound_center: [f32; 3],
+    bound_radius: f32,
 }
 
 /// Cached per-URDF 3D render geometry indexed by URDF link name.
@@ -133,8 +226,46 @@ fn build_robot_render_model(urdf_path: &Path, parsed_urdf: &urdf_rs::Robot) -> R
         }
 
         if !tris.is_empty() {
+            let mut min_p = [f32::INFINITY; 3];
+            let mut max_p = [f32::NEG_INFINITY; 3];
+            for tri in &tris {
+                for v in [tri.v0, tri.v1, tri.v2] {
+                    for k in 0..3 {
+                        if v[k] < min_p[k] {
+                            min_p[k] = v[k];
+                        }
+                        if v[k] > max_p[k] {
+                            max_p[k] = v[k];
+                        }
+                    }
+                }
+            }
+            let bound_center = [
+                0.5 * (min_p[0] + max_p[0]),
+                0.5 * (min_p[1] + max_p[1]),
+                0.5 * (min_p[2] + max_p[2]),
+            ];
+            let mut max_r2 = 0.0f32;
+            for tri in &tris {
+                for v in [tri.v0, tri.v1, tri.v2] {
+                    let dx = v[0] - bound_center[0];
+                    let dy = v[1] - bound_center[1];
+                    let dz = v[2] - bound_center[2];
+                    let r2 = dx * dx + dy * dy + dz * dz;
+                    if r2 > max_r2 {
+                        max_r2 = r2;
+                    }
+                }
+            }
             total_mesh_tris += tris.len();
-            links_by_name.insert(link.name.clone(), LinkMesh { tris });
+            links_by_name.insert(
+                link.name.clone(),
+                LinkMesh {
+                    tris,
+                    bound_center,
+                    bound_radius: max_r2.sqrt(),
+                },
+            );
         }
     }
 
@@ -508,10 +639,20 @@ struct Framebuffer {
     h: usize,
     rgb: Vec<u8>,
     inv_z: Vec<f32>,
+    dr: Option<DomainRandVisual>,
 }
 
 impl Framebuffer {
     fn new(w: u32, h: u32, view: SimViewWindow) -> Self {
+        Self::new_with_dr(w, h, view, None)
+    }
+
+    fn new_with_dr(w: u32, h: u32, view: SimViewWindow, dr: Option<&DomainRandVisual>) -> Self {
+        let dr_active = dr.filter(|d| d.enabled).cloned();
+        let bg_tint = dr_active
+            .as_ref()
+            .map(|d| d.backdrop_tint_rgb)
+            .unwrap_or([1.0, 1.0, 1.0]);
         let wu = w as usize;
         let hu = h as usize;
         let mut rgb = vec![0u8; wu * hu * 3];
@@ -538,7 +679,9 @@ impl Framebuffer {
                     mid[2] + (bot[2] - mid[2]) * u,
                 )
             };
-            let (rb, gb, bb) = (r as u8, g as u8, b as u8);
+            let rb = (r * bg_tint[0]).clamp(0.0, 255.0) as u8;
+            let gb = (g * bg_tint[1]).clamp(0.0, 255.0) as u8;
+            let bb = (b * bg_tint[2]).clamp(0.0, 255.0) as u8;
             let row = y * wu * 3;
             for x in 0..wu {
                 let i = row + x * 3;
@@ -552,6 +695,40 @@ impl Framebuffer {
             h: hu,
             rgb,
             inv_z: vec![0.0; wu * hu],
+            dr: dr_active,
+        }
+    }
+
+    fn apply_sensor_postprocess(&mut self, frame_salt: u64) {
+        let Some(dr) = self.dr.as_ref().filter(|d| d.enabled) else {
+            return;
+        };
+        let gamma_on = (dr.gamma - 1.0).abs() > 1e-3;
+        let noise_std = dr.noise_std.clamp(0.0, 12.0);
+        if !gamma_on && noise_std <= 1e-3 {
+            return;
+        }
+        let mut lut = [0u8; 256];
+        if gamma_on {
+            let inv_g = 1.0 / dr.gamma.clamp(0.5, 2.0);
+            for (i, slot) in lut.iter_mut().enumerate() {
+                let v = ((i as f32 / 255.0).powf(inv_g) * 255.0).clamp(0.0, 255.0);
+                *slot = v as u8;
+            }
+        }
+        let mut s = dr
+            .seed
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(frame_salt.wrapping_mul(0xBF58_476D_1CE4_E5B9));
+        for px in self.rgb.iter_mut() {
+            let mut v = if gamma_on { lut[*px as usize] as f32 } else { *px as f32 };
+            if noise_std > 1e-3 {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let a = ((s >> 48) as u16) as f32 / 65535.0;
+                let b = (((s >> 32) & 0xFFFF) as u16) as f32 / 65535.0;
+                v += (a - b) * 2.45 * noise_std;
+            }
+            *px = v.clamp(0.0, 255.0) as u8;
         }
     }
 
@@ -585,10 +762,10 @@ impl Framebuffer {
         }
 
         let shaded = if specular < 0.0 {
-            let lit = shade_studio(world_n, normalize(to_eye), base_color, 0.0);
+            let lit = shade_studio_dr(world_n, normalize(to_eye), base_color, 0.0, self.dr.as_ref());
             blend_rgb(base_color, lit, 0.16)
         } else {
-            shade_studio(world_n, normalize(to_eye), base_color, specular)
+            shade_studio_dr(world_n, normalize(to_eye), base_color, specular, self.dr.as_ref())
         };
 
         // Clip triangle against near plane (cz >= near)
@@ -832,18 +1009,39 @@ impl Framebuffer {
     }
 }
 
-fn shade_studio(n: [f32; 3], view_dir: [f32; 3], base: [u8; 3], specular: f32) -> [u8; 3] {
-    // 3-point studio illumination (warm key + cool fill + hemisphere ambient)
-    let key_dir = [0.5145f32, -0.4287, 0.7432]; // normalized (0.6, -0.5, 0.87)
-    let fill_dir = [-0.6396f32, 0.5330, 0.5535]; // normalized (-0.6, 0.5, 0.52)
+fn shade_studio_dr(
+    n: [f32; 3],
+    view_dir: [f32; 3],
+    base: [u8; 3],
+    specular: f32,
+    dr: Option<&DomainRandVisual>,
+) -> [u8; 3] {
+    let mut key_dir = [0.5145f32, -0.4287, 0.7432];
+    let mut fill_dir = [-0.6396f32, 0.5330, 0.5535];
+    let (key_s, fill_s, amb_s, ct) = if let Some(d) = dr.filter(|d| d.enabled) {
+        let (sy, cy) = d.key_yaw_offset_deg.to_radians().sin_cos();
+        key_dir = [
+            key_dir[0] * cy - key_dir[1] * sy,
+            key_dir[0] * sy + key_dir[1] * cy,
+            key_dir[2],
+        ];
+        fill_dir = [
+            fill_dir[0] * cy - fill_dir[1] * sy,
+            fill_dir[0] * sy + fill_dir[1] * cy,
+            fill_dir[2],
+        ];
+        (d.key_light_scale, d.fill_light_scale, d.ambient_scale, d.color_temp_rgb)
+    } else {
+        (1.0, 1.0, 1.0, [1.0, 1.0, 1.0])
+    };
 
     let ndl_key = dot(n, key_dir).max(0.0);
     let ndl_fill = dot(n, fill_dir).max(0.0);
-    let hemi = 0.28 + 0.14 * (n[2] * 0.5 + 0.5);
+    let hemi = (0.28 + 0.14 * (n[2] * 0.5 + 0.5)) * amb_s;
 
-    let r_lit = hemi + 0.60 * ndl_key + 0.16 * ndl_fill;
-    let g_lit = hemi + 0.59 * ndl_key + 0.19 * ndl_fill;
-    let b_lit = hemi * 1.04 + 0.56 * ndl_key + 0.24 * ndl_fill;
+    let r_lit = (hemi + 0.60 * key_s * ndl_key + 0.16 * fill_s * ndl_fill) * ct[0];
+    let g_lit = (hemi + 0.59 * key_s * ndl_key + 0.19 * fill_s * ndl_fill) * ct[1];
+    let b_lit = (hemi * 1.04 + 0.56 * key_s * ndl_key + 0.24 * fill_s * ndl_fill) * ct[2];
 
     let spec = if specular > 0.0 && ndl_key > 0.0 {
         let half = normalize([
@@ -852,12 +1050,11 @@ fn shade_studio(n: [f32; 3], view_dir: [f32; 3], base: [u8; 3], specular: f32) -
             key_dir[2] + view_dir[2],
         ]);
         let ndh = dot(n, half).max(0.0);
-        // pow16 via repeated squaring
         let p2 = ndh * ndh;
         let p4 = p2 * p2;
         let p8 = p4 * p4;
         let p16 = p8 * p8;
-        p16 * specular * 255.0
+        p16 * specular * 255.0 * key_s
     } else {
         0.0
     };
@@ -1232,6 +1429,7 @@ pub fn render_onboard_camera_rgb(
 /// Renders a rectified onboard pinhole camera RGB24 buffer including live draped `SoftCloth` meshes
 /// and multi-shape procedural/external meshes for pure-RGB vision perception.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn render_onboard_camera_rgb_with_cloth(
     w: u32,
     h: u32,
@@ -1248,8 +1446,47 @@ pub fn render_onboard_camera_rgb_with_cloth(
     dynamic_env_poses: &HashMap<String, nexus3d::rbd::math::Pose>,
     cloth_states: &[crate::LiveClothState],
 ) -> Vec<u8> {
+    render_onboard_camera_rgb_with_cloth_dr(
+        w,
+        h,
+        eye,
+        fwd,
+        up_hint,
+        fov_y_deg,
+        skip_link,
+        poses,
+        edges,
+        link_bindings,
+        robot_model,
+        env,
+        dynamic_env_poses,
+        cloth_states,
+        None,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_onboard_camera_rgb_with_cloth_dr(
+    w: u32,
+    h: u32,
+    eye: [f32; 3],
+    fwd: [f32; 3],
+    up_hint: [f32; 3],
+    fov_y_deg: f32,
+    skip_link: Option<&str>,
+    poses: &[nexus3d::rbd::math::Pose],
+    edges: &[(usize, usize, bool)],
+    link_bindings: &[LinkBodyBinding],
+    robot_model: &RobotRenderModel,
+    env: &NexusEnvironment,
+    dynamic_env_poses: &HashMap<String, nexus3d::rbd::math::Pose>,
+    cloth_states: &[crate::LiveClothState],
+    dr: Option<&DomainRandVisual>,
+    frame_salt: u64,
+) -> Vec<u8> {
     let cam = Camera3D::pinhole(w, h, eye, fwd, up_hint, fov_y_deg, 0.015);
-    let mut fb = Framebuffer::new(w, h, SimViewWindow::RobotHead);
+    let mut fb = Framebuffer::new_with_dr(w, h, SimViewWindow::RobotHead, dr);
     let empty_contacts = HashSet::new();
     render_world_scene(
         &mut fb,
@@ -1267,6 +1504,7 @@ pub fn render_onboard_camera_rgb_with_cloth(
         None,
         skip_link,
     );
+    fb.apply_sensor_postprocess(frame_salt);
     fb.rgb
 }
 
@@ -1287,18 +1525,24 @@ fn render_world_scene(
     view: Option<SimViewWindow>,
     skip_link: Option<&str>,
 ) {
+    let floor_tint = fb
+        .dr
+        .as_ref()
+        .filter(|d| d.enabled)
+        .map(|d| d.floor_tint_rgb)
+        .unwrap_or([1.0, 1.0, 1.0]);
     let has_floor_objects = env.objects.iter().any(|o| is_floor_support_object(o, floor_z));
     if has_floor_objects {
         for obj in &env.objects {
             if !is_floor_support_object(obj, floor_z) {
                 continue;
             }
-            let col = parse_env_color(obj.color.as_deref());
+            let col = tint_rgb(parse_env_color(obj.color.as_deref()), floor_tint);
             draw_env_box(fb, cam, obj, None, col, false, true);
         }
     } else {
         let pad_half = 4.0f32;
-        let floor_col = [56u8, 64, 78];
+        let floor_col = tint_rgb([56u8, 64, 78], floor_tint);
         let p0 = [-pad_half, -pad_half, floor_z];
         let p1 = [pad_half, -pad_half, floor_z];
         let p2 = [pad_half, pad_half, floor_z];
@@ -1359,7 +1603,17 @@ fn render_world_scene(
         let col = if is_hit && obj.name != "disturbance_block" {
             [236, 68, 62]
         } else {
-            parse_env_color(obj.color.as_deref())
+            let base_c = parse_env_color(obj.color.as_deref());
+            if let Some(d) = fb.dr.as_ref().filter(|d| d.enabled) {
+                if obj.movable {
+                    let s = d.object_value_scale;
+                    tint_rgb(base_c, [s, s, s])
+                } else {
+                    tint_rgb(base_c, d.furniture_tint_rgb)
+                }
+            } else {
+                base_c
+            }
         };
         let live_pose = dynamic_env_poses.get(&obj.name);
         let static_hollow = obj.shape == crate::NexusObjectShape::HollowBin
@@ -1419,6 +1673,20 @@ fn render_world_scene(
                 pose.rotation.z,
                 pose.rotation.w,
             ];
+            // Fast bounding-sphere frustum cull: skips torso/base/wheels/rear-arm on onboard cams.
+            let c_world = add(quat_rotate(q, mesh.bound_center), t);
+            let c_cam = cam.world_to_cam(c_world);
+            let r = mesh.bound_radius;
+            if c_cam[2] + r < cam.near {
+                continue;
+            }
+            let z_pos = c_cam[2].max(0.0);
+            let pad = r * 1.25;
+            if c_cam[0].abs() > (z_pos + r) * (cam.cx / cam.focal) + pad
+                || c_cam[1].abs() > (z_pos + r) * (cam.cy / cam.focal) + pad
+            {
+                continue;
+            }
             for tri in &mesh.tris {
                 let p0 = add(quat_rotate(q, tri.v0), t);
                 let p1 = add(quat_rotate(q, tri.v1), t);

@@ -3163,6 +3163,26 @@ impl Widget for SceneEditorPane {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneTaskContext {
+    pub saved: Option<Revision>,
+    pub saved_count: usize,
+    pub edited_count: usize,
+    pub needs_save: bool,
+}
+
+impl SceneTaskContext {
+    fn from_scenes(saved: &Scene, edited: &Scene) -> Self {
+        let pin = saved.reference().filter(|r| r.id == edited.id);
+        Self {
+            needs_save: pin.is_none() || edited != saved,
+            saved: pin,
+            saved_count: saved.instances.len(),
+            edited_count: edited.instances.len(),
+        }
+    }
+}
+
 impl SceneEditorPaneRef {
     pub fn expanded(&self) -> bool {
         self.borrow().is_some_and(|w| w.expanded)
@@ -3209,27 +3229,47 @@ impl SceneEditorPaneRef {
             false
         }
     }
-    pub fn task_scene(&self) -> Option<Revision> {
+    pub fn task_context(&self) -> Option<SceneTaskContext> {
         let w = self.borrow()?;
-        if w.model.is_some()
-            || w.baseline != w.editor.scene
-            || w.editor.scene.revision == 0
-            || w.review_active()
-        {
+        if !w.loaded || w.model.is_some() || w.review_active() || w.modal_transform_active() {
             return None;
         }
-        w.editor.scene.reference()
+        Some(SceneTaskContext::from_scenes(&w.baseline, &w.editor.scene))
     }
 
-    /// Returns the currently loaded saved scene `(Revision, name)` even while editing, so
-    /// cross-page navigation (`Scene tasks (N)`, `+ New task`, `Learn & Verify`) stays synced.
+    /// Only publish an implicit selection when the on-screen scene is saved.
     pub fn active_scene_info(&self) -> Option<(Revision, String)> {
-        let w = self.borrow()?;
-        if w.model.is_some() || w.editor.scene.revision == 0 || w.review_active() {
+        let context = self.task_context()?;
+        if context.needs_save {
             return None;
         }
-        let rev = w.editor.scene.reference()?;
-        Some((rev, w.editor.scene.name.clone()))
+        Some((context.saved?, self.borrow()?.baseline.name.clone()))
+    }
+
+    /// Persist in the project library before opening Task. The user's choice
+    /// only applies to the revision and object counts shown in the prompt.
+    pub fn resolve_task_scene(
+        &self,
+        cx: &mut Cx,
+        expected: &SceneTaskContext,
+        save: bool,
+    ) -> Option<Revision> {
+        if self.task_context().as_ref() != Some(expected) {
+            return None;
+        }
+        let mut w = self.borrow_mut()?;
+        if save && expected.needs_save {
+            if let Err(error) = w.save_scene(cx, false) {
+                w.reject(cx, &error);
+                return None;
+            }
+        }
+        let pin = w.baseline.reference()?;
+        if let Err(error) = project().scene_revision(&pin) {
+            w.reject(cx, &error.to_string());
+            return None;
+        }
+        Some(pin)
     }
 
     /// Apply a canonical snapshot emitted by `dorobot_studio_core::studio_state::SceneStore`
@@ -3458,6 +3498,28 @@ fn apply_registration_drag(
                 pose[0], pose[1], pose[2]
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod scene_task_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_clean_saved_scene_can_be_used_implicitly() {
+        let mut scene = Scene::default();
+        let context = SceneTaskContext::from_scenes(&scene, &scene);
+        assert!(context.needs_save && context.saved.is_none());
+        scene.id = "scene-a".into();
+        scene.revision = 2;
+        let mut edited = scene.clone();
+        assert!(!SceneTaskContext::from_scenes(&scene, &edited).needs_save);
+        edited.name = "Renamed".into();
+        let dirty = SceneTaskContext::from_scenes(&scene, &edited);
+        assert!(dirty.needs_save);
+        assert_eq!(dirty.saved, scene.reference());
+        edited.id = "scene-b".into();
+        assert!(SceneTaskContext::from_scenes(&scene, &edited).saved.is_none());
     }
 }
 

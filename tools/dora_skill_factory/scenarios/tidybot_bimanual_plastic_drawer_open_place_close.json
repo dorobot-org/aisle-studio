@@ -1,0 +1,152 @@
+{
+  "id": "tidybot_bimanual_plastic_drawer_open_place_close",
+  "title": "TidyBot Bimanual — Open Plastic Drawer, Sort Cubes Inside & Close Drawer",
+  "bimanual": true,
+  "bimanual_arm_map": {
+    "open_drawer": "left",
+    "Red Wooden Cube": "right",
+    "Blue Wooden Cube": "left",
+    "close_drawer": "right"
+  },
+  "max_rounds": 3,
+  "timeout_s": 1400,
+  "robot_start": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "dynamic_objects": [
+    "Plastic Drawer Tray",
+    "Red Wooden Cube",
+    "Blue Wooden Cube",
+    "Purple Pet Toy"
+  ],
+  "instruction": "Bimanual drawer cleanup: the lightweight frosted plastic drawer (`Plastic Drawer Tray`, 0.10 kg) starts CLOSED flush inside `Plastic Drawer Cabinet`. 1) Left arm locates the cyan pull handle via onboard RGB, hooks/pinches it with zero cabinet contact, and pulls `Plastic Drawer Tray` open by at least 0.18 m (~0.24 m). 2) Right arm collects `Red Wooden Cube` and tosses it into the opened tray; Left arm collects `Blue Wooden Cube` and tosses it into the opened tray (spread laterally). 3) Right arm locates the cyan handle again and smoothly pushes `Plastic Drawer Tray` flush CLOSED back into `Plastic Drawer Cabinet` (<= 0.075 m from start). Leave `Purple Pet Toy` untouched, avoid all furniture contacts, and keep base tilt < 5 deg.",
+  "scene": {
+    "gravity_z": -9.81,
+    "friction": 0.9,
+    "objects": [
+      {
+        "id": "plastic_drawer_cabinet",
+        "name": "Plastic Drawer Cabinet",
+        "asset_id": "plastic_drawer_cabinet",
+        "shape": "mesh",
+        "position_m": [1.42, 0.05, 0.0],
+        "dimensions_m": [0.46, 0.58, 0.36],
+        "yaw_deg": 180.0,
+        "movable": false,
+        "friction": 0.12,
+        "color": "#DCE6F0"
+      },
+      {
+        "id": "plastic_drawer_tray",
+        "name": "Plastic Drawer Tray",
+        "asset_id": "plastic_drawer_tray",
+        "shape": "hollow_bin",
+        "position_m": [1.40, 0.05, 0.172],
+        "dimensions_m": [0.42, 0.50, 0.146],
+        "yaw_deg": 180.0,
+        "movable": true,
+        "mass_kg": 0.10,
+        "friction": 0.12,
+        "color": "#EEF4FA"
+      },
+      {
+        "id": "coffee_table",
+        "name": "Coffee Table",
+        "asset_id": "coffee_table",
+        "shape": "mesh",
+        "position_m": [-0.10, 1.28, 0.0],
+        "dimensions_m": [0.80, 0.48, 0.44],
+        "yaw_deg": 0.0,
+        "movable": false,
+        "friction": 0.9,
+        "color": "#B88A5A"
+      },
+      {
+        "id": "red_wooden_cube",
+        "name": "Red Wooden Cube",
+        "asset_id": "toy_block",
+        "shape": "box",
+        "position_m": [0.40, 0.46, 0.0],
+        "dimensions_m": [0.042, 0.042, 0.042],
+        "yaw_deg": 12.0,
+        "movable": true,
+        "mass_kg": 0.06,
+        "friction": 0.9,
+        "color": "#EE221C"
+      },
+      {
+        "id": "blue_wooden_cube",
+        "name": "Blue Wooden Cube",
+        "asset_id": "toy_block",
+        "shape": "box",
+        "position_m": [0.38, -0.44, 0.0],
+        "dimensions_m": [0.042, 0.042, 0.042],
+        "yaw_deg": -15.0,
+        "movable": true,
+        "mass_kg": 0.06,
+        "friction": 0.9,
+        "color": "#1C56EE"
+      },
+      {
+        "id": "purple_pet_toy",
+        "name": "Purple Pet Toy",
+        "asset_id": "pet_ball",
+        "shape": "sphere",
+        "position_m": [-0.55, -0.42, 0.0],
+        "dimensions_m": [0.048, 0.048, 0.048],
+        "yaw_deg": 0.0,
+        "movable": true,
+        "mass_kg": 0.05,
+        "friction": 0.9,
+        "color": "#9B28E0"
+      }
+    ]
+  },
+  "judge_predicates": [
+    {
+      "name": "drawer_opened_peak",
+      "type": "object_peak_moved_by",
+      "object": "Plastic Drawer Tray",
+      "min_distance_m": 0.18
+    },
+    {
+      "name": "red_cube_in_drawer",
+      "type": "object_on_surface",
+      "object": "Red Wooden Cube",
+      "surface": "Plastic Drawer Tray",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "blue_cube_in_drawer",
+      "type": "object_on_surface",
+      "object": "Blue Wooden Cube",
+      "surface": "Plastic Drawer Tray",
+      "min_lift_m": 0.15
+    },
+    {
+      "name": "drawer_closed",
+      "type": "object_returned_near",
+      "object": "Plastic Drawer Tray",
+      "max_distance_m": 0.075
+    },
+    {
+      "name": "purple_pet_toy_untouched",
+      "type": "object_returned_near",
+      "object": "Purple Pet Toy",
+      "untouched": true,
+      "max_distance_m": 0.03
+    },
+    {
+      "name": "zero_furniture_contacts",
+      "type": "zero_contacts",
+      "allow": []
+    },
+    {
+      "name": "upright_supported",
+      "type": "wheel_guard_ok",
+      "max_tilt_deg": 5.0
+    }
+  ]
+}
