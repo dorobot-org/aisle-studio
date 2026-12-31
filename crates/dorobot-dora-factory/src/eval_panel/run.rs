@@ -384,13 +384,17 @@ fn validate_trace(
             row.index
         )
     };
-    if row.timed_out
-        || result["scenario_id"] != row.scenario_id
-        || result["judge"] != *verdict
-        || result["passed"] != row.passed
-        || result["task_success"] != row.passed
-        || result["judge_available"] != true
-        || [
+    let variable_cycles = settings["system2"] == true;
+    let required_keys: &[&str] = if variable_cycles {
+        &[
+            "model",
+            "checkpoint_sha256",
+            "action_space",
+            "best_of_k",
+            "flow_steps",
+        ]
+    } else {
+        &[
             "model",
             "checkpoint_sha256",
             "action_space",
@@ -398,9 +402,18 @@ fn validate_trace(
             "cycles",
             "flow_steps",
         ]
-        .iter()
-        .any(|k| settings[*k].is_null() || policy[*k] != settings[*k])
-        || settings["cycles"].as_u64() != Some(trace.len() as u64)
+    };
+    if row.timed_out
+        || result["scenario_id"] != row.scenario_id
+        || result["judge"] != *verdict
+        || result["passed"] != row.passed
+        || result["task_success"] != row.passed
+        || result["judge_available"] != true
+        || required_keys
+            .iter()
+            .any(|k| settings[*k].is_null() || policy[*k] != settings[*k])
+        || (!variable_cycles && settings["cycles"].as_u64() != Some(trace.len() as u64))
+        || (variable_cycles && policy["cycles"].as_u64() != Some(trace.len() as u64))
         || trace.is_empty()
     {
         return Err(bad());
