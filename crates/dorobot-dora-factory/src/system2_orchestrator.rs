@@ -573,12 +573,17 @@ impl L2ServiceClient for ArenaHttpL2Client {
                     let enc = &sense["encoders_by_name"];
                     let j2 = enc[format!("{act}_j2_pitch")].as_f64().unwrap_or(0.0);
                     let j3 = enc[format!("{act}_j3_pitch")].as_f64().unwrap_or(0.0);
+                    let j4_0 = enc[format!("{act}_j4_pitch")].as_f64().unwrap_or(1.2);
                     let j5_0 = enc[format!("{act}_j5_roll")].as_f64().unwrap_or(0.0);
                     let q6_0 = enc[format!("{act}_j6_gripper")].as_f64().unwrap_or(0.40);
                     // When neural ImageWAM has grasped an object on the floor (elbow-down, j3 > 1.35),
-                    // execute the exact vertical +4.5cm IK lift + compliant monotonic wrist-curl lift
+                    // execute monotonic vertical lift + compliant wrist-curl lift
                     // (ZF-STEP1 -> ZF-STEP2 -> ZF-STEP3 -> CUP-G) using ONLY onboard encoders/kinematics.
+                    // CRITICAL: if neural ImageWAM already began curling (`j4_0 < 0.85`), NEVER un-curl
+                    // `j4_pitch` backward toward +0.80/+1.10 or re-run floor IK (which slams the wrist
+                    // downward and tilts the chassis >10 deg!).
                     if j2 < -1.0 && j3 > 1.35 {
+                        let already_curling = j4_0 < 0.85;
                         // Match `nano_dora_node::grip_pinch_rad_for` exactly so 48mm spheres
                         // (Red Apple -> 0.415 rad) & 44mm cubes (0.434 rad) are never over-squeezed.
                         let pinch_rad = grip_pinch_rad_for(obj_w, obj_h);
@@ -611,49 +616,51 @@ impl L2ServiceClient for ArenaHttpL2Client {
                             );
                         }
                         let y_sign = if is_right { -1.0 } else { 1.0 };
-                        // 1. Vertical +4.5cm IK lift cleanly off the floor BEFORE curling wrist
-                        if let Ok(fk) = self.post_arena("/kinematics/fk", &json!({}), 20) {
-                            let gp = if is_right {
-                                &fk["right_grip_xyz_base"]
-                            } else {
-                                &fk["left_grip_xyz_base"]
-                            };
-                            let gx = gp[0].as_f64().unwrap_or(0.338);
-                            let gy = gp[1].as_f64().unwrap_or(y_sign * 0.206);
-                            let gz = gp[2].as_f64().unwrap_or(0.02);
-                            let target_xyz = [gx, gy, (gz + 0.045).max(0.045)];
-                            let ik = self
-                                .post_arena(
-                                    "/kinematics/ik",
-                                    &json!({ "target_xyz": target_xyz, "mode": "nearby", "arm": act, "cube_width_m": obj_w }),
-                                    20,
-                                )
-                                .or_else(|_| {
-                                    self.post_arena(
+                        // 1. Vertical +4.5cm IK lift cleanly off the floor ONLY if wrist still points down
+                        if !already_curling {
+                            if let Ok(fk) = self.post_arena("/kinematics/fk", &json!({}), 20) {
+                                let gp = if is_right {
+                                    &fk["right_grip_xyz_base"]
+                                } else {
+                                    &fk["left_grip_xyz_base"]
+                                };
+                                let gx = gp[0].as_f64().unwrap_or(0.338);
+                                let gy = gp[1].as_f64().unwrap_or(y_sign * 0.206);
+                                let gz = gp[2].as_f64().unwrap_or(0.02);
+                                let target_xyz = [gx, gy, (gz + 0.045).max(0.045)];
+                                let ik = self
+                                    .post_arena(
                                         "/kinematics/ik",
-                                        &json!({ "target_xyz": target_xyz, "mode": "down", "arm": act, "cube_width_m": obj_w }),
+                                        &json!({ "target_xyz": target_xyz, "mode": "nearby", "arm": act, "cube_width_m": obj_w }),
                                         20,
                                     )
-                                });
-                            if let Ok(ik_val) = ik {
-                                if let Some(mut vals) = ik_val["values"].as_object().cloned() {
-                                    vals.insert(format!("{act}_j6_gripper"), json!(hold_rad));
-                                    let _ = self.post_arena(
-                                        "/act/joint",
-                                        &json!({
-                                            "values": Value::Object(vals),
-                                            "steps": if thin { 85 } else { 40 },
-                                            "settle_steps": 8,
-                                        }),
-                                        45,
-                                    );
+                                    .or_else(|_| {
+                                        self.post_arena(
+                                            "/kinematics/ik",
+                                            &json!({ "target_xyz": target_xyz, "mode": "down", "arm": act, "cube_width_m": obj_w }),
+                                            20,
+                                        )
+                                    });
+                                if let Ok(ik_val) = ik {
+                                    if let Some(mut vals) = ik_val["values"].as_object().cloned() {
+                                        vals.insert(format!("{act}_j6_gripper"), json!(hold_rad));
+                                        let _ = self.post_arena(
+                                            "/act/joint",
+                                            &json!({
+                                                "values": Value::Object(vals),
+                                                "steps": if thin { 85 } else { 40 },
+                                                "settle_steps": 8,
+                                            }),
+                                            45,
+                                        );
+                                    }
                                 }
                             }
                         }
                         // For thin flat tools (Blue Wrench / Green Hammer, obj_h <= 26mm) grasped at
-                        // arbitrary floor yaw, canonicalize j5_roll -> 0.0 while wrist still points
-                        // straight down (matching nano_dora_node::cradle_carry_lift_with_policy_arm).
-                        let j5_start = if thin && j5_0.abs() > 0.20 {
+                        // arbitrary floor yaw, canonicalize j5_roll -> 0.0 ONLY while wrist still points
+                        // straight down (`!already_curling`).
+                        let j5_start = if !already_curling && thin && j5_0.abs() > 0.20 {
                             let _ = self.post_arena(
                                 "/act/joint",
                                 &json!({
@@ -689,7 +696,16 @@ impl L2ServiceClient for ArenaHttpL2Client {
                             [(0.80, 0.25), (0.30, 0.52), (-0.10, 0.78), (-0.57, 1.0)]
                         };
                         for (j4v, frac) in curl_stages {
-                            let j5v = j5_start + (1.35 - j5_start) * frac;
+                            // Strictly monotonic curl: never drive j4 back downward if ImageWAM already passed this angle.
+                            if j4v >= j4_0 - 0.05 {
+                                continue;
+                            }
+                            let target_j5 = j5_start + (1.35 - j5_start) * frac;
+                            let j5v = if already_curling {
+                                target_j5.max(j5_0).min(1.35)
+                            } else {
+                                target_j5
+                            };
                             let _ = self.post_arena(
                                 "/act/joint",
                                 &json!({
@@ -1385,7 +1401,7 @@ pub fn run_system2_episode(
                         &label,
                         stage_prompt,
                         pick_cycles,
-                        2,
+                        1,
                         |client, p14| {
                             let grip_idx = if is_right { 11 } else { 5 };
                             let j2_idx = if is_right { 7 } else { 1 };
