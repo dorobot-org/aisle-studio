@@ -271,4 +271,29 @@ flowchart LR
   - **Sc1 (`tidybot_bimanual_plastic_drawer_open_place_close`)**: **`judge_passed = true` (`7/7 = 100.0%` PASS, `borderline_pass = false`, `0` contacts, `peak_tilt = 2.48°`)** — `drawer_opened_peak = 0.227 m`, `red_cube_in_drawer = [1.265, 0.119, 0.206]`, `blue_cube_in_drawer = [1.384, 0.081, 0.206]`, `drawer_closed = 0.028 m`, `purple_pet_toy_untouched = 0.010 m`.
   - **Sc2 (`tidybot_02_toys_table_box`)**: **`4/4 = 100.0%` task sub-goals PASS** (`Red Rubiks Cube` & `Blue Rubiks Cube` both on `Coffee Table`, `Green Toy Car` & `Yellow Toy Block` both tossed into `Plastic Storage Box`, `upright_supported = PASS 3.68°`; only 14-tick `Coffee Table` wrist graze during left place).
   - **Sc3 (`tidybot_03_three_shelves`)**: `Yellow Wooden Block` on `Middle Shelf` PASS (`1.65°` tilt), `Green Hammer` (`24 mm` thin tool) grasped and lifted cleanly to `0.590 m`; stage-scoped base gain (`1.48x` drawer-only, `0.0x` place-locked) applied before launching locked 3-shard `dev_30` panel benchmark.
-- **Next Action:** Executing 3-way sharded `dev_30` locked panel benchmark (`eval_runs/w17v2_subtask_step1000_dev_30`, keeping `holdout_60_sealed.json` strictly sealed per Pillar 2).
+
+### 2026-12-30 (21:54) — Locked `dev_30` Benchmark Finalized (`30/30`, `W-17v2-subtask step_001000` Q8): `NO_PROMOTE` & Stage-2 Counterfactual RSI Diagnosis
+- **Cryptographic Provenance (`eval_runs/w17v2_subtask_step1000_dev_30_v2/decision.json`, schema `aisle.eval_decision/v2`):**
+  - `run_sha256`: `575820b77edb8afbbbf847663249b208c690a162be34d44f4228b41624ea9f4a`
+  - `panel_sha256`: `524c8011f3743e6332c00238922eddfb84773a84780ea72ce3ae753a7437036c` (`dev_30`, 30 hard-DR unseen seeds)
+  - `checkpoint_sha256`: `26194a64ec6817da103d7411f69ccd58c315521233b5a7f12f772ac0cf0ba6d5` (`ImageWAM-FLUX.2-4B-AdoraNano-wb17-p14-subtask-step1000`, Q8 MLX on `ms001:8026`)
+  - `source_sha256`: `25895a3eadc9879d0e315475cbbb983f68a998119d6ea2fe2a3a8f3260a6ee80` (branch `feat/imagewam-system2-subtask-20261230`, commit `bd4e893`)
+  - `pass_safety_violations`: **`0`** (`0` judge safety leaks; `holdout_60_sealed.json` remains **STRICTLY SEALED** per Pillar 2).
+- **Head-to-Head vs Phase 0 Pure-Rust Single-Shot Hard-DR Baseline (`dev_30`, `n=30`):**
+  | Scenario | Pure-Rust PASS | Pure-Rust Sub-Goals | **System-2 × ImageWAM PASS** | **System-2 × ImageWAM Sub-Goals** | Zero-Contact Rate | Safety Violations |
+  |---|---:|---:|---:|---:|---:|---:|
+  | `Sc1` Bimanual Drawer | `4/10` (`40.0%`) | `80.0%` | **`2/10` (`20.0%`)** (`4/10` all-5/5) | **`76.0%`** | **`7/10`** | `3/10` |
+  | `Sc2` Toys Table & Box | `2/10` (`20.0%`) | `50.0%` | `0/10` (`0.0%`) | `27.5%` | `6/10` | `6/10` |
+  | `Sc3` Three Shelves | `2/10` (`20.0%`) | `35.0%` | `0/10` (`0.0%`) | **`35.0%` (tied)** | `3/10` | `7/10` |
+  | **Aggregate (`dev_30`)** | **`8/30` (`26.7%`)** | **`55.0%`** | **`2/30` (`6.7%`)** | **`46.2%`** | **`16/30`** | `16/30` (`0` in PASS) |
+- **Exact Sub-Goal Failure Taxonomy (Actionable Targets for Stage-2 Counterfactual RSI):**
+  - **Sc1 (near ceiling — `76.0%` vs `80.0%`):** `purple_pet_toy_untouched = 10/10`, `drawer_opened_peak = 9/10`, `drawer_closed = 8/10`, `blue_cube_in_drawer = 6/10`, `red_cube_in_drawer = 5/10`. Two additional `5/5` episodes (`#01`, `#08`) missed binary PASS only on `zero_furniture_contacts` (1 contact tick).
+  - **Sc3 (ties pure-Rust `35.0%` on sub-goals, `10/10` upright tilt < 5°):** Crisp dichotomy between chunky objects (`yellow_block_on_middle_shelf = 8/10`, `red_apple_on_left_shelf = 5/10`) vs thin `24 mm` tools (`blue_wrench_on_right_shelf = 1/10`, `green_hammer_on_right_shelf = 0/10` — carry-lift slips + `7/10` right-shelf furniture grazes).
+  - **Sc2 (`27.5%` vs `50.0%`):** `yellow_toy_block_tossed_in_box = 5/10`, `red_rubiks_on_coffee_table = 3/10`, `blue_rubiks_on_coffee_table = 2/10`, `green_toy_car_tossed_in_box = 1/10`; `upright_supported` failed in `3/10` (`#13/#15/#19`), `zero_furniture_contacts` in `4/10`.
+- **Gate Verdict & Next Stage-2 RSI Plan:**
+  - **Decision:** **`NO_PROMOTE`** (below pure-Rust `26.7%` binary PASS; `holdout_60_sealed.json` stays untouched).
+  - **Targeted Stage-2 Counterfactual RSI Priorities:**
+    1. Targeted recovery & grasp-retention demonstrations for thin/low-profile objects (`Green Hammer`, `Blue Wrench`, `Green Toy Car`) + `Rubiks Cube` DR offsets;
+    2. Shelf/table collision-clearance counterfactuals (`Right Shelf` `7/10` contacts, `Coffee Table` `4/10` contacts);
+    3. Evaluate `step_001500.pt` (already converged on `bms-910b-01`: `val_loss=0.0866`, `action_l1=0.0067 σ`) and apply Late-KL / same-family checkpoint souping during Stage-2 fine-tuning to preserve Sc1 (`76%`) while closing Sc2/Sc3 gaps;
+    4. Integrate outer-loop System-2 dispatch with `Octos + DeepSeek / Qwen4-35B` for high-level task decomposition, retry routing, and visual verification over the ImageWAM inner loop.
