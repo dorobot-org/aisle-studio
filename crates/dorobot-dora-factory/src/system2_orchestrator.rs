@@ -30,8 +30,8 @@ use crate::imagewam_client::{
     PredictActionRequest, RetargetedNanoCmd, RolloutRecorder, NATIVE17_BASE_VEL_LIMITS,
 };
 use crate::l2_graph::{
-    compile_scenario_to_l2_plan, L2Arm, L2ExecutionTarget, L2PerceptionMode, L2ReceptacleSpec,
-    L2SortRule,
+    compile_scenario_to_l2_plan, L2Arm, L2ExecutionTarget, L2ManipPrimitive, L2PerceptionMode,
+    L2ReceptacleSpec, L2SortRule,
 };
 use crate::l2_skills::{
     confirm_held_for_arm, safe_retreat_from_receptacle, system2_align_drawer_close_for_arm,
@@ -917,8 +917,79 @@ struct WamBurstState<'a> {
     transport: &'a mut String,
 }
 
+/// Physical joint-space clearance envelope applied ONLY during `place_*` on elevated
+/// receptacles (`surface_z >= 0.345m`) to keep tiny neural denoiser drift (`~0.04 rad`) from
+/// grazing tabletop edges or narrow bookshelf side walls without altering the placement trajectory.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PlaceSafetyEnvelope {
+    is_right: bool,
+    /// Upper bound (least-negative angle) on active shoulder `j2_pitch` when elbow-down (`j2 < -1.5`).
+    max_j2: f64,
+    /// Optional upper bound on active wrist downward pitch `j4_pitch` while extended (`j3 > 1.25`).
+    max_j4_extended: Option<f64>,
+    /// Optional lateral `[min_j1, max_j1]` corridor while extended (`j3 > 1.05`) inside narrow shelves.
+    extended_j1_bounds: Option<(f64, f64)>,
+}
+
+impl PlaceSafetyEnvelope {
+    fn for_receptacle(rec: &L2ReceptacleSpec, is_drawer: bool, is_right: bool) -> Option<Self> {
+        if is_drawer || rec.height_m < 0.345 {
+            return None;
+        }
+        let rec_lc = rec.name.to_ascii_lowercase();
+        let is_narrow_shelf =
+            rec_lc.contains("shelf") && rec.size_xy[0].max(rec.size_xy[1]) <= 0.58;
+        if rec.height_m >= 0.395 {
+            // High tables (e.g. 0.44m Coffee Table): matches `nano_dora_node` j2=-2.60 / j4=0.42
+            // clearance envelope so 0.05 rad neural drift never dips open fingers onto the tabletop.
+            Some(Self {
+                is_right,
+                max_j2: -2.60,
+                max_j4_extended: Some(0.46),
+                extended_j1_bounds: None,
+            })
+        } else {
+            // Mid-height shelves (e.g. 0.355m Bookshelves): matches `nano_dora_node` j2=-2.52
+            // and straight-in j1=-0.20 corridor so fingers stay clear of shelf board & side walls.
+            Some(Self {
+                is_right,
+                max_j2: -2.52,
+                max_j4_extended: None,
+                extended_j1_bounds: if is_narrow_shelf {
+                    Some((-0.24, -0.14))
+                } else {
+                    None
+                },
+            })
+        }
+    }
+
+    fn apply_to_action(&self, act: &mut [f64; 17]) {
+        let base = if self.is_right { 6 } else { 0 };
+        let j2 = act[base + 1];
+        if j2 >= -1.5 {
+            return;
+        }
+        if j2 > self.max_j2 {
+            act[base + 1] = self.max_j2;
+        }
+        let j3 = act[base + 2];
+        if let Some(max_j4) = self.max_j4_extended {
+            if j3 > 1.25 && act[base + 3] > max_j4 {
+                act[base + 3] = max_j4;
+            }
+        }
+        if let Some((j1_lo, j1_hi)) = self.extended_j1_bounds {
+            if j3 > 1.05 {
+                act[base] = act[base].clamp(j1_lo, j1_hi);
+            }
+        }
+    }
+}
+
 /// Executes a bounded closed-loop burst of neural `ImageWAM` (`native17_p14`) whole-body chunks
 /// while System 2 periodically verifies stage completion via pure onboard perception (`check_done`).
+#[allow(clippy::too_many_arguments)]
 fn run_wam_burst<F>(
     st: &mut WamBurstState<'_>,
     l2: &mut ArenaHttpL2Client,
@@ -926,6 +997,7 @@ fn run_wam_burst<F>(
     prompt: &str,
     max_cycles: usize,
     check_every: usize,
+    place_envelope: Option<PlaceSafetyEnvelope>,
     mut check_done: F,
 ) -> Result<bool, String>
 where
@@ -1026,7 +1098,10 @@ where
         let turn_gain = if stage_label.starts_with("place_") { 0.0 } else { 1.0 };
 
         for step_idx in 0..horizon {
-            let clamped = clamp_native17_action(&pred.actions[step_idx]);
+            let mut clamped = clamp_native17_action(&pred.actions[step_idx]);
+            if let Some(env) = place_envelope {
+                env.apply_to_action(&mut clamped);
+            }
             let mut joint_map = serde_json::Map::new();
             for (j, name) in CANONICAL_BIMANUAL_JOINTS.iter().enumerate() {
                 joint_map.insert((*name).to_owned(), json!(clamped[j]));
@@ -1299,6 +1374,7 @@ pub fn run_system2_episode(
                     prompt,
                     cfg.replan_cycles.clamp(55, 80),
                     2,
+                    None,
                     |client, _p14| {
                         // Track pull progress strictly via onboard wheel odometry (NEVER call
                         // head-scanning RGB inside the pull loop, which jerks head_pan/tilt out of
@@ -1402,6 +1478,7 @@ pub fn run_system2_episode(
                         stage_prompt,
                         pick_cycles,
                         1,
+                        None,
                         |client, p14| {
                             let grip_idx = if is_right { 11 } else { 5 };
                             let j2_idx = if is_right { 7 } else { 1 };
@@ -1469,13 +1546,23 @@ pub fn run_system2_episode(
                 w_open[1] + s * (depth * 0.5 + 0.005),
             ];
         }
-        let effective_slot = if opened_drawer_map.contains_key(&rec.name) {
+        let is_drawer_rec = opened_drawer_map.contains_key(&rec.name);
+        let effective_slot = if is_drawer_rec {
             // Keep both bimanual drawer cubes comfortably inside the tray inner walls (±0.18m)
             // instead of skimming the outer lip at y=+0.23m.
             rule.slot_offset_m * 0.45
+        } else if matches!(rule.primitive, L2ManipPrimitive::Toss) {
+            // Match `l2_skills::exec_visual_dock_and_toss_with_policy_arm` (±0.045m lateral offset)
+            // so neural toss executes from the exact dock pose used during training collection.
+            if is_right {
+                rule.slot_offset_m + 0.045
+            } else {
+                rule.slot_offset_m - 0.045
+            }
         } else {
             rule.slot_offset_m
         };
+        let place_env = PlaceSafetyEnvelope::for_receptacle(&rec, is_drawer_rec, is_right);
         match system2_dock_to_receptacle_for_arm(
             &mut l2,
             &plan.obstacles,
@@ -1494,6 +1581,7 @@ pub fn run_system2_episode(
                     stage_prompt,
                     38,
                     4,
+                    place_env,
                     |client, p14| {
                         let grip_idx = if is_right { 11 } else { 5 };
                         if p14[grip_idx] < 0.05 {
@@ -1504,21 +1592,61 @@ pub fn run_system2_episode(
                         }
                     },
                 );
-                // CRITICAL ORDER:
-                // 1) Open gripper & retract elbow UP/BACK into compact carry_posture (x_tip=0.28m, z=0.58m)
-                //    staying on the SAME elbow-down branch so the wrist clears the tray/table/shelf!
-                // 2) Back away -0.25m into open floor via safe_retreat_from_receptacle!
-                // 3) ONLY THEN bridge back to elbow-up nav_posture in open space (never smash drawer/table!).
+                // CRITICAL 3-STAGE COLLISION-FREE RETRACTION (matching `nano_dora_node`):
+                // 1) Open gripper & lift wrist slightly up/back while holding current `j1_yaw` and
+                //    `j5_roll` straight (NEVER pitch `j4` downward or roll `j5 -> 1.55` over the
+                //    tabletop / inside narrow bookshelf walls!).
+                // 2) Pull forearm straight back out to compact `j3=0.85` keeping `j1`/`j5` steady.
+                // 3) Back away `-0.25m` into open floor FIRST, and ONLY THEN fold to `nav_posture`!
                 let _ = l2.call_manip("open_gripper", json!({ "val": -0.295, "arm": arm_str }));
-                let mut compact_ret = carry_posture_joints_keep_grip(is_right);
-                if let Some(m) = compact_ret.as_object_mut() {
-                    let gkey = if is_right { "right_j6_gripper" } else { "left_j6_gripper" };
-                    m.insert(gkey.to_owned(), json!(-0.295));
+                let enc_ret = l2.get_sense().ok();
+                let read_enc = |jname: &str, fallback: f64| -> f64 {
+                    enc_ret
+                        .as_ref()
+                        .and_then(|s| s["encoders_by_name"][format!("{arm_str}_{jname}")].as_f64())
+                        .unwrap_or(fallback)
+                };
+                let j1_cur = read_enc("j1_yaw", -0.20);
+                let j2_cur = read_enc("j2_pitch", -2.58);
+                let j3_cur = read_enc("j3_pitch", 1.35);
+                let j4_cur = read_enc("j4_pitch", 0.60);
+                let j5_cur = read_enc("j5_roll", 0.0);
+                let j1_hold = j1_cur.clamp(-0.24, 0.05);
+                if j2_cur < -1.0 {
+                    let lift_j2 = place_env.map(|e| e.max_j2).unwrap_or(-2.58).min(j2_cur);
+                    let lift_j3 = (j3_cur - 0.08).clamp(0.85, 1.40);
+                    let lift_j4 = (j4_cur - 0.15).clamp(0.15, 0.85);
+                    let _ = l2.call_manip(
+                        "set_joints",
+                        json!({
+                            "values": {
+                                format!("{arm_str}_j1_yaw"): j1_hold,
+                                format!("{arm_str}_j2_pitch"): lift_j2,
+                                format!("{arm_str}_j3_pitch"): lift_j3,
+                                format!("{arm_str}_j4_pitch"): lift_j4,
+                                format!("{arm_str}_j5_roll"): j5_cur,
+                                format!("{arm_str}_j6_gripper"): -0.295,
+                            },
+                            "steps": 32,
+                            "settle_steps": 6,
+                        }),
+                    );
+                    let _ = l2.call_manip(
+                        "set_joints",
+                        json!({
+                            "values": {
+                                format!("{arm_str}_j1_yaw"): j1_hold,
+                                format!("{arm_str}_j2_pitch"): -2.60,
+                                format!("{arm_str}_j3_pitch"): 0.85,
+                                format!("{arm_str}_j4_pitch"): 0.70,
+                                format!("{arm_str}_j5_roll"): j5_cur,
+                                format!("{arm_str}_j6_gripper"): -0.295,
+                            },
+                            "steps": 45,
+                            "settle_steps": 6,
+                        }),
+                    );
                 }
-                let _ = l2.call_manip(
-                    "set_joints",
-                    json!({ "values": compact_ret, "steps": 45, "settle_steps": 6 }),
-                );
                 let _ = safe_retreat_from_receptacle(&mut l2, rec.approach_yaw_deg);
             }
             Err(e) => {
@@ -1570,6 +1698,7 @@ pub fn run_system2_episode(
                     prompt,
                     50,
                     2,
+                    None,
                     |client, _p14| {
                         // Track push-close via pure onboard odometry (zero head-camera jerks!).
                         // Stop 3.5cm shy of closed_ref so drawer finishes at ~0.025m (<= 0.075m pass)
@@ -1747,4 +1876,55 @@ pub fn run_system2_episode(
         published_run_dir: published_str,
         chunks: chunks_log,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_rec(name: &str, size_xy: [f64; 2], height_m: f64) -> L2ReceptacleSpec {
+        L2ReceptacleSpec {
+            name: name.to_owned(),
+            center_xy: [0.0, 1.18],
+            size_xy,
+            height_m,
+            approach_yaw_deg: 90.0,
+            front_half_depth_m: size_xy[1] * 0.5,
+            dock_standoff_m: 0.365,
+            reach_x_m: 0.455,
+        }
+    }
+
+    #[test]
+    fn place_safety_envelope_clamps_coffee_table_and_narrow_shelf() {
+        let table = mk_rec("Coffee Table", [0.84, 0.52], 0.44);
+        let env_t = PlaceSafetyEnvelope::for_receptacle(&table, false, false)
+            .expect("high table gets vertical clearance envelope");
+        let mut act = [0.0; 17];
+        act[0] = -0.20;
+        act[1] = -2.55; // 50 mrad neural drift that previously grazed Coffee Table
+        act[2] = 1.45;
+        act[3] = 0.52;
+        env_t.apply_to_action(&mut act);
+        assert!((act[1] - (-2.60)).abs() < 1e-9);
+        assert!((act[3] - 0.46).abs() < 1e-9);
+
+        let shelf = mk_rec("Middle Shelf", [0.54, 0.42], 0.355);
+        let env_s = PlaceSafetyEnvelope::for_receptacle(&shelf, false, true)
+            .expect("bookshelf gets shoulder + narrow lateral corridor");
+        let mut act_r = [0.0; 17];
+        act_r[6] = 0.02; // lateral swing while extended inside narrow shelf
+        act_r[7] = -2.48;
+        act_r[8] = 1.40;
+        act_r[9] = 0.88;
+        env_s.apply_to_action(&mut act_r);
+        assert!((act_r[6] - (-0.14)).abs() < 1e-9);
+        assert!((act_r[7] - (-2.52)).abs() < 1e-9);
+        assert!((act_r[9] - 0.88).abs() < 1e-9);
+
+        // Low storage box & drawers stay completely untouched
+        let box_rec = mk_rec("Plastic Storage Box", [0.46, 0.40], 0.22);
+        assert!(PlaceSafetyEnvelope::for_receptacle(&box_rec, false, false).is_none());
+        assert!(PlaceSafetyEnvelope::for_receptacle(&table, true, false).is_none());
+    }
 }
