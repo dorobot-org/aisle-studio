@@ -209,6 +209,8 @@ fn main() {
         action_space,
         best_of_k,
         custom_reset_payload,
+        system2_vlm_endpoint: None,
+        system2_vlm_model: None,
     };
 
     println!(

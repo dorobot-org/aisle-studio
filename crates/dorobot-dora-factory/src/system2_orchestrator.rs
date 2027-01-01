@@ -30,14 +30,30 @@ use crate::imagewam_client::{
     PredictActionRequest, RetargetedNanoCmd, RolloutRecorder, NATIVE17_BASE_VEL_LIMITS,
 };
 use crate::l2_graph::{
-    compile_scenario_to_l2_plan, L2Arm, L2ExecutionTarget, L2ManipPrimitive, L2PerceptionMode,
-    L2ReceptacleSpec, L2SortRule,
+    compile_scenario_to_l2_plan, L2Arm, L2ExecutionTarget, L2ManipPrimitive, L2Obstacle,
+    L2PerceptionMode, L2ReceptacleSpec, L2SortRule,
 };
 use crate::l2_skills::{
-    confirm_held_for_arm, safe_retreat_from_receptacle, system2_align_drawer_close_for_arm,
-    system2_align_drawer_open_for_arm, system2_align_floor_object_for_arm,
-    system2_dock_to_receptacle_for_arm, system2_scan_elevated_color_for_arm, L2ServiceClient,
+    confirm_held_for_arm, safe_retreat_from_receptacle, scan_for_color,
+    system2_align_drawer_close_for_arm, system2_align_drawer_open_for_arm,
+    system2_align_floor_object_for_arm, system2_dock_to_receptacle_for_arm,
+    system2_scan_elevated_color_for_arm, L2ServiceClient,
 };
+use crate::pat_brain::PatBrainClient;
+
+fn point_inside_any_obstacle(xy: [f64; 2], obstacles: &[L2Obstacle], margin_m: f64) -> bool {
+    for obs in obstacles {
+        let dx = xy[0] - obs.center[0];
+        let dy = xy[1] - obs.center[1];
+        let (s, c) = (-obs.yaw_deg).to_radians().sin_cos();
+        let lx = dx * c - dy * s;
+        let ly = dx * s + dy * c;
+        if lx.abs() <= obs.half[0] + margin_m && ly.abs() <= obs.half[1] + margin_m {
+            return true;
+        }
+    }
+    false
+}
 
 fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
     v.max(lo).min(hi)
@@ -1314,6 +1330,31 @@ pub fn run_system2_episode(
     };
 
     let mut wam = ImageWamClient::connect(&cfg.imagewam_endpoint, cfg.bearer_token.clone())?;
+    let mut pat_brain: Option<PatBrainClient> = cfg.system2_vlm_endpoint.as_deref().map(|ep| {
+        let m = cfg
+            .system2_vlm_model
+            .as_deref()
+            .unwrap_or("PAT-orchestrator");
+        println!("[pat] System-2 VLM Brain enabled: model={m} endpoint={ep}");
+        PatBrainClient::new(ep, m, cfg.bearer_token.clone())
+    });
+
+    // If PAT-orchestrator (27B VLM) is active, perform initial visual task decomposition on the
+    // starting onboard head-camera frame (zero /debug/* access; logged into pat_trace.json).
+    if let Some(pat) = pat_brain.as_mut() {
+        if let Ok(init_head) = http_bytes(&cfg.arena_url, "/camera/head.png") {
+            match pat.decompose_task(&init_head, &cfg.prompt) {
+                Ok(subs) => println!(
+                    "[pat:decompose] {} subgoals ({:.0}ms): {:?}",
+                    subs.len(),
+                    pat.calls.last().map(|c| c.latency_ms).unwrap_or(0.0),
+                    subs
+                ),
+                Err(e) => eprintln!("[pat:decompose] non-fatal warning: {e}"),
+            }
+        }
+    }
+
     let mut served_checkpoint = cfg.checkpoint_sha256.clone();
     let mut chunks_log: Vec<ImageWamChunkLog> = Vec::new();
     let mut total_actions_exec: usize = 0;
@@ -1337,7 +1378,7 @@ pub fn run_system2_episode(
     let mut opened_drawer_map: BTreeMap<String, ([f64; 2], [f64; 2], f64)> = BTreeMap::new();
 
     // =========================================================================
-    // Stage 1: OpenDrawer rules (System-2 RGB align -> System-1 ImageWAM pull)
+    // Stage 1: OpenDrawer rules (System-2 PAT+RGB align -> System-1 ImageWAM pull)
     // =========================================================================
     for dr in &plan.open_drawer_rules {
         let arm_str = if matches!(dr.arm, L2Arm::Right) { "right" } else { "left" };
@@ -1346,84 +1387,134 @@ pub fn run_system2_episode(
             "[sys2] Stage OpenDrawer '{}' (arm={}, color={}, hint=[{:.2},{:.2}])",
             dr.drawer_name, arm_str, dr.handle_color, dr.handle_hint_xy[0], dr.handle_hint_xy[1]
         );
-        match system2_align_drawer_open_for_arm(
-            &mut l2,
-            &plan.obstacles,
-            &dr.handle_color,
-            dr.handle_hint_xy,
-            dr.handle_z_m,
-            dr.approach_yaw_deg,
-            arm_str,
-        ) {
-            Ok((w_init, _w_aligned)) => {
-                let (s, cs) = dr.approach_yaw_deg.to_radians().sin_cos();
-                let fwd = [cs, s];
-                let prompt = if cfg.use_stage_prompts {
-                    SUBTASK_PROMPT_OPEN_DRAWER
-                } else {
-                    cfg.prompt.as_str()
-                };
-                let mut latest_handle = w_init;
-                let mut pulled_m = 0.0f64;
-                let (x0, y0, _) = l2.get_odom().unwrap_or((0.0, 0.0, 0.0));
-                let target_base_pull = (dr.pull_distance_m + 0.03).clamp(0.24, 0.27);
-                let _ = run_wam_burst(
-                    &mut burst_state,
-                    &mut l2,
-                    "open_drawer",
-                    prompt,
-                    cfg.replan_cycles.clamp(55, 80),
-                    2,
-                    None,
-                    |client, _p14| {
-                        // Track pull progress strictly via onboard wheel odometry (NEVER call
-                        // head-scanning RGB inside the pull loop, which jerks head_pan/tilt out of
-                        // distribution when the gripper occludes the cyan handle!).
-                        if let Ok((x, y, _)) = client.get_odom() {
-                            let base_pull = -((x - x0) * fwd[0] + (y - y0) * fwd[1]);
-                            return base_pull >= target_base_pull;
+        let max_open_rounds = if pat_brain.is_some() { 2 } else { 1 };
+        let mut w_init_saved: Option<[f64; 2]> = None;
+        let mut latest_handle = dr.handle_hint_xy;
+        let mut pulled_m = 0.0f64;
+
+        for open_round in 0..max_open_rounds {
+            let align_hint = if open_round == 0 {
+                dr.handle_hint_xy
+            } else {
+                latest_handle
+            };
+            match system2_align_drawer_open_for_arm(
+                &mut l2,
+                &plan.obstacles,
+                &dr.handle_color,
+                align_hint,
+                dr.handle_z_m,
+                dr.approach_yaw_deg,
+                arm_str,
+            ) {
+                Ok((w_init, _w_aligned)) => {
+                    let w_origin = *w_init_saved.get_or_insert(w_init);
+                    let before_open_png = if pat_brain.is_some() {
+                        http_bytes(&cfg.arena_url, "/camera/head.png").ok()
+                    } else {
+                        None
+                    };
+                    let (s, cs) = dr.approach_yaw_deg.to_radians().sin_cos();
+                    let fwd = [cs, s];
+                    let prompt = if cfg.use_stage_prompts {
+                        SUBTASK_PROMPT_OPEN_DRAWER
+                    } else {
+                        cfg.prompt.as_str()
+                    };
+                    let (x0, y0, _) = l2.get_odom().unwrap_or((0.0, 0.0, 0.0));
+                    // Give +1.5cm extra pull margin (`0.255..0.285m`) so drawer_opened_peak
+                    // cleanly exceeds `0.21m >> 0.18m` threshold with zero borderline warnings.
+                    let rem_pull = (dr.pull_distance_m - pulled_m).max(0.08);
+                    let target_base_pull = (rem_pull + 0.045).clamp(0.14, 0.285);
+                    let _ = run_wam_burst(
+                        &mut burst_state,
+                        &mut l2,
+                        "open_drawer",
+                        prompt,
+                        cfg.replan_cycles.clamp(55, 80),
+                        2,
+                        None,
+                        |client, _p14| {
+                            if let Ok((x, y, _)) = client.get_odom() {
+                                let base_pull = -((x - x0) * fwd[0] + (y - y0) * fwd[1]);
+                                return base_pull >= target_base_pull;
+                            }
+                            false
+                        },
+                    );
+                    let _ = l2.call_manip("open_gripper", json!({ "val": -0.28, "arm": arm_str }));
+                    let _ = l2.call_manip("observe_posture", json!({ "steps": 50, "arm": arm_str }));
+                    let _ = l2.call_nav("drive_distance", json!({ "distance_m": -0.18, "speed_m_s": 0.12 }));
+                    let _ = l2.call_manip("head_look", json!({ "pan_rad": 0.0, "tilt_rad": 0.36, "steps": 20 }));
+                    if let Ok((_, w_after, _)) = system2_scan_elevated_color_for_arm(
+                        &mut l2,
+                        &dr.handle_color,
+                        dr.handle_z_m,
+                        None,
+                        is_right,
+                    ) {
+                        let pulled = -((w_after[0] - w_origin[0]) * fwd[0]
+                            + (w_after[1] - w_origin[1]) * fwd[1]);
+                        if pulled > pulled_m {
+                            pulled_m = pulled;
+                            latest_handle = w_after;
                         }
-                        false
-                    },
-                );
-                // Release gripper & lift active arm cleanly ABOVE the handle bar BEFORE backing up!
-                let _ = l2.call_manip("open_gripper", json!({ "val": -0.28, "arm": arm_str }));
-                let _ = l2.call_manip("observe_posture", json!({ "steps": 50, "arm": arm_str }));
-                let _ = l2.call_nav("drive_distance", json!({ "distance_m": -0.18, "speed_m_s": 0.12 }));
-                let _ = l2.call_manip("head_look", json!({ "pan_rad": 0.0, "tilt_rad": 0.36, "steps": 20 }));
-                if let Ok((_, w_after, _)) = system2_scan_elevated_color_for_arm(
-                    &mut l2,
-                    &dr.handle_color,
-                    dr.handle_z_m,
-                    None,
-                    is_right,
-                ) {
-                    let pulled = -((w_after[0] - w_init[0]) * fwd[0]
-                        + (w_after[1] - w_init[1]) * fwd[1]);
-                    if pulled > pulled_m {
-                        pulled_m = pulled;
-                        latest_handle = w_after;
+                    }
+                    let mut pat_says_done = true;
+                    if let (Some(pat), Some(before_png)) = (pat_brain.as_mut(), before_open_png.as_ref()) {
+                        if let Ok(now_png) = http_bytes(&cfg.arena_url, "/camera/head.png") {
+                            match pat.verify_step_done_before_now(
+                                &format!("open_drawer_r{}", open_round + 1),
+                                before_png,
+                                &now_png,
+                                "Open the frosted plastic drawer by pulling the cyan handle.",
+                            ) {
+                                Ok(done) => {
+                                    pat_says_done = done;
+                                    println!(
+                                        "[pat:open_drawer r{}] done={} ({:.0}ms, rgb_pulled={:.3}m)",
+                                        open_round + 1,
+                                        done,
+                                        pat.calls.last().map(|c| c.latency_ms).unwrap_or(0.0),
+                                        pulled_m
+                                    );
+                                }
+                                Err(e) => eprintln!("[pat:open_drawer] warning: {e}"),
+                            }
+                        }
+                    }
+                    println!(
+                        "[sys2] OpenDrawer '{}' round {} done: onboard RGB pulled={:.3}m (handle [{:.2},{:.2}] -> [{:.2},{:.2}])",
+                        dr.drawer_name, open_round + 1, pulled_m, w_origin[0], w_origin[1], latest_handle[0], latest_handle[1]
+                    );
+                    opened_drawer_map.insert(dr.drawer_name.clone(), (w_origin, latest_handle, pulled_m));
+                    if pulled_m >= 0.185 || (pat_says_done && pulled_m >= 0.155) {
+                        break;
+                    }
+                    if open_round + 1 < max_open_rounds {
+                        println!("[pat] Drawer only pulled {:.3}m -> triggering recovery pull!", pulled_m);
+                        let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
                     }
                 }
-                println!(
-                    "[sys2] OpenDrawer '{}' done: onboard RGB pulled={:.3}m (handle [{:.2},{:.2}] -> [{:.2},{:.2}])",
-                    dr.drawer_name, pulled_m, w_init[0], w_init[1], latest_handle[0], latest_handle[1]
-                );
-                opened_drawer_map.insert(dr.drawer_name.clone(), (w_init, latest_handle, pulled_m));
-            }
-            Err(e) => {
-                eprintln!("[sys2] OpenDrawer '{}' alignment failed: {e}", dr.drawer_name);
+                Err(e) => {
+                    eprintln!("[sys2] OpenDrawer '{}' round {} alignment failed: {e}", dr.drawer_name, open_round + 1);
+                }
             }
         }
         let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
     }
 
     // =========================================================================
-    // Stage 2: SortObject rules (Pick via ImageWAM -> Dock -> Place/Toss via ImageWAM)
+    // Stage 2: SortObject rules (PAT Brain Verify/Recover × ImageWAM Pick/Place)
     // =========================================================================
     for (idx, rule) in plan.rules.iter().enumerate() {
         let arm_str = if matches!(rule.arm, L2Arm::Right) { "right" } else { "left" };
         let is_right = arm_str == "right";
+        let wrist_cam_path = if is_right {
+            "/camera/right_wrist.png"
+        } else {
+            "/camera/left_wrist.png"
+        };
         let stage_prompt = if cfg.use_stage_prompts {
             canonical_subtask_prompt_for_sort(&scenario_id, rule).unwrap_or(cfg.prompt.as_str())
         } else {
@@ -1435,293 +1526,524 @@ pub fn run_system2_episode(
             .as_ref()
             .map(|r| r.name.as_str())
             .unwrap_or("none");
-        println!(
-            "[sys2] Stage Sort {}/{} '{}' (color={}, arm={}) -> '{}'",
-            idx + 1,
-            plan.rules.len(),
-            obj_label,
-            rule.color,
-            arm_str,
-            rec_name
-        );
+        let max_sort_rounds: usize = if pat_brain.is_some() { 2 } else { 1 };
+        let mut active_hint_xy = rule.search_hint_xy;
 
-        let mut held = false;
-        for attempt in 0..2 {
-            match system2_align_floor_object_for_arm(
+        for sort_round in 0..max_sort_rounds {
+            println!(
+                "[sys2] Stage Sort {}/{} (round {}/{}) '{}' (color={}, arm={}) -> '{}'",
+                idx + 1,
+                plan.rules.len(),
+                sort_round + 1,
+                max_sort_rounds,
+                obj_label,
+                rule.color,
+                arm_str,
+                rec_name
+            );
+
+            let mut held = false;
+            for attempt in 0..2 {
+                match system2_align_floor_object_for_arm(
+                    &mut l2,
+                    &plan.obstacles,
+                    &rule.color,
+                    active_hint_xy,
+                    rule.obj_height_m,
+                    arm_str,
+                ) {
+                    Ok(_w_obj) => {
+                        let pick_cycles = if rule.obj_height_m <= 0.026 {
+                            if attempt == 0 { 42 } else { 36 }
+                        } else if attempt == 0 {
+                            32
+                        } else {
+                            26
+                        };
+                        let label = format!("pick_{}", rule.color);
+                        let target_pinch = grip_pinch_rad_for(rule.obj_width_m, rule.obj_height_m);
+                        let min_grip_exit = if rule.obj_height_m <= 0.026 {
+                            (target_pinch - 0.14).max(0.46)
+                        } else {
+                            (target_pinch - 0.09).max(0.34)
+                        };
+                        let mut hold_streak = 0usize;
+                        let ok = run_wam_burst(
+                            &mut burst_state,
+                            &mut l2,
+                            &label,
+                            stage_prompt,
+                            pick_cycles,
+                            1,
+                            None,
+                            |client, p14| {
+                                let grip_idx = if is_right { 11 } else { 5 };
+                                let j2_idx = if is_right { 7 } else { 1 };
+                                if p14[grip_idx] >= min_grip_exit && p14[j2_idx] < -1.5 {
+                                    if confirm_held_for_arm(client, &rule.color, rule.obj_height_m, is_right)
+                                        .unwrap_or(false)
+                                    {
+                                        hold_streak += 1;
+                                        return hold_streak >= 2;
+                                    }
+                                }
+                                hold_streak = 0;
+                                false
+                            },
+                        )
+                        .unwrap_or(false);
+                        if ok
+                            || confirm_held_for_arm(&mut l2, &rule.color, rule.obj_height_m, is_right)
+                                .unwrap_or(false)
+                        {
+                            held = true;
+                            break;
+                        }
+                        let _ = l2.call_manip("open_gripper", json!({ "val": -0.295, "arm": arm_str }));
+                        let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
+                    }
+                    Err(e) => {
+                        eprintln!("[sys2] Align floor '{}' attempt {} failed: {e}", obj_label, attempt + 1);
+                    }
+                }
+            }
+
+            if !held {
+                println!(
+                    "[sys2] Object '{}' not held after ImageWAM pick attempts (round {}/{})",
+                    obj_label,
+                    sort_round + 1,
+                    max_sort_rounds
+                );
+                let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
+                break;
+            }
+
+            // Secure safe carry height (compliant monotonic curl lift)
+            let _ = l2.call_manip(
+                "carry_posture",
+                json!({ "arm": arm_str, "obj_width_m": rule.obj_width_m, "obj_height_m": rule.obj_height_m, "steps": 45 }),
+            );
+            // Re-confirm still held in carry posture via onboard RGB + PAT Brain before driving!
+            let held_after_lift_rgb =
+                confirm_held_for_arm(&mut l2, &rule.color, rule.obj_height_m, is_right).unwrap_or(false);
+            let mut held_after_lift = held_after_lift_rgb;
+            if let Some(pat) = pat_brain.as_mut() {
+                if !held_after_lift_rgb {
+                    if let (Ok(w_png), Ok(h_png)) = (
+                        http_bytes(&cfg.arena_url, wrist_cam_path),
+                        http_bytes(&cfg.arena_url, "/camera/head.png"),
+                    ) {
+                        if let Ok(pat_held) = pat.verify_object_held(
+                            &format!("lift_{}_r{}", rule.color, sort_round + 1),
+                            &w_png,
+                            &h_png,
+                            obj_label,
+                            &rule.color,
+                        ) {
+                            println!(
+                                "[pat:verify_held lift '{}' r{}] rgb=false pat={} ({:.0}ms)",
+                                obj_label,
+                                sort_round + 1,
+                                pat_held,
+                                pat.calls.last().map(|c| c.latency_ms).unwrap_or(0.0)
+                            );
+                            held_after_lift = pat_held;
+                        }
+                    }
+                }
+            }
+            if !held_after_lift {
+                println!(
+                    "[sys2] Object '{}' slipped during carry lift (round {}/{})",
+                    obj_label,
+                    sort_round + 1,
+                    max_sort_rounds
+                );
+                let _ = l2.call_manip("open_gripper", json!({ "val": -0.295, "arm": arm_str }));
+                let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
+                if sort_round + 1 < max_sort_rounds {
+                    let _ = l2.call_nav("drive_distance", json!({ "distance_m": -0.16, "speed_m_s": 0.12 }));
+                    if let Ok((_, w_drop, _)) =
+                        scan_for_color(&mut l2, &rule.color, rule.obj_height_m, None)
+                    {
+                        if !point_inside_any_obstacle(w_drop, &plan.obstacles, 0.04) {
+                            active_hint_xy = w_drop;
+                            println!(
+                                "[pat] Located dropped '{}' on floor at [{:.2},{:.2}] -> retrying!",
+                                obj_label, w_drop[0], w_drop[1]
+                            );
+                        }
+                    }
+                    continue;
+                }
+                break;
+            }
+
+            let Some(mut rec): Option<L2ReceptacleSpec> = rule.receptacle.clone() else {
+                let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
+                break;
+            };
+            if let Some((_w_init, w_open, _pulled)) = opened_drawer_map.get(&rec.name) {
+                let (s, cs) = rec.approach_yaw_deg.to_radians().sin_cos();
+                let depth = rec.front_half_depth_m * 2.0;
+                rec.center_xy = [
+                    w_open[0] + cs * (depth * 0.5 + 0.005),
+                    w_open[1] + s * (depth * 0.5 + 0.005),
+                ];
+            }
+            let is_drawer_rec = opened_drawer_map.contains_key(&rec.name);
+            let effective_slot = if is_drawer_rec {
+                rule.slot_offset_m * 0.45
+            } else if matches!(rule.primitive, L2ManipPrimitive::Toss) {
+                if is_right {
+                    rule.slot_offset_m + 0.045
+                } else {
+                    rule.slot_offset_m - 0.045
+                }
+            } else {
+                rule.slot_offset_m
+            };
+            let place_env = PlaceSafetyEnvelope::for_receptacle(&rec, is_drawer_rec, is_right);
+
+            let mut need_recovery_round = false;
+            match system2_dock_to_receptacle_for_arm(
                 &mut l2,
                 &plan.obstacles,
                 &rule.color,
-                rule.search_hint_xy,
+                &rec,
+                effective_slot,
                 rule.obj_height_m,
-                arm_str,
+                is_right,
             ) {
-                Ok(_w_obj) => {
-                    let pick_cycles = if rule.obj_height_m <= 0.026 {
-                        if attempt == 0 { 42 } else { 36 }
-                    } else if attempt == 0 {
-                        32
-                    } else {
-                        26
-                    };
-                    let label = format!("pick_{}", rule.color);
-                    let target_pinch = grip_pinch_rad_for(rule.obj_width_m, rule.obj_height_m);
-                    let min_grip_exit = if rule.obj_height_m <= 0.026 {
-                        (target_pinch - 0.14).max(0.46)
-                    } else {
-                        (target_pinch - 0.09).max(0.34)
-                    };
-                    let mut hold_streak = 0usize;
-                    let ok = run_wam_burst(
-                        &mut burst_state,
-                        &mut l2,
-                        &label,
-                        stage_prompt,
-                        pick_cycles,
-                        1,
-                        None,
-                        |client, p14| {
-                            let grip_idx = if is_right { 11 } else { 5 };
-                            let j2_idx = if is_right { 7 } else { 1 };
-                            // Wait until neural ImageWAM has descended to elbow-down grasp (j2 < -1.5)
-                            // AND actually closed jaws near the object's physical pinch width
-                            // (prevents premature early-exit at q6=0.22..0.28 while jaws are still open!).
-                            if p14[grip_idx] >= min_grip_exit && p14[j2_idx] < -1.5 {
-                                if confirm_held_for_arm(client, &rule.color, rule.obj_height_m, is_right)
-                                    .unwrap_or(false)
-                                {
-                                    hold_streak += 1;
-                                    return hold_streak >= 2;
+                Ok(_) => {
+                    // Check for transit drop at dock BEFORE running an empty place_* burst!
+                    let mut dropped_in_transit = false;
+                    if pat_brain.is_some() {
+                        let held_at_dock_rgb =
+                            confirm_held_for_arm(&mut l2, &rule.color, rule.obj_height_m, is_right)
+                                .unwrap_or(true);
+                        if !held_at_dock_rgb {
+                            if let Some(pat) = pat_brain.as_mut() {
+                                if let (Ok(w_png), Ok(h_png)) = (
+                                    http_bytes(&cfg.arena_url, wrist_cam_path),
+                                    http_bytes(&cfg.arena_url, "/camera/head.png"),
+                                ) {
+                                    match pat.verify_object_held(
+                                        &format!("dock_{}_r{}", rule.color, sort_round + 1),
+                                        &w_png,
+                                        &h_png,
+                                        obj_label,
+                                        &rule.color,
+                                    ) {
+                                        Ok(false) => {
+                                            dropped_in_transit = true;
+                                            println!(
+                                                "[pat:verify_held dock '{}' r{}] TRANSIT DROP CONFIRMED ({:.0}ms) -> retreating for recovery!",
+                                                obj_label,
+                                                sort_round + 1,
+                                                pat.calls.last().map(|c| c.latency_ms).unwrap_or(0.0)
+                                            );
+                                        }
+                                        Ok(true) => {
+                                            println!(
+                                                "[pat:verify_held dock '{}' r{}] PAT sees item still held (rgb shadowed) -> proceeding to place",
+                                                obj_label,
+                                                sort_round + 1
+                                            );
+                                        }
+                                        Err(e) => eprintln!("[pat:verify_held dock] warning: {e}"),
+                                    }
                                 }
                             }
-                            hold_streak = 0;
-                            false
-                        },
-                    )
-                    .unwrap_or(false);
-                    if ok
-                        || confirm_held_for_arm(&mut l2, &rule.color, rule.obj_height_m, is_right)
-                            .unwrap_or(false)
-                    {
-                        held = true;
-                        break;
+                        }
                     }
-                    // Reset slightly before retry
-                    let _ = l2.call_manip("open_gripper", json!({ "val": -0.295, "arm": arm_str }));
-                    let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
+
+                    if dropped_in_transit {
+                        let _ = safe_retreat_from_receptacle(&mut l2, rec.approach_yaw_deg);
+                        need_recovery_round = sort_round + 1 < max_sort_rounds;
+                    } else {
+                        let before_place_png = if pat_brain.is_some() {
+                            let _ = l2.call_manip(
+                                "head_look",
+                                json!({ "pan_rad": 0.0, "tilt_rad": 0.32, "steps": 16 }),
+                            );
+                            http_bytes(&cfg.arena_url, "/camera/head.png").ok()
+                        } else {
+                            None
+                        };
+
+                        let label = format!("place_{}", rule.color);
+                        let _ = run_wam_burst(
+                            &mut burst_state,
+                            &mut l2,
+                            &label,
+                            stage_prompt,
+                            38,
+                            4,
+                            place_env,
+                            |client, p14| {
+                                let grip_idx = if is_right { 11 } else { 5 };
+                                if p14[grip_idx] < 0.05 {
+                                    !confirm_held_for_arm(
+                                        client,
+                                        &rule.color,
+                                        rule.obj_height_m,
+                                        is_right,
+                                    )
+                                    .unwrap_or(true)
+                                } else {
+                                    false
+                                }
+                            },
+                        );
+
+                        // CRITICAL 3-STAGE COLLISION-FREE RETRACTION (matching `nano_dora_node`)
+                        let _ = l2.call_manip("open_gripper", json!({ "val": -0.295, "arm": arm_str }));
+                        let enc_ret = l2.get_sense().ok();
+                        let read_enc = |jname: &str, fallback: f64| -> f64 {
+                            enc_ret
+                                .as_ref()
+                                .and_then(|s| s["encoders_by_name"][format!("{arm_str}_{jname}")].as_f64())
+                                .unwrap_or(fallback)
+                        };
+                        let j1_cur = read_enc("j1_yaw", -0.20);
+                        let j2_cur = read_enc("j2_pitch", -2.58);
+                        let j3_cur = read_enc("j3_pitch", 1.35);
+                        let j4_cur = read_enc("j4_pitch", 0.60);
+                        let j5_cur = read_enc("j5_roll", 0.0);
+                        let j1_hold = j1_cur.clamp(-0.24, 0.05);
+                        if j2_cur < -1.0 {
+                            let lift_j2 = place_env.map(|e| e.max_j2).unwrap_or(-2.58).min(j2_cur);
+                            let lift_j3 = (j3_cur - 0.08).clamp(0.85, 1.40);
+                            let lift_j4 = (j4_cur - 0.15).clamp(0.15, 0.85);
+                            let _ = l2.call_manip(
+                                "set_joints",
+                                json!({
+                                    "values": {
+                                        format!("{arm_str}_j1_yaw"): j1_hold,
+                                        format!("{arm_str}_j2_pitch"): lift_j2,
+                                        format!("{arm_str}_j3_pitch"): lift_j3,
+                                        format!("{arm_str}_j4_pitch"): lift_j4,
+                                        format!("{arm_str}_j5_roll"): j5_cur,
+                                        format!("{arm_str}_j6_gripper"): -0.295,
+                                    },
+                                    "steps": 32,
+                                    "settle_steps": 6,
+                                }),
+                            );
+                            let _ = l2.call_manip(
+                                "set_joints",
+                                json!({
+                                    "values": {
+                                        format!("{arm_str}_j1_yaw"): j1_hold,
+                                        format!("{arm_str}_j2_pitch"): -2.60,
+                                        format!("{arm_str}_j3_pitch"): 0.85,
+                                        format!("{arm_str}_j4_pitch"): 0.70,
+                                        format!("{arm_str}_j5_roll"): j5_cur,
+                                        format!("{arm_str}_j6_gripper"): -0.295,
+                                    },
+                                    "steps": 45,
+                                    "settle_steps": 6,
+                                }),
+                            );
+                        }
+                        let _ = safe_retreat_from_receptacle(&mut l2, rec.approach_yaw_deg);
+
+                        // PAT Brain BEFORE-vs-NOW post-place visual verification!
+                        if let (Some(pat), Some(before_png)) =
+                            (pat_brain.as_mut(), before_place_png.as_ref())
+                        {
+                            let _ = l2.call_manip(
+                                "head_look",
+                                json!({ "pan_rad": 0.0, "tilt_rad": 0.34, "steps": 18 }),
+                            );
+                            if let Ok(now_png) = http_bytes(&cfg.arena_url, "/camera/head.png") {
+                                let step_goal =
+                                    format!("Place the {obj_label} onto/into the {rec_name}.");
+                                match pat.verify_step_done_before_now(
+                                    &format!("place_{}_r{}", rule.color, sort_round + 1),
+                                    before_png,
+                                    &now_png,
+                                    &step_goal,
+                                ) {
+                                    Ok(done) => {
+                                        println!(
+                                            "[pat:verify_place '{}' -> '{}' r{}] done={} ({:.0}ms)",
+                                            obj_label,
+                                            rec_name,
+                                            sort_round + 1,
+                                            done,
+                                            pat.calls.last().map(|c| c.latency_ms).unwrap_or(0.0)
+                                        );
+                                        if !done && sort_round + 1 < max_sort_rounds {
+                                            need_recovery_round = true;
+                                        }
+                                    }
+                                    Err(e) => eprintln!("[pat:verify_place] warning: {e}"),
+                                }
+                            }
+                        }
+                    }
                 }
                 Err(e) => {
-                    eprintln!("[sys2] Align floor '{}' attempt {} failed: {e}", obj_label, attempt + 1);
+                    eprintln!("[sys2] Dock to '{}' failed: {e}", rec.name);
                 }
             }
-        }
 
-        if !held {
-            println!("[sys2] Object '{}' not held after ImageWAM pick attempts; continuing to next item", obj_label);
             let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
-            continue;
-        }
 
-        // Secure safe carry height (compliant monotonic curl lift) and dock via System 2
-        let _ = l2.call_manip(
-            "carry_posture",
-            json!({ "arm": arm_str, "obj_width_m": rule.obj_width_m, "obj_height_m": rule.obj_height_m, "steps": 45 }),
-        );
-        // Re-confirm still held in carry posture before driving to receptacle!
-        if !confirm_held_for_arm(&mut l2, &rule.color, rule.obj_height_m, is_right).unwrap_or(false) {
-            println!("[sys2] Object '{}' slipped during carry lift; continuing to next item", obj_label);
-            let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
-            continue;
-        }
-        let Some(mut rec): Option<L2ReceptacleSpec> = rule.receptacle.clone() else {
-            let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
-            continue;
-        };
-        if let Some((_w_init, w_open, _pulled)) = opened_drawer_map.get(&rec.name) {
-            let (s, cs) = rec.approach_yaw_deg.to_radians().sin_cos();
-            let depth = rec.front_half_depth_m * 2.0;
-            // Goldilocks dock (+0.005m): 2.5cm closer than +0.03 (so right-arm place_red clears
-            // the tray front mouth cleanly) while 2.5cm safer than -0.02 (never hooks the drawer lip!).
-            rec.center_xy = [
-                w_open[0] + cs * (depth * 0.5 + 0.005),
-                w_open[1] + s * (depth * 0.5 + 0.005),
-            ];
-        }
-        let is_drawer_rec = opened_drawer_map.contains_key(&rec.name);
-        let effective_slot = if is_drawer_rec {
-            // Keep both bimanual drawer cubes comfortably inside the tray inner walls (±0.18m)
-            // instead of skimming the outer lip at y=+0.23m.
-            rule.slot_offset_m * 0.45
-        } else if matches!(rule.primitive, L2ManipPrimitive::Toss) {
-            // Match `l2_skills::exec_visual_dock_and_toss_with_policy_arm` (±0.045m lateral offset)
-            // so neural toss executes from the exact dock pose used during training collection.
-            if is_right {
-                rule.slot_offset_m + 0.045
-            } else {
-                rule.slot_offset_m - 0.045
-            }
-        } else {
-            rule.slot_offset_m
-        };
-        let place_env = PlaceSafetyEnvelope::for_receptacle(&rec, is_drawer_rec, is_right);
-        match system2_dock_to_receptacle_for_arm(
-            &mut l2,
-            &plan.obstacles,
-            &rule.color,
-            &rec,
-            effective_slot,
-            rule.obj_height_m,
-            is_right,
-        ) {
-            Ok(_) => {
-                let label = format!("place_{}", rule.color);
-                let _ = run_wam_burst(
-                    &mut burst_state,
-                    &mut l2,
-                    &label,
-                    stage_prompt,
-                    38,
-                    4,
-                    place_env,
-                    |client, p14| {
-                        let grip_idx = if is_right { 11 } else { 5 };
-                        if p14[grip_idx] < 0.05 {
-                            !confirm_held_for_arm(client, &rule.color, rule.obj_height_m, is_right)
-                                .unwrap_or(true)
-                        } else {
-                            false
-                        }
-                    },
-                );
-                // CRITICAL 3-STAGE COLLISION-FREE RETRACTION (matching `nano_dora_node`):
-                // 1) Open gripper & lift wrist slightly up/back while holding current `j1_yaw` and
-                //    `j5_roll` straight (NEVER pitch `j4` downward or roll `j5 -> 1.55` over the
-                //    tabletop / inside narrow bookshelf walls!).
-                // 2) Pull forearm straight back out to compact `j3=0.85` keeping `j1`/`j5` steady.
-                // 3) Back away `-0.25m` into open floor FIRST, and ONLY THEN fold to `nav_posture`!
-                let _ = l2.call_manip("open_gripper", json!({ "val": -0.295, "arm": arm_str }));
-                let enc_ret = l2.get_sense().ok();
-                let read_enc = |jname: &str, fallback: f64| -> f64 {
-                    enc_ret
-                        .as_ref()
-                        .and_then(|s| s["encoders_by_name"][format!("{arm_str}_{jname}")].as_f64())
-                        .unwrap_or(fallback)
-                };
-                let j1_cur = read_enc("j1_yaw", -0.20);
-                let j2_cur = read_enc("j2_pitch", -2.58);
-                let j3_cur = read_enc("j3_pitch", 1.35);
-                let j4_cur = read_enc("j4_pitch", 0.60);
-                let j5_cur = read_enc("j5_roll", 0.0);
-                let j1_hold = j1_cur.clamp(-0.24, 0.05);
-                if j2_cur < -1.0 {
-                    let lift_j2 = place_env.map(|e| e.max_j2).unwrap_or(-2.58).min(j2_cur);
-                    let lift_j3 = (j3_cur - 0.08).clamp(0.85, 1.40);
-                    let lift_j4 = (j4_cur - 0.15).clamp(0.15, 0.85);
-                    let _ = l2.call_manip(
-                        "set_joints",
-                        json!({
-                            "values": {
-                                format!("{arm_str}_j1_yaw"): j1_hold,
-                                format!("{arm_str}_j2_pitch"): lift_j2,
-                                format!("{arm_str}_j3_pitch"): lift_j3,
-                                format!("{arm_str}_j4_pitch"): lift_j4,
-                                format!("{arm_str}_j5_roll"): j5_cur,
-                                format!("{arm_str}_j6_gripper"): -0.295,
-                            },
-                            "steps": 32,
-                            "settle_steps": 6,
-                        }),
+            if need_recovery_round {
+                // Only re-pick if onboard floor vision actually spots the dropped object OUTSIDE
+                // all furniture footprints (protects successfully placed items inside opaque bins!).
+                let mut found_floor_drop = None;
+                if let Ok((_, w_drop, _)) =
+                    scan_for_color(&mut l2, &rule.color, rule.obj_height_m, None)
+                {
+                    if !point_inside_any_obstacle(w_drop, &plan.obstacles, 0.05) {
+                        found_floor_drop = Some(w_drop);
+                    }
+                }
+                if let Some(w_drop) = found_floor_drop {
+                    active_hint_xy = w_drop;
+                    println!(
+                        "[pat] Recovery confirmed: '{}' found on open floor at [{:.2},{:.2}] -> executing round 2!",
+                        obj_label, w_drop[0], w_drop[1]
                     );
-                    let _ = l2.call_manip(
-                        "set_joints",
-                        json!({
-                            "values": {
-                                format!("{arm_str}_j1_yaw"): j1_hold,
-                                format!("{arm_str}_j2_pitch"): -2.60,
-                                format!("{arm_str}_j3_pitch"): 0.85,
-                                format!("{arm_str}_j4_pitch"): 0.70,
-                                format!("{arm_str}_j5_roll"): j5_cur,
-                                format!("{arm_str}_j6_gripper"): -0.295,
-                            },
-                            "steps": 45,
-                            "settle_steps": 6,
-                        }),
+                    continue;
+                } else {
+                    println!(
+                        "[pat] Recovery check: '{}' not detected on open floor (already on receptacle or out of view) -> keeping placement.",
+                        obj_label
                     );
                 }
-                let _ = safe_retreat_from_receptacle(&mut l2, rec.approach_yaw_deg);
             }
-            Err(e) => {
-                eprintln!("[sys2] Dock to '{}' failed: {e}", rec.name);
-            }
+            break;
         }
-        let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
     }
 
     // =========================================================================
-    // Stage 3: CloseDrawer rules (System-2 RGB align -> System-1 ImageWAM push)
+    // Stage 3: CloseDrawer rules (PAT Brain Verify/Retry × ImageWAM push)
     // =========================================================================
     for dr in &plan.close_drawer_rules {
         let arm_str = if matches!(dr.arm, L2Arm::Right) { "right" } else { "left" };
-        let _is_right = arm_str == "right";
-        let (closed_ref, open_hint) = opened_drawer_map
+        let is_right = arm_str == "right";
+        let (closed_ref, mut open_hint) = opened_drawer_map
             .get(&dr.drawer_name)
             .map(|(w_init, w_open, _)| (*w_init, *w_open))
             .unwrap_or((dr.closed_handle_hint_xy, [dr.closed_handle_hint_xy[0] - 0.22, dr.closed_handle_hint_xy[1]]));
-        println!(
-            "[sys2] Stage CloseDrawer '{}' (arm={}, open_hint=[{:.2},{:.2}])",
-            dr.drawer_name, arm_str, open_hint[0], open_hint[1]
-        );
-        match system2_align_drawer_close_for_arm(
-            &mut l2,
-            &plan.obstacles,
-            &dr.handle_color,
-            open_hint,
-            dr.handle_z_m,
-            dr.approach_yaw_deg,
-            arm_str,
-        ) {
-            Ok(_) => {
-                let (s, cs) = dr.approach_yaw_deg.to_radians().sin_cos();
-                let fwd = [cs, s];
-                let prompt = if cfg.use_stage_prompts {
-                    SUBTASK_PROMPT_CLOSE_DRAWER
-                } else {
-                    cfg.prompt.as_str()
-                };
-                let (x0, y0, _) = l2.get_odom().unwrap_or((0.0, 0.0, 0.0));
-                let target_push = ((closed_ref[0] - open_hint[0]) * fwd[0]
-                    + (closed_ref[1] - open_hint[1]) * fwd[1])
-                    .clamp(0.14, 0.30);
-                let _ = run_wam_burst(
-                    &mut burst_state,
-                    &mut l2,
-                    "close_drawer",
-                    prompt,
-                    50,
-                    2,
-                    None,
-                    |client, _p14| {
-                        // Track push-close via pure onboard odometry (zero head-camera jerks!).
-                        // Stop 3.5cm shy of closed_ref so drawer finishes at ~0.025m (<= 0.075m pass)
-                        // while preventing right_finger_a from kissing the cabinet face at 0.010m!
-                        if let Ok((x, y, _)) = client.get_odom() {
-                            let pushed = (x - x0) * fwd[0] + (y - y0) * fwd[1];
-                            return pushed >= target_push - 0.035;
+        let max_close_rounds = if pat_brain.is_some() { 2 } else { 1 };
+
+        for close_round in 0..max_close_rounds {
+            println!(
+                "[sys2] Stage CloseDrawer '{}' (round {}/{}, arm={}, open_hint=[{:.2},{:.2}])",
+                dr.drawer_name, close_round + 1, max_close_rounds, arm_str, open_hint[0], open_hint[1]
+            );
+            match system2_align_drawer_close_for_arm(
+                &mut l2,
+                &plan.obstacles,
+                &dr.handle_color,
+                open_hint,
+                dr.handle_z_m,
+                dr.approach_yaw_deg,
+                arm_str,
+            ) {
+                Ok(_) => {
+                    let before_close_png = if pat_brain.is_some() {
+                        http_bytes(&cfg.arena_url, "/camera/head.png").ok()
+                    } else {
+                        None
+                    };
+                    let (s, cs) = dr.approach_yaw_deg.to_radians().sin_cos();
+                    let fwd = [cs, s];
+                    let prompt = if cfg.use_stage_prompts {
+                        SUBTASK_PROMPT_CLOSE_DRAWER
+                    } else {
+                        cfg.prompt.as_str()
+                    };
+                    let (x0, y0, _) = l2.get_odom().unwrap_or((0.0, 0.0, 0.0));
+                    let target_push = ((closed_ref[0] - open_hint[0]) * fwd[0]
+                        + (closed_ref[1] - open_hint[1]) * fwd[1])
+                        .clamp(0.08, 0.30);
+                    let stop_margin = if close_round == 0 { 0.032 } else { 0.025 };
+                    let _ = run_wam_burst(
+                        &mut burst_state,
+                        &mut l2,
+                        "close_drawer",
+                        prompt,
+                        50,
+                        2,
+                        None,
+                        |client, _p14| {
+                            if let Ok((x, y, _)) = client.get_odom() {
+                                let pushed = (x - x0) * fwd[0] + (y - y0) * fwd[1];
+                                return pushed >= (target_push - stop_margin).max(0.04);
+                            }
+                            false
+                        },
+                    );
+                    let _ = l2.call_manip("open_gripper", json!({ "val": -0.28, "arm": arm_str }));
+                    let _ = l2.call_manip("observe_posture", json!({ "steps": 50, "arm": arm_str }));
+                    let _ = l2.call_nav("drive_distance", json!({ "distance_m": -0.22, "speed_m_s": 0.14 }));
+
+                    if close_round + 1 < max_close_rounds {
+                        let _ = l2.call_manip("head_look", json!({ "pan_rad": 0.0, "tilt_rad": 0.36, "steps": 20 }));
+                        let mut rem_after = 0.0f64;
+                        if let Ok((_, w_after, _)) = system2_scan_elevated_color_for_arm(
+                            &mut l2,
+                            &dr.handle_color,
+                            dr.handle_z_m,
+                            None,
+                            is_right,
+                        ) {
+                            rem_after = ((closed_ref[0] - w_after[0]) * fwd[0]
+                                + (closed_ref[1] - w_after[1]) * fwd[1])
+                                .max(0.0);
+                            open_hint = w_after;
                         }
-                        false
-                    },
-                );
-                // CRITICAL: lift arm cleanly ABOVE handle bar via `observe_posture` (NOT `nav_posture`,
-                // which swings the forearm straight through the cabinet at x=0.75m!), back out -0.22m
-                // into open floor, and ONLY THEN fold into `nav_posture`!
-                let _ = l2.call_manip("open_gripper", json!({ "val": -0.28, "arm": arm_str }));
-                let _ = l2.call_manip("observe_posture", json!({ "steps": 50, "arm": arm_str }));
-                let _ = l2.call_nav("drive_distance", json!({ "distance_m": -0.22, "speed_m_s": 0.14 }));
+                        let mut pat_done = true;
+                        if let (Some(pat), Some(before_png)) =
+                            (pat_brain.as_mut(), before_close_png.as_ref())
+                        {
+                            if let Ok(now_png) = http_bytes(&cfg.arena_url, "/camera/head.png") {
+                                match pat.verify_step_done_before_now(
+                                    &format!("close_drawer_r{}", close_round + 1),
+                                    before_png,
+                                    &now_png,
+                                    "Push the frosted plastic drawer flush closed.",
+                                ) {
+                                    Ok(done) => {
+                                        pat_done = done;
+                                        println!(
+                                            "[pat:close_drawer r{}] done={} ({:.0}ms, rgb_rem={:.3}m)",
+                                            close_round + 1,
+                                            done,
+                                            pat.calls.last().map(|c| c.latency_ms).unwrap_or(0.0),
+                                            rem_after
+                                        );
+                                    }
+                                    Err(e) => eprintln!("[pat:close_drawer] warning: {e}"),
+                                }
+                            }
+                        }
+                        let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
+                        if rem_after > 0.062 || (!pat_done && rem_after > 0.045) {
+                            println!(
+                                "[pat] Drawer still {:.3}m ajar (pat_done={}) -> executing recovery push!",
+                                rem_after, pat_done
+                            );
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[sys2] CloseDrawer '{}' round {} alignment failed: {e}", dr.drawer_name, close_round + 1);
+                }
             }
-            Err(e) => {
-                eprintln!("[sys2] CloseDrawer '{}' alignment failed: {e}", dr.drawer_name);
-            }
+            let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
+            break;
         }
-        let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
     }
 
     // Settle physics (0.5 s = 50 ticks @ 100 Hz per ADR 0004 Pillar 1) & query independent Judge
@@ -1846,6 +2168,16 @@ pub fn run_system2_episode(
             "imagewam_trace.json",
             &serde_json::to_value(&chunks_log).map_err(|e| e.to_string())?,
         )?;
+        if let Some(pat) = &pat_brain {
+            save(
+                "pat_trace.json",
+                &json!({
+                    "model": pat.model(),
+                    "endpoint": pat.endpoint_summary(),
+                    "calls": pat.calls,
+                }),
+            )?;
+        }
         save("result.json", &result_doc)?;
         fs::rename(rd, &dest).map_err(|e| format!("Publish replay: {e}"))?;
         published_str = Some(dest.to_string_lossy().into_owned());

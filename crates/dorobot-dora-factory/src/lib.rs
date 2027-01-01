@@ -13,6 +13,7 @@ pub mod http;
 pub mod imagewam_client;
 pub mod l2_graph;
 pub mod l2_skills;
+pub mod pat_brain;
 pub mod pose_tree;
 pub mod real_nano;
 pub mod rsi;

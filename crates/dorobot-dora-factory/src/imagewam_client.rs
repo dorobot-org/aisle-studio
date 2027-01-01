@@ -1057,6 +1057,10 @@ pub struct ImageWamRolloutConfig {
     pub best_of_k: usize,
     /// Optional pre-built deterministic `/reset` payload from `eval_panel::build_panel_reset_payload`.
     pub custom_reset_payload: Option<Value>,
+    /// Optional System-2 Vision-Language Brain endpoint (e.g. `http://10.145.202.56:8028` running `PAT-orchestrator` 27B on M3 Max).
+    pub system2_vlm_endpoint: Option<String>,
+    /// Optional System-2 VLM model ID (default: `"PAT-orchestrator"` when endpoint is set).
+    pub system2_vlm_model: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
