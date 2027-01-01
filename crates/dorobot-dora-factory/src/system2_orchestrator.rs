@@ -602,22 +602,31 @@ impl L2ServiceClient for ArenaHttpL2Client {
                         let already_curling = j4_0 < 0.85;
                         // Match `nano_dora_node::grip_pinch_rad_for` exactly so 48mm spheres
                         // (Red Apple -> 0.415 rad) & 44mm cubes (0.434 rad) are never over-squeezed.
-                        let pinch_rad = grip_pinch_rad_for(obj_w, obj_h);
-                        let thin_tool = thin && q6_0 >= 0.42;
-                        let hold_rad = if thin_tool {
+                        // CRITICAL: Only narrow V-wedge blades (`obj_w <= 0.038`, e.g. Blue Wrench)
+                        // must hold gentle `q6_0 + 0.055` to avoid V-wedge expulsion; heavy 48mm
+                        // steel hammer (`obj_h <= 0.026 && obj_w > 0.038`) MUST re-clamp smoothly
+                        // up to `pinch_rad` so its 0.09kg head never slips out during lift/transit!
+                        let base_pinch = grip_pinch_rad_for(obj_w, obj_h);
+                        let is_rubiks = (0.043..=0.045).contains(&obj_w) && (0.043..=0.045).contains(&obj_h);
+                        let pinch_rad = if is_rubiks {
+                            (base_pinch + 0.032).clamp(0.38, 0.855)
+                        } else {
+                            base_pinch
+                        };
+                        let narrow_thin_blade = thin && obj_w <= 0.038 && q6_0 >= 0.42;
+                        let hold_rad = if narrow_thin_blade {
                             pinch_rad
                                 .min(q6_0 + 0.055)
                                 .max((q6_0 + 0.045).min(pinch_rad))
                                 .clamp(-0.15, 0.855)
                         } else if thin {
-                            // Thin tool (<= 26mm) where neural pick stopped slightly under-closed:
-                            // gently settle onto `pinch_rad` instead of capping at q6_0 + 0.125
-                            // (which leaves jaws too wide for 16-24mm tool handles).
-                            pinch_rad.clamp(0.42, 0.855)
+                            // Heavy/wide thin tool (e.g. 0.09kg Green Hammer) or under-closed thin tool:
+                            // settle cleanly onto full `pinch_rad` before curling upward.
+                            pinch_rad.clamp(0.46, 0.855)
                         } else {
                             pinch_rad
-                                .min(q6_0 + 0.145)
-                                .max((q6_0 + 0.045).min(pinch_rad))
+                                .min(q6_0 + 0.165)
+                                .max((q6_0 + 0.055).min(pinch_rad))
                                 .clamp(-0.15, 0.855)
                         };
                         if q6_0 + 0.05 < hold_rad {
@@ -768,8 +777,12 @@ impl L2ServiceClient for ArenaHttpL2Client {
                             .ok()
                             .and_then(|s| s["encoders_by_name"][format!("{act}_j6_gripper")].as_f64())
                             .unwrap_or(hold_rad);
-                        let carry_rad = if thin_tool {
+                        let carry_rad = if narrow_thin_blade {
                             hold_rad
+                        } else if is_rubiks || (thin && obj_w > 0.038) {
+                            // Lock 44mm Rubiks Cubes and 0.09kg Green Hammer firmly at `pinch_rad`
+                            // before 1.7m transit & 180-deg turns so they never ooze out in transit.
+                            pinch_rad.clamp(-0.15, 0.855)
                         } else {
                             pinch_rad
                                 .min(q6_mid + 0.115)
