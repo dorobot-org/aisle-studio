@@ -1422,10 +1422,10 @@ pub fn run_system2_episode(
                         cfg.prompt.as_str()
                     };
                     let (x0, y0, _) = l2.get_odom().unwrap_or((0.0, 0.0, 0.0));
-                    // Give +1.5cm extra pull margin (`0.255..0.285m`) so drawer_opened_peak
-                    // cleanly exceeds `0.21m >> 0.18m` threshold with zero borderline warnings.
+                    // Keep pull cleanly inside the goldilocks `0.21..0.26m` drawer opening band
+                    // (avoiding both `<0.18m` under-pulls and `>0.35m` over-pulls).
                     let rem_pull = (dr.pull_distance_m - pulled_m).max(0.08);
-                    let target_base_pull = (rem_pull + 0.045).clamp(0.14, 0.285);
+                    let target_base_pull = (rem_pull + 0.032).clamp(0.14, 0.270);
                     let _ = run_wam_burst(
                         &mut burst_state,
                         &mut l2,
@@ -1667,12 +1667,27 @@ pub fn run_system2_episode(
                     if let Ok((_, w_drop, _)) =
                         scan_for_color(&mut l2, &rule.color, rule.obj_height_m, None)
                     {
-                        if !point_inside_any_obstacle(w_drop, &plan.obstacles, 0.04) {
+                        let mut recovery_obs = plan.obstacles.clone();
+                        for (dname, (w_orig, w_open, _)) in &opened_drawer_map {
+                            recovery_obs.push(L2Obstacle {
+                                name: format!("{dname}_open_tray"),
+                                center: [0.5 * (w_orig[0] + w_open[0]), 0.5 * (w_orig[1] + w_open[1])],
+                                half: [0.28, 0.26],
+                                yaw_deg: 0.0,
+                            });
+                        }
+                        if !point_inside_any_obstacle(w_drop, &recovery_obs, 0.28) {
                             active_hint_xy = w_drop;
                             println!(
-                                "[pat] Located dropped '{}' on floor at [{:.2},{:.2}] -> retrying!",
+                                "[pat] Located dropped '{}' in clear open floor at [{:.2},{:.2}] -> retrying!",
                                 obj_label, w_drop[0], w_drop[1]
                             );
+                        } else {
+                            println!(
+                                "[pat] Dropped '{}' at [{:.2},{:.2}] is inside furniture safety zone (0.28m) -> skipping unsafe retry!",
+                                obj_label, w_drop[0], w_drop[1]
+                            );
+                            break;
                         }
                     }
                     continue;
@@ -1848,15 +1863,14 @@ pub fn run_system2_episode(
                                 }),
                             );
                         }
-                        let _ = safe_retreat_from_receptacle(&mut l2, rec.approach_yaw_deg);
-
-                        // PAT Brain BEFORE-vs-NOW post-place visual verification!
+                        // PAT Brain pixel-aligned BEFORE-vs-NOW post-place verification BEFORE backing up
+                        // (identical docked `(x, y, yaw)` and `head_tilt = 0.32` with arm tucked back!).
                         if let (Some(pat), Some(before_png)) =
                             (pat_brain.as_mut(), before_place_png.as_ref())
                         {
                             let _ = l2.call_manip(
                                 "head_look",
-                                json!({ "pan_rad": 0.0, "tilt_rad": 0.34, "steps": 18 }),
+                                json!({ "pan_rad": 0.0, "tilt_rad": 0.32, "steps": 16 }),
                             );
                             if let Ok(now_png) = http_bytes(&cfg.arena_url, "/camera/head.png") {
                                 let step_goal =
@@ -1884,6 +1898,7 @@ pub fn run_system2_episode(
                                 }
                             }
                         }
+                        let _ = safe_retreat_from_receptacle(&mut l2, rec.approach_yaw_deg);
                     }
                 }
                 Err(e) => {
@@ -1894,14 +1909,29 @@ pub fn run_system2_episode(
             let _ = l2.call_manip("nav_posture", json!({ "steps": 45 }));
 
             if need_recovery_round {
-                // Only re-pick if onboard floor vision actually spots the dropped object OUTSIDE
-                // all furniture footprints (protects successfully placed items inside opaque bins!).
+                // Build dynamic obstacle list including any pulled-out drawer tray, and require
+                // 0.28m clearance so recovery NEVER drives into furniture skirts/legs or under
+                // opened drawer trays (eliminating 12-22 deg tilt crashes on unrecoverable drops!).
+                let mut recovery_obs = plan.obstacles.clone();
+                for (dname, (w_orig, w_open, _)) in &opened_drawer_map {
+                    recovery_obs.push(L2Obstacle {
+                        name: format!("{dname}_open_tray"),
+                        center: [0.5 * (w_orig[0] + w_open[0]), 0.5 * (w_orig[1] + w_open[1])],
+                        half: [0.28, 0.26],
+                        yaw_deg: 0.0,
+                    });
+                }
                 let mut found_floor_drop = None;
                 if let Ok((_, w_drop, _)) =
                     scan_for_color(&mut l2, &rule.color, rule.obj_height_m, None)
                 {
-                    if !point_inside_any_obstacle(w_drop, &plan.obstacles, 0.05) {
+                    if !point_inside_any_obstacle(w_drop, &recovery_obs, 0.28) {
                         found_floor_drop = Some(w_drop);
+                    } else {
+                        println!(
+                            "[pat] Recovery safety guard: '{}' at [{:.2},{:.2}] is within 0.28m of furniture/drawer -> skipping unsafe re-pick!",
+                            obj_label, w_drop[0], w_drop[1]
+                        );
                     }
                 }
                 if let Some(w_drop) = found_floor_drop {
