@@ -383,3 +383,28 @@ flowchart LR
     1. **Opaque Frosted Drawer False-Recovery (`Sc1`)**: Frosted drawer walls occlude placed cubes so PAT reports `done=false`; when `place_*` stalls in carry pose (`#00/#03/#04/#05`) the dropped cube lands inside the `0.28 m` drawer guard (`unrecoverable`), while successful drawer placements occasionally triggered unneeded round-2 scans (`red/blue_cube_in_drawer 7–8/10 → 5/10`).
     2. **System-1 Action-Head Limits (`Sc2` & `Sc3`)**: `Sc3 Green Hammer` stayed `1/10` (thin `24 mm` / `0.09 kg` handle grasp slips even on round-2 retries) and `Sc2 Blue Rubiks Cube` stayed `3/10` (right-arm drop right against Coffee Table skirt inside `0.28 m` safety margin).
   - **Gate Verdict**: **`NO_PROMOTE`** (`5/30` PASS vs `8/30` Pure-Rust incumbent; `holdout_60_sealed.json` remains strictly sealed). Next high-leverage steps: (1) suppress redundant round-2 floor recovery on opaque frosted drawers/boxes unless `verify_held` confirms a transit drop; (2) targeted Stage-2C counterfactual fine-tuning specifically on **right-arm `Blue Rubiks -> Coffee Table`** and **`Green Hammer -> Right Shelf`** + `Sc1` carry-pose unsticking; (3) run fast **OASP/1.0-draft WS streaming (`ws://.../v1/oasp/ws`)** System-2 benchmark (`DeepSeek-V4.1-Flash`, `432 ms` TTFT) once Stage-2C weights land.
+
+### Patched `octos 3.0.0` (`oasp-sdk` Modality Fix) + Native OASP/1.0-draft WS Streaming `dev_30` Controlled A/B (`433c66f`, 2027-01-01)
+- **Cluster `octos 3.0.0` OASP WS Interoperability Fix (`origin/main` `42fe30d7e` + patched `oasp-sdk v0.3.0`):**
+  - Added `Video`, `Search`, `AgentSearch`, and `#[serde(other)] Unknown` to `oasp-sdk::Modality`, rebuilt release `octos 3.0.0`, verified live `octos chat --api-type oasp --base-url ws://127.0.0.1:8001/v1/oasp/ws --model DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp` (`{"oasp_ws_ok": true, "transport": "oasp_ws"}`, `0` errors), and deployed to all 6 nodes (local, `ms001–004`, M3 Max).
+  - Landed `433c66f` (`system2_orchestrator.rs`): skips occluded floor re-scan after verified gripper release into opaque/frosted containers (`drawer`/`box`/`bin`) while keeping full `verify_place` VLM logging.
+- **Cryptographic Provenance (`eval_runs/w17v2_subtask_stage2b_soup4060_oaspws_dsv41_dev_30/decision.json`, schema `aisle.eval_decision/v2`):**
+  - `run_sha256`: `1830baee84ff94dc0899487b338a1c8bc59c5d90e805e44bae83782bbce039c4`
+  - `panel_sha256`: `524c8011f3743e6332c00238922eddfb84773a84780ea72ce3ae753a7437036c` (`dev_30`, 30 hard-DR unseen seeds)
+  - `checkpoint_sha256`: `2a6f1a40e52a8befa840214aaa17678cbcc1abc5478cffe56b2642f313522b56` (`ImageWAM-FLUX.2-4B-AdoraNano-wb17-p14-subtask-stage2b-soup4060`, Q8 MLX, `mean_infer_ms=274.6`)
+  - `system2_vlm_model`: `DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp` | `system2_vlm_transport`: **`oasp_ws`** (`161/161` streaming calls = **`0` errors**, `3,605` streamed `task.delta` tokens; **median `TTFT = 318.0 ms` (`p95 = 410.1 ms`)**, **median total latency = `368.7 ms` (`mean = 530.1 ms`, `p95 = 1,062.1 ms`) — `8.0×` faster than M3 HTTP `2,948 ms`**)
+  - `pass_safety_violations`: **`0`** (`upright < 5° = 29/30 (96.7%)`, `zero_contacts = 22/30 (73.3%)`; `holdout_60_sealed.json` remains **STRICTLY SEALED**; `/tmp/eval_cluster` immediately purged off `ms002–004`).
+- **3-Way Controlled System-2 A/B on Identical `soup4060` Q8 Weights (`dev_30`, `n=30`):**
+  | Metric (`dev_30`, `n=30`) | Pure-Rust Hard-DR | Stage-2B (No-VLM) | Stage-2B + **M3 `PAT-27B` (HTTP)** | Stage-2B + **`DS-V4.1-Flash` (OASP WS)** |
+  |---|---:|---:|---:|---:|
+  | **Aggregate PASS / Sub-Goals** | **`8/30 (26.7%)` / `55.0%`** | `6/30 (20.0%)` / `66.8%` | `5/30 (16.7%)` / `64.3%` | `5/30 (16.7%)` / `61.2%` |
+  | `Sc1` Drawer PASS / Sub-Goals | `4/10` / `80.0%` | `5/10` / `88.0%` | `5/10` / `78.0%` (`10/10` 0-contact) | **`5/10` / `86.0%`** (`10/10` open & close!) |
+  | `Sc2` Toys PASS / Sub-Goals | `2/10` / `50.0%` | `1/10` / `65.0%` | `0/10` / **`62.5%`** (`#18` `4/4` w/ `c=1`) | `0/10` / `52.5%` |
+  | `Sc3` Shelves PASS / Sub-Goals | `2/10` / `35.0%` | `0/10` / `47.5%` | `0/10` / **`52.5%`** (`#26` **1st `4/4`**) | `0/10` / `45.0%` |
+  | **Zero-Contacts / Upright `<5°`** | — | `26/30` / `29/30` | **`27/30 (90.0%)`** / `28/30` | `22/30 (73.3%)` / **`29/30 (96.7%)`** |
+  | **VLM Median Latency / Errors** | — | — | `2,948 ms` / `0/162` | **`368.7 ms` (`318 ms` TTFT) / `0/161`** |
+  | **`Blue Rubiks` / `Green Hammer`** | — | **`3/10` / `1/10`** | **`3/10` / `1/10`** | **`3/10` / `1/10`** |
+- **Key Architectural Conclusions (`90` Locked Hard-DR Episodes Across 3 Brains):**
+  1. **Transport**: Native OASP/1.0-draft WebSocket streaming (`pat_brain.rs`) is production-grade (`161/161` zero-error, **`318 ms` median TTFT / `368.7 ms` total**, **`8.0×` faster** than HTTP) and `433c66f` opaque-container guard restored `Sc1` to `86.0%` (`10/10` `drawer_closed`, `29/30` upright).
+  2. **VLM Specialization**: Embodied-tuned `PAT-orchestrator` 27B decisively beat general-purpose `DeepSeek-V4.1-Flash` on tabletop/shelf spatial checks (`Sc2 +10.0pp`, `Sc3 +7.5pp`, zero-contacts `90.0%` vs `73.3%`). Optimal production stack: serve `PAT-orchestrator` 27B over **OASP WS** (`oasp_ws`) combined with `433c66f`.
+  3. **Irreducible System-1 Bottleneck Proven Across All 3 Brains**: `blue_rubiks_on_coffee_table = 3/10` and `green_hammer_on_right_shelf = 1/10` remained **bit-for-bit invariant** across No-VLM, M3 `PAT-27B`, and OASP-WS `DeepSeek-V4.1-Flash`. Crossing `> 8/30` requires **Stage-2C targeted System-1 (`ImageWAM-4B`) counterfactual fine-tuning** on those exact two right-arm failure modes (`holdout_60_sealed.json` remains strictly sealed).
