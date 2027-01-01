@@ -1800,7 +1800,7 @@ pub fn run_system2_episode(
                         };
 
                         let label = format!("place_{}", rule.color);
-                        let _ = run_wam_burst(
+                        let place_verified_release = run_wam_burst(
                             &mut burst_state,
                             &mut l2,
                             &label,
@@ -1822,7 +1822,8 @@ pub fn run_system2_episode(
                                     false
                                 }
                             },
-                        );
+                        )
+                        .unwrap_or(false);
 
                         // CRITICAL 3-STAGE COLLISION-FREE RETRACTION (matching `nano_dora_node`)
                         let _ = l2.call_manip("open_gripper", json!({ "val": -0.295, "arm": arm_str }));
@@ -1904,7 +1905,18 @@ pub fn run_system2_episode(
                                             pat.calls.last().map(|c| c.latency_ms).unwrap_or(0.0)
                                         );
                                         if !done && sort_round + 1 < max_sort_rounds {
-                                            need_recovery_round = true;
+                                            let rec_lc = rec_name.to_ascii_lowercase();
+                                            let opaque_container = rec_lc.contains("drawer")
+                                                || rec_lc.contains("box")
+                                                || rec_lc.contains("bin");
+                                            if opaque_container && place_verified_release {
+                                                println!(
+                                                    "[pat] Opaque/frosted container '{}' with verified gripper release -> keeping placement (skipping occluded floor re-scan).",
+                                                    rec_name
+                                                );
+                                            } else {
+                                                need_recovery_round = true;
+                                            }
                                         }
                                     }
                                     Err(e) => eprintln!("[pat:verify_place] warning: {e}"),
