@@ -237,6 +237,12 @@ fn run_suite() -> Result<(), String> {
     settings_map.insert("system2".into(), json!(system2));
     if let Some(ref vm) = resolved_vlm_model {
         settings_map.insert("system2_vlm_model".into(), json!(vm));
+        if system2_vlm_endpoint
+            .as_deref()
+            .is_some_and(dorobot_dora_factory::pat_brain::is_oasp_ws_endpoint)
+        {
+            settings_map.insert("system2_vlm_transport".into(), json!("oasp_ws"));
+        }
     }
     settings_map.insert("use_stage_prompts".into(), json!(use_stage_prompts));
     settings_map.insert("zero_strafe".into(), json!(zero_strafe));

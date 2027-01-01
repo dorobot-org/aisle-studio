@@ -1335,8 +1335,14 @@ pub fn run_system2_episode(
             .system2_vlm_model
             .as_deref()
             .unwrap_or("PAT-orchestrator");
-        println!("[pat] System-2 VLM Brain enabled: model={m} endpoint={ep}");
-        PatBrainClient::new(ep, m, cfg.bearer_token.clone())
+        let client = PatBrainClient::new(ep, m, cfg.bearer_token.clone());
+        println!(
+            "[pat] System-2 VLM Brain enabled: model={} transport={} endpoint={}",
+            client.model(),
+            client.transport_name(),
+            client.endpoint_summary()
+        );
+        client
     });
 
     // If PAT-orchestrator (27B VLM) is active, perform initial visual task decomposition on the
@@ -2210,7 +2216,9 @@ pub fn run_system2_episode(
                 "pat_trace.json",
                 &json!({
                     "model": pat.model(),
+                    "transport": pat.transport_name(),
                     "endpoint": pat.endpoint_summary(),
+                    "engine_epoch_id": pat.oasp_engine_epoch(),
                     "calls": pat.calls,
                 }),
             )?;
