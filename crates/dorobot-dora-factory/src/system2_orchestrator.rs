@@ -1778,14 +1778,19 @@ pub fn run_system2_episode(
                         let _ = safe_retreat_from_receptacle(&mut l2, rec.approach_yaw_deg);
                         need_recovery_round = sort_round + 1 < max_sort_rounds;
                     } else {
-                        let before_place_png = if pat_brain.is_some() {
-                            let _ = l2.call_manip(
-                                "head_look",
-                                json!({ "pan_rad": 0.0, "tilt_rad": 0.32, "steps": 16 }),
-                            );
-                            http_bytes(&cfg.arena_url, "/camera/head.png").ok()
+                        let (before_place_png, saved_head_pose) = if pat_brain.is_some() {
+                            // CRITICAL: NEVER move head_pan/head_tilt before ImageWAM `place`!
+                            // `dock_to_receptacle_arm` / `carry_posture` already set the exact
+                            // in-distribution head tilt (`0.14` table / `0.28` box / `0.45` drawer/shelf).
+                            let hp = l2.get_sense().ok().map(|s| {
+                                (
+                                    s["encoders_by_name"]["head_pan_joint"].as_f64().unwrap_or(0.0),
+                                    s["encoders_by_name"]["head_tilt_joint"].as_f64().unwrap_or(0.32),
+                                )
+                            });
+                            (http_bytes(&cfg.arena_url, "/camera/head.png").ok(), hp)
                         } else {
-                            None
+                            (None, None)
                         };
 
                         let label = format!("place_{}", rule.color);
@@ -1864,14 +1869,16 @@ pub fn run_system2_episode(
                             );
                         }
                         // PAT Brain pixel-aligned BEFORE-vs-NOW post-place verification BEFORE backing up
-                        // (identical docked `(x, y, yaw)` and `head_tilt = 0.32` with arm tucked back!).
+                        // (restoring exact pre-place `(head_pan, head_tilt)` at identical docked `(x, y, yaw)`!).
                         if let (Some(pat), Some(before_png)) =
                             (pat_brain.as_mut(), before_place_png.as_ref())
                         {
-                            let _ = l2.call_manip(
-                                "head_look",
-                                json!({ "pan_rad": 0.0, "tilt_rad": 0.32, "steps": 16 }),
-                            );
+                            if let Some((hpan, htilt)) = saved_head_pose {
+                                let _ = l2.call_manip(
+                                    "head_look",
+                                    json!({ "pan_rad": hpan, "tilt_rad": htilt, "steps": 14 }),
+                                );
+                            }
                             if let Ok(now_png) = http_bytes(&cfg.arena_url, "/camera/head.png") {
                                 let step_goal =
                                     format!("Place the {obj_label} onto/into the {rec_name}.");
