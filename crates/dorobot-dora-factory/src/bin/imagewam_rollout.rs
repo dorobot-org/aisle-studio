@@ -24,7 +24,11 @@ fn print_usage() {
          --checkpoint-sha256 <HEX>    Require responses from these exact weights\n\
          --token <BEARER_TOKEN>       OASP/OminiX-API Bearer token\n\
          --publish-dir <DIR>          Evidence Replay output directory (e.g. ~/Library/Application Support/AISLE Studio/aisle)\n\
-         --action-space <native14|aloha> Action contract (default: aloha; use native14 for Stage-1 Adora Nano FLUX.2-4B)\n\
+         --action-space <native17_p14|native17|native14|aloha> Action contract (default: aloha)\n\
+         --system2                    Use System-2 Outer-Loop (onboard-RGB nav & align) x System-1 ImageWAM\n\
+         --stage-prompts              Switch canonical 12-stage sub-task prompts per stage in --system2 mode\n\
+         --zero-strafe                Zero lateral strafe velocity during whole-body 17-DoF execution\n\
+         --base-vel-gain <F64>        Linear base velocity gain for whole-body 17-DoF execution (default: 1.0)\n\
          --best-of-k <N>              Stage-2A kinematic safety filter candidates per cycle (default: 1)\n\
          --panel-seed <U64>           Use deterministic ADR 0004 panel reset with this seed\n\
          --domain-rand                Enable domain randomization on --panel-seed reset\n\
@@ -59,6 +63,10 @@ fn main() {
     let mut prompt = String::from("fold the t-shirt neatly");
     let mut publish_dir: Option<PathBuf> = None;
     let mut action_space = ImageWamActionSpace::AlohaRetarget;
+    let mut system2 = false;
+    let mut use_stage_prompts = false;
+    let mut zero_strafe = false;
+    let mut base_vel_gain: f64 = 1.0;
     let mut best_of_k: usize = 1;
     let mut panel_seed: Option<u64> = None;
     let mut domain_rand = false;
@@ -99,6 +107,12 @@ fn main() {
                     eprintln!("{e}");
                     std::process::exit(2);
                 });
+            }
+            "--system2" => system2 = true,
+            "--stage-prompts" => use_stage_prompts = true,
+            "--zero-strafe" => zero_strafe = true,
+            "--base-vel-gain" => {
+                base_vel_gain = next(&mut i).parse().unwrap_or_else(|_| usage());
             }
             "--best-of-k" => best_of_k = positive_count("--best-of-k", next(&mut i)),
             "--panel-seed" => panel_seed = Some(next(&mut i).parse().unwrap_or_else(|_| usage())),
@@ -164,7 +178,9 @@ fn main() {
         build_panel_reset_payload(&sc_doc, &entry, "adhoc").0
     });
     let sim_steps_per_action = sim_steps.unwrap_or(match action_space {
-        ImageWamActionSpace::Native14 => 5, // 100 Hz sim / 5 = exact 20 Hz training fps
+        ImageWamActionSpace::Native14
+        | ImageWamActionSpace::Native17
+        | ImageWamActionSpace::Native17P14 => 5, // 100 Hz sim / 5 = exact 20 Hz training fps
         ImageWamActionSpace::AlohaRetarget => 8,
     });
 
@@ -185,10 +201,16 @@ fn main() {
         head_tilt_rad: head_tilt,
         approach_base_pose: approach_base,
         hybrid_nav: false,
+        system2,
+        use_stage_prompts,
+        zero_strafe,
+        base_vel_gain,
         workspace,
         action_space,
         best_of_k,
         custom_reset_payload,
+        system2_vlm_endpoint: None,
+        system2_vlm_model: None,
     };
 
     println!(

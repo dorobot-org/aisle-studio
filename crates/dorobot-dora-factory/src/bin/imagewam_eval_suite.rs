@@ -29,8 +29,14 @@ fn print_usage() {
          --checkpoint-sha256 <HEX>   Pin exact weights (otherwise HTTP /health is required)\n\
          --finalize                   Validate a completed run offline without starting trials\n\
          --token <BEARER>              OASP/HTTP Bearer token\n\
-         --action-space <native14|aloha> Action contract (default: native14)\n\
+         --action-space <native17_p14|native17|native14|aloha> Action contract (default: native14)\n\
          --hybrid-nav                  Stage-1 Hierarchical Hybrid mode: navigate and verify odometry before each station prompt\n\
+         --system2                     System-2 Outer-Loop (onboard-RGB station align + carry lift + dock) x System-1 ImageWAM\n\
+         --system2-vlm-endpoint <URL>  System-2 VLM Brain OpenAI endpoint (e.g. http://10.145.202.56:8028 for M3 PAT-orchestrator 27B)\n\
+         --system2-vlm-model <ID>      System-2 VLM Brain model ID (default: PAT-orchestrator)\n\
+         --stage-prompts               Switch canonical 12-stage sub-task prompts per stage in --system2 mode\n\
+         --zero-strafe                 Zero lateral strafe velocity during whole-body 17-DoF execution\n\
+         --base-vel-gain <F64>         Linear base velocity gain for whole-body 17-DoF execution (default: 1.0)\n\
          --best-of-k <N>               Stage-2A kinematic safety filter candidate count (default: 1)\n\
          --cycles <N>                  Closed-loop replan cycles per episode (default: 40)\n\
          --exec-horizon <N>            Actions executed per 16-step chunk (default: 8)\n\
@@ -65,6 +71,12 @@ fn run_suite() -> Result<(), String> {
     let mut scenarios_dir = PathBuf::from("tools/dora_skill_factory/scenarios");
     let mut action_space = ImageWamActionSpace::Native14;
     let mut hybrid_nav = false;
+    let mut system2 = false;
+    let mut system2_vlm_endpoint: Option<String> = None;
+    let mut system2_vlm_model: Option<String> = None;
+    let mut use_stage_prompts = false;
+    let mut zero_strafe = false;
+    let mut base_vel_gain: f64 = 1.0;
     let mut best_of_k: usize = 1;
     let mut cycles: usize = 40;
     let mut exec_horizon: usize = 8;
@@ -99,6 +111,14 @@ fn run_suite() -> Result<(), String> {
                 });
             }
             "--hybrid-nav" => hybrid_nav = true,
+            "--system2" => system2 = true,
+            "--system2-vlm-endpoint" => system2_vlm_endpoint = Some(next(&mut i)),
+            "--system2-vlm-model" => system2_vlm_model = Some(next(&mut i)),
+            "--stage-prompts" => use_stage_prompts = true,
+            "--zero-strafe" => zero_strafe = true,
+            "--base-vel-gain" => {
+                base_vel_gain = next(&mut i).parse().unwrap_or_else(|_| usage());
+            }
             "--best-of-k" => best_of_k = positive_count("--best-of-k", next(&mut i)),
             "--cycles" => cycles = positive_count("--cycles", next(&mut i)),
             "--exec-horizon" => exec_horizon = positive_count("--exec-horizon", next(&mut i)),
@@ -198,12 +218,41 @@ fn run_suite() -> Result<(), String> {
         None => discover_checkpoint(&endpoint, &model)?,
     };
     let sim_steps_per_action = sim_steps.unwrap_or(match action_space {
-        ImageWamActionSpace::Native14 => 5,
+        ImageWamActionSpace::Native14
+        | ImageWamActionSpace::Native17
+        | ImageWamActionSpace::Native17P14 => 5,
         ImageWamActionSpace::AlohaRetarget => 8,
     });
-    let settings = json!({"kind":"imagewam","model":model,"checkpoint_sha256":checkpoint,
-        "action_space":action_space.as_str(),"hybrid_nav":hybrid_nav,"best_of_k":best_of_k,"cycles":cycles,
-        "exec_horizon":exec_horizon,"sim_steps_per_action":sim_steps_per_action,"flow_steps":flow_steps});
+    let resolved_vlm_model = system2_vlm_endpoint.as_ref().map(|_| {
+        system2_vlm_model
+            .clone()
+            .unwrap_or_else(|| "PAT-orchestrator".to_owned())
+    });
+    let mut settings_map = serde_json::Map::new();
+    settings_map.insert("kind".into(), json!("imagewam"));
+    settings_map.insert("model".into(), json!(model));
+    settings_map.insert("checkpoint_sha256".into(), json!(checkpoint));
+    settings_map.insert("action_space".into(), json!(action_space.as_str()));
+    settings_map.insert("hybrid_nav".into(), json!(hybrid_nav));
+    settings_map.insert("system2".into(), json!(system2));
+    if let Some(ref vm) = resolved_vlm_model {
+        settings_map.insert("system2_vlm_model".into(), json!(vm));
+        if system2_vlm_endpoint
+            .as_deref()
+            .is_some_and(dorobot_dora_factory::pat_brain::is_oasp_ws_endpoint)
+        {
+            settings_map.insert("system2_vlm_transport".into(), json!("oasp_ws"));
+        }
+    }
+    settings_map.insert("use_stage_prompts".into(), json!(use_stage_prompts));
+    settings_map.insert("zero_strafe".into(), json!(zero_strafe));
+    settings_map.insert("base_vel_gain".into(), json!(base_vel_gain));
+    settings_map.insert("best_of_k".into(), json!(best_of_k));
+    settings_map.insert("cycles".into(), json!(cycles));
+    settings_map.insert("exec_horizon".into(), json!(exec_horizon));
+    settings_map.insert("sim_steps_per_action".into(), json!(sim_steps_per_action));
+    settings_map.insert("flow_steps".into(), json!(flow_steps));
+    let settings = Value::Object(settings_map);
     let resolve = |id: &str| scenarios_dir.join(format!("{id}.json"));
     let panel = if let Some(public) = public {
         public
@@ -220,7 +269,19 @@ fn run_suite() -> Result<(), String> {
         )?;
         load_panel(&panel_path, true)?
     };
-    let controller = format!("imagewam:{model}:{}:k={best_of_k}", action_space.as_str());
+    let mode_tag = if system2 {
+        match (resolved_vlm_model.as_deref(), use_stage_prompts) {
+            (Some(vm), true) => format!("sys2-vlm({vm})-subtask"),
+            (Some(vm), false) => format!("sys2-vlm({vm})"),
+            (None, true) => "sys2-subtask".to_owned(),
+            (None, false) => "sys2".to_owned(),
+        }
+    } else if hybrid_nav {
+        "hybrid".to_owned()
+    } else {
+        "direct".to_owned()
+    };
+    let controller = format!("imagewam:{model}:{}:{mode_tag}:k={best_of_k}", action_space.as_str());
     let run = Run::open(&out_dir, panel, &controller, settings, resolve)?;
     inputs.canonicalize()?;
     if !finalize {
@@ -259,10 +320,16 @@ fn run_suite() -> Result<(), String> {
                 head_tilt_rad: 0.55,
                 approach_base_pose: None,
                 hybrid_nav,
+                system2,
+                use_stage_prompts,
+                zero_strafe,
+                base_vel_gain,
                 workspace: AlohaNanoWorkspace::nano_base_tabletop(0.035, 0.44),
                 action_space,
                 best_of_k,
                 custom_reset_payload: Some(payload),
+                system2_vlm_endpoint: system2_vlm_endpoint.clone(),
+                system2_vlm_model: resolved_vlm_model.clone(),
             };
             let summary = run_imagewam_panel_episode(&cfg, scenario).map_err(|e| {
                 format!(

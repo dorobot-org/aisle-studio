@@ -1,0 +1,1625 @@
+{
+  "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+  "settings": {
+    "kind": "imagewam",
+    "model": "ImageWAM-FLUX.2-4B-AdoraNano-wb17-p14-subtask-stage2c-clean-soup254530",
+    "checkpoint_sha256": "0210d01a8b0e05f7f6dcc4fd729e5a40df8ba24ba53699708630c062bd011134",
+    "action_space": "native17_p14",
+    "hybrid_nav": false,
+    "system2": true,
+    "use_stage_prompts": true,
+    "zero_strafe": true,
+    "base_vel_gain": 1.48,
+    "best_of_k": 1,
+    "cycles": 55,
+    "exec_horizon": 8,
+    "sim_steps_per_action": 5,
+    "flow_steps": 4,
+    "scenario_sha256": {
+      "tidybot_02_toys_table_box": "a7f67cb5bae0fc5eb984e33c30e2a7291c7d63371381ca4ea0cec7e974a9f4a8",
+      "tidybot_03_three_shelves": "095276bedcb52861e22788f6da1f1cfb03d36607353c13332f6c0a6b8ec2cad9",
+      "tidybot_bimanual_plastic_drawer_open_place_close": "f115f3cddd91f48ff530d0544f8bdff291c977d41c4a33a61b179ece034b5931"
+    },
+    "source_sha256": "3f095479d1ca5e8c364b04f038508af2543d36a5ed51da1ed1f48d23f77ccfb2"
+  },
+  "schema": "aisle.eval_decision/v2",
+  "run_id": "out",
+  "panel_id": "dev_30",
+  "panel_sha256": "524c8011f3743e6332c00238922eddfb84773a84780ea72ce3ae753a7437036c",
+  "judge_contract_version": "aisle.judge_contract/v2",
+  "controller": "imagewam:ImageWAM-FLUX.2-4B-AdoraNano-wb17-p14-subtask-stage2c-clean-soup254530:native17_p14:sys2-subtask:k=1",
+  "episodes_total": 30,
+  "episodes_passed": 7,
+  "pass_rate": 0.23333333333333334,
+  "mean_subgoal_ratio": 0.6266666666666667,
+  "pass_safety_violations": 0,
+  "total_safety_violations": 8,
+  "borderline_pass_indices": [
+    6
+  ],
+  "mean_infer_ms": 275.4169015109404,
+  "per_scenario": {
+    "tidybot_02_toys_table_box": {
+      "scenario_id": "tidybot_02_toys_table_box",
+      "episodes": 10,
+      "passed": 2,
+      "pass_rate": 0.2,
+      "mean_subgoal_ratio": 0.625,
+      "hard_safety_violations": 2,
+      "borderline_passes": 0,
+      "median_wall_time_s": 1974.146747833
+    },
+    "tidybot_03_three_shelves": {
+      "scenario_id": "tidybot_03_three_shelves",
+      "episodes": 10,
+      "passed": 0,
+      "pass_rate": 0.0,
+      "mean_subgoal_ratio": 0.475,
+      "hard_safety_violations": 4,
+      "borderline_passes": 0,
+      "median_wall_time_s": 1842.603310792
+    },
+    "tidybot_bimanual_plastic_drawer_open_place_close": {
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "episodes": 10,
+      "passed": 5,
+      "pass_rate": 0.5,
+      "mean_subgoal_ratio": 0.78,
+      "hard_safety_violations": 2,
+      "borderline_passes": 1,
+      "median_wall_time_s": 1537.53413125
+    }
+  },
+  "records": [
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "2639274d274f84735be5f54c5880cc29deb350180f3338d99e807a6483370ba0",
+      "max_chunk_ms": 463.977917,
+      "index": 0,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 1000001,
+      "passed": true,
+      "timed_out": false,
+      "sim_ticks": 21949,
+      "sim_time_s": 219.4899950940162,
+      "wall_time_s": 1408.473236917,
+      "avg_infer_ms": 264.5946554893616,
+      "subgoals": {
+        "binary_passed": true,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": true,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 0.5040668864651906,
+        "subgoal_passed": 5,
+        "subgoal_total": 5,
+        "subgoal_ratio": 1.0,
+        "failed_checks": [],
+        "subgoal_flags": {
+          "blue_cube_in_drawer": true,
+          "drawer_closed": true,
+          "drawer_opened_peak": true,
+          "purple_pet_toy_untouched": true,
+          "red_cube_in_drawer": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          -0.044,
+          -0.027,
+          7.2
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798847827934885000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-bimanual-plastic-drawer-open-place-close-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "9854c99e7f0c2fc93f411abc0790edad954313906b00cbbd40a2eb5dd1b1755a",
+      "max_chunk_ms": 321.370916,
+      "index": 1,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 1000002,
+      "passed": true,
+      "timed_out": false,
+      "sim_ticks": 23689,
+      "sim_time_s": 236.8899947050959,
+      "wall_time_s": 1537.53413125,
+      "avg_infer_ms": 265.15594996799996,
+      "subgoals": {
+        "binary_passed": true,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": true,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 0.6458820757220837,
+        "subgoal_passed": 5,
+        "subgoal_total": 5,
+        "subgoal_ratio": 1.0,
+        "failed_checks": [],
+        "subgoal_flags": {
+          "blue_cube_in_drawer": true,
+          "drawer_closed": true,
+          "drawer_opened_peak": true,
+          "purple_pet_toy_untouched": true,
+          "red_cube_in_drawer": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.032,
+          0.018,
+          -1.2
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798847827961408000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-bimanual-plastic-drawer-open-place-close-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "543083661acf955610d5b2fc135162213ea31ea97ee900bfca0192e036f2e639",
+      "max_chunk_ms": 468.59562500000004,
+      "index": 2,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 1000003,
+      "passed": true,
+      "timed_out": false,
+      "sim_ticks": 21627,
+      "sim_time_s": 216.2699951659888,
+      "wall_time_s": 1416.874500625,
+      "avg_infer_ms": 269.89908776923085,
+      "subgoals": {
+        "binary_passed": true,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": true,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 0.4150182595098411,
+        "subgoal_passed": 5,
+        "subgoal_total": 5,
+        "subgoal_ratio": 1.0,
+        "failed_checks": [],
+        "subgoal_flags": {
+          "blue_cube_in_drawer": true,
+          "drawer_closed": true,
+          "drawer_opened_peak": true,
+          "purple_pet_toy_untouched": true,
+          "red_cube_in_drawer": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.054,
+          -0.038,
+          -3.6
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798847828123854000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-bimanual-plastic-drawer-open-place-close-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "c6b748a4c537aa40c29d62c7f9296145a1796c72baa7a18bf4b71f4e70a8c824",
+      "max_chunk_ms": 281.269625,
+      "index": 3,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 1000004,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 26993,
+      "sim_time_s": 269.92999396659434,
+      "wall_time_s": 1863.37864,
+      "avg_infer_ms": 268.32963314090904,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": true,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": false,
+        "contacts_count": 1,
+        "peak_tilt_deg": 3.3087196824602487,
+        "subgoal_passed": 2,
+        "subgoal_total": 5,
+        "subgoal_ratio": 0.4,
+        "failed_checks": [
+          "blue_cube_in_drawer",
+          "drawer_opened_peak",
+          "red_cube_in_drawer",
+          "zero_furniture_contacts"
+        ],
+        "subgoal_flags": {
+          "blue_cube_in_drawer": false,
+          "drawer_closed": true,
+          "drawer_opened_peak": false,
+          "purple_pet_toy_untouched": true,
+          "red_cube_in_drawer": false
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          -0.055,
+          0.021,
+          -6.4
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798847828092913000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-bimanual-plastic-drawer-open-place-close-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "72135b8612daec1f077da0860415ca878ec7706bdf306fb0d639fd4b31e9c02c",
+      "max_chunk_ms": 519.485084,
+      "index": 4,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 1000005,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 24442,
+      "sim_time_s": 244.41999453678727,
+      "wall_time_s": 1722.3801295,
+      "avg_infer_ms": 294.90517327093596,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 0.4327526163369139,
+        "subgoal_passed": 3,
+        "subgoal_total": 5,
+        "subgoal_ratio": 0.6,
+        "failed_checks": [
+          "blue_cube_in_drawer",
+          "red_cube_in_drawer"
+        ],
+        "subgoal_flags": {
+          "blue_cube_in_drawer": false,
+          "drawer_closed": true,
+          "drawer_opened_peak": true,
+          "purple_pet_toy_untouched": true,
+          "red_cube_in_drawer": false
+        },
+        "borderline_pass": false,
+        "borderline_reasons": [
+          "purple_pet_toy_untouched: 0.02703m near 0.03000m",
+          "purple_pet_toy_untouched: 0.02715m near 0.03000m",
+          "purple_pet_toy_untouched: 0.02724m near 0.03000m",
+          "purple_pet_toy_untouched: 0.02727m near 0.03000m",
+          "purple_pet_toy_untouched: 0.02730m near 0.03000m"
+        ]
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          -0.02,
+          -0.029,
+          1.9
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798847828338728000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-bimanual-plastic-drawer-open-place-close-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "b46d09a0304fed5e4171b855222826ac95b18145a4f30f176af78eb56ae19f47",
+      "max_chunk_ms": 331.19387500000005,
+      "index": 5,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 1000006,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 16625,
+      "sim_time_s": 166.24999628402293,
+      "wall_time_s": 1063.56639075,
+      "avg_infer_ms": 288.87405837500006,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": false,
+        "contacts_count": 0,
+        "peak_tilt_deg": 11.775432615129466,
+        "subgoal_passed": 2,
+        "subgoal_total": 5,
+        "subgoal_ratio": 0.4,
+        "failed_checks": [
+          "blue_cube_in_drawer",
+          "drawer_closed",
+          "red_cube_in_drawer",
+          "upright_supported"
+        ],
+        "subgoal_flags": {
+          "blue_cube_in_drawer": false,
+          "drawer_closed": false,
+          "drawer_opened_peak": true,
+          "purple_pet_toy_untouched": true,
+          "red_cube_in_drawer": false
+        },
+        "borderline_pass": false,
+        "borderline_reasons": [
+          "drawer_opened_peak: 0.19463m near 0.18000m"
+        ]
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.009,
+          -0.013,
+          -1.8
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798847828365631000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-bimanual-plastic-drawer-open-place-close-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "4c8598ebaf387c86fd43308eb211d4188c7367bbb0aad775b44ba5a13270e0bf",
+      "max_chunk_ms": 430.9895,
+      "index": 6,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 1000007,
+      "passed": true,
+      "timed_out": false,
+      "sim_ticks": 22077,
+      "sim_time_s": 220.76999506540596,
+      "wall_time_s": 1442.604415334,
+      "avg_infer_ms": 263.4901147539682,
+      "subgoals": {
+        "binary_passed": true,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": true,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 0.16680489459395184,
+        "subgoal_passed": 5,
+        "subgoal_total": 5,
+        "subgoal_ratio": 1.0,
+        "failed_checks": [],
+        "subgoal_flags": {
+          "blue_cube_in_drawer": true,
+          "drawer_closed": true,
+          "drawer_opened_peak": true,
+          "purple_pet_toy_untouched": true,
+          "red_cube_in_drawer": true
+        },
+        "borderline_pass": true,
+        "borderline_reasons": [
+          "drawer_opened_peak: 0.19172m near 0.18000m"
+        ]
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.021,
+          -0.034,
+          -0.3
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798847828445132000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-bimanual-plastic-drawer-open-place-close-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "c58f683ae5a9a53b29b016ff8ba1d8af36a2f35b948a7b31bea72f25173fea26",
+      "max_chunk_ms": 320.987792,
+      "index": 7,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 1000008,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 24715,
+      "sim_time_s": 247.14999447576702,
+      "wall_time_s": 1691.910075958,
+      "avg_infer_ms": 261.4887851878454,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 1.8447879954943276,
+        "subgoal_passed": 3,
+        "subgoal_total": 5,
+        "subgoal_ratio": 0.6,
+        "failed_checks": [
+          "blue_cube_in_drawer",
+          "red_cube_in_drawer"
+        ],
+        "subgoal_flags": {
+          "blue_cube_in_drawer": false,
+          "drawer_closed": true,
+          "drawer_opened_peak": true,
+          "purple_pet_toy_untouched": true,
+          "red_cube_in_drawer": false
+        },
+        "borderline_pass": false,
+        "borderline_reasons": [
+          "drawer_opened_peak: 0.18583m near 0.18000m"
+        ]
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          -0.004,
+          0.039,
+          7.9
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798847828467060000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-bimanual-plastic-drawer-open-place-close-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "08d184e684df4c1979c4000e3365224d0601d45c778d23f208db8d5f9b2e5321",
+      "max_chunk_ms": 317.648667,
+      "index": 8,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 1000009,
+      "passed": true,
+      "timed_out": false,
+      "sim_ticks": 22915,
+      "sim_time_s": 229.14999487809837,
+      "wall_time_s": 1487.424916667,
+      "avg_infer_ms": 264.968663046875,
+      "subgoals": {
+        "binary_passed": true,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": true,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 0.298879477592842,
+        "subgoal_passed": 5,
+        "subgoal_total": 5,
+        "subgoal_ratio": 1.0,
+        "failed_checks": [],
+        "subgoal_flags": {
+          "blue_cube_in_drawer": true,
+          "drawer_closed": true,
+          "drawer_opened_peak": true,
+          "purple_pet_toy_untouched": true,
+          "red_cube_in_drawer": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.015,
+          0.054,
+          -3.7
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798849236867907000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-bimanual-plastic-drawer-open-place-close-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "f6b4016058d14fcf2df626bbefd2a2b2af2a5e5ae2d8bb7138e66924d2d907fb",
+      "max_chunk_ms": 320.641666,
+      "index": 9,
+      "scenario_id": "tidybot_bimanual_plastic_drawer_open_place_close",
+      "seed": 1000010,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 23880,
+      "sim_time_s": 238.79999466240406,
+      "wall_time_s": 1627.464583291,
+      "avg_infer_ms": 266.16010852631587,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 0.6221459909835448,
+        "subgoal_passed": 4,
+        "subgoal_total": 5,
+        "subgoal_ratio": 0.8,
+        "failed_checks": [
+          "red_cube_in_drawer"
+        ],
+        "subgoal_flags": {
+          "blue_cube_in_drawer": true,
+          "drawer_closed": true,
+          "drawer_opened_peak": true,
+          "purple_pet_toy_untouched": true,
+          "red_cube_in_drawer": false
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          -0.011,
+          -0.042,
+          -2.0
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798849365645515000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-bimanual-plastic-drawer-open-place-close-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "c59e83ca685b4fec4c40efb41dc761a493ad44c3607345e28dbf0244521ef25c",
+      "max_chunk_ms": 279.938625,
+      "index": 10,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 1000101,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 5268,
+      "sim_time_s": 52.67999882251024,
+      "wall_time_s": 314.024587541,
+      "avg_infer_ms": 268.4221524687499,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": false,
+        "contacts_count": 0,
+        "peak_tilt_deg": 5.627928659699143,
+        "subgoal_passed": 0,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.0,
+        "failed_checks": [
+          "blue_rubiks_on_coffee_table",
+          "green_toy_car_tossed_in_box",
+          "red_rubiks_on_coffee_table",
+          "upright_supported",
+          "yellow_toy_block_tossed_in_box"
+        ],
+        "subgoal_flags": {
+          "blue_rubiks_on_coffee_table": false,
+          "green_toy_car_tossed_in_box": false,
+          "red_rubiks_on_coffee_table": false,
+          "yellow_toy_block_tossed_in_box": false
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.049,
+          0.007,
+          -10.7
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798849245250890000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-02-toys-table-box-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "26d9c1c745175ddfae9c0d8005fc4c4c2ec24f34064c7f55eb84f357865a33fe",
+      "max_chunk_ms": 474.14162500000003,
+      "index": 11,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 1000102,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 30862,
+      "sim_time_s": 308.61999310180545,
+      "wall_time_s": 1897.24875175,
+      "avg_infer_ms": 270.34289096815286,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 0.22808106258211316,
+        "subgoal_passed": 1,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.25,
+        "failed_checks": [
+          "blue_rubiks_on_coffee_table",
+          "red_rubiks_on_coffee_table",
+          "yellow_toy_block_tossed_in_box"
+        ],
+        "subgoal_flags": {
+          "blue_rubiks_on_coffee_table": false,
+          "green_toy_car_tossed_in_box": true,
+          "red_rubiks_on_coffee_table": false,
+          "yellow_toy_block_tossed_in_box": false
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          -0.031,
+          0.035,
+          -1.6
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798849691783562000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-02-toys-table-box-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "64770397400e9d112891537abbc32445101f714b0a8516f32c9539ac3ef42bdc",
+      "max_chunk_ms": 320.393084,
+      "index": 12,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 1000103,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 29977,
+      "sim_time_s": 299.76999329961836,
+      "wall_time_s": 1966.645516291,
+      "avg_infer_ms": 291.34830989221564,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 2.348835202742318,
+        "subgoal_passed": 3,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.75,
+        "failed_checks": [
+          "blue_rubiks_on_coffee_table"
+        ],
+        "subgoal_flags": {
+          "blue_rubiks_on_coffee_table": false,
+          "green_toy_car_tossed_in_box": true,
+          "red_rubiks_on_coffee_table": true,
+          "yellow_toy_block_tossed_in_box": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          -0.003,
+          0.014,
+          8.8
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798849550902235000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-02-toys-table-box-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "a953b1520316052e4d87a18342e0920775d81eda41a1e38ee2d0a73162a9a53f",
+      "max_chunk_ms": 326.511708,
+      "index": 13,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 1000104,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 31225,
+      "sim_time_s": 312.2499930206686,
+      "wall_time_s": 2018.884807708,
+      "avg_infer_ms": 290.67513136551713,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 2.0560013792332317,
+        "subgoal_passed": 3,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.75,
+        "failed_checks": [
+          "green_toy_car_tossed_in_box"
+        ],
+        "subgoal_flags": {
+          "blue_rubiks_on_coffee_table": true,
+          "green_toy_car_tossed_in_box": false,
+          "red_rubiks_on_coffee_table": true,
+          "yellow_toy_block_tossed_in_box": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.005,
+          -0.011,
+          3.3
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798848892082309000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-02-toys-table-box-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "18d95daa1955958b177db4f5b9ad23f849cb58470a67c302c0726a64c678a045",
+      "max_chunk_ms": 476.753125,
+      "index": 14,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 1000105,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 27775,
+      "sim_time_s": 277.7499937918037,
+      "wall_time_s": 1814.979480833,
+      "avg_infer_ms": 266.7106002380952,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 4.388037177459628,
+        "subgoal_passed": 3,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.75,
+        "failed_checks": [
+          "red_rubiks_on_coffee_table"
+        ],
+        "subgoal_flags": {
+          "blue_rubiks_on_coffee_table": true,
+          "green_toy_car_tossed_in_box": true,
+          "red_rubiks_on_coffee_table": false,
+          "yellow_toy_block_tossed_in_box": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          -0.018,
+          0.034,
+          -10.4
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798849271196892000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-02-toys-table-box-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "299aede52cd73b1f33535894e1af0228a5c111c93e2201e7368daedf2f69adbc",
+      "max_chunk_ms": 359.192917,
+      "index": 15,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 1000106,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 30756,
+      "sim_time_s": 307.5599931254983,
+      "wall_time_s": 1974.146747833,
+      "avg_infer_ms": 263.61984607092194,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 4.244699656000898,
+        "subgoal_passed": 3,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.75,
+        "failed_checks": [
+          "blue_rubiks_on_coffee_table"
+        ],
+        "subgoal_flags": {
+          "blue_rubiks_on_coffee_table": false,
+          "green_toy_car_tossed_in_box": true,
+          "red_rubiks_on_coffee_table": true,
+          "yellow_toy_block_tossed_in_box": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.054,
+          -0.002,
+          -3.5
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798849520522370000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-02-toys-table-box-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "2624712b0f7fad556926b652472c82d02e6ffeb6f0b2054054000030d3fec287",
+      "max_chunk_ms": 318.84979200000004,
+      "index": 16,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 1000107,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 11149,
+      "sim_time_s": 111.48999750800431,
+      "wall_time_s": 728.631192167,
+      "avg_infer_ms": 279.64600806557394,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": false,
+        "contacts_count": 0,
+        "peak_tilt_deg": 15.806308171924556,
+        "subgoal_passed": 1,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.25,
+        "failed_checks": [
+          "blue_rubiks_on_coffee_table",
+          "green_toy_car_tossed_in_box",
+          "upright_supported",
+          "yellow_toy_block_tossed_in_box"
+        ],
+        "subgoal_flags": {
+          "blue_rubiks_on_coffee_table": false,
+          "green_toy_car_tossed_in_box": false,
+          "red_rubiks_on_coffee_table": true,
+          "yellow_toy_block_tossed_in_box": false
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          -0.046,
+          0.019,
+          3.6
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798850724372891000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-02-toys-table-box-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "05a99229b7d28c0a209a0212f3c8e6b28af0f74a3ecbe8242844941ca59ba5ee",
+      "max_chunk_ms": 677.171458,
+      "index": 17,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 1000108,
+      "passed": true,
+      "timed_out": false,
+      "sim_ticks": 29839,
+      "sim_time_s": 298.38999333046377,
+      "wall_time_s": 2117.484385542,
+      "avg_infer_ms": 298.72736773015873,
+      "subgoals": {
+        "binary_passed": true,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": true,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 2.0683690504346184,
+        "subgoal_passed": 4,
+        "subgoal_total": 4,
+        "subgoal_ratio": 1.0,
+        "failed_checks": [],
+        "subgoal_flags": {
+          "blue_rubiks_on_coffee_table": true,
+          "green_toy_car_tossed_in_box": true,
+          "red_rubiks_on_coffee_table": true,
+          "yellow_toy_block_tossed_in_box": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.028,
+          0.013,
+          8.9
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798850993330577000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-02-toys-table-box-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "8cef023a327bcfd8e4ed77add45dd339b84fb028117691eb49bc49d67717a140",
+      "max_chunk_ms": 483.47225,
+      "index": 18,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 1000109,
+      "passed": true,
+      "timed_out": false,
+      "sim_ticks": 30441,
+      "sim_time_s": 304.4099931959063,
+      "wall_time_s": 2026.156683958,
+      "avg_infer_ms": 270.5793344033613,
+      "subgoals": {
+        "binary_passed": true,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": true,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 0.1510628315533652,
+        "subgoal_passed": 4,
+        "subgoal_total": 4,
+        "subgoal_ratio": 1.0,
+        "failed_checks": [],
+        "subgoal_flags": {
+          "blue_rubiks_on_coffee_table": true,
+          "green_toy_car_tossed_in_box": true,
+          "red_rubiks_on_coffee_table": true,
+          "yellow_toy_block_tossed_in_box": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.054,
+          -0.044,
+          1.9
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798849559433061000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-02-toys-table-box-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "58f06f5db7e8270b4724716a20299a2eefaee82f8f0d033f9fe74c0e62ec9b4e",
+      "max_chunk_ms": 362.990625,
+      "index": 19,
+      "scenario_id": "tidybot_02_toys_table_box",
+      "seed": 1000110,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 30309,
+      "sim_time_s": 303.0899932254106,
+      "wall_time_s": 2016.928085292,
+      "avg_infer_ms": 278.1842014126985,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 1.2790875025136008,
+        "subgoal_passed": 3,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.75,
+        "failed_checks": [
+          "red_rubiks_on_coffee_table"
+        ],
+        "subgoal_flags": {
+          "blue_rubiks_on_coffee_table": true,
+          "green_toy_car_tossed_in_box": true,
+          "red_rubiks_on_coffee_table": false,
+          "yellow_toy_block_tossed_in_box": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.012,
+          0.001,
+          3.2
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798851589233303000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-02-toys-table-box-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "9699dc3b3602fcfb4b2df3790973051487063d23b2c6cc658df95288c69ce936",
+      "max_chunk_ms": 320.55929100000003,
+      "index": 20,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 1000201,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 36552,
+      "sim_time_s": 365.51999182999134,
+      "wall_time_s": 2343.160184834,
+      "avg_infer_ms": 292.5284607499999,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": true,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": false,
+        "contacts_count": 2,
+        "peak_tilt_deg": 0.32029871508212837,
+        "subgoal_passed": 2,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.5,
+        "failed_checks": [
+          "blue_wrench_on_right_shelf",
+          "red_apple_on_left_shelf",
+          "zero_furniture_contacts"
+        ],
+        "subgoal_flags": {
+          "blue_wrench_on_right_shelf": false,
+          "green_hammer_on_right_shelf": true,
+          "red_apple_on_left_shelf": false,
+          "yellow_block_on_middle_shelf": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": [
+          "green_hammer_on_right_shelf: 0.01143m near 0.01200m"
+        ]
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          -0.025,
+          0.053,
+          1.2
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798851517977384000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-03-three-shelves-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "c8fa753d61a5d5877ca83d5364af8f3053d2d7aa34aee9b5ef7860a79d95a703",
+      "max_chunk_ms": 358.99570800000004,
+      "index": 21,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 1000202,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 27414,
+      "sim_time_s": 274.1399938724935,
+      "wall_time_s": 1671.825844375,
+      "avg_infer_ms": 294.7046712064515,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 0.14359506933365568,
+        "subgoal_passed": 1,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.25,
+        "failed_checks": [
+          "blue_wrench_on_right_shelf",
+          "green_hammer_on_right_shelf",
+          "red_apple_on_left_shelf"
+        ],
+        "subgoal_flags": {
+          "blue_wrench_on_right_shelf": false,
+          "green_hammer_on_right_shelf": false,
+          "red_apple_on_left_shelf": false,
+          "yellow_block_on_middle_shelf": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          -0.016,
+          -0.05,
+          -5.7
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798850911411952000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-03-three-shelves-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "b63e47b8a3c9ba688f8622aa576a624dbdc075acd76ed1bda966a743a53e42a8",
+      "max_chunk_ms": 339.18474999999995,
+      "index": 22,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 1000203,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 29879,
+      "sim_time_s": 298.78999332152307,
+      "wall_time_s": 1872.278368459,
+      "avg_infer_ms": 263.97651600598806,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": true,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": false,
+        "contacts_count": 2,
+        "peak_tilt_deg": 1.5115015564473657,
+        "subgoal_passed": 3,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.75,
+        "failed_checks": [
+          "green_hammer_on_right_shelf",
+          "zero_furniture_contacts"
+        ],
+        "subgoal_flags": {
+          "blue_wrench_on_right_shelf": true,
+          "green_hammer_on_right_shelf": false,
+          "red_apple_on_left_shelf": true,
+          "yellow_block_on_middle_shelf": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          -0.034,
+          0.013,
+          -11.3
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798851086573436000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-03-three-shelves-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "20c74d6f70aed6b3bdbbcfcb1d2617e5cafc301f02fa0d23600023862654e82c",
+      "max_chunk_ms": 390.075916,
+      "index": 23,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 1000204,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 28343,
+      "sim_time_s": 283.4299936648458,
+      "wall_time_s": 1722.480095708,
+      "avg_infer_ms": 260.40389572903223,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 0.3984395146361024,
+        "subgoal_passed": 2,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.5,
+        "failed_checks": [
+          "blue_wrench_on_right_shelf",
+          "green_hammer_on_right_shelf"
+        ],
+        "subgoal_flags": {
+          "blue_wrench_on_right_shelf": false,
+          "green_hammer_on_right_shelf": false,
+          "red_apple_on_left_shelf": true,
+          "yellow_block_on_middle_shelf": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.031,
+          -0.004,
+          -8.4
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798851494982520000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-03-three-shelves-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "628465466043f763f3771d092fe9d3b80e96d598408219b4f7b47ce24a662f45",
+      "max_chunk_ms": 689.3027910000001,
+      "index": 24,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 1000205,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 28806,
+      "sim_time_s": 288.05999356135726,
+      "wall_time_s": 1842.603310792,
+      "avg_infer_ms": 284.11264829192515,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": true,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": false,
+        "contacts_count": 1,
+        "peak_tilt_deg": 0.13818828211966086,
+        "subgoal_passed": 2,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.5,
+        "failed_checks": [
+          "blue_wrench_on_right_shelf",
+          "green_hammer_on_right_shelf",
+          "zero_furniture_contacts"
+        ],
+        "subgoal_flags": {
+          "blue_wrench_on_right_shelf": false,
+          "green_hammer_on_right_shelf": false,
+          "red_apple_on_left_shelf": true,
+          "yellow_block_on_middle_shelf": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.015,
+          0.012,
+          5.3
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798851453035741000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-03-three-shelves-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "9ad3be386af26704cf66571841b4cd2f71849ca01a6fdcafedb70f05ed2f299b",
+      "max_chunk_ms": 374.12658300000004,
+      "index": 25,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 1000206,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 13124,
+      "sim_time_s": 131.2399970665574,
+      "wall_time_s": 805.584815042,
+      "avg_infer_ms": 274.40125143333336,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": true,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": false,
+        "contacts_count": 1,
+        "peak_tilt_deg": 5.167518797514017,
+        "subgoal_passed": 0,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.0,
+        "failed_checks": [
+          "blue_wrench_on_right_shelf",
+          "green_hammer_on_right_shelf",
+          "red_apple_on_left_shelf",
+          "upright_supported",
+          "yellow_block_on_middle_shelf",
+          "zero_furniture_contacts"
+        ],
+        "subgoal_flags": {
+          "blue_wrench_on_right_shelf": false,
+          "green_hammer_on_right_shelf": false,
+          "red_apple_on_left_shelf": false,
+          "yellow_block_on_middle_shelf": false
+        },
+        "borderline_pass": false,
+        "borderline_reasons": [
+          "upright_supported: 5.16752° near 5.00000°"
+        ]
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.037,
+          0.044,
+          -8.6
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798853111467424000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-03-three-shelves-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "3afe8e1953122c706d6decd6fbd238bb3d035258e931ce8cc6d22e523b02f681",
+      "max_chunk_ms": 469.764125,
+      "index": 26,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 1000207,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 29410,
+      "sim_time_s": 294.09999342635274,
+      "wall_time_s": 1824.151660875,
+      "avg_infer_ms": 282.11593560000017,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 0.7884013074436282,
+        "subgoal_passed": 2,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.5,
+        "failed_checks": [
+          "green_hammer_on_right_shelf",
+          "red_apple_on_left_shelf"
+        ],
+        "subgoal_flags": {
+          "blue_wrench_on_right_shelf": true,
+          "green_hammer_on_right_shelf": false,
+          "red_apple_on_left_shelf": false,
+          "yellow_block_on_middle_shelf": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          -0.001,
+          -0.003,
+          -2.9
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798851585930129000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-03-three-shelves-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "8514c6f98dc3f5928b29f398b2c3f2dc3b958a47a9c8c60ec5d88239f5de87f0",
+      "max_chunk_ms": 722.741708,
+      "index": 27,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 1000208,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 28815,
+      "sim_time_s": 288.1499935593456,
+      "wall_time_s": 1919.878689417,
+      "avg_infer_ms": 264.1345107132353,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 0.9677307685986754,
+        "subgoal_passed": 3,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.75,
+        "failed_checks": [
+          "blue_wrench_on_right_shelf"
+        ],
+        "subgoal_flags": {
+          "blue_wrench_on_right_shelf": false,
+          "green_hammer_on_right_shelf": true,
+          "red_apple_on_left_shelf": true,
+          "yellow_block_on_middle_shelf": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": [
+          "blue_wrench_on_right_shelf: 0.14332m near 0.15000m",
+          "green_hammer_on_right_shelf: 0.01143m near 0.01200m"
+        ]
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.017,
+          -0.048,
+          11.7
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798853606558324000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-03-three-shelves-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "b8aa68788e96ec98c14c66a0d855a96caef6d83ebd3e838b8f68a059f38a721c",
+      "max_chunk_ms": 438.148459,
+      "index": 28,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 1000209,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 32718,
+      "sim_time_s": 327.1799926869571,
+      "wall_time_s": 2162.079217292,
+      "avg_infer_ms": 270.5640900370371,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 0.9854096494189009,
+        "subgoal_passed": 3,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.75,
+        "failed_checks": [
+          "blue_wrench_on_right_shelf"
+        ],
+        "subgoal_flags": {
+          "blue_wrench_on_right_shelf": false,
+          "green_hammer_on_right_shelf": true,
+          "red_apple_on_left_shelf": true,
+          "yellow_block_on_middle_shelf": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": [
+          "green_hammer_on_right_shelf: 0.01143m near 0.01200m"
+        ]
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          -0.023,
+          0.05,
+          -4.5
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798853861389158000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-03-three-shelves-run"
+    },
+    {
+      "run_sha256": "c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c",
+      "evidence_sha256": "ba69bff02505e3b2bedcc70dd6d44684c0c887b973c4117205fa899f468d2bda",
+      "max_chunk_ms": 504.34866700000003,
+      "index": 29,
+      "scenario_id": "tidybot_03_three_shelves",
+      "seed": 1000210,
+      "passed": false,
+      "timed_out": false,
+      "sim_ticks": 28156,
+      "sim_time_s": 281.5599937066436,
+      "wall_time_s": 1838.382553542,
+      "avg_infer_ms": 289.4429934173229,
+      "subgoals": {
+        "binary_passed": false,
+        "catastrophic_failure": false,
+        "unclassified_contact": false,
+        "all_target_objects_in_bounds": true,
+        "settle_window_ok": false,
+        "hard_safety_ok": true,
+        "contacts_count": 0,
+        "peak_tilt_deg": 3.559333150608169,
+        "subgoal_passed": 1,
+        "subgoal_total": 4,
+        "subgoal_ratio": 0.25,
+        "failed_checks": [
+          "blue_wrench_on_right_shelf",
+          "green_hammer_on_right_shelf",
+          "red_apple_on_left_shelf"
+        ],
+        "subgoal_flags": {
+          "blue_wrench_on_right_shelf": false,
+          "green_hammer_on_right_shelf": false,
+          "red_apple_on_left_shelf": false,
+          "yellow_block_on_middle_shelf": true
+        },
+        "borderline_pass": false,
+        "borderline_reasons": []
+      },
+      "perturbation": {
+        "nominal": false,
+        "domain_rand": true,
+        "robot_delta": [
+          0.002,
+          0.019,
+          3.4
+        ],
+        "objects_perturbed": 4
+      },
+      "error": null,
+      "evidence_dir": "/private/tmp/eval_cluster/out/evidence/1798852583625776000-Nano-sys2wam-imagewam-flux-2-4b-adoranano-wb17-p14-subtask-stage2c-clean-soup254530-tidybot-03-three-shelves-run"
+    }
+  ]
+}

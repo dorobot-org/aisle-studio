@@ -27,6 +27,10 @@ pub enum ImageWamActionSpace {
     AlohaRetarget,
     /// Native Adora Nano 14-DoF (`left_j1..6`, `right_j1..6`, `head_pan`, `head_tilt`) passthrough.
     Native14,
+    /// Native Adora Nano 17-DoF whole-body (`14 joints + 3 base velocities`, 17-DoF proprio).
+    Native17,
+    /// Native Adora Nano 17-DoF whole-body actions with 14-DoF joint proprio (`W-17v2`).
+    Native17P14,
 }
 
 impl Default for ImageWamActionSpace {
@@ -40,8 +44,10 @@ impl ImageWamActionSpace {
         match raw.trim().to_ascii_lowercase().as_str() {
             "aloha" | "aloha_retarget" | "retarget" => Ok(Self::AlohaRetarget),
             "native14" | "native_14" | "nano14" | "direct" => Ok(Self::Native14),
+            "native17" | "native_17" | "nano17" | "wb17" | "whole_body" => Ok(Self::Native17),
+            "native17_p14" | "wb17_p14" | "nano17_p14" => Ok(Self::Native17P14),
             other => Err(format!(
-                "Invalid --action-space '{other}' (expected 'native14' or 'aloha')"
+                "Invalid --action-space '{other}' (expected 'native17_p14', 'native17', 'native14', or 'aloha')"
             )),
         }
     }
@@ -50,7 +56,27 @@ impl ImageWamActionSpace {
         match self {
             Self::AlohaRetarget => "aloha_retarget",
             Self::Native14 => "native14",
+            Self::Native17 => "native17",
+            Self::Native17P14 => "native17_p14",
         }
+    }
+
+    pub fn expected_dim(self) -> usize {
+        match self {
+            Self::AlohaRetarget | Self::Native14 => 14,
+            Self::Native17 | Self::Native17P14 => 17,
+        }
+    }
+
+    pub fn expected_proprio_dim(self) -> usize {
+        match self {
+            Self::AlohaRetarget | Self::Native14 | Self::Native17P14 => 14,
+            Self::Native17 => 17,
+        }
+    }
+
+    pub fn is_whole_body(self) -> bool {
+        matches!(self, Self::Native17 | Self::Native17P14)
     }
 }
 
@@ -72,18 +98,42 @@ pub const NATIVE14_JOINT_LIMITS: [(f64, f64); 14] = [
     (-0.69, 2.09),  // head_tilt_joint
 ];
 
-pub fn clamp_native14_action(raw: &[f64; 14]) -> [f64; 14] {
+/// Safe base-velocity limits for whole-body 17-DoF execution `[vx, vy, omega]`.
+pub const NATIVE17_BASE_VEL_LIMITS: [(f64, f64); 3] = [
+    (-0.28, 0.28), // speed_m_s
+    (-0.22, 0.22), // strafe_m_s
+    (-0.85, 0.85), // turn_rad_s
+];
+
+pub fn clamp_native14_action(raw: &[f64]) -> [f64; 14] {
     let mut out = [0.0; 14];
     for i in 0..14 {
         let (lo, hi) = NATIVE14_JOINT_LIMITS[i];
-        let v = if raw[i].is_finite() { raw[i] } else { 0.0 };
+        let v = raw.get(i).copied().unwrap_or(0.0);
+        let v = if v.is_finite() { v } else { 0.0 };
         out[i] = v.clamp(lo, hi);
     }
     out
 }
 
-pub fn read_native14_proprio_from_sense(sense: &Value, fallback: &[f64; 14]) -> [f64; 14] {
-    let mut out = *fallback;
+pub fn clamp_native17_action(raw: &[f64]) -> [f64; 17] {
+    let mut out = [0.0; 17];
+    let j14 = clamp_native14_action(raw);
+    out[..14].copy_from_slice(&j14);
+    for k in 0..3 {
+        let (lo, hi) = NATIVE17_BASE_VEL_LIMITS[k];
+        let v = raw.get(14 + k).copied().unwrap_or(0.0);
+        let v = if v.is_finite() { v } else { 0.0 };
+        out[14 + k] = v.clamp(lo, hi);
+    }
+    out
+}
+
+pub fn read_native14_proprio_from_sense(sense: &Value, fallback: &[f64]) -> [f64; 14] {
+    let mut out = [0.0; 14];
+    for i in 0..14 {
+        out[i] = fallback.get(i).copied().unwrap_or(0.0);
+    }
     let enc = &sense["encoders_by_name"];
     for (i, name) in CANONICAL_BIMANUAL_JOINTS.iter().enumerate() {
         if let Some(v) = enc[name].as_f64().filter(|x| x.is_finite()) {
@@ -94,16 +144,31 @@ pub fn read_native14_proprio_from_sense(sense: &Value, fallback: &[f64; 14]) -> 
 }
 
 /// Deterministic kinematic safety & smoothness cost (lower is better) for ADR 0004 Stage-2A
-/// Frozen-Weight Test-Time Compute (`--best-of-k K`). Penalizes non-finite values, joint-limit
-/// excursions, sudden first-step discontinuities, and excessive step-to-step velocity/jitter.
-pub fn score_native14_chunk_safety(current_proprio: &[f64; 14], chunk: &[[f64; 14]]) -> f64 {
+/// Frozen-Weight Test-Time Compute (`--best-of-k K`). Works for both 14-DoF and 17-DoF chunks.
+pub fn score_native_chunk_safety(current_proprio: &[f64], chunk: &[Vec<f64>]) -> f64 {
     if chunk.is_empty() {
         return f64::INFINITY;
     }
+    let is_wb17 = chunk[0].len() >= 17;
     let mut cost = 0.0;
-    let mut prev = *current_proprio;
+    let mut prev14 = clamp_native14_action(current_proprio);
+    let mut prev_vel = if current_proprio.len() >= 17 {
+        [
+            current_proprio[14],
+            current_proprio[15],
+            current_proprio[16],
+        ]
+    } else if is_wb17 {
+        [chunk[0][14], chunk[0][15], chunk[0][16]]
+    } else {
+        [0.0; 3]
+    };
     for (t, step) in chunk.iter().enumerate() {
+        if step.len() < 14 {
+            return f64::INFINITY;
+        }
         let mut max_jump = 0.0_f64;
+        let step_w = if t == 0 { 2.0 } else { 1.0 };
         for j in 0..14 {
             let v = step[j];
             if !v.is_finite() {
@@ -115,20 +180,41 @@ pub fn score_native14_chunk_safety(current_proprio: &[f64; 14], chunk: &[[f64; 1
             } else if v > hi {
                 cost += 100.0 * (v - hi);
             }
-            let dq = (v - prev[j]).abs();
+            let dq = (v - prev14[j]).abs();
             if dq > max_jump {
                 max_jump = dq;
             }
-            // Extra smoothness weight on initial continuity (`t == 0`)
-            let step_w = if t == 0 { 2.0 } else { 1.0 };
             cost += step_w * dq * dq;
         }
         if max_jump > 0.35 {
             cost += 25.0 * (max_jump - 0.35);
         }
-        prev = clamp_native14_action(step);
+        prev14 = clamp_native14_action(step);
+
+        if is_wb17 {
+            for k in 0..3 {
+                let v = step[14 + k];
+                if !v.is_finite() {
+                    return f64::INFINITY;
+                }
+                let (lo, hi) = NATIVE17_BASE_VEL_LIMITS[k];
+                if v < lo {
+                    cost += 50.0 * (lo - v);
+                } else if v > hi {
+                    cost += 50.0 * (v - hi);
+                }
+                let dv = (v - prev_vel[k]).abs();
+                cost += step_w * 0.5 * dv * dv;
+                prev_vel[k] = v.clamp(lo, hi);
+            }
+        }
     }
     cost / (chunk.len() as f64)
+}
+
+pub fn score_native14_chunk_safety(current_proprio: &[f64; 14], chunk: &[[f64; 14]]) -> f64 {
+    let vec_chunk: Vec<Vec<f64>> = chunk.iter().map(|r| r.to_vec()).collect();
+    score_native_chunk_safety(current_proprio, &vec_chunk)
 }
 
 /// RoboTwin 2.0 `aloha-agilex` `dataset_stats.json` global mean state (ready tabletop pose).
@@ -166,13 +252,13 @@ pub fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-/// Request payload for a single 16-step ImageWAM action-chunk prediction.
+/// Request payload for a single 16-step ImageWAM action-chunk prediction (14-DoF or 17-DoF).
 #[derive(Clone, Debug)]
 pub struct PredictActionRequest {
     pub model: String,
     pub checkpoint_sha256: Option<String>,
     pub prompt: String,
-    pub proprio: [f64; 14],
+    pub proprio: Vec<f64>,
     pub head_png: Vec<u8>,
     pub left_wrist_png: Vec<u8>,
     pub right_wrist_png: Vec<u8>,
@@ -188,7 +274,7 @@ pub struct PredictActionResponse {
     pub checkpoint_sha256: Option<String>,
     pub backbone: String,
     pub quant: String,
-    pub actions: Vec<[f64; 14]>,
+    pub actions: Vec<Vec<f64>>,
     pub infer_ms: f64,
     pub prompt_ms: f64,
     pub roundtrip_ms: f64,
@@ -643,6 +729,41 @@ fn http_predict_action(
     bearer_token: Option<&str>,
     req: &PredictActionRequest,
 ) -> Result<PredictActionResponse, String> {
+    let mut last_err = String::new();
+    const MAX_ATTEMPTS: u32 = 10;
+    for attempt in 0..MAX_ATTEMPTS {
+        match http_predict_action_once(base_url, bearer_token, req) {
+            Ok(resp) => return Ok(resp),
+            Err(err) => {
+                let transient = err.contains("Connect ")
+                    || err.contains("Connection reset")
+                    || err.contains("Broken pipe")
+                    || err.contains("unexpected end of file")
+                    || err.contains("UnexpectedEof")
+                    || err.contains("timed out");
+                last_err = err;
+                if !transient || attempt + 1 == MAX_ATTEMPTS {
+                    return Err(last_err);
+                }
+                let backoff_ms = (1500u64 * (attempt as u64 + 1)).min(5000);
+                eprintln!(
+                    "[imagewam_client] transient HTTP error (attempt {}/{MAX_ATTEMPTS}, retrying in {}ms): {}",
+                    attempt + 1,
+                    backoff_ms,
+                    last_err
+                );
+                std::thread::sleep(Duration::from_millis(backoff_ms));
+            }
+        }
+    }
+    Err(last_err)
+}
+
+fn http_predict_action_once(
+    base_url: &str,
+    bearer_token: Option<&str>,
+    req: &PredictActionRequest,
+) -> Result<PredictActionResponse, String> {
     let t0 = Instant::now();
     let host_port = parse_host_port(base_url);
     let addr = host_port
@@ -713,23 +834,34 @@ fn http_predict_action(
     })
 }
 
-fn parse_action_matrix(v: &Value) -> Result<Vec<[f64; 14]>, String> {
+fn parse_action_matrix(v: &Value) -> Result<Vec<Vec<f64>>, String> {
     let rows = v
         .as_array()
         .ok_or_else(|| "Missing 'action' array in ImageWAM response".to_owned())?;
     let mut out = Vec::with_capacity(rows.len());
+    let mut expected_cols: Option<usize> = None;
     for (r_idx, row) in rows.iter().enumerate() {
         let cols = row
             .as_array()
-            .filter(|c| c.len() == 14)
-            .ok_or_else(|| format!("Action row {r_idx} is not a 14-element array"))?;
-        let mut a = [0.0f64; 14];
+            .filter(|c| c.len() == 14 || c.len() == 17)
+            .ok_or_else(|| format!("Action row {r_idx} is not a 14- or 17-element array"))?;
+        if let Some(exp) = expected_cols {
+            if cols.len() != exp {
+                return Err(format!(
+                    "Action row {r_idx} has {} cols, expected {exp}",
+                    cols.len()
+                ));
+            }
+        } else {
+            expected_cols = Some(cols.len());
+        }
+        let mut a = Vec::with_capacity(cols.len());
         for (j, item) in cols.iter().enumerate() {
             let val = item
                 .as_f64()
                 .filter(|x| x.is_finite())
                 .ok_or_else(|| format!("Non-finite action at [{r_idx}][{j}]"))?;
-            a[j] = val;
+            a.push(val);
         }
         out.push(a);
     }
@@ -910,6 +1042,14 @@ pub struct ImageWamRolloutConfig {
     /// Optional initial base pose `[x_m, y_m, yaw_deg]` (for workbench alignment in MuJoCo or hybrid nav).
     pub approach_base_pose: Option<[f64; 3]>,
     pub hybrid_nav: bool,
+    /// Pure-Rust System-2 Outer-Loop (onboard-RGB station align + carry lift + dock) × System-1 ImageWAM.
+    pub system2: bool,
+    /// Switch to canonical 12-stage sub-task prompts per stage in System-2 mode.
+    pub use_stage_prompts: bool,
+    /// Zero out lateral base strafe velocity during whole-body execution (differential-drive clean).
+    pub zero_strafe: bool,
+    /// Linear base velocity gain for whole-body 17-DoF execution (1.48x compensates rigid-wheel slip).
+    pub base_vel_gain: f64,
     pub workspace: AlohaNanoWorkspace,
     /// Action-space contract (`Native14` direct Adora Nano joints vs legacy `AlohaRetarget`).
     pub action_space: ImageWamActionSpace,
@@ -917,6 +1057,10 @@ pub struct ImageWamRolloutConfig {
     pub best_of_k: usize,
     /// Optional pre-built deterministic `/reset` payload from `eval_panel::build_panel_reset_payload`.
     pub custom_reset_payload: Option<Value>,
+    /// Optional System-2 Vision-Language Brain endpoint (e.g. `http://10.145.202.56:8028` running `PAT-orchestrator` 27B on M3 Max).
+    pub system2_vlm_endpoint: Option<String>,
+    /// Optional System-2 VLM model ID (default: `"PAT-orchestrator"` when endpoint is set).
+    pub system2_vlm_model: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -937,6 +1081,8 @@ pub struct ImageWamChunkLog {
     pub target_right_xyz: [f64; 3],
     pub target_left_grip: f64,
     pub target_right_grip: f64,
+    #[serde(default)]
+    pub last_base_vel: Option<[f64; 3]>,
     pub ik_errors: BTreeMap<String, f64>,
     #[serde(default)]
     pub best_of_k_candidates: usize,
@@ -968,7 +1114,7 @@ pub struct ImageWamRolloutSummary {
     pub chunks: Vec<ImageWamChunkLog>,
 }
 
-fn arena_post(url: &str, path: &str, body: &Value, timeout: u64) -> Result<Value, String> {
+pub(crate) fn arena_post(url: &str, path: &str, body: &Value, timeout: u64) -> Result<Value, String> {
     let reply =
         http_json_timeout(url, "POST", path, Some(body), timeout).map_err(|e| e.to_string())?;
     if !reply.is_object() || reply["ok"] == false || !reply["error"].is_null() {
@@ -977,12 +1123,12 @@ fn arena_post(url: &str, path: &str, body: &Value, timeout: u64) -> Result<Value
     Ok(reply)
 }
 
-fn command_tick(url: &str, path: &str, body: &Value, previous: u64) -> Result<u64, String> {
+pub(crate) fn command_tick(url: &str, path: &str, body: &Value, previous: u64) -> Result<u64, String> {
     let reply = arena_post(url, path, body, 30)?;
     confirmed_tick(path, &reply, previous)
 }
 
-fn confirmed_tick(path: &str, reply: &Value, previous: u64) -> Result<u64, String> {
+pub(crate) fn confirmed_tick(path: &str, reply: &Value, previous: u64) -> Result<u64, String> {
     if reply["ok"] != true {
         return Err(format!("No acknowledgement for {path}: {reply}"));
     }
@@ -1056,7 +1202,7 @@ pub(crate) fn usable_frames(replay: &Value, recording: &Value) -> bool {
         })
 }
 
-struct RolloutRecorder<'a> {
+pub(crate) struct RolloutRecorder<'a> {
     url: &'a str,
     stop: &'static str,
     dir: &'a Path,
@@ -1064,7 +1210,7 @@ struct RolloutRecorder<'a> {
 }
 
 impl<'a> RolloutRecorder<'a> {
-    fn start(url: &'a str, dir: &'a Path, mujoco: bool) -> Result<Self, String> {
+    pub(crate) fn start(url: &'a str, dir: &'a Path, mujoco: bool) -> Result<Self, String> {
         let (start, stop, payload) = if mujoco {
             (
                 "/record/start",
@@ -1090,7 +1236,7 @@ impl<'a> RolloutRecorder<'a> {
         })
     }
 
-    fn finish(mut self) -> Result<(usize, u64), String> {
+    pub(crate) fn finish(mut self) -> Result<(usize, u64), String> {
         let reply = arena_post(self.url, self.stop, &json!({"out_dir":self.dir}), 60)?;
         if reply["ok"] != true || reply["recording"] == true {
             return Err(format!("Recorder did not stop: {reply}"));
@@ -1146,6 +1292,9 @@ pub fn run_imagewam_inner_loop_episode(
         .map_err(|e| format!("Read scenario {}: {e}", cfg.scenario_path.display()))?;
     let sc_doc: Value = serde_json::from_str(&sc_text)
         .map_err(|e| format!("Parse scenario {}: {e}", cfg.scenario_path.display()))?;
+    if cfg.system2 {
+        return crate::system2_orchestrator::run_system2_episode(cfg, &sc_doc, false);
+    }
     run_episode(cfg, &sc_doc, false)
 }
 
@@ -1160,6 +1309,9 @@ pub fn run_imagewam_panel_episode(
         || cfg.publish_dir.is_none()
     {
         return Err("Panel evaluation requires a pinned checkpoint, reset and replay".into());
+    }
+    if cfg.system2 {
+        return crate::system2_orchestrator::run_system2_episode(cfg, scenario, true);
     }
     run_episode(cfg, scenario, true)
 }
@@ -1331,7 +1483,9 @@ fn run_episode(
     // Transit with folded arms in the native policy's training posture.
     // Keep the tabletop ready pose for retargeted bimanual tasks.
     let ready = match cfg.action_space {
-        ImageWamActionSpace::Native14 => [
+        ImageWamActionSpace::Native14
+        | ImageWamActionSpace::Native17
+        | ImageWamActionSpace::Native17P14 => [
             0.0,
             0.15,
             -1.40,
@@ -1370,14 +1524,23 @@ fn run_episode(
         .map_err(|err| format!("Ready pose failed: {err}"))?;
 
     // 5. Closed-loop ImageWAM replan loop
-    let mut proprio = match cfg.action_space {
-        ImageWamActionSpace::AlohaRetarget => cfg.workspace.aloha_ref_state,
-        ImageWamActionSpace::Native14 => {
+    let mut proprio: Vec<f64> = match cfg.action_space {
+        ImageWamActionSpace::AlohaRetarget => cfg.workspace.aloha_ref_state.to_vec(),
+        ImageWamActionSpace::Native14 | ImageWamActionSpace::Native17P14 => {
             if let Ok(sense) = http_json_timeout(&cfg.arena_url, "GET", "/sense", None, 15) {
-                read_native14_proprio_from_sense(&sense, &ready)
+                read_native14_proprio_from_sense(&sense, &ready).to_vec()
             } else {
-                ready
+                ready.to_vec()
             }
+        }
+        ImageWamActionSpace::Native17 => {
+            let mut p = if let Ok(sense) = http_json_timeout(&cfg.arena_url, "GET", "/sense", None, 15) {
+                read_native14_proprio_from_sense(&sense, &ready).to_vec()
+            } else {
+                ready.to_vec()
+            };
+            p.extend_from_slice(&[0.0, 0.0, 0.0]);
+            p
         }
     };
     let best_of_k = cfg.best_of_k;
@@ -1391,15 +1554,25 @@ fn run_episode(
         let prompt = if let Some(route) = route.as_mut() {
             let (instruction, sense) =
                 route.prepare(&cfg.arena_url, &mut tick, cycle, cfg.replan_cycles)?;
-            if cfg.action_space == ImageWamActionSpace::Native14 {
-                proprio = read_native14_proprio_from_sense(&sense, &proprio);
+            match cfg.action_space {
+                ImageWamActionSpace::Native14 | ImageWamActionSpace::Native17P14 => {
+                    proprio = read_native14_proprio_from_sense(&sense, &proprio).to_vec();
+                }
+                ImageWamActionSpace::Native17 => {
+                    let mut p = read_native14_proprio_from_sense(&sense, &proprio).to_vec();
+                    p.extend_from_slice(&[0.0, 0.0, 0.0]);
+                    proprio = p;
+                }
+                ImageWamActionSpace::AlohaRetarget => {}
             }
             instruction
         } else {
             cfg.prompt.clone()
         };
         let (head_q, wrist_q) = match cfg.action_space {
-            ImageWamActionSpace::Native14 => (
+            ImageWamActionSpace::Native14
+            | ImageWamActionSpace::Native17
+            | ImageWamActionSpace::Native17P14 => (
                 "/camera/head.png?w=320&h=240",
                 (
                     "/camera/left_wrist.png?w=240&h=180",
@@ -1440,7 +1613,7 @@ fn run_episode(
                 model: cfg.model.clone(),
                 checkpoint_sha256: served_checkpoint.clone(),
                 prompt: prompt.clone(),
-                proprio,
+                proprio: proprio.clone(),
                 head_png: head_png.clone(),
                 left_wrist_png: lw_png.clone(),
                 right_wrist_png: rw_png.clone(),
@@ -1460,8 +1633,8 @@ fn run_episode(
             }
             candidate_infer_ms.push(cand.infer_ms);
             candidate_roundtrip_ms.push(cand.roundtrip_ms);
-            let cost = if best_of_k > 1 && cfg.action_space == ImageWamActionSpace::Native14 {
-                score_native14_chunk_safety(&proprio, &cand.actions)
+            let cost = if best_of_k > 1 && cfg.action_space != ImageWamActionSpace::AlohaRetarget {
+                score_native_chunk_safety(&proprio, &cand.actions)
             } else {
                 0.0
             };
@@ -1477,26 +1650,72 @@ fn run_episode(
         transport = pred.transport.clone();
 
         let n_exec = cfg.exec_horizon.min(pred.actions.len());
-        let mut last_aloha = pred.actions[0];
+        let first_act14 = clamp_native14_action(&pred.actions[0]);
+        let mut last_aloha = first_act14;
+        let mut last_base_vel: Option<[f64; 3]> = None;
         let mut last_ik_err = BTreeMap::new();
         let mut last_cmd = if cfg.action_space == ImageWamActionSpace::AlohaRetarget {
-            cfg.workspace.retarget_step(&pred.actions[0])
+            let mut a0 = [0.0; 14];
+            a0.copy_from_slice(&pred.actions[0][..14]);
+            cfg.workspace.retarget_step(&a0)
         } else {
-            let c0 = clamp_native14_action(&pred.actions[0]);
             RetargetedNanoCmd {
-                left_xyz: [c0[0], c0[1], c0[2]],
-                right_xyz: [c0[6], c0[7], c0[8]],
-                left_grip: c0[5],
-                right_grip: c0[11],
-                left_roll: c0[4],
-                right_roll: c0[10],
+                left_xyz: [first_act14[0], first_act14[1], first_act14[2]],
+                right_xyz: [first_act14[6], first_act14[7], first_act14[8]],
+                left_grip: first_act14[5],
+                right_grip: first_act14[11],
+                left_roll: first_act14[4],
+                right_roll: first_act14[10],
             }
         };
 
         for step_idx in 0..n_exec {
             let a = &pred.actions[step_idx];
             let mut joint_map = serde_json::Map::new();
-            let settle_steps = match cfg.action_space {
+            match cfg.action_space {
+                ImageWamActionSpace::Native17 | ImageWamActionSpace::Native17P14 => {
+                    let clamped = clamp_native17_action(a);
+                    for (j, name) in CANONICAL_BIMANUAL_JOINTS.iter().enumerate() {
+                        joint_map.insert((*name).to_owned(), json!(clamped[j]));
+                    }
+                    let gain = if cfg.base_vel_gain.is_finite() && cfg.base_vel_gain > 0.0 {
+                        cfg.base_vel_gain
+                    } else {
+                        1.0
+                    };
+                    let speed_cmd = (clamped[14] * gain)
+                        .clamp(NATIVE17_BASE_VEL_LIMITS[0].0, NATIVE17_BASE_VEL_LIMITS[0].1);
+                    let strafe_cmd = if cfg.zero_strafe {
+                        0.0
+                    } else {
+                        (clamped[15] * gain)
+                            .clamp(NATIVE17_BASE_VEL_LIMITS[1].0, NATIVE17_BASE_VEL_LIMITS[1].1)
+                    };
+                    let turn_cmd = clamped[16]
+                        .clamp(NATIVE17_BASE_VEL_LIMITS[2].0, NATIVE17_BASE_VEL_LIMITS[2].1);
+                    last_cmd = RetargetedNanoCmd {
+                        left_xyz: [clamped[0], clamped[1], clamped[2]],
+                        right_xyz: [clamped[6], clamped[7], clamped[8]],
+                        left_grip: clamped[5],
+                        right_grip: clamped[11],
+                        left_roll: clamped[4],
+                        right_roll: clamped[10],
+                    };
+                    last_aloha.copy_from_slice(&clamped[..14]);
+                    last_base_vel = Some([speed_cmd, strafe_cmd, turn_cmd]);
+                    let wb_req = json!({
+                        "values": Value::Object(joint_map),
+                        "speed_m_s": speed_cmd,
+                        "strafe_m_s": strafe_cmd,
+                        "turn_rad_s": turn_cmd,
+                        "steps": cfg.sim_steps_per_action,
+                    });
+                    tick = command_tick(&cfg.arena_url, "/act/whole_body", &wb_req, tick).map_err(|e| {
+                        format!("Cycle {cycle}, action {step_idx}, {total_actions_exec} executed: {e}")
+                    })?;
+                    total_actions_exec += 1;
+                    continue;
+                }
                 ImageWamActionSpace::Native14 => {
                     let clamped = clamp_native14_action(a);
                     for (j, name) in CANONICAL_BIMANUAL_JOINTS.iter().enumerate() {
@@ -1511,10 +1730,21 @@ fn run_episode(
                         right_roll: clamped[10],
                     };
                     last_aloha = clamped;
-                    0
+                    let act_req = json!({
+                        "values": Value::Object(joint_map),
+                        "steps": cfg.sim_steps_per_action,
+                        "settle_steps": 0
+                    });
+                    tick = command_tick(&cfg.arena_url, "/act/joint", &act_req, tick).map_err(|e| {
+                        format!("Cycle {cycle}, action {step_idx}, {total_actions_exec} executed: {e}")
+                    })?;
+                    total_actions_exec += 1;
+                    continue;
                 }
                 ImageWamActionSpace::AlohaRetarget => {
-                    let cmd = cfg.workspace.retarget_step(a);
+                    let mut a14 = [0.0; 14];
+                    a14.copy_from_slice(&a[..14]);
+                    let cmd = cfg.workspace.retarget_step(&a14);
                     joint_map.insert("head_pan_joint".to_owned(), json!(0.0));
                     joint_map.insert("head_tilt_joint".to_owned(), json!(cfg.head_tilt_rad));
                     let ik_req = if cfg.workspace.dual_arm_ik {
@@ -1545,12 +1775,12 @@ fn run_episode(
                             last_ik_err.insert("left".to_owned(), e);
                         }
                         let r_j1 =
-                            (-(a[7] - cfg.workspace.aloha_ref_state[7]) * 0.8).clamp(-1.2, 1.2);
+                            (-(a14[7] - cfg.workspace.aloha_ref_state[7]) * 0.8).clamp(-1.2, 1.2);
                         let r_j2 =
-                            (0.28 + (a[8] - cfg.workspace.aloha_ref_state[8]) * 0.7).clamp(-2.0, 2.0);
-                        let r_j3 = (-1.10 - (a[9] - cfg.workspace.aloha_ref_state[9]) * 0.7)
+                            (0.28 + (a14[8] - cfg.workspace.aloha_ref_state[8]) * 0.7).clamp(-2.0, 2.0);
+                        let r_j3 = (-1.10 - (a14[9] - cfg.workspace.aloha_ref_state[9]) * 0.7)
                             .clamp(-2.2, 2.2);
-                        let r_j4 = (0.80 + (a[11] - cfg.workspace.aloha_ref_state[11]) * 0.7)
+                        let r_j4 = (0.80 + (a14[11] - cfg.workspace.aloha_ref_state[11]) * 0.7)
                             .clamp(-1.8, 1.8);
                         joint_map.insert("right_j1_yaw".to_owned(), json!(r_j1));
                         joint_map.insert("right_j2_pitch".to_owned(), json!(r_j2));
@@ -1561,20 +1791,18 @@ fn run_episode(
                     joint_map.insert("left_j6_gripper".to_owned(), json!(cmd.left_grip));
                     joint_map.insert("right_j6_gripper".to_owned(), json!(cmd.right_grip));
                     last_cmd = cmd;
-                    last_aloha = *a;
-                    2
+                    last_aloha = a14;
+                    let act_req = json!({
+                        "values": Value::Object(joint_map),
+                        "steps": cfg.sim_steps_per_action,
+                        "settle_steps": 2
+                    });
+                    tick = command_tick(&cfg.arena_url, "/act/joint", &act_req, tick).map_err(|e| {
+                        format!("Cycle {cycle}, action {step_idx}, {total_actions_exec} executed: {e}")
+                    })?;
+                    total_actions_exec += 1;
                 }
-            };
-
-            let act_req = json!({
-                "values": Value::Object(joint_map),
-                "steps": cfg.sim_steps_per_action,
-                "settle_steps": settle_steps
-            });
-            tick = command_tick(&cfg.arena_url, "/act/joint", &act_req, tick).map_err(|e| {
-                format!("Cycle {cycle}, action {step_idx}, {total_actions_exec} executed: {e}")
-            })?;
-            total_actions_exec += 1;
+            }
         }
 
         // Closed-loop proprio update from live simulator `/sense`
@@ -1582,13 +1810,23 @@ fn run_episode(
             proprio = match cfg.action_space {
                 ImageWamActionSpace::AlohaRetarget => cfg
                     .workspace
-                    .update_aloha_proprio_from_sense(&last_aloha, &sense),
-                ImageWamActionSpace::Native14 => {
-                    read_native14_proprio_from_sense(&sense, &last_aloha)
+                    .update_aloha_proprio_from_sense(&last_aloha, &sense)
+                    .to_vec(),
+                ImageWamActionSpace::Native14 | ImageWamActionSpace::Native17P14 => {
+                    read_native14_proprio_from_sense(&sense, &last_aloha).to_vec()
+                }
+                ImageWamActionSpace::Native17 => {
+                    let mut p = read_native14_proprio_from_sense(&sense, &last_aloha).to_vec();
+                    let bv = last_base_vel.unwrap_or([0.0; 3]);
+                    p.extend_from_slice(&bv);
+                    p
                 }
             };
         } else {
-            proprio = last_aloha;
+            proprio = last_aloha.to_vec();
+            if cfg.action_space == ImageWamActionSpace::Native17 {
+                proprio.extend_from_slice(&last_base_vel.unwrap_or([0.0; 3]));
+            }
         }
 
         println!(
@@ -1620,12 +1858,13 @@ fn run_episode(
             transport: pred.transport,
             oasp_task_id: pred.oasp_task_id,
             infer_ms: chunk_ms,
-            first_action_aloha: pred.actions[0],
+            first_action_aloha: first_act14,
             last_exec_aloha: last_aloha,
             target_left_xyz: last_cmd.left_xyz,
             target_right_xyz: last_cmd.right_xyz,
             target_left_grip: last_cmd.left_grip,
             target_right_grip: last_cmd.right_grip,
+            last_base_vel,
             ik_errors: last_ik_err,
             best_of_k_candidates: best_of_k,
             selected_safety_cost: if best_of_k > 1 { Some(best_cost) } else { None },
