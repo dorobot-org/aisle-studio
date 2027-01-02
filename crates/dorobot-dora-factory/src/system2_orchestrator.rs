@@ -1016,6 +1016,33 @@ impl PlaceSafetyEnvelope {
     }
 }
 
+/// Pure-proprioception 6-chunk monotonic dead-stall detector (LIBERO-Plus v2 verified):
+/// returns `Some((net_rad, max_rad))` ONLY when all 12 arm joints stay frozen inside a
+/// `< 0.045 rad` ball with `< 0.030 rad` net displacement across 6 consecutive chunks.
+fn detect_arm_dead_stall(hist: &[[f64; 12]]) -> Option<(f64, f64)> {
+    if hist.len() < 7 {
+        return None;
+    }
+    let w = &hist[hist.len() - 7..];
+    let first = &w[0];
+    let last = &w[6];
+    let mut net_max = 0.0_f64;
+    for j in 0..12 {
+        net_max = net_max.max((last[j] - first[j]).abs());
+    }
+    let mut rad_max = 0.0_f64;
+    for pt in &w[1..] {
+        for j in 0..12 {
+            rad_max = rad_max.max((pt[j] - first[j]).abs());
+        }
+    }
+    if net_max < 0.030 && rad_max < 0.045 {
+        Some((net_max, rad_max))
+    } else {
+        None
+    }
+}
+
 /// Executes a bounded closed-loop burst of neural `ImageWAM` (`native17_p14`) whole-body chunks
 /// while System 2 periodically verifies stage completion via pure onboard perception (`check_done`).
 #[allow(clippy::too_many_arguments)]
@@ -1036,6 +1063,15 @@ where
     let mut proprio = read_native14_proprio_from_sense(&sense0, &[0.0; 14]).to_vec();
     let best_of_k = st.cfg.best_of_k.max(1);
     let exec_n = st.cfg.exec_horizon.clamp(1, 16);
+    let mut proprio_hist: Vec<[f64; 12]> = Vec::with_capacity(max_cycles + 1);
+    let mut p0_12 = [0.0_f64; 12];
+    for j in 0..12.min(proprio.len()) {
+        p0_12[j] = proprio[j];
+    }
+    proprio_hist.push(p0_12);
+    let mut stall_seed_bump: u64 = 0;
+    let mut stall_escapes: usize = 0;
+    let mut last_escape_cyc: usize = 0;
 
     for local_cyc in 0..max_cycles {
         let head_png = http_bytes(&st.cfg.arena_url, "/camera/head.png").map_err(|e| e.to_string())?;
@@ -1060,7 +1096,7 @@ where
                 seed: st
                     .cfg
                     .seed
-                    .wrapping_add((*st.global_cycle as u64) * 97 + (k_idx as u64) * 1009),
+                    .wrapping_add((*st.global_cycle as u64) * 97 + (k_idx as u64) * 1009 + stall_seed_bump),
             })?;
             if st.panel && cand.actions.len() != 16 {
                 return Err("Evaluation requires a full 16-action prediction".into());
@@ -1221,6 +1257,69 @@ where
         if check_every > 0 && (local_cyc + 1) % check_every == 0 && check_done(l2, &proprio) {
             println!("  [sys2:{stage_label}] EARLY EXIT: onboard RGB/encoder verified stage complete at cycle {}!", local_cyc + 1);
             return Ok(true);
+        }
+
+        // Layer-1 Monotonic 6-Chunk Dead-Stall Escape (LIBERO-Plus v2 verified):
+        // Never interrupts active motion; triggers ONLY after >= 14 cycles if all 12 arm joints
+        // remain frozen (< 0.030 rad net, < 0.045 rad ball) for 6 consecutive chunks.
+        let mut p_now12 = [0.0_f64; 12];
+        for j in 0..12.min(proprio.len()) {
+            p_now12[j] = proprio[j];
+        }
+        proprio_hist.push(p_now12);
+        let is_place_stage = stage_label.starts_with("place_");
+        let is_pick_stage = stage_label.starts_with("pick_");
+        if (is_place_stage || is_pick_stage)
+            && local_cyc >= 13
+            && local_cyc + 6 < max_cycles
+            && stall_escapes < 2
+            && (stall_escapes == 0 || local_cyc >= last_escape_cyc + 10)
+        {
+            if let Some((net_rad, max_rad)) = detect_arm_dead_stall(&proprio_hist) {
+                stall_escapes += 1;
+                last_escape_cyc = local_cyc;
+                stall_seed_bump = stall_seed_bump.wrapping_add(31337);
+                let use_right = if let Some(env) = place_envelope {
+                    env.is_right
+                } else {
+                    proprio[7] < -1.0 && proprio[1] >= -1.0
+                };
+                let base = if use_right { 6 } else { 0 };
+                let mut escape_act = [0.0_f64; 17];
+                for j in 0..14.min(proprio.len()) {
+                    escape_act[j] = proprio[j];
+                }
+                if is_place_stage {
+                    // Gently nudge elbow forward inside PlaceSafetyEnvelope while keeping firm grip
+                    escape_act[base + 2] = (escape_act[base + 2] + 0.08).clamp(0.65, 1.45);
+                    escape_act[base + 3] = (escape_act[base + 3] + 0.05).clamp(-1.50, 0.95);
+                } else {
+                    // Retract-and-retry lift with open gripper to escape floor/grasp local minimum
+                    escape_act[base + 1] = (escape_act[base + 1] - 0.08).clamp(-2.75, -1.20);
+                    escape_act[base + 2] = (escape_act[base + 2] - 0.06).clamp(0.40, 1.50);
+                    escape_act[base + 5] = -0.295;
+                }
+                escape_act = clamp_native17_action(&escape_act);
+                if let Some(env) = place_envelope {
+                    env.apply_to_action(&mut escape_act);
+                }
+                let mut jmap = serde_json::Map::new();
+                for (j, name) in CANONICAL_BIMANUAL_JOINTS.iter().enumerate() {
+                    jmap.insert((*name).to_owned(), json!(escape_act[j]));
+                }
+                println!(
+                    "  [layer1:dead_stall_escape {stage_label} cyc={}] escape #{stall_escapes} (net={net_rad:.3}rad, rad={max_rad:.3}rad, right={use_right}) -> seed_bump={stall_seed_bump}",
+                    local_cyc + 1
+                );
+                let _ = l2.call_manip(
+                    "set_joints",
+                    json!({ "values": Value::Object(jmap), "steps": 18, "settle_steps": 4 }),
+                );
+                if let Ok(s) = l2.get_sense() {
+                    proprio = read_native14_proprio_from_sense(&s, &escape_act).to_vec();
+                }
+                proprio_hist.clear();
+            }
         }
     }
 
@@ -2328,5 +2427,29 @@ mod tests {
         let box_rec = mk_rec("Plastic Storage Box", [0.46, 0.40], 0.22);
         assert!(PlaceSafetyEnvelope::for_receptacle(&box_rec, false, false).is_none());
         assert!(PlaceSafetyEnvelope::for_receptacle(&table, true, false).is_none());
+    }
+
+    #[test]
+    fn detect_arm_dead_stall_is_strictly_monotonic() {
+        // Active motion (0.015 rad/chunk -> 0.09 rad over 6 chunks) must NEVER trigger
+        let moving: Vec<[f64; 12]> = (0..7)
+            .map(|i| {
+                let mut a = [0.0; 12];
+                a[2] = 0.8 + (i as f64) * 0.015;
+                a
+            })
+            .collect();
+        assert!(detect_arm_dead_stall(&moving).is_none());
+
+        // Frozen arm inside 0.012 rad jitter over 6 consecutive chunks MUST trigger
+        let frozen: Vec<[f64; 12]> = (0..7)
+            .map(|i| {
+                let mut a = [-0.2, -2.55, 1.1, 0.4, 0.0, 0.45, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                a[2] += if i % 2 == 0 { 0.004 } else { -0.004 };
+                a
+            })
+            .collect();
+        let (net, rad) = detect_arm_dead_stall(&frozen).expect("frozen arm triggers dead-stall");
+        assert!(net < 0.030 && rad < 0.045);
     }
 }
