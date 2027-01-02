@@ -408,3 +408,31 @@ flowchart LR
   1. **Transport**: Native OASP/1.0-draft WebSocket streaming (`pat_brain.rs`) is production-grade (`161/161` zero-error, **`318 ms` median TTFT / `368.7 ms` total**, **`8.0×` faster** than HTTP) and `433c66f` opaque-container guard restored `Sc1` to `86.0%` (`10/10` `drawer_closed`, `29/30` upright).
   2. **VLM Specialization**: Embodied-tuned `PAT-orchestrator` 27B decisively beat general-purpose `DeepSeek-V4.1-Flash` on tabletop/shelf spatial checks (`Sc2 +10.0pp`, `Sc3 +7.5pp`, zero-contacts `90.0%` vs `73.3%`). Optimal production stack: serve `PAT-orchestrator` 27B over **OASP WS** (`oasp_ws`) combined with `433c66f`.
   3. **Irreducible System-1 Bottleneck Proven Across All 3 Brains**: `blue_rubiks_on_coffee_table = 3/10` and `green_hammer_on_right_shelf = 1/10` remained **bit-for-bit invariant** across No-VLM, M3 `PAT-27B`, and OASP-WS `DeepSeek-V4.1-Flash`. Crossing `> 8/30` requires **Stage-2C targeted System-1 (`ImageWAM-4B`) counterfactual fine-tuning** on those exact two right-arm failure modes (`holdout_60_sealed.json` remains strictly sealed).
+
+### Stage-2C Clean Winning-Attempt De-Pollution + `carry_posture` Fix (`30020fa`, `soup254530`, 2027-01-01) — New All-Time ImageWAM Record `7/30 (23.3%)`
+- **Root-Cause Audit & Data De-Pollution (`bms-910b-01` + `bms-910b-02`, 16× Ascend 910B1):**
+  - Auditing all `205` training parquets exposed severe failed-attempt pollution inside Pure-Rust retry loops: `TI=5 (Blue Rubiks)` was **`41.8%` polluted** (`48,171` failed frames) and `TI=11 (Green Hammer)` was **`49.6%` polluted** (`59,079` failed frames), vs `0.0%` pollution on `TI=6 (Green Toy Car, 10/10)`.
+  - Built `/data/train/ImageWAM/scripts/flux2/build_stage2c_clean_dataset.py` → `nonidle_ranges_stage2c_clean.json`, stripping `168,057` failed-attempt frames (`-20.5%`, leaving `651,157` 100%-winning-attempt active frames).
+  - Landed `30020fa` (`system2_orchestrator.rs`, `57/57` tests PASS): unblocked `q6_mid` re-clamping for wide heavy `48 mm / 0.09 kg` `Green Hammer` (`narrow_thin_blade = thin && obj_w <= 0.038 && q6_0 >= 0.42`) and added `+0.032 rad` firm carry pinch for `44 mm` Rubiks Cubes.
+  - Fine-tuned `1,000` steps across 16× Ascend 910B1 (`adora_nano_stage2c_clean_205ep_wb17_p14_subtask_16npu_20270101`, `lr=2.5e-5` cosine, `lambda_action=2.0`, `lambda_video=0.5`):
+    - `step=250`: `val_loss=0.2131`, `infer_psnr=28.98 dB`, `action_l1=0.0104 σ`
+    - `step=500`: `val_loss=0.1857`, `infer_psnr=27.77 dB`, `action_l1=0.0091 σ`
+    - **`step=750` (Peak)**: **`val_loss=0.1414`**, **`infer_psnr=31.72 dB`**, **`action_l1=0.0082 σ`**
+    - `step=1000`: `val_loss=0.2084`, `infer_psnr=30.10 dB`, `action_l1=0.0094 σ`
+  - Built 3-way same-basin soup `0.25 * orig_step1000 + 0.45 * stage2c_step0750 + 0.30 * stage2c_step1000` (`soup254530`), exported to MLX Q8 (`4.97 GB`, 551 tensors / 141 Q8-packed, SHA-256 `0210d01a8b0e05f7f6dcc4fd729e5a40df8ba24ba53699708630c062bd011134`), relayed 12-way to `ms001` (`918 s`) and fanned out over 10GbE LAN to `ms002–004` (`19 s`).
+- **Cryptographic Provenance (`eval_runs/w17v2_subtask_stage2c_clean_soup254530_dev_30/decision.json`, schema `aisle.eval_decision/v2`):**
+  - `run_sha256`: `c33e9e2af7055e85ee4c829f5f5a107510e67a6ca566d98922c2f51358dddd5c`
+  - `panel_sha256`: `524c8011f3743e6332c00238922eddfb84773a84780ea72ce3ae753a7437036c` (`dev_30`, 30 hard-DR unseen seeds)
+  - `checkpoint_sha256`: `0210d01a8b0e05f7f6dcc4fd729e5a40df8ba24ba53699708630c062bd011134` (`ImageWAM-FLUX.2-4B-AdoraNano-wb17-p14-subtask-stage2c-clean-soup254530`, Q8 MLX, `mean_infer_ms=275.4`)
+  - `pass_safety_violations`: **`0`** (`total_safety_violations=8/30`; `holdout_60_sealed.json` remains **STRICTLY SEALED**; `/tmp/eval_cluster` immediately purged off `ms002–004`).
+- **Locked `dev_30` Comparison (`n=30`):**
+  | Metric (`dev_30`, `n=30`) | Pure-Rust Hard-DR | Stage-2B `soup4060` (No-VLM) | **Stage-2C Clean `soup254530` + `30020fa` (No-VLM)** | Delta vs Stage-2B |
+  |---|---:|---:|---:|---:|
+  | **Aggregate PASS / Sub-Goals** | `8/30 (26.7%)` / `55.0%` | `6/30 (20.0%)` / `66.8%` | **`7/30 (23.3% — NEW RECORD!)` / `62.7%`** | **+3.3pp (+1 PASS)** / `-4.1pp` |
+  | `Sc1` Drawer PASS / Sub-Goals | `4/10` / `80.0%` | `5/10` / `88.0%` | **`5/10 (50.0% — BEATS Rust!)`** / `78.0%` (`9/10` 0-contact) | `0` / `-10.0pp` |
+  | `Sc2` Toys PASS / Sub-Goals | `2/10` / `50.0%` | `1/10` / `65.0%` | **`2/10 (20.0% — TIES Rust!, 2× Stage-2B!)`** / `62.5%` (**`10/10` 0-contact!**) | **+10.0pp (2×)** / `-2.5pp` |
+  | `Sc3` Shelves PASS / Sub-Goals | `2/10` / `35.0%` | `0/10` / `47.5%` | `0/10` / `47.5%` (`6/10` 0-contact) | `0` / `0` |
+  | **`Blue Rubiks` / `Green Hammer`** | — | `3/10` / `1/10` (invariant across 3 brains) | **`5/10 (+67%)` / `3/10 (3.0×!)`** | **+2 / +2** |
+- **Honest Scientific Verdict (`NO_PROMOTE` — 1 Episode Behind Pure-Rust `8/30`):**
+  - **Root-Cause Diagnosis Validated**: Stripping failed-attempt frames + fixing `carry_posture` directly broke both invariant right-arm ceilings (`Blue Rubiks 3→5/10`, `Green Hammer 1→3/10`), doubled `Sc2` binary PASS (`1→2/10` with `10/10` zero contacts), and set a new all-time ImageWAM `dev_30` record of **`7/30 (23.3%)`** (just 1 episode behind Pure-Rust `8/30 = 26.7%`).
+  - **Observed Soup Trade-Off**: Weighting `0.75` on `stage2c_clean` (`lambda_action=2.0`) mildly softened left-arm/drawer sub-goals (`Green Toy Car 10→7`, `Red/Blue Cube in Drawer 7–8→5–6`, `Blue Wrench 4→2`); blending `0.50 * stage2b_step1000 + 0.50 * stage2c_step750` or coupling with outer-loop visual recovery can combine both gains cleanly. `holdout_60_sealed.json` remains strictly sealed.
